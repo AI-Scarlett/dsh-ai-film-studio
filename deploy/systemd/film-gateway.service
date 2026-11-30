@@ -1,0 +1,18 @@
+[Unit]
+Description=DSH Film Integration Gateway
+After=network.target film-gpu-orchestrator.service postgresql.service redis-server.service
+
+[Service]
+Type=simple
+User=filmstudio
+WorkingDirectory=/opt/film-studio/gateway
+Environment=PYTHONUNBUFFERED=1
+Environment=FILM_STUDIO_CONFIG=/opt/film-studio/config/film-studio.yaml
+Environment=PYTHONPATH=/opt/film-studio/shared:/opt/film-studio/gateway:/opt/film-studio/gpu-orchestrator
+Environment=FILM_STUDIO_API_TOKEN_FILE=/opt/film-studio/config/api-token
+ExecStart=/opt/film-studio/gateway/.venv/bin/uvicorn gateway.main:app --host 127.0.0.1 --port 8780
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

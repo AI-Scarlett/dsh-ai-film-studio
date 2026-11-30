@@ -1,0 +1,7 @@
+# Adds one Host row. It does not disable, replace, or shadow official DSH entries.
+- insert:
+    - id: dsh-ai-film-studio
+      name: dsh-ai-film-studio
+      config:
+        gatewayBaseUrl: http://127.0.0.1:8780
+        requestTimeoutMs: 15000

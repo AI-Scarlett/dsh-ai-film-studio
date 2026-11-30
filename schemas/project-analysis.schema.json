@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.film-studio/schemas/project-analysis.schema.json",
+  "type": "object",
+  "required": ["project_id", "source", "analysis", "characters", "scenes", "shots", "evidence", "review_status"],
+  "additionalProperties": true,
+  "properties": {
+    "project_id": { "type": "string" },
+    "source": { "type": "object" },
+    "analysis": { "type": "object" },
+    "characters": { "type": "array" },
+    "scenes": { "type": "array" },
+    "shots": { "type": "array" },
+    "evidence": { "type": "array" },
+    "review_status": { "type": "string" }
+  }
+}

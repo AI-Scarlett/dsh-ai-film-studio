@@ -1,0 +1,29 @@
+{
+  "name": "dsh-ai-film-studio",
+  "version": "0.1.0",
+  "description": "DSH film workstation client for the local Film Integration Gateway. It does not control the GPU directly.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "files": ["src", "locale", "cordis.patch.yml", "README.md", "SECURITY.md", "LICENSE"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-slots"]
+    },
+    "compatibility": {
+      "dsh": ">=0.1.0 <0.3.0-0",
+      "profiles": ["web", "desktop"],
+      "desktopEvidence": "not-run"
+    }
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./client": "./src/client.js",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  }
+}

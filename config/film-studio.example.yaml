@@ -1,0 +1,53 @@
+service:
+  host: 127.0.0.1
+  gateway_port: 8780
+  orchestrator_port: 8765
+paths:
+  install_root: /opt/film-studio
+  data_root: /data/film-studio
+  projects_root: /data/film-studio/projects
+  script_ai_root: null
+  script_ai_python: null
+  script_ai_command: []
+  comfyui_root: null
+gpu:
+  index: 0
+  total_vram_mb: 16384
+  safety_reserve_mb: 2048
+  max_concurrent_tasks: 1
+  temperature_limit_celsius: 83
+  switch_min_free_mb: 12288
+  allow_kill_unknown_processes: false
+scheduler:
+  heartbeat_timeout_seconds: 30
+  model_unload_timeout_seconds: 120
+  task_retry_limit: 1
+  allow_preemption: false
+queue:
+  redis_url: redis://127.0.0.1:6379/2
+comfyui:
+  base_url: http://127.0.0.1:8188
+  websocket_url: ws://127.0.0.1:8188/ws
+  managed_submission_only: true
+  wait_for_queue_empty: true
+  unload_before_qwen: true
+script_ai:
+  model_name: Qwen3-VL-4B
+  backend: pending_inventory
+  precision: pending_inventory
+  execution_mode: subprocess
+  worker_exit_after_task: true
+profiles:
+  qwen3_vl_4b:
+    estimated_peak_mb: null
+    max_video_frames: 8
+    sample_fps: 1.0
+    max_new_tokens: 1024
+  h3_fl2va:
+    estimated_peak_mb: null
+    workflow_file: null
+  h3_ref2va:
+    estimated_peak_mb: null
+    workflow_file: null
+  comfyui_image:
+    enabled: false
