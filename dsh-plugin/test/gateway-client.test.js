@@ -1,16 +1,61 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { buildUrl, callGateway, toolCatalog } from "../src/gateway-client.mjs"
+import { assertToolName, buildUrl, callGateway, TOOL_NAME_PATTERN, toolCatalog } from "../src/gateway-client.mjs"
 
 test("catalog covers the planned business tools", () => {
   const names = toolCatalog().map((tool) => tool.name)
-  assert.ok(names.includes("film.render_shot"))
-  assert.ok(names.includes("gpu.enter_maintenance"))
-  assert.equal(names.includes("comfy.update_nodes"), false)
+  assert.ok(names.includes("film_render_shot"))
+  assert.ok(names.includes("gpu_enter_maintenance"))
+  assert.equal(names.includes("comfy_update_nodes"), false)
+})
+
+test("every tool name is API-safe", () => {
+  const names = toolCatalog().map((tool) => tool.name)
+  assert.ok(names.length > 0)
+  for (const name of names) {
+    assert.match(name, TOOL_NAME_PATTERN, `tool name "${name}" is rejected by the model API`)
+  }
+  assert.equal(new Set(names).size, names.length, "tool names must stay unique")
+})
+
+test("a dotted tool name is rejected before registration", () => {
+  assert.throws(() => assertToolName("film.create_project"), (error) => error.code === "TOOL_NAME_INVALID")
+  assert.equal(assertToolName("film_create_project"), "film_create_project")
 })
 
 test("gateway client rejects non-local addresses", () => {
   assert.throws(() => buildUrl("http://example.com", "/api/projects"), /localhost/)
+})
+
+test("remote gateway requires explicit opt-in", () => {
+  assert.throws(
+    () => buildUrl("http://192.168.1.50:8780", "/api/projects"),
+    (error) => error.code === "GATEWAY_NOT_LOCAL",
+  )
+})
+
+test("remote gateway honours the host allowlist", () => {
+  const options = { allowRemote: true, allowedHosts: ["192.168.1.50"] }
+  assert.equal(
+    buildUrl("http://192.168.1.50:8780", "/api/projects", {}, options),
+    "http://192.168.1.50:8780/api/projects",
+  )
+  assert.throws(
+    () => buildUrl("http://10.0.0.9:8780", "/api/projects", {}, options),
+    (error) => error.code === "GATEWAY_HOST_NOT_ALLOWED",
+  )
+})
+
+test("remote gateway accepts https and rejects credentials in the URL", () => {
+  const options = { allowRemote: true }
+  assert.equal(
+    buildUrl("https://film-gpu.lan:8780", "/health", {}, options),
+    "https://film-gpu.lan:8780/health",
+  )
+  assert.throws(
+    () => buildUrl("http://user:pass@film-gpu.lan:8780", "/health", {}, options),
+    (error) => error.code === "GATEWAY_CREDENTIALS_IN_URL",
+  )
 })
 
 test("gateway client sends bearer token and parses JSON", async () => {

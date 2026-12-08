@@ -4,3 +4,9 @@ __pycache__/
 *.pyc
 logs/
 *.tmp
+pytest-of-*/
+config/film-studio.local.yaml
+config/film-studio.ubuntu.yaml
+config/film-studio.env
+deploy/systemd/film-gateway-tailscale.service
+

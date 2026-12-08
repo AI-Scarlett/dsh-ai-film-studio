@@ -1,15 +1,18 @@
+"""Gateway authentication.
+
+The token may live in an environment variable or in the file named by
+``<VAR>_FILE``, which is what the systemd units use. Local development can
+opt into ``FILM_STUDIO_ALLOW_INSECURE_LOCAL=1``; that switch must never be set
+on a machine reachable from the LAN.
+"""
+
 import os
 
-from film_studio.errors import FilmError
+from film_studio.auth import check_bearer
+
+DEFAULT_TOKEN_ENV = "FILM_STUDIO_API_TOKEN"
 
 
 def check_token(headers, config):
-    expected = os.environ.get(config["service"].get("api_token_env") or "FILM_STUDIO_API_TOKEN")
-    if not expected:
-        if os.environ.get("FILM_STUDIO_ALLOW_INSECURE_LOCAL") == "1":
-            return {"mode": "insecure_local"}
-        raise FilmError("auth_unconfigured", "API token is not configured", status_code=503)
-    provided = headers.get("authorization") or headers.get("Authorization") or ""
-    if provided != f"Bearer {expected}":
-        raise FilmError("unauthorized", "bearer token is required", status_code=401)
-    return {"mode": "bearer"}
+    env_name = config["service"].get("api_token_env") or DEFAULT_TOKEN_ENV
+    return check_bearer(headers, token_env=env_name, environ=os.environ)

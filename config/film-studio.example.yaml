@@ -1,15 +1,30 @@
 service:
   host: 127.0.0.1
+  bind_host: 127.0.0.1
+  public_url: null
   gateway_port: 8780
   orchestrator_port: 8765
+  api_token_env: FILM_STUDIO_API_TOKEN
+  orchestrator_token_env: FILM_STUDIO_ORCHESTRATOR_TOKEN
+  request_timeout_seconds: 30
 paths:
   install_root: /opt/film-studio
   data_root: /data/film-studio
   projects_root: /data/film-studio/projects
+  ingest_root: /data/film-studio/ingest
+  max_upload_mb: 8192
   script_ai_root: null
   script_ai_python: null
+  # 占位符 {video} {output_dir} {project_id} {task_id} {shot_id} {prompt} {seed}
   script_ai_command: []
   comfyui_root: null
+  workflow_dir: /opt/film-studio/workflows
+  path_map: {}
+orchestrator:
+  # local = 网关内存占位调度器（测试用）；http = 真正调用 GPU Orchestrator
+  mode: local
+  url: http://127.0.0.1:8765
+  timeout_seconds: 30
 gpu:
   index: 0
   total_vram_mb: 16384
@@ -23,14 +38,18 @@ scheduler:
   model_unload_timeout_seconds: 120
   task_retry_limit: 1
   allow_preemption: false
+  tick_interval_seconds: 2
 queue:
   redis_url: redis://127.0.0.1:6379/2
 comfyui:
   base_url: http://127.0.0.1:8188
   websocket_url: ws://127.0.0.1:8188/ws
+  api_token_env: null
+  timeout_seconds: 30
   managed_submission_only: true
   wait_for_queue_empty: true
   unload_before_qwen: true
+  interrupt_on_cancel: false
 script_ai:
   model_name: Qwen3-VL-4B
   backend: pending_inventory
@@ -46,8 +65,10 @@ profiles:
   h3_fl2va:
     estimated_peak_mb: null
     workflow_file: null
+    bindings: null
   h3_ref2va:
     estimated_peak_mb: null
     workflow_file: null
+    bindings: null
   comfyui_image:
     enabled: false

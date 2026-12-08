@@ -1,0 +1,117 @@
+{
+  "version": 1,
+  "axis": "B",
+  "role": "视觉风格：只决定服化道、环境陈设、光影与质感，绝不描述运镜、节奏和动作。",
+  "items": [
+    {
+      "id": "01_modern_urban",
+      "zh": "现代都市 / 当代现实",
+      "en": "Modern urban",
+      "production": "剪裁利落的通勤西装、真丝衬衫、金属细框眼镜",
+      "environment": "落地窗办公室、玻璃幕墙、哑光石材前台",
+      "lighting": "高位柔和面光 + 窗侧冷色轮廓光，暗部保持通透",
+      "palette": "冷灰、珍珠白、墨蓝",
+      "texture": "干净锐利，轻微镜头呼吸",
+      "keywords": "当代、克制、商务质感"
+    },
+    {
+      "id": "02_rural_nostalgia",
+      "zh": "乡土纪实 / 年代怀旧",
+      "en": "Rural nostalgia",
+      "production": "洗旧的棉布褂、补丁裤、搪瓷缸、草编帽",
+      "environment": "土坯墙、木门框、晾晒的玉米与床单、老式收音机",
+      "lighting": "午后斜阳直射入屋，灰尘在光柱里可见",
+      "palette": "土黄、褪红、灰绿",
+      "texture": "胶片颗粒、轻微褪色、边角失光",
+      "keywords": "年代感、纪实、颗粒"
+    },
+    {
+      "id": "03_ancient_chinese",
+      "zh": "古风雅致 / 宫廷仙侠",
+      "en": "Ancient Chinese",
+      "production": "暗纹缎面长衫、木簪束发、绣鞋、玉指环",
+      "environment": "木雕窗棂、素色屏风、青铜烛台、宣纸卷轴",
+      "lighting": "黄铜烛台暖光 + 大面积暗部留白",
+      "palette": "墨青、赭石、暖黄",
+      "texture": "哑光织物、雾气轻薄、柔焦",
+      "keywords": "东方古典、留白、薄雾"
+    },
+    {
+      "id": "04_republic_retro",
+      "zh": "民国谍战 / 老上海复古",
+      "en": "Republic retro",
+      "production": "双排扣呢大衣、礼帽、旗袍盘扣、怀表链",
+      "environment": "水磨石楼梯、铁艺电梯门、霓虹招牌、留声机",
+      "lighting": "单侧硬光切脸，百叶窗投影落在墙面",
+      "palette": "墨绿、酒红、旧金",
+      "texture": "高反差、微微雾面、金属反光克制",
+      "keywords": "摩登、悬疑、强明暗对比"
+    },
+    {
+      "id": "05_scifi_cyberpunk",
+      "zh": "硬核科幻 / 赛博朋克",
+      "en": "Sci-fi cyberpunk",
+      "production": "机能风拼接外套、光纤饰条、半透面板、磁吸扣件",
+      "environment": "湿润沥青街道、全息广告、裸露管线、集装箱舱体",
+      "lighting": "青蓝主光 + 品红补光，地面湿反光强烈",
+      "palette": "青、品红、电子荧蓝",
+      "texture": "高对比、镜头轻微色散、体积雾",
+      "keywords": "未来都市、霓虹、湿润质感"
+    },
+    {
+      "id": "06_commercial_studio",
+      "zh": "商业高定棚拍",
+      "en": "Commercial studio",
+      "production": "极简剪裁服装、无多余配饰、纯色指甲",
+      "environment": "无缝背景纸、亚克力台面、隐藏式补光板",
+      "lighting": "三点布光精确控制，产品高光呈条状锐利反射",
+      "palette": "单色背景 + 一个高饱和点缀色",
+      "texture": "超清、无噪点、边缘干净",
+      "keywords": "影棚、产品级、高亮泽"
+    },
+    {
+      "id": "07_culinary_warm",
+      "zh": "深夜美食暖调",
+      "en": "Culinary warm",
+      "production": "粗陶碗、木筷、棉麻围裙、铜锅",
+      "environment": "窄小灶台、蒸腾热气、油纸招牌、暖黄吊灯",
+      "lighting": "单点暖光源近距离打亮食物，背景自然压暗",
+      "palette": "琥珀、焦糖、暖褐",
+      "texture": "油脂高光、水汽弥散、浅景深",
+      "keywords": "烟火气、油光、热气"
+    },
+    {
+      "id": "08_travel_cinematic",
+      "zh": "文旅风光大片",
+      "en": "Travel cinematic",
+      "production": "户外冲锋衣、宽檐帽、登山靴",
+      "environment": "层叠山脊、云雾海、盐湖倒影、公路延伸线",
+      "lighting": "黄金时刻侧逆光，云层透出光束",
+      "palette": "青蓝、暖金、雾白",
+      "texture": "大画幅通透、层次分明、轻微光晕",
+      "keywords": "史诗、开阔、空气感"
+    },
+    {
+      "id": "09_anime_2d",
+      "zh": "2D 日系 / 国风动漫",
+      "en": "Anime 2D",
+      "production": "平涂色块服装、清晰描边、发丝分组高光",
+      "environment": "简化背景、赛璐璐分层、手绘质感细节",
+      "lighting": "明暗两段式硬分界，边缘有明确高光带",
+      "palette": "高饱和平涂 + 深色描线",
+      "texture": "赛璐璐、干净线稿、无摄影噪点",
+      "keywords": "动画、描边、平涂"
+    },
+    {
+      "id": "10_3d_stylized",
+      "zh": "3D 动画 / 盲盒漫剧",
+      "en": "3D stylized",
+      "production": "圆润造型、PVC 光泽服装、夸张比例头身",
+      "environment": "积木式场景、哑光注塑质感道具、柔和接缝",
+      "lighting": "大面积柔光箱布光，明暗过渡软",
+      "palette": "马卡龙撞色、低饱和背景",
+      "texture": "盲盒材质、微磨砂、边缘干净",
+      "keywords": "潮流玩具、圆润、柔光"
+    }
+  ]
+}

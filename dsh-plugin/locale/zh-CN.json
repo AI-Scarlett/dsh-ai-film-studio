@@ -1,4 +1,7 @@
 {
-  "title": "AI 影视工作台",
-  "assistant": "AI 导演"
+  "meta": {
+    "title": "AI 影视工作室",
+    "description": "在侧边栏打开影视工作台：项目、素材上传、视频分析、剧本、分镜、H3 渲染、审核和 GPU 状态，全部可视化操作。",
+    "detail": "docs/DETAIL.md"
+  }
 }

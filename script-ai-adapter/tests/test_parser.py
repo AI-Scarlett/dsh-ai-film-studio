@@ -35,3 +35,9 @@ def test_parser_keeps_missing_facts_unknown():
     assert document["shots"][0]["timestamp_precision"] == "unknown"
     assert document["shots"][0]["evidence"][0]["quote"]
     assert document["review_status"] == "pending"
+
+
+def test_parser_ignores_a_utf8_bom():
+    document = parse_markdown("\ufeff" + REPORT.lstrip(), project_id="project_002", report_path="analysis.md")
+    assert document["characters"], "BOM must not hide the first heading"
+    assert document["unparsed_sections"] == []

@@ -1,24 +1,35 @@
 from __future__ import annotations
 import os
+import re
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from typing import Optional
 
 from pydantic import BaseModel, Field
 
+from film_studio.auth import resolve_secret
 from film_studio.config import load_config
 from film_studio.errors import FilmError
+from film_studio.ids import new_id
 from film_studio.repository import ProjectRepository
 
 from .auth import check_token
+from .orchestrator_client import LocalOrchestratorClient, build_gpu_client
 from .permissions import authorize
 
 
 class ProjectIn(BaseModel):
     name: str
     brief: str = ""
+
+
+class ProjectPatch(BaseModel):
+    name: Optional[str] = None
+    brief: Optional[str] = None
 
 
 class AssetIn(BaseModel):
@@ -31,6 +42,7 @@ class ScreenplayIn(BaseModel):
     title: str
     body: str
     author: str = "user"
+    revision_request: bool = False
 
 
 class CollectionIn(BaseModel):
@@ -51,6 +63,29 @@ class ShotIn(BaseModel):
     seed: Optional[int] = None
     scene_id: Optional[str] = None
     negative_prompt: Optional[str] = None
+
+
+class ShotPatchIn(BaseModel):
+    """Fields a planned shot may be edited with after creation."""
+
+    prompt: Optional[str] = None
+    negative_prompt: Optional[str] = None
+    workflow: Optional[str] = None
+    reference_assets: Optional[list] = None
+    parameters: Optional[dict] = None
+    duration_seconds: Optional[float] = None
+    seed: Optional[int] = None
+    scene_id: Optional[str] = None
+
+
+class ShotPromptPatchIn(ShotPatchIn):
+    """One entry of a batched prompt edit; every shot id must exist."""
+
+    shot_id: str
+
+
+class ShotPromptsIn(BaseModel):
+    shots: list[ShotPromptPatchIn] = Field(default_factory=list)
 
 
 class RenderIn(BaseModel):
@@ -84,7 +119,7 @@ def create_app(config=None, repository=None, gpu_client=None):
     app = FastAPI(title="Film Integration Gateway", version="0.1.0")
     app.state.config = cfg
     app.state.repo = repository or ProjectRepository(cfg["paths"]["projects_root"])
-    app.state.gpu = gpu_client or LocalOrchestratorClient()
+    app.state.gpu = gpu_client or build_gpu_client(cfg)
 
     @app.exception_handler(FilmError)
     async def film_error(_request: Request, exc: FilmError):
@@ -112,9 +147,44 @@ def create_app(config=None, repository=None, gpu_client=None):
     def get_project(project_id: str):
         return app.state.repo.get(project_id)
 
+    @app.put("/api/projects/{project_id}")
+    def update_project(project_id: str, body: ProjectPatch):
+        return app.state.repo.update_project(project_id, name=body.name, brief=body.brief)
+
     @app.post("/api/projects/{project_id}/assets")
     def add_asset(project_id: str, body: AssetIn):
         return app.state.repo.add_asset(project_id, path=body.path, kind=body.kind, source=body.source)
+
+    @app.post("/api/projects/{project_id}/assets/upload")
+    async def upload_asset(project_id: str, request: Request, kind: str = "video", filename: str = "upload.bin"):
+        """Stream raw bytes from another machine into the ingest directory.
+
+        A browser or the DSH plugin may run on a different host than the
+        gateway, where a local file ``path`` is meaningless. The body is
+        streamed to ``paths.ingest_root`` and registered as a normal asset, so
+        later analysis and render calls can reference one server-side path.
+        """
+        app.state.repo.get(project_id)
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "upload.bin")[:120] or "upload.bin"
+        target_dir = Path(app.state.config["paths"]["ingest_root"]) / project_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / f"{new_id('upload')}-{safe_name}"
+        limit_bytes = int(app.state.config["paths"].get("max_upload_mb") or 8192) * 1024 * 1024
+        size = 0
+        try:
+            with target.open("wb") as handle:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > limit_bytes:
+                        raise FilmError("upload_too_large", f"upload exceeds {limit_bytes} bytes", status_code=413)
+                    handle.write(chunk)
+        except FilmError:
+            target.unlink(missing_ok=True)
+            raise
+        if size == 0:
+            target.unlink(missing_ok=True)
+            raise FilmError("empty_upload", "request body is empty", status_code=400)
+        return app.state.repo.add_asset(project_id, path=str(target), kind=kind, source="upload")
 
     @app.post("/api/analysis")
     def submit_analysis(project_id: str, video_path: str, idempotency_key: Optional[str] = None):
@@ -135,7 +205,13 @@ def create_app(config=None, repository=None, gpu_client=None):
 
     @app.put("/api/projects/{project_id}/screenplay")
     def save_screenplay(project_id: str, body: ScreenplayIn):
-        return app.state.repo.save_screenplay(project_id, title=body.title, body=body.body, author=body.author)
+        return app.state.repo.save_screenplay(
+            project_id,
+            title=body.title,
+            body=body.body,
+            author=body.author,
+            revision_request=body.revision_request,
+        )
 
     @app.put("/api/projects/{project_id}/characters")
     def characters(project_id: str, body: CollectionIn):
@@ -152,6 +228,33 @@ def create_app(config=None, repository=None, gpu_client=None):
     @app.post("/api/shots")
     def create_shot(project_id: str, body: ShotIn):
         return app.state.repo.create_shot(project_id, body.model_dump())
+
+    @app.put("/api/projects/{project_id}/shots/{shot_id}")
+    def update_shot(project_id: str, shot_id: str, body: ShotPatchIn):
+        patch = body.model_dump(exclude_unset=True)
+        workflow = patch.get("workflow")
+        if workflow is not None and workflow not in {"h3_fl2va", "h3_ref2va"}:
+            raise FilmError("workflow_not_allowed", "shot workflow must be h3_fl2va or h3_ref2va", status_code=409)
+        return app.state.repo.update_shot(project_id, shot_id, patch)
+
+    @app.post("/api/projects/{project_id}/shots/apply")
+    def apply_shot_prompts(project_id: str, body: ShotPromptsIn):
+        patches = []
+        for item in body.shots:
+            patch = item.model_dump(exclude_unset=True)
+            workflow = patch.get("workflow")
+            if workflow is not None and workflow not in {"h3_fl2va", "h3_ref2va"}:
+                raise FilmError("workflow_not_allowed", "shot workflow must be h3_fl2va or h3_ref2va", status_code=409)
+            patches.append(patch)
+        return app.state.repo.apply_shot_patches(project_id, patches)
+
+    @app.get("/api/projects/{project_id}/revisions")
+    def revisions(project_id: str):
+        return {"revisions": app.state.repo.list_revisions(project_id)}
+
+    @app.post("/api/projects/{project_id}/revisions/{revision}/restore")
+    def restore_revision(project_id: str, revision: str):
+        return app.state.repo.restore_revision(project_id, revision)
 
     @app.post("/api/shots/{shot_id}/render")
     def render_shot(shot_id: str, project_id: str, body: RenderIn):
@@ -171,7 +274,14 @@ def create_app(config=None, repository=None, gpu_client=None):
             "priority": 8,
             "gpu_required": True,
             "idempotency_key": body.idempotency_key or f"{project_id}:{shot_id}:{shot['workflow']}",
-            "payload": {"shot_id": shot_id},
+            "payload": {
+                "shot_id": shot_id,
+                "prompt": shot.get("prompt"),
+                "negative_prompt": shot.get("negative_prompt"),
+                "seed": shot.get("seed"),
+                "duration_seconds": shot.get("duration_seconds"),
+                "reference_assets": shot.get("reference_assets") or [],
+            },
         })
         app.state.repo.update_shot_render(project_id, shot_id, {"status": "queued", "gpu_task_id": task.get("task_id"), "workflow": shot["workflow"]})
         return task
@@ -182,7 +292,18 @@ def create_app(config=None, repository=None, gpu_client=None):
         shot = next((item for item in project["shots"] if item["shot_id"] == shot_id), None)
         if shot is None:
             raise FilmError("not_found", "shot not found", status_code=404)
-        return {"renders": shot.get("renders") or []}
+        records = []
+        for record in shot.get("renders") or []:
+            task_id = record.get("gpu_task_id")
+            if task_id and record.get("status") in {"queued", "running"}:
+                try:
+                    task = app.state.gpu.get(task_id)
+                except FilmError:
+                    task = None
+                if task:
+                    record = {**record, "status": task.get("status"), "result": task.get("result")}
+            records.append(record)
+        return {"renders": records}
 
     @app.post("/api/reviews")
     def review(project_id: str, body: ReviewIn):
@@ -233,40 +354,58 @@ def create_app(config=None, repository=None, gpu_client=None):
     def gpu_exit():
         return app.state.gpu.exit_maintenance()
 
+    @app.post("/api/gpu/recovery/reset")
+    def gpu_reset(reason: str = "operator reset"):
+        return app.state.gpu.reset_recovery(reason)
+
+    @app.get("/api/comfy/view")
+    def comfy_view(filename: str, subfolder: str = "", type: str = "output"):
+        """Proxy ComfyUI's /view so a client on another machine can fetch a render.
+
+        ``view_url`` in a render record points at ComfyUI's loopback address,
+        which is unreachable from the DSH machine; this streams the same file
+        through the gateway (same bearer token, same host).
+        """
+        settings = app.state.config["comfyui"]
+        base = (settings.get("base_url") or "").rstrip("/")
+        if not base:
+            raise FilmError("comfyui_unconfigured", "comfyui.base_url is not configured", status_code=503)
+        query = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": type})
+        upstream_request = urllib.request.Request(f"{base}/view?{query}")
+        token_env = settings.get("api_token_env")
+        if token_env:
+            token = resolve_secret(token_env)
+            if token:
+                upstream_request.add_header("Authorization", f"Bearer {token}")
+        try:
+            upstream = urllib.request.urlopen(upstream_request, timeout=settings.get("timeout_seconds") or 30)
+        except Exception as exc:  # noqa: BLE001 - upstream failures become a typed error
+            raise FilmError("comfyui_unreachable", str(exc), status_code=503) from exc
+
+        def body():
+            try:
+                while True:
+                    chunk = upstream.read(256 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                upstream.close()
+
+        headers = {}
+        length = upstream.headers.get("Content-Length")
+        if length:
+            headers["Content-Length"] = length
+        return StreamingResponse(body(), media_type=upstream.headers.get_content_type(), headers=headers)
+
     return app
 
 
-class LocalOrchestratorClient:
-    def __init__(self):
-        self.tasks = {}
-
-    def submit(self, payload):
-        from film_studio.ids import new_id
-        task = {"task_id": new_id("task"), "status": "queued", **payload}
-        self.tasks[task["task_id"]] = task
-        return task
-
-    def get(self, task_id):
-        if task_id not in self.tasks:
-            raise FilmError("not_found", "task not found", status_code=404)
-        return self.tasks[task_id]
-
-    def queue(self):
-        return {"tasks": list(self.tasks.values())}
-
-    def status(self):
-        return {"system_status": "idle", "mode": "gateway_local_stub"}
-
-    def cancel(self, task_id):
-        task = self.get(task_id)
-        task["status"] = "cancelled"
-        return task
-
-    def enter_maintenance(self, reason):
-        return {"maintenance": True, "reason": reason}
-
-    def exit_maintenance(self):
-        return {"maintenance": False}
-
-
-app = None
+# ``LocalOrchestratorClient`` is imported above and re-exported for callers
+# that used it from this module before the client moved to orchestrator_client.
+#
+# There is deliberately no module-level ``app``: building it at import time
+# would create the projects directory (and read the config) as a side effect of
+# running the tests. Start the service with uvicorn's factory flag instead:
+#
+#   uvicorn --factory gateway.main:create_app --host 127.0.0.1 --port 8780

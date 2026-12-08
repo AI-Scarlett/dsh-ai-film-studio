@@ -1,0 +1,22 @@
+[Unit]
+Description=DSH Film Integration Gateway (LAN)
+After=network.target film-gpu-orchestrator.service
+Wants=film-gpu-orchestrator.service
+
+[Service]
+Type=simple
+User=filmstudio
+WorkingDirectory=/opt/film-studio/gateway
+# FILM_STUDIO_API_TOKEN / FILM_STUDIO_ORCHESTRATOR_TOKEN (or their _FILE variants)
+EnvironmentFile=-/opt/film-studio/config/film-studio.env
+Environment=PYTHONUNBUFFERED=1
+Environment=FILM_STUDIO_CONFIG=/opt/film-studio/config/film-studio.yaml
+Environment=PYTHONPATH=/opt/film-studio/shared:/opt/film-studio/gateway:/opt/film-studio/gpu-orchestrator:/opt/film-studio/comfyui-adapter
+# 0.0.0.0 只在已经用 ufw / 安全组限制来源网段时使用。
+# 更稳妥的做法是保留 127.0.0.1，客户端通过 SSH 隧道访问（见 docs/remote-lan.md）。
+ExecStart=/opt/film-studio/gateway/.venv/bin/uvicorn --factory gateway.main:create_app --host 0.0.0.0 --port 8780
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,123 @@
+/**
+ * Run one virtual-crew role against the current project snapshot.
+ *
+ * The model call happens on the Host; the returned JSON is parsed loosely and
+ * stored per project in CrewStore. A malformed answer is kept as raw text with
+ * status PARSE_ERROR so the UI can show what the model actually said instead of
+ * losing the work.
+ */
+import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
+import { normalizeSelection } from "../ai.mjs"
+import { buildCrewPrompt, GLOBAL_RULES, ROLES } from "./roles.mjs"
+
+const VALID_STATUSES = new Set(["DRAFT", "REVIEW", "APPROVED", "LOCKED", "REVISION_REQUIRED", "ARCHIVED"])
+
+function findRole(roleId) {
+  const role = ROLES.find((entry) => entry.id === String(roleId) || entry.key === roleId)
+  if (!role) throw new LlmBridgeError(`未知剧组岗位：${roleId}`, "BAD_REQUEST")
+  return role
+}
+
+function summaryOf(role, data, raw) {
+  if (data && typeof data === "object") {
+    const issues = Array.isArray(data.issues)
+      ? data.issues
+      : Array.isArray(data.rework_tasks)
+        ? data.rework_tasks
+        : Array.isArray(data.findings) ? data.findings : []
+    if (data.status === "REVISION_REQUIRED") {
+      return issues.length > 0
+        ? `审核未通过：有 ${issues.length} 条具体问题需要修改，修改后再送审。`
+        : "审核未通过：当前交付需要修改，但这次没有返回具体问题清单。"
+    }
+    if (data.status === "APPROVED" || data.status === "LOCKED") {
+      return "审核通过，可以进入下一步。"
+    }
+    const candidate = data.summary || data.meta?.logline || data.final_recommendation || data.director_statement?.visual_style
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim().slice(0, 400)
+    return `${role.id} ${role.name} 已返回交付（${Object.keys(data).slice(0, 8).join("、")}）`
+  }
+  return String(raw ?? "").replace(/\s+/g, " ").trim().slice(0, 400)
+}
+
+/**
+ * @param {object} options `{ bridge, store, roleId, project, model, input, signal }`.
+ */
+export async function runCrewRole({ bridge, store, roleId, project, model, input = "", signal } = {}) {
+  const role = findRole(roleId)
+  if (!project || typeof project !== "object") {
+    throw new LlmBridgeError("缺少项目快照；先选择项目再运行岗位", "BAD_REQUEST")
+  }
+  const selection = normalizeSelection(model) || bridge.current()
+  if (!selection) throw new LlmBridgeError("没有可用的剧组岗位模型", "LLM_NO_MODEL")
+  const projectId = String(project.project_id || "")
+  if (!projectId) throw new LlmBridgeError("项目缺少 project_id", "BAD_REQUEST")
+  const outputs = store.snapshot(projectId)
+  const prompt = buildCrewPrompt(role, { project, outputs, input })
+  const system = `${GLOBAL_RULES}\n\n【你的岗位】${role.id} ${role.name}（${role.dept}）\n${role.system}`
+  let raw = await bridge.complete({
+    selection,
+    system,
+    prompt,
+    signal,
+    maxTokens: 16384,
+    label: `虚拟剧组 ${role.id} ${role.name}`,
+  })
+  let data = null
+  let parseError = null
+  let compactRetry = false
+  try {
+    data = parseJsonLoose(raw)
+  } catch (error) {
+    parseError = String(error?.message ?? error)
+    // A full-project review can overflow one answer. Retry once with a hard
+    // output budget: a complete smaller delivery beats a truncated big one.
+    try {
+      const retryRaw = await bridge.complete({
+        selection,
+        system: `${system}\n\n【压缩重试】上一次回答过长或被截断。只输出最小可用 JSON：保留最重要的 5 条（或前 5 个镜头），字段精简，完整闭合；不要解释；在 summary 写“本批部分交付，下一批继续”。`,
+        prompt: `${prompt}\n\n【压缩重试】请只交付本批最重要的 5 条/镜头，严格闭合 JSON。`,
+        signal,
+        maxTokens: 8192,
+        label: `虚拟剧组 ${role.id} ${role.name} · 压缩重试`,
+      })
+      data = parseJsonLoose(retryRaw)
+      raw = retryRaw
+      parseError = null
+      compactRetry = true
+    } catch (retryError) {
+      parseError = String(retryError?.message ?? retryError)
+    }
+  }
+  const declaredStatus = typeof data?.status === "string" && VALID_STATUSES.has(data.status)
+    ? data.status
+    : null
+  const status = parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
+  const screenplays = Array.isArray(project.screenplays) ? project.screenplays : []
+  const latest = screenplays.length ? screenplays[screenplays.length - 1] : null
+  const reports = Array.isArray(project.analysis_reports) ? project.analysis_reports : []
+  const report = reports.length ? reports[reports.length - 1] : null
+  const output = {
+    role_id: role.id,
+    role_key: role.key,
+    role_name: role.name,
+    dept: role.dept,
+    kind: role.kind,
+    status,
+    model: `${selection.provider}/${selection.model}`,
+    source_ids: {
+      project_id: projectId,
+      screenplay_version: latest ? latest.version : null,
+      report_imported_at: report ? report.imported_at : null,
+      upstream: role.upstream.filter((id) => outputs[id]).map((id) => id),
+    },
+    updated_at: new Date().toISOString(),
+    summary: summaryOf(role, data, raw),
+    data,
+    raw: String(raw).slice(0, 120_000),
+    parse_error: parseError,
+    compact_retry: compactRetry,
+  }
+  const saved = await store.save(projectId, role.id, output)
+  return { output: saved, state: store.snapshot(projectId), role: { id: role.id, name: role.name } }
+}

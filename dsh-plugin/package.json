@@ -1,16 +1,27 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.1.0",
-  "description": "DSH film workstation client for the local Film Integration Gateway. It does not control the GPU directly.",
+  "version": "0.9.34",
+  "description": "DSH sidebar workbench for the Film Integration Gateway: AI screenwriter from a synopsis, gated AI script review with script-doctor and AI-writer rewrites, screenplay breakdown, merged Storyboard Studio prompt workbench with per-step model routing, render backfill, reviews and GPU status as visual operations.",
   "license": "MIT",
   "type": "module",
   "main": "./src/index.mjs",
-  "files": ["src", "locale", "cordis.patch.yml", "README.md", "SECURITY.md", "LICENSE"],
+  "files": [
+    "src",
+    "locale",
+    "docs",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "SECURITY.md",
+    "LICENSE"
+  ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
-      "inject": ["@deepseek-ai/dsh-client-ui-slots"]
+      "immediately": true
     },
     "compatibility": {
       "dsh": ">=0.1.0 <0.3.0-0",
@@ -21,6 +32,7 @@
   "exports": {
     ".": "./src/index.mjs",
     "./client": "./src/client.js",
+    "./icon": "./icon.svg",
     "./locale/*.json": "./locale/*.json"
   },
   "scripts": {

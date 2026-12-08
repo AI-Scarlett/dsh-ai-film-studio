@@ -1,0 +1,115 @@
+# 内网部署示例：Film Studio 全套服务跑在 Ubuntu GPU 机器上，
+# DSH 客户端（Windows）只通过 HTTP + Bearer Token 调用网关。
+#
+# 用法：
+#   1. 复制为 config/film-studio.yaml
+#   2. 把 192.168.1.50、路径、命令、workflow 全部替换成 P0 盘点出的真实值
+#   3. export 两个令牌（或写进 /opt/film-studio/config/film-studio.env）
+#
+# 注意：estimated_peak_mb 保持 null，直到在真实显卡上跑完基准测试，
+# 否则调度器会以 peak_unmeasured 拒绝任务。
+
+service:
+  # 网关对 LAN 监听；编排器和 ComfyUI 仍然只在回环地址上。
+  host: 127.0.0.1
+  bind_host: 0.0.0.0
+  public_url: http://192.168.1.50:8780
+  gateway_port: 8780
+  orchestrator_port: 8765
+  api_token_env: FILM_STUDIO_API_TOKEN
+  orchestrator_token_env: FILM_STUDIO_ORCHESTRATOR_TOKEN
+  request_timeout_seconds: 30
+
+paths:
+  install_root: /opt/film-studio
+  data_root: /data/film-studio
+  projects_root: /data/film-studio/projects
+  temp_root: /data/film-studio/temp
+  backup_root: /data/film-studio/backups
+  log_root: /opt/film-studio/logs
+  # 客户端上传的素材落在这里（Windows 上的视频先上传，再提交分析）
+  ingest_root: /data/film-studio/ingest
+  max_upload_mb: 8192
+  script_ai_root: /opt/script-ai
+  script_ai_python: /opt/script-ai/.venv/bin/python
+  # {video} / {output_dir} / {project_id} / {task_id} / {shot_id} / {prompt} / {seed}
+  # 由编排器在执行前替换；未知占位符会直接报错，不会启动错误命令。
+  script_ai_command:
+    - /opt/script-ai/.venv/bin/python
+    - /opt/script-ai/run.py
+    - --video
+    - "{video}"
+    - --output
+    - "{output_dir}"
+  comfyui_root: /opt/ComfyUI
+  workflow_dir: /opt/film-studio/workflows
+  model_root: /data/models
+  path_map: {}
+
+orchestrator:
+  # local = 网关内存占位调度器（只用于测试）；http = 真正调用编排器
+  mode: http
+  url: http://127.0.0.1:8765
+  timeout_seconds: 30
+
+comfyui:
+  base_url: http://127.0.0.1:8188
+  websocket_url: ws://127.0.0.1:8188/ws
+  api_token_env: null
+  timeout_seconds: 60
+  managed_submission_only: true
+  wait_for_queue_empty: true
+  unload_before_qwen: true
+  interrupt_on_cancel: false
+
+script_ai:
+  model_name: Qwen3-VL-4B
+  backend: pending_inventory
+  precision: pending_inventory
+  # 模型就在这台机器上，所以仍然用子进程；只有网关才跨机器。
+  execution_mode: subprocess
+  gpu_required: true
+  worker_exit_after_task: true
+  task_timeout_seconds: 7200
+
+gpu:
+  index: 0
+  total_vram_mb: 16384
+  safety_reserve_mb: 2048
+  max_concurrent_tasks: 1
+  temperature_limit_celsius: 83
+  switch_min_free_mb: 12288
+  allow_kill_unknown_processes: false
+
+scheduler:
+  heartbeat_timeout_seconds: 30
+  model_unload_timeout_seconds: 120
+  task_retry_limit: 1
+  allow_preemption: false
+  tick_interval_seconds: 2
+
+queue:
+  redis_url: redis://127.0.0.1:6379/2
+
+profiles:
+  qwen3_vl_4b:
+    estimated_peak_mb: null
+    max_video_frames: 8
+    sample_fps: 1.0
+    max_new_tokens: 1024
+  h3_fl2va:
+    estimated_peak_mb: null
+    workflow_file: /opt/film-studio/workflows/h3_fl2va.json
+    # 节点号来自真实 workflow，P0 盘点后填写；缺失时任务以 bindings_missing 拒绝。
+    bindings:
+      prompt: { node_id: "6", field: "text" }
+      negative_prompt: { node_id: "7", field: "text" }
+      seed: { node_id: "3", field: "seed" }
+  h3_ref2va:
+    estimated_peak_mb: null
+    workflow_file: /opt/film-studio/workflows/h3_ref2va.json
+    bindings:
+      prompt: { node_id: "6", field: "text" }
+      reference: { node_id: "10", field: "image" }
+  comfyui_image:
+    enabled: false

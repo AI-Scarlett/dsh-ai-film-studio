@@ -99,3 +99,71 @@ def test_image_worker_disabled():
         assert exc.code == "image_worker_disabled"
     else:
         raise AssertionError("image worker should be disabled")
+
+
+def test_declared_gpu_service_is_not_treated_as_a_leak():
+    cfg = config()
+    cfg["gpu"]["allowed_gpu_processes"] = [{"pid": 999}]
+    monitor = FakeGpuMonitor({"free_mb": 15000, "processes": []})
+    sched = Scheduler(cfg, monitor, ScriptedExecutor(["completed"]), comfy_probe=lambda: {"busy": False})
+    sched.submit({"engine": "qwen3_vl", "task_type": "video_analysis"})
+    assert sched.tick()["action"] == "started"
+    monitor.set_status(free_mb=15000, processes=[{"pid": 999, "used_mb": 300}])
+    assert sched.tick()["action"] == "completed"
+
+
+def test_allowed_service_vram_does_not_force_recovery():
+    cfg = config()
+    cfg["gpu"]["allowed_gpu_processes"] = [{"pid": 999}]
+    cfg["gpu"]["post_release_wait_seconds"] = 0
+    monitor = FakeGpuMonitor({"free_mb": 15000, "processes": []})
+    sched = Scheduler(cfg, monitor, ScriptedExecutor(["completed"]), comfy_probe=lambda: {"busy": False})
+    sched.submit({"engine": "qwen3_vl", "task_type": "video_analysis"})
+    assert sched.tick()["action"] == "started"
+    # The operator service keeps 4000 MB, so raw free memory sits below the
+    # switch threshold even though this task's own worker released everything.
+    monitor.set_status(free_mb=9000, processes=[{"pid": 999, "used_mb": 4000}])
+    assert sched.tick()["action"] == "completed"
+
+
+def test_vram_below_threshold_still_forces_recovery():
+    cfg = config()
+    cfg["gpu"]["allowed_gpu_processes"] = [{"pid": 999}]
+    cfg["gpu"]["post_release_wait_seconds"] = 0
+    monitor = FakeGpuMonitor({"free_mb": 15000, "processes": []})
+    sched = Scheduler(cfg, monitor, ScriptedExecutor(["completed"]), comfy_probe=lambda: {"busy": False})
+    sched.submit({"engine": "qwen3_vl", "task_type": "video_analysis"})
+    assert sched.tick()["action"] == "started"
+    # The declared service holds nothing, yet free memory is still under the
+    # switch threshold: the worker's memory did not come back.
+    monitor.set_status(free_mb=9000, processes=[{"pid": 999, "used_mb": 0}])
+    result = sched.tick()
+    assert result["action"] == "recovery_required"
+    assert "VRAM" in result["reason"]
+
+
+def test_desktop_graphics_process_is_not_a_leak():
+    monitor = FakeGpuMonitor({"free_mb": 15000, "processes": []})
+    sched = Scheduler(config(), monitor, ScriptedExecutor(["completed"]), comfy_probe=lambda: {"busy": False})
+    sched.submit({"engine": "qwen3_vl", "task_type": "video_analysis"})
+    assert sched.tick()["action"] == "started"
+    monitor.set_status(
+        free_mb=15000,
+        processes=[{"pid": 777, "used_mb": 200, "kind": "nvmlDeviceGetGraphicsRunningProcesses"}],
+    )
+    assert sched.tick()["action"] == "completed"
+
+
+def test_operator_can_clear_recovery():
+    monitor = FakeGpuMonitor({"free_mb": 15000, "processes": []})
+    sched = Scheduler(config(), monitor, ScriptedExecutor(["completed"]), comfy_probe=lambda: {"busy": False})
+    sched.submit({"engine": "qwen3_vl", "task_type": "video_analysis"})
+    sched.tick()
+    monitor.set_status(free_mb=4000, processes=[{"pid": 999, "used_mb": 12000}])
+    assert sched.tick()["action"] == "recovery_required"
+    status = sched.clear_recovery("freed by hand")
+    assert status["system_status"] == "idle"
+    assert status["recovery_reason"] is None
+    assert status["lock_holder"] is None
+
+

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "AI film studio workbench",
+    "description": "Adds a sidebar workbench for the Film Integration Gateway: projects, asset upload, video analysis, screenplay, storyboards, H3 renders, reviews and GPU status as visual operations.",
+    "detail": "docs/DETAIL.md"
+  }
+}

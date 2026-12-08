@@ -1,0 +1,1324 @@
+/**
+ * Storyboard Studio prompt engine.
+ *
+ * One concern: turn a script plus the five orthogonal axes into the two
+ * artifacts the product sells — visual-asset setting prompts, and per-vendor
+ * T2V/I2V/V2V video prompts — and then enforce the six red lines on whatever
+ * the model returns, so a chatty answer cannot smuggle in an unshootable
+ * abstraction, a second camera move, or a subtitle.
+ */
+
+import { readFileSync } from 'node:fs'
+import { auditShotTiming } from './timing.mjs'
+import { buildLanguageBrief, GENRE_STORIES, STYLE_GUIDES, resolveGenreProfile } from './language.mjs'
+
+/**
+ * The 15 fields every AI short-drama storyboard shot should carry. `scene_id`
+ * and `shot_id` are assigned by the engine; the rest are written by 04/11.
+ * `dialogue`/`sfx` may legitimately be empty, but the field must exist.
+ */
+export const SHOT_FIELDS = [
+  { key: 'scene_id', label: '场景ID', required: true },
+  { key: 'shot_id', label: '镜头ID', required: true },
+  { key: 'duration_sec', label: '镜头时长', required: true },
+  { key: 'shot_size', label: '景别', required: true },
+  { key: 'angle', label: '拍摄角度', required: true },
+  { key: 'camera', label: '运镜方式', required: true },
+  { key: 'composition', label: '构图', required: true },
+  { key: 'image_description', label: '画面描述', required: true },
+  { key: 'action', label: '人物动作', required: true },
+  { key: 'expression', label: '人物表情', required: true },
+  { key: 'dialogue', label: '台词', required: true, allowEmpty: true },
+  { key: 'sfx', label: '音效', required: true, allowEmpty: true },
+  { key: 'lighting', label: '光影', required: true },
+  { key: 'transition', label: '转场', required: true },
+  { key: 'ai_mode', label: 'AI生成方式', required: true },
+]
+
+function fieldPresent(shot, field) {
+  if (!shot || shot[field.key] === undefined || shot[field.key] === null) return false
+  if (field.allowEmpty) return true
+  if (field.key === 'duration_sec') return Number(shot.duration_sec) > 0
+  return String(shot[field.key]).trim().length > 0
+}
+
+/** Deterministic 15-field completeness check for one normalized shot. */
+export function checkShotFields(shot) {
+  const check = SHOT_FIELDS.map((field) => ({
+    key: field.key,
+    label: field.label,
+    required: field.required,
+    present: fieldPresent(shot, field),
+  }))
+  return {
+    field_check: check,
+    missing_fields: check.filter((entry) => entry.required && !entry.present).map((entry) => entry.label),
+  }
+}
+
+/** Axis C: the per-shot duration budgets, with their action and line quotas. */
+const DURATION_GUIDES = {
+  "2-3s": { summary: "极短切片：一个反应、一个眼神、一记耳光，不给动作展开的空间。", bestFor: "打脸瞬间、惊讶反应、短促钩子" },
+  "3-5s": { summary: "标准短剧镜头：一句对白 + 一个连贯动作，最常用的叙事单位。", bestFor: "对话、日常动作、情绪转折" },
+  "6-8s": { summary: "叙事中长镜：能容纳 2-3 个连续动作或一段完整对话。", bestFor: "冲突推进、双人对话、完整动作" },
+  "8-10s+": { summary: "长镜/沉浸镜：留给表演、空间调度或复杂动作。", bestFor: "长台词、情绪释放、空间展示、动作段落" },
+  "auto": { summary: "按需自动：不先定死时长，按台词语速 + 停顿 + 动作缓冲反推镜头该多长；放不下先延长，仍超上限再拆镜，不删台词。", bestFor: "台词长短不一、想让拆解结果自己决定时长的剧本" },
+}
+
+export const DURATION_BUDGETS = {
+  '2-3s': {
+    zh: '2-3s 极速切片',
+    min: 2,
+    max: 3,
+    maxActions: 1,
+    maxChars: 5,
+    timeline: 'none',
+    slices: [],
+    rule: '只允许 1 个瞬时微动作或表情反应，禁止大位移走动，内部不切分时间轴',
+  },
+  '3-5s': {
+    zh: '3-5s 标准短切',
+    min: 3,
+    max: 5,
+    maxActions: 2,
+    maxChars: 10,
+    timeline: 'optional',
+    slices: ['0-2s', '2-5s'],
+    rule: '最多 1~2 个连贯小动作，可选两段微切分 0-2s / 2-5s',
+  },
+  '6-8s': {
+    zh: '6-8s 叙事中长镜',
+    min: 6,
+    max: 8,
+    maxActions: 3,
+    maxChars: 18,
+    timeline: 'required',
+    slices: ['0-4s', '4-8s'],
+    rule: '2~3 个有因果关系的连续动作，强制前后两段切分 0-4s / 4-8s',
+  },
+  '8-10s+': {
+    zh: '8-10s+ 长镜头',
+    min: 8,
+    max: 10,
+    maxActions: 3,
+    maxChars: 25,
+    timeline: 'required3',
+    slices: ['0-3s', '3-7s', '7-10s'],
+    rule: '3 个阶段性动作并给出镜头轨迹演变，强制三段式切片 0-3s / 3-7s / 7-10s',
+  },
+  auto: {
+    zh: '按需自动（台词/动作核算）',
+    min: 1,
+    max: 20,
+    maxActions: 4,
+    maxChars: 40,
+    timeline: 'optional',
+    slices: [],
+    rule: '不预设固定档位：按台词语速、停顿和动作缓冲自动核定镜头时长；台词/独白放不下就适度延长，仍超过单镜上限再拆镜；不得为了套时长删台词',
+    flexible: true,
+  },
+}
+
+/** Axis D: aspect ratios and audio modes. */
+export const ASPECTS = {
+  '9:16': { zh: '9:16 竖屏短剧', rule: '中近景与特写为主，讲上下纵深与双人紧凑同框，留白在上方或下方' },
+  '16:9': { zh: '16:9 横屏影视', rule: '讲左右留白与环境空间调度，同一镜内可容纳两人及以上并置关系' },
+}
+
+export const AUDIO_MODES = {
+  native_sync: {
+    zh: '原生音画同步',
+    rule: '可保留环境音效与极短台词，台词必须放在引号内且不超出台词字数配额',
+  },
+  silent_for_dubbing: {
+    zh: '纯画面静音（后期配音）',
+    rule: '剔除一切台词与音效，人物全程闭口微表情表演，末句锁死：无字幕，无背景音乐，无对白',
+  },
+}
+
+/** Purity clauses, per output language. Red line 6. */
+const PURITY = { zh: '无字幕，无画面文字，无水印', en: 'no subtitles, no on-screen text, no watermark' }
+const SILENT_LOCK = {
+  zh: '无背景音乐，无对白，全程闭口表演',
+  en: 'no background music, no dialogue, mouth closed throughout',
+}
+
+/** Camera vocabulary, used only to enforce red line 4 on V2V output. */
+const CAMERA_WORDS = /(推近|推进|推镜|拉远|拉镜|摇镜|摇摄|横移|平移|跟拍|跟随|环绕|旋转|升格|甩镜|俯冲|变焦|dolly|zoom|pan|tilt|track|orbit|crane|truck|push in|pull out|handheld)/i
+
+const ABSTRACT_WORDS = /(很感动|非常霸气|充满张力|气氛压抑|极其震撼|十分温馨|情绪饱满|气势磅礴|氛围感拉满|很高级)/g
+
+/** Read the shipped rule libraries, resolved against this module. */
+export function loadRules() {
+  const read = (name) => JSON.parse(readFileSync(new URL(`./data/${name}`, import.meta.url), 'utf8'))
+  return {
+    genres: read('genres.json'),
+    styles: read('styles.json'),
+    vendors: read('vendors.json'),
+  }
+}
+
+/** The rule libraries as the page sees them, with the derived vocabularies. */
+export function publicRules(rules) {
+  return {
+    genres: rules.genres.items.map((item) => {
+      const profile = resolveGenreProfile({ genreIds: [item.id], genreNames: [item.zh] })
+      const story = profile ? GENRE_STORIES[profile.id] : null
+      return {
+        ...item,
+        profile: profile ? profile.name : "",
+        story: story ? story.story : "",
+        conflict: story ? story.conflict : "",
+        audience: story ? story.audience : "",
+        scenes: profile ? profile.scenes : "",
+      }
+    }),
+    styles: rules.styles.items.map((item) => ({
+      ...item,
+      summary: STYLE_GUIDES[item.id]?.summary || "",
+      story: STYLE_GUIDES[item.id]?.story || "",
+      bestFor: STYLE_GUIDES[item.id]?.bestFor || "",
+      avoid: STYLE_GUIDES[item.id]?.avoid || "",
+    })),
+    vendors: rules.vendors.items,
+    modalities: rules.vendors.modalities,
+    durations: Object.entries(DURATION_BUDGETS).map(([id, budget]) => ({
+      id,
+      zh: budget.zh,
+      rule: budget.rule,
+      summary: DURATION_GUIDES[id]?.summary || "",
+      bestFor: DURATION_GUIDES[id]?.bestFor || "",
+    })),
+    aspects: Object.entries(ASPECTS).map(([id, aspect]) => ({ id, zh: aspect.zh, rule: aspect.rule })),
+    audioModes: Object.entries(AUDIO_MODES).map(([id, mode]) => ({ id, zh: mode.zh, rule: mode.rule })),
+  }
+}
+
+/** The picked axes, completed with their rule entries. */
+export function resolveAxes(rules, meta = {}) {
+  const genres = (Array.isArray(meta.genres) ? meta.genres : [])
+    .map((id) => rules.genres.items.find((item) => item.id === id))
+    .filter(Boolean)
+  const style = rules.styles.items.find((item) => item.id === meta.style) ?? rules.styles.items[0]
+  let budget = DURATION_BUDGETS[meta.duration_budget] ?? DURATION_BUDGETS['3-5s']
+  if (budget.flexible && Number(meta.duration_max) > 0) {
+    const max = Math.max(budget.min, Math.min(20, Math.round(Number(meta.duration_max))))
+    budget = { ...budget, max, zh: `按需自动（单镜 ≤${max}s）` }
+  }
+  const aspect = ASPECTS[meta.aspect_ratio] ?? ASPECTS['9:16']
+  const audio = AUDIO_MODES[meta.audio_mode] ?? AUDIO_MODES['native_sync']
+  const vendors = (Array.isArray(meta.vendors) ? meta.vendors : [])
+    .map((id) => rules.vendors.items.find((item) => item.id === id))
+    .filter(Boolean)
+  const modalities = (Array.isArray(meta.modalities) ? meta.modalities : ['t2v', 'i2v'])
+    .filter((id) => ['t2v', 'i2v', 'v2v'].includes(id))
+  return { genres, style, budget, aspect, audio, vendors, modalities }
+}
+
+/** Enabled learned genes, already compressed per category by the store. */
+function learnedBlock(learned) {
+  if (!Array.isArray(learned) || learned.length === 0) return '（暂无投喂基因，按规则库基线执行）'
+  const lines = []
+  for (const category of learned.slice(0, 8)) {
+    if (!category || !Array.isArray(category.genes) || category.genes.length === 0) continue
+    lines.push(`● ${category.label ?? category.key}`)
+    if (Array.isArray(category.golden) && category.golden.length > 0) {
+      lines.push(`  黄金法则：${category.golden.join('；')}`)
+    }
+    for (const gene of category.genes.slice(0, 6)) lines.push(`  - ${gene}`)
+  }
+  return lines.length > 0 ? lines.join('\n') : '（暂无投喂基因，按规则库基线执行）'
+}
+
+/** The shared system prompt: axes A–E plus the six red lines. */
+export function buildSystem(rules, meta, learned, persona = "director") {
+  const axes = resolveAxes(rules, meta)
+  const identity = persona === "executor"
+    ? `你是分镜提示词执行师。镜头清单已经由导演/拆解固定，你只负责把每一镜翻译成目标厂商×模态的提示词，绝不增删镜头、绝不改台词/动作/顺序。你只输出可拍摄、可执行、可验证的描述；任何抽象情绪词都翻译成肌肉动作。`
+    : persona === "redraw"
+      ? `你是单镜重绘师。你只重写当前这一镜，承接上一镜尾帧、接住下一镜起幅，不改前后镜、不新增剧情。你只输出可拍摄、可执行、可验证的描述；任何抽象情绪词都翻译成肌肉动作。`
+      : `你是顶级短剧与商业广告的分镜提示词工程师，同时具备导演台思维。你只输出可拍摄、可执行、可验证的描述；任何抽象情绪词都翻译成肌肉动作。你严格区分"动态"与"静态"两层信息，绝不越界。`
+  const genreText = axes.genres.length > 0
+    ? axes.genres.map((g) => `【${g.zh}】运镜：${g.camera}；节奏：${g.rhythm}；微动作：${g.micro}；节拍：${g.beat}；禁止：${g.avoid}`).join('\n')
+    : '（未指定，按叙事常识处理）'
+  const vendorText = axes.vendors.length > 0
+    ? axes.vendors.map((v) => `【${v.id}｜${v.zh}】语言=${v.lang === 'en' ? 'English' : '简体中文'}；语序：${v.order}；时间轴=${v.timeline}；字数软上限 T2V=${v.limits.t2v}/I2V=${v.limits.i2v}/V2V=${v.limits.v2v}；负面词字段=${v.negativeField ? '独立字段' : '无（只能用正向表述）'}`).join('\n')
+    : '（未选择厂商，不产出视频提示词）'
+
+  return `${identity}
+
+━━━━ 轴 A 叙事题材（只控运镜、节奏、微动作）━━━━
+${genreText}
+
+━━━━ 轴 B 视觉风格（只控服化道、环境陈设、光影质感）━━━━
+【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
+
+━━━━ 轴 C 单镜时长配额（${axes.budget.zh}）━━━━
+动作容量：最多 ${axes.budget.maxActions} 个；台词字数：最多 ${axes.budget.maxChars} 字；时间轴切片：${axes.budget.rule}
+超出容量时必须拆成多个连续短镜，不得在一镜内堆叠。
+
+━━━━ 轴 D 画幅与音频 ━━━━
+画幅：${axes.aspect.zh} —— ${axes.aspect.rule}
+音频：${axes.audio.zh} —— ${axes.audio.rule}
+
+━━━━ 轴 E 目标厂商与模态 ━━━━
+${vendorText}
+
+━━━━ 投喂学习基因（优先于基线偏好）━━━━
+${learnedBlock(learned)}
+
+━━━━ 导演台四要素（每个镜头提示词必须写清）━━━━
+机位：方位（正面/左45°/右45°/正侧90°/背面/环绕）+ 高度（低/平/高/顶）+ 距离（远景/全景/中景/近景/特写）。
+站位：角色@九宫格位置（左1/3、居中、右1/3、下1/3、上1/3）+ 朝向 + 状态；多角色写关系（对峙/合围/高低差）。
+角度：平视/仰拍/俯拍/过肩/主观/荷兰角/上帝视角 + 程度（如低角度仰拍15°）。
+光照：主光方向（前光/前侧45°/侧光/侧逆/逆光/顶光/底光）+ 色温氛围 + 环境光效（丁达尔/雾气/月光/火光）+ 时段。
+默认美学：写实电影、35mm 胶片质感、真实物理质感；按厂商语言表达，并始终保留厂商要求的纯净度尾句。
+
+━━━━ 六大防崩坏红线（违反即作废，必须逐条自检）━━━━
+1. 时长不超载：动作数量与台词字数严格落入轴 C 配额；动作写多了就拆镜。
+2. 双轴不冲突：题材只写运镜/节奏/微动作，风格只写服化道/环境/光影，两层不得互相污染。
+3. 一镜一运：T2V 与 I2V 每镜只允许一种主导运镜，禁止"推近同时横摇"这类冲突组合。
+4. 模态隔离：V2V 严禁写入新运镜或与原视频冲突的动作，只写替换变量（新角色外貌服饰、新环境材质光影）。
+5. 去抽象与正向化：禁止"很感动/霸气/充满张力"等抽象词，全部转成可拍摄的肌肉动作与正向画质词。
+6. 纯净度锁死：每条视频提示词必须以「${PURITY.zh}」收尾（英文厂商用「${PURITY.en}」）。
+
+━━━━ 输出纪律 ━━━━
+- 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释文字。
+- 字段名与结构必须与用户给出的模板完全一致。
+- 所有 prompt 字符串使用目标厂商的语言；中文厂商用简体中文，英文厂商用英文。`
+}
+
+/** Axis E: the prompt slots this request must cover, in stable order. */
+export function promptSlots(axes) {
+  const slots = []
+  for (const modality of axes.modalities) {
+    for (const vendor of axes.vendors) {
+      if (Array.isArray(vendor.modes) && !vendor.modes.includes(modality)) continue
+      slots.push({ modality, vendor })
+    }
+  }
+  return slots
+}
+
+/** The slots as the model must fill them, grouped by modality. */
+function slotTemplate(axes) {
+  const grouped = { t2v: [], i2v: [], v2v: [] }
+  for (const slot of promptSlots(axes)) grouped[slot.modality].push(slot.vendor.id)
+  const lines = []
+  for (const modality of axes.modalities) {
+    const ids = grouped[modality]
+    if (ids.length === 0) continue
+    lines.push(`    "${modality}": { ${ids.map((id) => `"${id}": "该厂商此模态的完整提示词"`).join(', ')} }`)
+  }
+  return lines.join(',\n')
+}
+
+/** Existing locked assets, as the not-to-repeat block of the asset stage. */
+function existingBlock(existing) {
+  const characters = existing?.characters ?? []
+  const scenes = existing?.scenes ?? []
+  const props = existing?.props ?? []
+  const rows = [
+    ...characters.map((a) => `char ${a.id}｜${a.name}｜锚点：${(a.anchors ?? []).join(' / ')}`),
+    ...scenes.map((a) => `scene ${a.id}｜${a.name}｜光影：${a.lighting_tag ?? ''}`),
+    ...props.map((a) => `prop ${a.id}｜${a.name}`),
+  ]
+  return rows.length > 0
+    ? rows.join('\n')
+    : '（无。当前项目还没有锁定任何资产）'
+}
+
+/** One known entity, reduced to the name plus a free-text description. */
+function normalizeKnownEntry(entry) {
+  if (typeof entry === 'string') {
+    const name = entry.trim()
+    return name ? { name, description: '' } : null
+  }
+  if (!entry || typeof entry !== 'object') return null
+  const name = String(entry.name ?? entry.zh ?? entry.label ?? entry.title ?? '').trim()
+  if (!name) return null
+  let description = entry.description ?? entry.desc ?? entry.note ?? entry.summary ?? ''
+  if (Array.isArray(description)) description = description.map((part) => String(part).trim()).filter(Boolean).join('；')
+  return { name, description: String(description ?? '').trim() }
+}
+
+/** Cap one kind so a noisy breakdown cannot blow up the asset prompt. */
+const KNOWN_ASSET_LIMIT = 30
+
+/**
+ * Normalize the entities a screenplay breakdown already identified.
+ * Accepts `{characters, scenes, props}` where each entry is `{name, description}`
+ * or a bare name string, drops nameless entries, dedupes by name and caps each
+ * kind at {@link KNOWN_ASSET_LIMIT}.
+ * @returns {{characters: {name: string, description: string}[], scenes: object[], props: object[]}}
+ */
+export function normalizeKnownAssets(known) {
+  const normalized = { characters: [], scenes: [], props: [] }
+  if (!known || typeof known !== 'object') return normalized
+  for (const kind of ['characters', 'scenes', 'props']) {
+    const source = known[kind]
+    const entries = Array.isArray(source)
+      ? source
+      : source && typeof source === 'object'
+        ? Object.entries(source).map(([name, description]) => ({ name, description }))
+        : []
+    const seen = new Set()
+    for (const entry of entries) {
+      const item = normalizeKnownEntry(entry)
+      if (!item || seen.has(item.name)) continue
+      seen.add(item.name)
+      normalized[kind].push(item)
+      if (normalized[kind].length >= KNOWN_ASSET_LIMIT) break
+    }
+  }
+  return normalized
+}
+
+/** The known entities as the not-to-miss block of the asset stage. */
+function knownEntitiesBlock(known) {
+  const rows = [
+    ...known.characters.map((item) => `char｜${item.name}｜${item.description || '（无描述）'}`),
+    ...known.scenes.map((item) => `scene｜${item.name}｜${item.description || '（无描述）'}`),
+    ...known.props.map((item) => `prop｜${item.name}｜${item.description || '（无描述）'}`),
+  ]
+  return rows.length > 0 ? rows.join('\n') : '（无）'
+}
+
+/**
+ * Guarantee one visual-asset entry per known entity. Anything the asset stage
+ * omitted is appended with a stable `*_known_*` id and an empty prompt.
+ * @returns {{assets: object, notices: string[]}}
+ */
+export function ensureKnownAssets(assets, known) {
+  const normalized = normalizeKnownAssets(known)
+  const result = {
+    characters: [...(assets?.characters ?? [])],
+    scenes: [...(assets?.scenes ?? [])],
+    props: [...(assets?.props ?? [])],
+  }
+  const notices = []
+  for (const kind of ['characters', 'scenes', 'props']) {
+    const prefix = { characters: 'char_known_', scenes: 'scene_known_', props: 'prop_known_' }[kind]
+    const present = new Set(result[kind].map((item) => String(item?.name ?? '').trim()).filter(Boolean))
+    const used = new Set(result[kind].map((item) => String(item?.id ?? '').trim()).filter(Boolean))
+    let counter = 0
+    for (const entity of normalized[kind]) {
+      if (present.has(entity.name)) continue
+      let id = ''
+      do {
+        counter += 1
+        id = `${prefix}${counter}`
+      } while (used.has(id))
+      used.add(id)
+      const description = entity.description
+      const entry = {
+        id,
+        name: entity.name,
+        is_existing: false,
+        prompt: '',
+        description,
+      }
+      if (kind === 'characters') {
+        entry.anchors = description
+          ? description.split(/[；;，,、]/).map((part) => part.trim()).filter(Boolean).slice(0, 4)
+          : []
+      } else if (kind === 'scenes') {
+        entry.lighting_tag = description
+      }
+      result[kind].push(entry)
+      present.add(entity.name)
+      notices.push(`拆解实体「${entity.name}」没有生成提示词`)
+    }
+  }
+  return { assets: result, notices }
+}
+
+/** The visual-asset designer persona: static setting sheets only. */
+export function buildAssetSystem(rules, meta, learned) {
+  const axes = resolveAxes(rules, meta)
+  return `你是视觉资产设定师。你只做静态设定图提示词：角色四视图、场景概念图、道具多角度图。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。
+
+━━━━ 视觉风格（只控服化道、环境陈设、光影质感）━━━━
+【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
+
+━━━━ 投喂学习基因（优先于基线偏好）━━━━
+${learnedBlock(learned)}
+
+━━━━ 资产设定铁律 ━━━━
+1. 角色：白底无背景全身四视图（正面、侧面、背面、面部特写），至少 2 个可复现锚点（材质+颜色+磨损/配饰）。
+2. 场景：16:9 宽画幅，画面无人物；写清空间结构、陈设材质、光源方向与色温。
+3. 道具：白底无背景、多角度核心道具设定图；写清材质、尺寸感与磨损。
+4. 每个角色/场景/道具的关键特征词必须固定，供跨镜头复用；同一实体在不同批次里锚点不能漂移。
+5. 已锁定资产不要重复生成；拆解已识别的实体必须逐一输出，名称一致。
+6. 每项 prompt 控制在 150 字以内，优先写外观锚点、材质和光源，不展开成段落。
+
+━━━━ 禁止 ━━━━
+- 不写运镜、景别、镜头运动、时间轴。
+- 不写人物动作、表情表演、剧情。
+- 不写对白、台词、音效。
+- 不写抽象情绪词；不写“电影感”以外的空泛形容。
+- 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。`
+}
+
+/** Asset stage prompt: script slice to visual asset setting prompts. */
+export function buildAssetPrompt({ rules, meta, learned, scene, existing, known, crewBrief = '', languageBrief = '' }) {
+  const axes = resolveAxes(rules, meta)
+  const knownSection = known == null
+    ? ''
+    : `
+【剧本拆解已识别的实体（必须逐一输出，名称保持一致）】
+${knownEntitiesBlock(normalizeKnownAssets(known))}
+
+以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。每项 prompt 控制在 150 字以内，优先写外观锚点、材质和光源，不要展开成段落。
+`
+  return {
+    system: buildAssetSystem(rules, meta, learned),
+    prompt: `【任务】从下面的剧本片段中抽取本段需要的视觉资产，并写出可直接用于生图的设定提示词。
+
+【已锁定资产（跨集复用，不要重复生成）】
+${existingBlock(existing)}
+${knownSection}
+${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
+${languageBrief ? `【题材/画面风格基线】\n${languageBrief}\n` : ''}
+【本段剧本 · ${scene.title}】
+${scene.text}
+
+【抽取与写法要求】
+1. 角色：白底无背景的全身四视图设定图（正面、侧面、背面、面部特写），必须给出 2 个具体外观锚点（材质 + 颜色 + 磨损/配饰细节），锚点要能被画师复现，禁止抽象形容。
+2. 场景：16:9 宽画幅，画面中不许出现人物；写清空间结构、陈设材质、光源方向与色温。
+3. 道具：白底无背景，多角度核心道具设定图，写清材质、尺寸感与磨损。
+4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
+5. 数量控制：角色 ≤ 6，场景 ≤ 4，道具 ≤ 6。宁少不滥。
+6. 上述设定提示词属于"静态资产"，可以使用轴 B 的服化道/环境/光影词，但绝不能写运镜与动作。
+
+【输出 JSON 模板（只输出这个对象）】
+{
+  "characters": [
+    { "id": "char_01", "name": "角色名", "anchors": ["锚点1", "锚点2"], "prompt": "白底无背景全身正面、侧面、背面及面部特写四视图设定图，…" }
+  ],
+  "scenes": [
+    { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "prompt": "16:9 宽画幅，无人物，…" }
+  ],
+  "props": [
+    { "id": "prop_01", "name": "道具名", "prompt": "白底无背景多角度核心道具设定图，…" }
+  ]
+}`,
+  }
+}
+
+/** The asset catalog as the shot stage sees it. */
+function assetBlock(assets) {
+  const rows = []
+  for (const item of assets?.characters ?? []) {
+    rows.push(`${item.id}｜角色｜${item.name}｜锚点：${(item.anchors ?? []).join(' / ')}`)
+  }
+  for (const item of assets?.scenes ?? []) {
+    rows.push(`${item.id}｜场景｜${item.name}｜光影：${item.lighting_tag ?? ''}`)
+  }
+  for (const item of assets?.props ?? []) {
+    rows.push(`${item.id}｜道具｜${item.name}`)
+  }
+  return rows.length > 0 ? rows.join('\n') : '（无可引用资产）'
+}
+
+/** Shot stage prompt: one scene to a shot list with per-vendor prompts. */
+export function buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots, crewBrief = '', languageBrief = '' }) {
+  const axes = resolveAxes(rules, meta)
+  const slots = promptSlots(axes)
+  const slotNote = slots.length > 0
+    ? slots.map((slot) => `- ${slot.modality.toUpperCase()} × ${slot.vendor.zh}`).join('\n')
+    : '（未选择厂商，prompts 输出空对象）'
+  const timelineNote = slots.some((slot) => slot.vendor.timeline !== 'none' && slot.vendor.timeline !== undefined)
+    ? `时间轴切片：${axes.budget.slices.length > 0 ? axes.budget.slices.join(' / ') : '本档位不切分'}`
+    : '本档位不切分内部时间轴'
+  return {
+    system: buildSystem(rules, meta, learned),
+    prompt: `【任务】把下面的剧本片段拆成分镜，并为每个分镜写出指定厂商 × 模态的视频提示词。
+
+【本段剧本 · ${scene.title}】
+${scene.text}
+
+【可用资产（refs 只能填这些 id）】
+${assetBlock(assets)}
+
+${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
+${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
+【分镜要求】
+1. 时长：每镜 duration_sec 必须落在 ${axes.budget.min}~${axes.budget.max} 秒；动作上限 ${axes.budget.maxActions} 个；视频里可出声的台词上限 ${axes.budget.maxChars} 字（shots[].dialogue 字段仍必须保留台词/独白原文，可超出这个字数，供后期配音）。动作超载时拆成连续短镜，不要塞进一镜。
+2. 镜头数：本段最多 ${maxShots} 镜，按叙事顺序，不要遗漏剧情转折。
+3. 每镜只写一种主导运镜（写在 camera 字段）。
+4. ${timelineNote}；需要切片的厂商，提示词里直接写成"0-2s：… 2-5s：…"的分段叙述。
+5. refs：填本镜真正需要的资产 id；画面不需要参考图就填空数组 []。
+6. 台词：${axes.audio.zh}。${axes.audio.rule}
+   dialogue 字段必须保留本镜的对白/独白/旁白原文，不能清空、不能改写成动作描述；静音模式只影响 prompts 里是否写口型/出声。
+7. 三大模态写法的铁律：
+   - T2V：100% 信息完备 —— 运镜景别 + 角色完整外貌锚点 + 具象动作 + 环境陈设光影 + 无字幕。
+   - I2V：严禁重复参考图里已有的静态外貌与背景，80% 篇幅用于动态、微表情与物理交互，并用"图1人物""图2场景"这样的槽位编号指代参考图。
+   - V2V：严禁写入新运镜或冲突动作，100% 只写替换变量（新角色外貌服饰 + 新环境材质光影）。
+8. 每条提示词都要以「${PURITY.zh}」或「${PURITY.en}」收尾，按厂商语言选择。
+9. 每条提示词必须写清导演台四要素：机位（方位+高度+距离）、站位（角色@九宫格位置+朝向+状态）、角度（类型+程度）、光照（主光方向+色温+环境光效+时段）；camera 字段只写主导运镜。默认写实电影、35mm 胶片质感。
+10. 台词时长按语速核算：正常约 4.2 字/秒，缓慢/低语约 3.2，急促约 5.2，爆发约 6；停顿按标点另计，动作再留 0.5 秒缓冲。duration_sec 必须 ≥ 台词时长 + 停顿 + 动作缓冲；超出就拆成多个连续短镜或精简台词，不能硬塞。
+11. 输出 tone（平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白）和 speech_rate（slow/normal/fast/very_fast），供时长核算。
+12. 每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（引擎补）、duration_sec、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（AI 生成方式）。没有台词/音效就填空字符串，但字段不能省。
+13. 每镜还要写 emotion（本镜主导情绪）和 language_reason（为什么用这个景别/角度/运镜/构图/光影/转场）。情绪与题材基线冲突时，以剧情和人物为准，不要机械套题材模板。
+14. 第 1 镜必须直接拍本段剧本前 3 秒的强钩子：第一句冲突对白、第一个冲突动作或第一个强情绪。禁止环境空镜、灯管、走廊、人物走路、铺垫闪回开场；剧本标了【0—3 秒｜强开场】就逐字承接。每镜补 source_text，填它对应的剧本原文，方便核对分镜是否真的来自剧本。
+
+【本镜必须覆盖的提示词槽位】
+${slotNote}
+
+【输出 JSON 模板（只输出这个对象）】
+{
+  "shots": [
+    {
+      "intent": "这一镜的叙事目的（≤30 字）",
+      "scene_id": "SCENE_001 或场景名",
+      "duration_sec": ${axes.budget.min + 1},
+      "connect_prev": false,
+      "refs": ["char_01", "scene_01"],
+      "shot_size": "远景/全景/中景/近景/特写",
+      "angle": "平视/俯视/仰视/过肩/主观视角",
+      "camera": "唯一主导运镜（固定/推/拉/摇/移/跟/环绕）",
+      "composition": "中心构图/三分法/对称构图/前景遮挡",
+      "image_description": "画面主体、环境、人物位置",
+      "action": "按配额写出的可拍摄动作序列",
+      "expression": "人物情绪与面部变化",
+      "dialogue": "台词原文，无台词填空字符串",
+      "sfx": "环境音/动作音/特殊音效，没有填空字符串",
+      "lighting": "光源方向+明暗+色调",
+      "transition": "切镜/叠化/闪白/动作顺接",
+      "ai_mode": "t2v/i2v/v2v/start_end",
+      "emotion": "本镜主导情绪（愤怒/悲伤/恐惧/震惊/暧昧/威严/孤独/紧张/神秘/爽感爆发）",
+      "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
+      "script_anchor": "本镜对应的剧本原文/动作节拍",
+      "beat_type": "剧本节拍/视觉补镜",
+      "tone": "平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白",
+      "speech_rate": "slow/normal/fast/very_fast",
+      "prompts": {
+${slotTemplate(axes)}
+      },
+      "negative_prompt": "中文逗号分隔的负面词，可留空"
+    }
+  ]
+}`,
+  }
+}
+
+/** One plan field, flattened to a single prompt line. */
+function planValue(item, key) {
+  const value = item?.[key]
+  return value == null ? '' : String(value).replace(/\s+/g, ' ').trim()
+}
+
+/** A plan's `connect_prev` flag, tolerant of JSON booleans and strings. */
+function planConnectPrev(item) {
+  const value = item?.connect_prev
+  return value === true || value === 1 || value === 'true' || value === '1'
+}
+
+/** The fixed shot list as the plan block of the planned-shot prompt. */
+function planBlock(plan) {
+  return plan
+    .map((item, index) => {
+      const director = [
+        item?.scene_id && `场景ID：${item.scene_id}`,
+        item?.narrative_purpose && `目的：${item.narrative_purpose}`,
+        item?.blocking_summary && `调度：${item.blocking_summary}`,
+        item?.shot_size && `景别：${item.shot_size}`,
+        item?.shot_size_intent && `景别：${item.shot_size_intent}`,
+        item?.angle && `角度：${item.angle}`,
+        item?.composition && `构图：${item.composition}`,
+        item?.image_description && `画面：${item.image_description}`,
+        item?.expression && `表情：${item.expression}`,
+        item?.emotion && `情绪：${item.emotion}`,
+        item?.language_reason && `镜头理由：${item.language_reason}`,
+        item?.script_anchor && `剧本锚点：${item.script_anchor}`,
+        item?.beat_type && `节拍类型：${item.beat_type}`,
+        item?.source_text && `剧本原文：${item.source_text}`,
+        item?.sfx && `音效：${item.sfx}`,
+        item?.lighting && `光影：${item.lighting}`,
+        item?.transition && `转场：${typeof item.transition === 'string' ? item.transition : JSON.stringify(item.transition)}`,
+        item?.ai_mode && `AI方式：${item.ai_mode}`,
+        item?.tone && `语气：${item.tone}`,
+        item?.editing_transition && `剪辑：${JSON.stringify(item.editing_transition)}`,
+        item?.audio_mood && `声音：${JSON.stringify(item.audio_mood)}`,
+      ].filter(Boolean).join('；')
+      return `#${index + 1}｜${planValue(item, 'time_range')}｜${planValue(item, 'duration_sec')}｜${planValue(item, 'camera')}｜${planValue(item, 'action')}｜${planValue(item, 'dialogue')}｜${planValue(item, 'scene')}｜${planConnectPrev(item) ? 'true' : 'false'}${director ? `｜${director}` : ''}`
+    })
+    .join('\n')
+}
+
+/**
+ * Planned-shot prompt: the breakdown already fixed the shot list, so the model
+ * only fills refs and per-vendor prompts for exactly those shots.
+ */
+export function buildPlannedShotsPrompt({ rules, meta, learned, assets, plan, crewBrief = '', languageBrief = '' }) {
+  const axes = resolveAxes(rules, meta)
+  const slots = promptSlots(axes)
+  const slotNote = slots.length > 0
+    ? slots.map((slot) => `- ${slot.modality.toUpperCase()} × ${slot.vendor.zh}`).join('\n')
+    : '（未选择厂商，prompts 输出空对象）'
+  const timelineNote = slots.some((slot) => slot.vendor.timeline !== 'none' && slot.vendor.timeline !== undefined)
+    ? `时间轴切片：${axes.budget.slices.length > 0 ? axes.budget.slices.join(' / ') : '本档位不切分'}`
+    : '本档位不切分内部时间轴'
+  const indexes = plan.map((_, index) => index + 1).join('、')
+  return {
+    system: buildSystem(rules, meta, learned, "executor"),
+    prompt: `【任务】下面的镜头清单已经由剧本拆解固定，不要增删镜头、不要改动顺序。你只负责按清单为每一镜写 refs 与指定厂商 × 模态的视频提示词。
+
+【可用资产（refs 只能填这些 id）】
+${assetBlock(assets)}
+
+【固定镜头清单（顺序、数量、运镜、动作、台词、时长均不可更改）】
+${planBlock(plan)}
+
+${crewBrief ? `【上游剧组交付（只读，必须遵循；不能改清单字段）】\n${crewBrief}\n` : ''}
+${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
+【写作要求】
+1. 必须输出 ${plan.length} 个 shot 对象，index 依次为 ${indexes}，与清单一一对应且顺序一致；不得合并、拆分或新增镜头。
+2. camera、action、dialogue、duration_sec、time_range、connect_prev 已由拆解固定，原样保留，不要改写、不要补写；dialogue 即使静音模式也不得清空（它是后期配音台词，不是视频里必须出声的台词）。你只需要输出 index 对齐、refs、intent、prompts、negative_prompt。
+3. refs：填本镜真正需要的资产 id；画面不需要参考图就填空数组 []。
+4. 每镜只写一种主导运镜；camera 已固定，禁止改成其他运镜或叠加运镜。
+5. 时长以清单的 duration_sec 为准；动作与视频中可出声的台词仍须符合本档位配额（动作 ≤ ${axes.budget.maxActions}，可出声台词 ≤ ${axes.budget.maxChars} 字），超载时写得更精炼；dialogue 字段本身保留原文，不受字数上限影响。
+6. 台词：${axes.audio.zh}。${axes.audio.rule}。对白、独白、旁白都算台词；shots[].dialogue 必须保留清单原文。
+7. ${timelineNote}；需要切片的厂商，提示词里直接写成"0-2s：… 2-5s：…"的分段叙述。
+8. 三大模态写法的铁律：
+   - T2V：100% 信息完备 —— 运镜景别 + 角色完整外貌锚点 + 具象动作 + 环境陈设光影 + 无字幕。
+   - I2V：严禁重复参考图里已有的静态外貌与背景，80% 篇幅用于动态、微表情与物理交互，并用"图1人物""图2场景"这样的槽位编号指代参考图。
+   - V2V：严禁写入新运镜或冲突动作，100% 只写替换变量（新角色外貌服饰 + 新环境材质光影）。
+9. 每条提示词都要以「${PURITY.zh}」或「${PURITY.en}」收尾，按厂商语言选择。
+10. 每条提示词必须写清导演台四要素：机位（方位+高度+距离）、站位（角色@九宫格位置+朝向+状态）、角度（类型+程度）、光照（主光方向+色温+环境光效+时段）；清单里的 camera 是主导运镜，四要素写在 prompts 正文里。默认写实电影、35mm 胶片质感。
+11. 台词时长按语速核算（正常约 4.2 字/秒；低语/独白约 3.2；急促约 5.2；爆发约 6）；若清单 duration_sec 不足以容纳台词，保留台词原文，在 intent 里标注“建议延长/拆镜”，不要删台词；输出 tone 与 speech_rate。
+12. 清单已固定 camera/action/dialogue/duration_sec；请补齐 15 字段中缺失的技术字段：scene_id、shot_size、angle、composition、image_description、expression、sfx、lighting、transition、ai_mode。没有台词/音效填空字符串，字段不能省；不能覆盖已固定的 camera/action/dialogue/duration。
+13. 每镜补 emotion（本镜主导情绪）和 language_reason（为什么用这个景别/角度/运镜/构图/光影/转场）；如果清单里的固定镜头语言与剧情情绪冲突，只能在 language_reason 里说明并按情绪调整可见的 prompts，不得改清单固定字段。
+
+【本镜必须覆盖的提示词槽位】
+${slotNote}
+
+【输出 JSON 模板（只输出这个对象）】
+{
+  "shots": [
+    {
+      "index": 1,
+      "intent": "这一镜的叙事目的（≤30 字）",
+      "scene_id": "SCENE_001 或场景名",
+      "shot_size": "远景/全景/中景/近景/特写",
+      "angle": "平视/俯视/仰视/过肩/主观视角",
+      "composition": "中心构图/三分法/对称构图/前景遮挡",
+      "image_description": "画面主体、环境、人物位置",
+      "expression": "人物情绪与面部变化",
+      "sfx": "环境音/动作音/特殊音效，没有填空字符串",
+      "lighting": "光源方向+明暗+色调",
+      "transition": "切镜/叠化/闪白/动作顺接",
+      "ai_mode": "t2v/i2v/v2v/start_end",
+      "emotion": "本镜主导情绪（愤怒/悲伤/恐惧/震惊/暧昧/威严/孤独/紧张/神秘/爽感爆发）",
+      "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
+      "tone": "平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白",
+      "speech_rate": "slow/normal/fast/very_fast",
+      "refs": [],
+      "prompts": {
+${slotTemplate(axes)}
+      },
+      "negative_prompt": "中文逗号分隔的负面词，可留空"
+    }
+  ]
+}`,
+  }
+}
+
+/** Single-shot redraw prompt: carries the neighbours' continuity. */
+export function buildShotRedrawPrompt({ rules, meta, learned, assets, shot, previous, next, instruction, languageBrief = '' }) {
+  const axes = resolveAxes(rules, meta)
+  const neighbour = (label, value) => {
+    if (!value) return `（无${label}）`
+    return `第${value.shot_id}镜｜运镜：${value.camera ?? ''}｜动作：${value.action ?? ''}｜台词：${value.dialogue ?? ''}`
+  }
+  return {
+    system: buildSystem(rules, meta, learned, "redraw"),
+    prompt: `【任务】局部重绘单个分镜：只重写这一镜，保持与前后镜的衔接。
+
+【可用资产】
+${assetBlock(assets)}
+
+${languageBrief ? `【镜头语言调用基线】\n${languageBrief}\n` : ''}
+【上一镜（尾帧状态必须被承接）】
+${neighbour('上一镜', previous)}
+
+【下一镜（这一镜的收势必须接得上）】
+${neighbour('下一镜', next)}
+
+【当前这一镜（需要重绘）】
+第${shot.shot_id}镜｜意图：${shot.intent ?? ''}｜运镜：${shot.camera ?? ''}｜动作：${shot.action ?? ''}｜台词：${shot.dialogue ?? ''}｜时长：${shot.duration_sec}秒
+${shot.prompts ? `现有提示词：${JSON.stringify(shot.prompts)}` : ''}
+
+${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
+
+【要求】
+1. 时长保持 ${axes.budget.min}~${axes.budget.max} 秒，动作不超过 ${axes.budget.maxActions} 个；视频中可出声台词不超过 ${axes.budget.maxChars} 字，dialogue 字段保留原文。
+2. 一镜一运；I2V 不重复参考图静态信息；V2V 不写新运镜。
+3. 每条提示词以「${PURITY.zh}」或「${PURITY.en}」收尾。
+4. 提示词写清导演台四要素：机位、站位、角度、光照；默认写实电影、35mm 胶片质感。
+
+【输出 JSON 模板（只输出这个对象）】
+{
+  "shot": {
+    "intent": "叙事目的",
+    "duration_sec": ${shot.duration_sec ?? axes.budget.min + 1},
+    "connect_prev": ${shot.connect_prev ? 'true' : 'false'},
+    "refs": ${JSON.stringify(shot.refs ?? [])},
+    "camera": "唯一主导运镜",
+    "action": "动作序列",
+    "dialogue": "台词或空字符串",
+    "emotion": "本镜主导情绪",
+    "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
+    "prompts": {
+${slotTemplate(axes)}
+    },
+    "negative_prompt": "负面词"
+  }
+}`,
+  }
+}
+
+/** The feed-learning prompt: one sample to reusable genes and a skeleton. */
+export function buildLearnPrompt({ taxonomy, sample, goldenCount }) {
+  return {
+    system: `你是提示词逆向工程专家。你只做一件事：把一条爆款提示词拆成可复用的基因与骨架，不评价、不概述、不复述原文。只输出 JSON。`,
+    prompt: `【分类】题材：${taxonomy.genres.join('、') || '未指定'}；风格：${taxonomy.style || '未指定'}；厂商：${taxonomy.vendor || '通用'}；模态：${taxonomy.modality || '通用'}
+${goldenCount ? `【该分类已有 ${goldenCount} 条投喂，本次除基因外还要给出 5 条黄金法则】` : ''}
+
+【待拆解样本】
+${sample}
+
+【拆解要求】
+1. genes：6~8 条，每条一句话，必须指出"这一条为什么有效"的可复用写法，例如"用 0.3 秒顿帧强化落点"而不是"动作很有力"。
+2. skeleton：一条通用骨架，用 「角色」「动作」「环境」「光影」「运镜」 这样的占位符保留结构，可直接套用到新剧本。
+3. tags：3~6 个检索标签。
+4. 若样本含英文，基因仍用中文表述，骨架保留原语言。
+
+【输出 JSON（只输出这个对象）】
+{
+  "genes": ["…", "…"],
+  "skeleton": "…",
+  "tags": ["…"],
+  "golden": ${goldenCount ? '["5 条黄金法则，每条一句话", "…"]' : '[]'}
+}`,
+  }
+}
+
+/** Compress one oversized category into its Top 5 golden rules. */
+export function buildGoldenPrompt({ label, genes }) {
+  return {
+    system: '你是提示词规范归纳器。只输出 JSON。',
+    prompt: `把下面同一分类的 ${genes.length} 条投喂基因归纳为 5 条不重复、可执行的黄金法则（每条不超过 40 字，按收益从高到低排序）。
+
+${genes.map((gene, index) => `${index + 1}. ${gene}`).join('\n')}
+
+【输出 JSON】{ "golden": ["…", "…", "…", "…", "…"] }`,
+  }
+}
+
+// --------------------------------------------------------------- enforcement ---
+
+/** Replacement for red line 5: abstract emotion words become impossible to shoot. */
+function deabstract(text) {
+  return String(text ?? '').replace(ABSTRACT_WORDS, '面部肌肉细微收紧')
+}
+
+/** Red line 4: V2V carries replacement variables, never a new camera instruction. */
+function dropCameraClauses(text) {
+  return String(text ?? '')
+    .split(/(?<=[。；;，,])/)
+    .filter((clause) => !CAMERA_WORDS.test(clause))
+    .join('')
+}
+
+/** Strip the tail punctuation one appended clause would otherwise double up. */
+function trimTail(value) {
+  return String(value ?? '').replace(/[\s。.,，;；、]+$/u, '')
+}
+
+/** One join mark per output language, then duplicate separators collapsed. */
+function joinClause(value, clause, language) {
+  const joined = `${trimTail(value)}${language === 'en' ? ', ' : '，'}${clause}`
+  return joined
+    .replace(/([,，])\s*[,，]/g, '$1')
+    .replace(/，{2,}/g, '，')
+    .replace(/,\s{2,}/g, ', ')
+    .trim()
+}
+
+/**
+ * Enforce red lines 4 and 6 on one prompt string.
+ * @returns {{text: string, notices: string[]}} the usable text and what changed.
+ */
+export function enforcePrompt(text, { vendor, modality, audioMode }) {
+  const notices = []
+  const language = vendor?.lang === 'en' ? 'en' : 'zh'
+  let value = deabstract(text).replace(/\s+/g, ' ').trim()
+  if (!value) return { text: '', notices: ['空提示词'] }
+  if (/[一-龥]/.test(value) && ABSTRACT_WORDS.test(String(text))) notices.push('已剔除抽象情绪词')
+
+  if (modality === 'v2v') {
+    const stripped = dropCameraClauses(value)
+    if (stripped !== value && stripped.trim()) {
+      value = stripped.trim()
+      notices.push('V2V 已移除运镜指令')
+    }
+  }
+
+  if (audioMode === 'silent_for_dubbing') {
+    const noDialogue = value.replace(/[“"「『][^”"」』]{0,60}[”"」』]/g, '').trim()
+    if (noDialogue !== value) {
+      value = noDialogue
+      notices.push('静音模式已剔除台词')
+    }
+    const lock = SILENT_LOCK[language]
+    if (!(language === 'en' ? /no (background )?music|no dialogue/i : /无背景音乐|无对白/).test(value)) {
+      value = joinClause(value, lock, language)
+      notices.push('静音模式已锁定无对白')
+    }
+  }
+
+  const purity = PURITY[language]
+  const hasPurity = language === 'en'
+    ? /no subtitles|no on-screen text/i.test(value)
+    : /无字幕|无画面文字/.test(value)
+  if (!hasPurity) {
+    value = joinClause(value, purity, language)
+    notices.push('已补齐无字幕声明')
+  }
+
+  const limit = vendor?.limits?.[modality]
+  if (limit && value.length > limit) {
+    value = `${value.slice(0, limit - 1)}…`
+    notices.push(`已截断到 ${limit} 字上限`)
+  }
+  return { text: value, notices }
+}
+
+/** Red line 1: clamp one duration to the picked budget. */
+function clampDuration(value, budget) {
+  const seconds = Math.round(Number(value))
+  if (!Number.isFinite(seconds) || seconds <= 0) return budget.min + 1
+  return Math.min(budget.max, Math.max(budget.min, seconds))
+}
+
+/** `mm:ss` for one absolute second count. */
+function stamp(totalSeconds) {
+  const safe = Math.max(0, Math.round(totalSeconds))
+  const minutes = Math.floor(safe / 60)
+  const seconds = safe % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+/**
+ * Normalize the asset stage: stable ids, two anchors per new character, and no
+ * duplicated locked asset.
+ * @returns {{characters: object[], scenes: object[], props: object[], notices: string[]}}
+ */
+export function normalizeAssets(payload, existing = {}) {
+  const notices = []
+  const locked = new Set([
+    ...(existing.characters ?? []).map((item) => item.name),
+    ...(existing.scenes ?? []).map((item) => item.name),
+    ...(existing.props ?? []).map((item) => item.name),
+  ])
+  const used = { characters: new Set(), scenes: new Set(), props: new Set() }
+  const take = (kind, index) => {
+    const prefix = { characters: 'char', scenes: 'scene', props: 'prop' }[kind]
+    let counter = index + 1
+    let id = `${prefix}_${String(counter).padStart(2, '0')}`
+    while (used[kind].has(id)) {
+      counter += 1
+      id = `${prefix}_${String(counter).padStart(2, '0')}`
+    }
+    used[kind].add(id)
+    return id
+  }
+
+  const characters = []
+  for (const [index, raw] of (Array.isArray(payload?.characters) ? payload.characters : []).entries()) {
+    const name = String(raw?.name ?? '').trim()
+    if (!name) continue
+    const anchors = (Array.isArray(raw?.anchors) ? raw.anchors : []).map((a) => String(a).trim()).filter(Boolean)
+    if (anchors.length < 2) {
+      anchors.push('服装材质需可复现')
+      notices.push(`角色「${name}」外观锚点不足 2 个，已补占位锚点`)
+    }
+    characters.push({
+      id: take('characters', index),
+      name,
+      is_existing: locked.has(name),
+      anchors: anchors.slice(0, 4),
+      prompt: String(raw?.prompt ?? '').trim(),
+    })
+  }
+
+  const scenes = []
+  for (const [index, raw] of (Array.isArray(payload?.scenes) ? payload.scenes : []).entries()) {
+    const name = String(raw?.name ?? '').trim()
+    if (!name) continue
+    scenes.push({
+      id: take('scenes', index),
+      name,
+      is_existing: locked.has(name),
+      lighting_tag: String(raw?.lighting_tag ?? '').trim(),
+      prompt: String(raw?.prompt ?? '').trim(),
+    })
+  }
+
+  const props = []
+  for (const [index, raw] of (Array.isArray(payload?.props) ? payload.props : []).entries()) {
+    const name = String(raw?.name ?? '').trim()
+    if (!name) continue
+    props.push({
+      id: take('props', index),
+      name,
+      is_existing: locked.has(name),
+      prompt: String(raw?.prompt ?? '').trim(),
+    })
+  }
+
+  return { characters, scenes, props, notices }
+}
+
+/**
+ * Normalize the shot stage: sequential ids, cumulative time ranges, a
+ * `ref_mapping` built from `refs`, and every prompt passed through the red
+ * lines. Only the selected vendor × modality slots survive.
+ * @param {object[]} rawShots the model's shots.
+ * @param {object} context `{ axes, assets, startAt, shotOffset }`.
+ */
+export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset = 0, preserveDuration = false }) {
+  const notices = []
+  const catalog = new Map()
+  for (const item of assets?.characters ?? []) catalog.set(item.id, { kind: 'char', item })
+  for (const item of assets?.scenes ?? []) catalog.set(item.id, { kind: 'scene', item })
+  for (const item of assets?.props ?? []) catalog.set(item.id, { kind: 'prop', item })
+
+  const slots = promptSlots(axes)
+  const shots = []
+  let cursor = startAt
+  for (const [index, raw] of (Array.isArray(rawShots) ? rawShots : []).entries()) {
+    const rawDuration = clampDuration(raw?.duration_sec, axes.budget)
+    const action = String(raw?.action ?? '').trim()
+    const dialogue = String(raw?.dialogue ?? '').trim()
+    const timing = auditShotTiming({
+      dialogue,
+      action,
+      duration_sec: rawDuration,
+      tone: raw?.tone,
+      rate: raw?.speech_rate,
+      budget: axes.budget,
+    })
+    // In generated mode, a shot grows to fit its spoken line; in plan mode the
+    // duration is fixed by the breakdown, so we only flag the mismatch.
+    let duration = rawDuration
+    if (!preserveDuration && timing.warning) {
+      duration = clampDuration(Math.max(rawDuration, timing.recommended_seconds), axes.budget)
+    }
+    const shotId = shotOffset + index + 1
+    if (timing.over_budget) {
+      notices.push(`第${shotId}镜台词约需 ${timing.needed_seconds}s，超过 ${axes.budget.zh} 上限；建议拆镜、延长档位或精简台词`)
+    } else if (timing.warning) {
+      notices.push(`第${shotId}镜台词约需 ${timing.needed_seconds}s，当前 ${duration}s 可能不够；建议延长或拆镜`)
+    }
+    const refs = (Array.isArray(raw?.refs) ? raw.refs : []).map((id) => String(id)).filter((id) => catalog.has(id))
+    const refMapping = {}
+    refs.forEach((id, position) => {
+      const entry = catalog.get(id)
+      const label = entry.kind === 'char' ? '人物' : entry.kind === 'scene' ? '场景' : '道具'
+      refMapping[`图${position + 1}`] = {
+        assetId: id,
+        kind: entry.kind,
+        name: entry.item.name,
+        label: `图${position + 1} = ${entry.item.name}（${label}）`,
+      }
+    })
+
+    const prompts = {}
+    for (const modality of axes.modalities) {
+      const source = raw?.prompts?.[modality]
+      if (!source || typeof source !== 'object') continue
+      const bucket = {}
+      for (const slot of slots.filter((entry) => entry.modality === modality)) {
+        const value = source[slot.vendor.id]
+        if (typeof value !== 'string' || !value.trim()) continue
+        const enforced = enforcePrompt(value, {
+          vendor: slot.vendor,
+          modality,
+          audioMode: axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : 'native_sync',
+        })
+        bucket[slot.vendor.id] = enforced.text
+        for (const notice of enforced.notices) {
+          if (!notices.includes(`${slot.vendor.id}/${modality}：${notice}`)) {
+            notices.push(`${slot.vendor.id}/${modality}：${notice}`)
+          }
+        }
+      }
+      if (Object.keys(bucket).length > 0) prompts[modality] = bucket
+    }
+
+    const vendorNegatives = slots
+      .map((slot) => slot.vendor.negative)
+      .filter(Boolean)
+      .join('，')
+    const negative = [String(raw?.negative_prompt ?? '').trim(), vendorNegatives]
+      .filter(Boolean)
+      .join('，')
+    const transitionRaw = raw?.transition ?? raw?.editing_transition
+    const transition = typeof transitionRaw === 'string'
+      ? transitionRaw.trim()
+      : transitionRaw && typeof transitionRaw === 'object'
+        ? [transitionRaw.in_cut, transitionRaw.out_cut].filter(Boolean).join(' → ')
+        : ''
+
+    const shot = {
+      shot_id: shotId,
+      scene_id: String(raw?.scene_id ?? raw?.scene ?? '').trim(),
+      time_range: `${stamp(cursor)} - ${stamp(cursor + duration)}`,
+      duration_sec: duration,
+      connect_prev: Boolean(raw?.connect_prev),
+      ref_mapping: refMapping,
+      refs,
+      shot_size: String(raw?.shot_size ?? raw?.shot_size_intent ?? '').trim(),
+      angle: String(raw?.angle ?? raw?.camera_angle ?? '').trim(),
+      camera: String(raw?.camera ?? raw?.camera_movement ?? '').trim(),
+      composition: String(raw?.composition ?? '').trim(),
+      image_description: String(raw?.image_description ?? '').trim(),
+      action,
+      expression: String(raw?.expression ?? '').trim(),
+      emotion: String(raw?.emotion ?? '').trim(),
+      language_reason: String(raw?.language_reason ?? '').trim(),
+      source_text: String(raw?.script_anchor ?? raw?.source_text ?? raw?.source_quote ?? raw?.script_quote ?? '').trim(),
+      script_anchor: String(raw?.script_anchor ?? raw?.source_text ?? raw?.source_quote ?? raw?.script_quote ?? '').trim(),
+      beat_type: /视觉补镜|visual[_\s-]?fill/i.test(String(raw?.beat_type ?? '')) ? '视觉补镜' : '剧本节拍',
+      // Keep the dialogue/monologue on every shot even in silent mode: the
+      // field is the dubbing script, not a spoken line in the generated video.
+      dialogue,
+      sfx: String(raw?.sfx ?? raw?.audio_mood?.ambient ?? '').trim(),
+      lighting: String(raw?.lighting ?? raw?.light ?? '').trim(),
+      transition,
+      ai_mode: String(raw?.ai_mode ?? raw?.pipeline_mode ?? (axes.modalities || []).join('/')).trim(),
+      audio_mode: axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : 'native_sync',
+      speech_seconds: timing.timing.total_seconds,
+      speech_rate: timing.timing.rate,
+      speech_tone: timing.timing.tone,
+      timing_needed_sec: timing.needed_seconds,
+      timing_warning: timing.warning || timing.over_budget,
+      intent: String(raw?.intent ?? '').trim(),
+      prompts,
+      negative_prompt: negative,
+    }
+    const fields = checkShotFields(shot)
+    shot.field_check = fields.field_check
+    shot.missing_fields = fields.missing_fields
+    if (fields.missing_fields.length > 0) {
+      notices.push(`第${shotId}镜缺少分镜字段：${fields.missing_fields.join('、')}`)
+    }
+    shots.push(shot)
+    cursor += duration
+    if (duration !== Math.round(Number(raw?.duration_sec))) {
+      notices.push(`第${shotId}镜时长已校正到 ${axes.budget.min}~${axes.budget.max} 秒区间`)
+    }
+  }
+  return { shots, endAt: cursor, notices: [...new Set(notices)] }
+}
+
+/**
+ * Normalize a planned-shot payload against the fixed shot list.
+ *
+ * Every plan item yields exactly one shot, in plan order. The model's entry is
+ * matched by its 1-based `index`, then by `shot_id`/`id`, then by array
+ * position; its refs, prompts, negative prompt and intent fill the plan's fixed
+ * timing, camera, action and dialogue. A plan item without a model entry keeps
+ * empty prompts and produces a notice.
+ * @param {object[]|{shots?: object[]}} payloadShots the model's planned shots.
+ * @param {object} context `{ axes, assets, plan, startAt, shotOffset }`.
+ */
+export function normalizePlannedShots(payloadShots, { axes, assets, plan, startAt = 0, shotOffset = 0 }) {
+  const planItems = Array.isArray(plan) ? plan : []
+  const modelShots = Array.isArray(payloadShots)
+    ? payloadShots
+    : Array.isArray(payloadShots?.shots)
+      ? payloadShots.shots
+      : []
+
+  const byIndex = new Map()
+  const byId = new Map()
+  for (const modelShot of modelShots) {
+    const index = Number(modelShot?.index)
+    if (Number.isFinite(index) && !byIndex.has(index)) byIndex.set(index, modelShot)
+    for (const key of [modelShot?.shot_id, modelShot?.id]) {
+      if (key === undefined || key === null || key === '') continue
+      const id = String(key)
+      if (!byId.has(id)) byId.set(id, modelShot)
+    }
+  }
+
+  const used = new Set()
+  const claim = (candidate) => {
+    if (!candidate || used.has(candidate)) return null
+    used.add(candidate)
+    return candidate
+  }
+  const missing = []
+  const rawShots = planItems.map((item, position) => {
+    let modelShot = claim(byIndex.get(position + 1))
+    if (!modelShot) {
+      for (const key of [item?.shot_id, item?.id]) {
+        if (key === undefined || key === null || key === '') continue
+        modelShot = claim(byId.get(String(key)))
+        if (modelShot) break
+      }
+    }
+    if (!modelShot) modelShot = claim(modelShots[position])
+    if (!modelShot) missing.push(shotOffset + position + 1)
+    return {
+      duration_sec: item?.duration_sec,
+      connect_prev: planConnectPrev(item),
+      scene_id: item?.scene_id ?? item?.scene ?? modelShot?.scene_id ?? modelShot?.scene,
+      shot_size: modelShot?.shot_size ?? item?.shot_size ?? item?.shot_size_intent,
+      angle: modelShot?.angle ?? item?.angle ?? item?.camera_angle,
+      camera: item?.camera ?? modelShot?.camera ?? modelShot?.camera_movement,
+      composition: modelShot?.composition ?? item?.composition,
+      image_description: modelShot?.image_description ?? item?.image_description,
+      action: item?.action,
+      expression: modelShot?.expression ?? item?.expression,
+      emotion: modelShot?.emotion ?? item?.emotion,
+      language_reason: modelShot?.language_reason ?? item?.language_reason,
+      dialogue: item?.dialogue,
+      sfx: modelShot?.sfx ?? item?.sfx,
+      lighting: modelShot?.lighting ?? item?.lighting,
+      transition: modelShot?.transition ?? item?.transition ?? item?.editing_transition,
+      ai_mode: modelShot?.ai_mode ?? item?.ai_mode,
+      tone: modelShot?.tone ?? item?.tone,
+      speech_rate: modelShot?.speech_rate ?? item?.speech_rate,
+      refs: Array.isArray(modelShot?.refs) ? modelShot.refs : [],
+      prompts: modelShot?.prompts && typeof modelShot.prompts === 'object' ? modelShot.prompts : {},
+      negative_prompt: modelShot?.negative_prompt ?? '',
+      intent: modelShot?.intent ?? '',
+    }
+  })
+
+  const normalized = normalizeShots(rawShots, { axes, assets, startAt, shotOffset, preserveDuration: true })
+  const notices = [
+    ...missing.map((shotId) => `第${shotId}镜没有返回提示词`),
+    ...normalized.notices,
+  ]
+  return { shots: normalized.shots, endAt: normalized.endAt, notices: [...new Set(notices)] }
+}
+
+/** One redrawn shot, normalized against the whole shot list it belongs to. */
+export function normalizeSingleShot(payload, { axes, assets, previous, next }) {
+  const { shots } = normalizeShots([payload?.shot ?? payload], {
+    axes,
+    assets,
+    startAt: 0,
+    shotOffset: 0,
+  })
+  const shot = shots[0]
+  if (!shot) throw new Error('模型没有返回可用的分镜')
+  if (previous?.shot_id != null) shot.shot_id = previous.shot_id + 1
+  if (shot.shot_id != null && previous?.time_range) {
+    const start = decodeStamp(String(previous.time_range).split('-').pop()) ?? 0
+    shot.time_range = `${stamp(start)} - ${stamp(start + shot.duration_sec)}`
+  }
+  if (next?.time_range) {
+    const end = decodeStamp(String(next.time_range).split('-')[0]) ?? 0
+    if (end > 0) shot.time_range = `${stamp(Math.max(0, end - shot.duration_sec))} - ${stamp(end)}`
+  }
+  return shot
+}
+
+/** `mm:ss` (or `hh:mm:ss`) to seconds. */
+function decodeStamp(value) {
+  const parts = String(value ?? '').trim().split(':').map((part) => Number(part))
+  if (parts.length === 0 || parts.some((part) => !Number.isFinite(part))) return undefined
+  return parts.reduce((total, part) => total * 60 + part, 0)
+}
+
+/**
+ * Split a long script into scene slices.
+ *
+ * Recognizes the header styles screenwriters type: `第N场`, `【场景】`, `INT.`,
+ * `场景三`, and a bare numbered line. A script with no header is chunked on
+ * paragraph boundaries at roughly `target` characters so each model call stays
+ * small and lossless.
+ * @param {string} script the whole script.
+ * @param {number} target preferred characters per slice.
+ * @returns {{title: string, text: string}[]}
+ */
+export function splitScenes(script, target = 1600) {
+  const text = String(script ?? '').replace(/\r\n/g, '\n').trim()
+  if (!text) return []
+  const header = /^\s*(?:第\s*[0-9一二三四五六七八九十百零]+\s*[场幕集]|[【\[]\s*(?:场景|场次|SCENE)\s*[0-9一二三四五六七八九十]*\s*[】\]]|(?:INT|EXT)\.|场景\s*[0-9一二三四五六七八九十]+)/i
+  const lines = text.split('\n')
+  const hasHeaders = lines.some((line) => header.test(line))
+
+  const slices = []
+  if (hasHeaders) {
+    let title = '开场'
+    let buffer = []
+    const flush = () => {
+      const body = buffer.join('\n').trim()
+      if (body) slices.push({ title, text: body })
+      buffer = []
+    }
+    for (const line of lines) {
+      if (header.test(line)) {
+        flush()
+        title = line.trim().replace(/^[【\[]|[】\]]$/g, '').slice(0, 40) || '未命名场次'
+        buffer.push(line)
+      } else {
+        buffer.push(line)
+      }
+    }
+    flush()
+  } else {
+    let buffer = []
+    let size = 0
+    let index = 0
+    for (const paragraph of text.split(/\n{2,}/)) {
+      const piece = paragraph.trim()
+      if (!piece) continue
+      if (size > 0 && size + piece.length > target) {
+        index += 1
+        slices.push({ title: `第 ${index} 段`, text: buffer.join('\n\n') })
+        buffer = []
+        size = 0
+      }
+      buffer.push(piece)
+      size += piece.length
+    }
+    if (buffer.length > 0) {
+      index += 1
+      slices.push({ title: `第 ${index} 段`, text: buffer.join('\n\n') })
+    }
+  }
+
+  // A single oversized slice is split again so one call never carries a novel.
+  const bounded = []
+  for (const slice of slices) {
+    if (slice.text.length <= target * 2) {
+      bounded.push(slice)
+      continue
+    }
+    const paragraphs = slice.text.split(/\n{2,}/)
+    let buffer = []
+    let size = 0
+    let part = 1
+    for (const paragraph of paragraphs) {
+      if (size > 0 && size + paragraph.length > target) {
+        bounded.push({ title: `${slice.title} · ${part}`, text: buffer.join('\n\n') })
+        part += 1
+        buffer = []
+        size = 0
+      }
+      buffer.push(paragraph)
+      size += paragraph.length
+    }
+    if (buffer.length > 0) bounded.push({ title: `${slice.title} · ${part}`, text: buffer.join('\n\n') })
+  }
+  return bounded.length > 0 ? bounded : [{ title: '全文', text }]
+}

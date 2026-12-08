@@ -2,6 +2,8 @@
 
 本机只交付代码。不要在没有 P0 盘点结果时填写显存峰值或 Script AI 启动命令。
 
+跨机器（DSH 在 Windows、模型在这台 Ubuntu）的完整部署见 [remote-lan.md](remote-lan.md)；下面是最短路径。
+
 1. 复制整个 `dsh-ai-film-studio` 目录到 Ubuntu，建议放到 `/opt/film-studio`。
 2. 运行 `python3 scripts/inventory.py --output /tmp/film-inventory.json`。
 3. 手工确认 Script AI 的真实 Python、启动命令、模型精度、ComfyUI 地址，以及 FL2VA / Ref2VA 工作流备份路径。

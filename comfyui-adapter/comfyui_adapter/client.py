@@ -2,20 +2,39 @@
 
 The client speaks the documented queue endpoints and records prompt IDs. It
 does not install nodes, update ComfyUI, or rewrite production workflows.
+
+``base_url`` may point at another machine (the GPU server). Put a token in the
+environment variable named by ``comfyui.api_token_env`` when ComfyUI sits
+behind a reverse proxy that requires one; the header is only sent when a token
+is configured, so a plain local ComfyUI keeps working unchanged.
 """
 
 import json
 import urllib.parse
 import urllib.request
 
+from film_studio.auth import resolve_secret
 from film_studio.errors import FilmError
 
 
 class ComfyUIClient:
-    def __init__(self, base_url, *, opener=None, timeout=30):
+    def __init__(self, base_url, *, opener=None, timeout=30, token=None):
         self.base_url = base_url.rstrip("/")
         self.opener = opener or urllib.request.urlopen
         self.timeout = timeout
+        self.token = token
+
+    @classmethod
+    def from_config(cls, config, *, opener=None):
+        settings = config["comfyui"]
+        token_env = settings.get("api_token_env")
+        token = resolve_secret(token_env) if token_env else None
+        return cls(
+            settings["base_url"],
+            opener=opener,
+            timeout=settings.get("timeout_seconds") or 30,
+            token=token,
+        )
 
     def queue(self):
         data = self._request("/queue")
@@ -38,6 +57,12 @@ class ComfyUIClient:
     def free_models(self):
         return self._request("/free", {"unload_models": True, "free_memory": True})
 
+    def delete_queued(self, prompt_id):
+        return self._request("/queue", {"delete": [prompt_id]})
+
+    def interrupt(self):
+        return self._request("/interrupt", {})
+
     def view_url(self, filename, subfolder="", file_type="output"):
         query = urllib.parse.urlencode({"filename": filename, "subfolder": subfolder, "type": file_type})
         return f"{self.base_url}/view?{query}"
@@ -45,6 +70,8 @@ class ComfyUIClient:
     def _request(self, path, payload=None):
         data = None
         headers = {}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"

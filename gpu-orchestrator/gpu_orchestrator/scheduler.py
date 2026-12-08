@@ -4,6 +4,9 @@ The scheduler serializes heavy GPU work and refuses to kill unknown processes
 when VRAM does not come back. CPU tasks do not take the GPU lock.
 """
 
+from pathlib import Path
+import time
+
 from film_studio.errors import FilmError
 from film_studio.ids import new_id
 from film_studio.timeutil import utc_now
@@ -133,6 +136,21 @@ class Scheduler:
         self._event("maintenance_exit", None, {})
         return self.status()
 
+    def clear_recovery(self, reason="operator reset"):
+        """Clear a recovery state after the operator fixed the GPU by hand."""
+        if self._active():
+            raise FilmError("recovery_active", "cannot clear recovery while a task is active", status_code=409)
+        self.recovery_reason = None
+        self.lock_holder = None
+        for task in self.tasks.values():
+            if task["status"] == "recovery_required":
+                task["status"] = "failed"
+                task["error"] = {"code": "recovery_cleared", "message": reason}
+                task["finished_at"] = utc_now()
+        self._refresh_system_status()
+        self._event("recovery_cleared", None, {"reason": reason})
+        return self.status()
+
     def record_benchmark(self, profile, peak_mb):
         if profile not in self.config["profiles"]:
             raise FilmError("unknown_profile", f"unknown profile: {profile}", status_code=400)
@@ -168,22 +186,39 @@ class Scheduler:
 
     def _start_gpu(self, task):
         probe = self.comfy_probe()
-        gpu = self.monitor.status()
-        try:
-            decision = admit(
-                self.config,
-                profile_name=task["profile"],
-                gpu_status=gpu,
-                lock_holder=self.lock_holder,
-                comfy_busy=bool(probe.get("busy")),
-                maintenance=self.maintenance,
-            )
-        except FilmError as exc:
-            task["status"] = "blocked"
-            task["error"] = exc.to_dict()["error"]
-            self._event("task_blocked", task["task_id"], exc.to_dict()["error"])
-            self._refresh_system_status()
-            return {"action": "blocked", "task_id": task["task_id"], "error": task["error"]}
+        prepare = getattr(self.executor, "prepare", None)
+        prepared = False
+        if prepare is not None:
+            try:
+                prepare(task)
+                prepared = True
+            except Exception:  # noqa: BLE001 - the VRAM admission check is the real gate
+                pass
+        # Unloading the other model family frees VRAM asynchronously, so give
+        # the device a short window before declaring the task blocked.
+        wait_seconds = float(self.config["gpu"].get("post_prepare_wait_seconds") or 10) if prepared else 0.0
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            gpu = self._safe_gpu()
+            try:
+                decision = admit(
+                    self.config,
+                    profile_name=task["profile"],
+                    gpu_status=gpu,
+                    lock_holder=self.lock_holder,
+                    comfy_busy=bool(probe.get("busy")),
+                    maintenance=self.maintenance,
+                )
+            except FilmError as exc:
+                if exc.code == "insufficient_vram" and time.monotonic() < deadline:
+                    time.sleep(0.5)
+                    continue
+                task["status"] = "blocked"
+                task["error"] = exc.to_dict()["error"]
+                self._event("task_blocked", task["task_id"], exc.to_dict()["error"])
+                self._refresh_system_status()
+                return {"action": "blocked", "task_id": task["task_id"], "error": task["error"]}
+            break
         self.lock_holder = task["task_id"]
         task["status"] = "preparing"
         task["started_at"] = utc_now()
@@ -246,11 +281,21 @@ class Scheduler:
         if not release.get("released"):
             return self._enter_recovery(task, release.get("message") or "worker did not release cleanly")
         if task["gpu_required"]:
-            gpu = self.monitor.status()
-            unknown = [proc for proc in gpu.get("processes") or [] if proc.get("pid") not in self.known_pids and proc.get("pid") not in (release.get("expected_pids") or [])]
+            gpu = self._wait_for_vram()
+            unknown = [
+                proc
+                for proc in self._compute_processes(gpu)
+                if proc.get("pid") not in self.known_pids
+                and proc.get("pid") not in (release.get("expected_pids") or [])
+                and not self._is_allowed_process(proc)
+            ]
             if unknown and self.config["gpu"].get("allow_kill_unknown_processes") is not True:
                 return self._enter_recovery(task, "unknown GPU process remains; refusing to kill it")
-            if gpu.get("free_mb", 0) < int(self.config["gpu"].get("switch_min_free_mb") or 12288):
+            threshold = int(self.config["gpu"].get("switch_min_free_mb") or 12288)
+            # Declared operator services (ComfyUI, the Script AI UI) keep their
+            # own VRAM. That memory never belonged to this task, so the release
+            # check must not mistake it for worker memory that failed to free.
+            if gpu.get("free_mb", 0) + self._allowed_vram_mb(gpu) < threshold:
                 return self._enter_recovery(task, "VRAM did not return above the switch threshold")
             self.known_pids.difference_update(task.get("worker", {}).get("pids") or [])
             self.lock_holder = None
@@ -331,6 +376,53 @@ class Scheduler:
         except Exception as exc:  # noqa: BLE001
             return {"available": False, "backend": "unavailable", "error": str(exc)}
 
+    def _wait_for_vram(self):
+        """Unloading models is asynchronous; wait for the switch threshold."""
+        threshold = int(self.config["gpu"].get("switch_min_free_mb") or 12288)
+        deadline = time.monotonic() + float(self.config["gpu"].get("post_release_wait_seconds") or 15)
+        gpu = self._safe_gpu()
+        while gpu.get("free_mb", 0) < threshold and time.monotonic() < deadline:
+            time.sleep(0.5)
+            gpu = self._safe_gpu()
+        return gpu
+
+    def _compute_processes(self, gpu):
+        """Only compute processes can hold a leaked model; desktop graphics
+        processes (Xorg, gnome-shell, VLC) are normal on a workstation."""
+        processes = []
+        for process in gpu.get("processes") or []:
+            kind = process.get("kind")
+            if kind is None or "ComputeRunningProcesses" in kind:
+                processes.append(process)
+        return processes
+
+    def _is_allowed_process(self, process):
+        """Long-lived GPU services (for example an operator-run ComfyUI) are
+        declared in ``gpu.allowed_gpu_processes`` so releasing a task does not
+        mistake them for a leaked worker."""
+        for rule in self.config["gpu"].get("allowed_gpu_processes") or []:
+            if "pid" in rule and process.get("pid") == rule["pid"]:
+                return True
+            needle = rule.get("cmdline_contains")
+            if not needle:
+                continue
+            try:
+                cmdline = Path(f"/proc/{process.get('pid')}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+            except OSError:
+                continue
+            if needle in cmdline:
+                return True
+        return False
+
+    def _allowed_vram_mb(self, gpu):
+        """VRAM declared operator services are holding, which a finished task
+        never owned and therefore never needs to release."""
+        return sum(
+            int(process.get("used_mb") or 0)
+            for process in gpu.get("processes") or []
+            if self._is_allowed_process(process)
+        )
+
     def _refresh_system_status(self):
         if self.recovery_reason:
             self.system_status = "recovery_required"
@@ -345,3 +437,10 @@ class Scheduler:
 
     def _event(self, kind, task_id, details):
         self.events.append({"at": utc_now(), "kind": kind, "task_id": task_id, "details": details})
+        if self.store is not None:
+            try:
+                self.store.save(self)
+            except OSError:
+                # A full disk must not stop scheduling; the journal is a cache,
+                # the in-memory state is authoritative for this process.
+                pass

@@ -12,7 +12,7 @@ from .workflows import apply_bindings, load_workflow, output_files
 class ComfyUIAdapter:
     def __init__(self, config, client=None):
         self.config = config
-        self.client = client or ComfyUIClient(config["comfyui"]["base_url"])
+        self.client = client or ComfyUIClient.from_config(config)
         self.jobs = {}
 
     def prepare_shot(self, shot, *, workflow_name, bindings, output_dir):

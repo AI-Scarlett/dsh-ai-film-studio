@@ -6,6 +6,7 @@ database service is provisioned. Each mutation writes a new JSON revision.
 """
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -55,6 +56,25 @@ class ProjectRepository:
         require_id(project_id, "project_id")
         return self._read(project_id)
 
+    def update_project(self, project_id, *, name=None, brief=None):
+        """Update the project's own name/story brief without touching assets."""
+        project = self.get(project_id)
+        changed = []
+        if name is not None:
+            if not isinstance(name, str) or not name.strip():
+                raise FilmError("invalid_payload", "project name is required", status_code=400)
+            project["name"] = name.strip()
+            changed.append("name")
+        if brief is not None:
+            if not isinstance(brief, str):
+                raise FilmError("invalid_payload", "project brief must be a string", status_code=400)
+            project["brief"] = brief
+            changed.append("brief")
+        if changed:
+            project["updated_at"] = utc_now()
+            self._write(project, "project_updated", {"fields": changed})
+        return project
+
     def add_asset(self, project_id, *, path, kind, source="import"):
         project = self.get(project_id)
         file_path = Path(path)
@@ -77,6 +97,26 @@ class ProjectRepository:
         project = self.get(project_id)
         if document.get("project_id") not in {None, project_id}:
             raise FilmError("project_mismatch", "analysis document belongs to another project", status_code=409)
+        raw_source = document.get("source")
+        source = raw_source if isinstance(raw_source, dict) else {}
+        screenplay_breakdown = source.get("kind") == "screenplay"
+        latest_screenplay = None
+        if screenplay_breakdown:
+            if not project["screenplays"]:
+                raise FilmError("screenplay_required", "save a screenplay before importing its breakdown", status_code=409)
+            latest_screenplay = project["screenplays"][-1]
+            declared_version = document.get("screenplay_version")
+            if declared_version is None:
+                declared_version = source.get("screenplay_version")
+            if declared_version is not None and declared_version != latest_screenplay["version"]:
+                raise FilmError("screenplay_version_mismatch", "screenplay breakdown does not match the latest screenplay version", status_code=409)
+            skipped = {
+                entry.get("stage")
+                for entry in project.get("skipped_stages") or []
+                if isinstance(entry, dict)
+            }
+            if latest_screenplay.get("status") not in {"approved", "locked"} and "screenplay_review" not in skipped:
+                raise FilmError("screenplay_review_required", "approve the screenplay before importing its breakdown", status_code=409)
         document = dict(document)
         document["project_id"] = project_id
         document["imported_at"] = utc_now()
@@ -84,23 +124,36 @@ class ProjectRepository:
         project["analysis_reports"].append(document)
         project["characters"] = document.get("characters") or project["characters"]
         project["locations"] = document.get("scenes") or project["locations"]
+        if screenplay_breakdown:
+            # A re-import is a fresh decomposition of the same screenplay: drop
+            # the previous breakdown shots but never touch manually planned or
+            # rendered shots.
+            version = latest_screenplay["version"]
+            project["shots"] = [
+                shot for shot in project["shots"]
+                if shot.get("source") != "decomposition"
+                and not str(shot.get("shot_id") or shot.get("id") or "").startswith("decomp_")
+            ]
         if document.get("shots"):
             for shot in document["shots"]:
                 shot = dict(shot)
                 shot.setdefault("shot_id", shot.get("id") or new_id("shot"))
                 shot.setdefault("status", "draft")
                 shot.setdefault("renders", [])
+                if screenplay_breakdown:
+                    shot["source"] = "decomposition"
+                    shot["screenplay_version"] = version
                 project["shots"].append(shot)
         project["stage"] = "analysis_imported"
         self._write(project, "analysis_imported")
         return document
 
-    def save_screenplay(self, project_id, *, title, body, author="user"):
+    def save_screenplay(self, project_id, *, title, body, author="user", revision_request=False):
         project = self.get(project_id)
         current = project["screenplays"][-1]["status"] if project["screenplays"] else "draft"
         if current == "locked":
             raise FilmError("locked", "locked screenplay cannot be overwritten; create a new version after unlocking", status_code=409)
-        if current == "approved":
+        if current == "approved" and not revision_request:
             raise FilmError("confirmation_required", "approved screenplay cannot be overwritten without an explicit revision request", status_code=409)
         version = len(project["screenplays"]) + 1
         item = {
@@ -114,7 +167,8 @@ class ProjectRepository:
         }
         project["screenplays"].append(item)
         project["stage"] = "screenplay"
-        self._write(project, "screenplay_saved", {"version": version})
+        event = "screenplay_revision_requested" if current == "approved" else "screenplay_saved"
+        self._write(project, event, {"version": version})
         return item
 
     def save_characters(self, project_id, characters):
@@ -157,6 +211,61 @@ class ProjectRepository:
         project["shots"].append(item)
         self._write(project, "shot_created", {"shot_id": item["shot_id"]})
         return item
+
+    def update_shot(self, project_id, shot_id, patch):
+        """Edit a planned shot in place; renders already recorded stay attached."""
+        project = self.get(project_id)
+        shot = self._find(project["shots"], "shot_id", shot_id)
+        editable = {
+            "prompt", "negative_prompt", "workflow", "reference_assets",
+            "parameters", "duration_seconds", "seed", "scene_id",
+        }
+        changed = []
+        for key, value in (patch or {}).items():
+            if key not in editable:
+                continue
+            shot[key] = value
+            changed.append(key)
+        if not changed:
+            raise FilmError("invalid_payload", "no editable shot field was supplied", status_code=400)
+        shot["updated_at"] = utc_now()
+        self._write(project, "shot_updated", {"shot_id": shot_id, "fields": sorted(changed)})
+        return shot
+
+    def apply_shot_patches(self, project_id, patches):
+        """Apply many planned-shot edits as one revision.
+
+        Every shot id is resolved before anything is mutated, so a bad id
+        rejects the whole batch instead of leaving a half-applied prompt set.
+        """
+        if not patches:
+            raise FilmError("invalid_payload", "shots must not be empty", status_code=400)
+        project = self.get(project_id)
+        editable = {
+            "prompt", "negative_prompt", "workflow", "reference_assets",
+            "parameters", "duration_seconds", "seed", "scene_id",
+        }
+        resolved = []
+        for patch in patches:
+            patch = patch or {}
+            shot = self._find(project["shots"], "shot_id", patch.get("shot_id"))
+            resolved.append((shot, patch))
+        updated = []
+        shot_ids = []
+        for shot, patch in resolved:
+            changed = False
+            for key, value in patch.items():
+                if key == "shot_id" or key not in editable:
+                    continue
+                shot[key] = value
+                changed = True
+            if not changed:
+                continue
+            shot["updated_at"] = utc_now()
+            updated.append(shot)
+            shot_ids.append(shot["shot_id"])
+        self._write(project, "shot_prompts_applied", {"count": len(shot_ids), "shot_ids": shot_ids})
+        return updated
 
     def update_shot_render(self, project_id, shot_id, render):
         project = self.get(project_id)
@@ -211,6 +320,52 @@ class ProjectRepository:
         project["stage"] = "exported"
         self._write(project, "export_recorded", {"export_id": item["export_id"]})
         return item
+
+    def list_revisions(self, project_id):
+        """Every ``revisions/NNNN-event.json`` snapshot, newest metadata only."""
+        self.get(project_id)
+        directory = self._path(project_id).parent / "revisions"
+        if not directory.is_dir():
+            return []
+        items = []
+        for path in sorted(directory.glob("*.json")):
+            serial, _, event = path.name[:-5].partition("-")
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            items.append({
+                "revision": serial,
+                "event": event or "unknown",
+                "at": payload.get("updated_at"),
+                "stage": payload.get("stage"),
+                "counts": {
+                    "assets": len(payload.get("assets") or []),
+                    "shots": len(payload.get("shots") or []),
+                    "screenplays": len(payload.get("screenplays") or []),
+                    "reports": len(payload.get("analysis_reports") or []),
+                },
+            })
+        return items
+
+    def restore_revision(self, project_id, revision):
+        """Write one historical snapshot back as a new revision.
+
+        Every mutation already leaves an immutable revision file, so restoring
+        is append-only: nothing in the history is deleted or rewritten.
+        """
+        self.get(project_id)
+        serial = str(revision)
+        if not re.fullmatch(r"\d{1,6}", serial):
+            raise FilmError("invalid_revision", "revision must be a numeric serial", status_code=400)
+        directory = self._path(project_id).parent / "revisions"
+        matches = sorted(directory.glob(f"{serial}-*.json"))
+        if not matches:
+            raise FilmError("not_found", "revision not found", status_code=404)
+        snapshot = json.loads(matches[0].read_text(encoding="utf-8"))
+        if snapshot.get("project_id") != project_id:
+            raise FilmError("project_mismatch", "revision belongs to another project", status_code=409)
+        return self._write(snapshot, "revision_restored", {"from": serial})
 
     def _replace_collection(self, project_id, key, items, event):
         if not isinstance(items, list):

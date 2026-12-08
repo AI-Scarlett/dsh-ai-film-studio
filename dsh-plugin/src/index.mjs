@@ -1,34 +1,385 @@
-import { callGateway, presentResult, toolCatalog } from "./gateway-client.mjs"
+import { readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+import { callGateway, toolCatalog } from "./gateway-client.mjs"
+import { createProxyHandler, ROUTE_PREFIX } from "./proxy.mjs"
+import { LlmBridge } from "./llm.mjs"
+import { createAiHandler, decomposeScreenplay, optimizeScreenplay, scoreScreenplay, writeScreenplay } from "./ai.mjs"
+import { loadRules } from "./storyboard/engine.mjs"
+import { StorageManager } from "./storyboard/storage.mjs"
+import { createStoryboardHandler, generateStoryboard, learnPromptGenes, redrawStoryboardShot } from "./storyboard-routes.mjs"
+import { CrewStore } from "./crew/store.mjs"
+import { publicRoles } from "./crew/roles.mjs"
+import { runCrewRole } from "./crew/runner.mjs"
+import { createCrewHandler } from "./crew-routes.mjs"
 
 export const name = "dsh-ai-film-studio"
 export const inject = ["tools"]
 
+const DEFAULT_TOKEN_ENV = "FILM_STUDIO_API_TOKEN"
+const DEFAULT_TOKEN_FILE = join(homedir(), ".dsh", "film-studio.token")
+
+// DSH 0.2 requires every tool to declare its canonical output; the gateway
+// returns JSON objects whose shape depends on the endpoint, so the schema stays
+// permissive and the renderer serializes the value for the model.
+const GATEWAY_OUTPUT = {
+  schema: { type: "object", additionalProperties: true },
+  render: (_args, value) => [{ type: "text", text: JSON.stringify(value) }],
+}
+
+/**
+ * Resolve the gateway token lazily, per call.
+ *
+ * Order: inline config, environment variable, token file. Reading the file on
+ * every call means a rotated token takes effect without reinstalling the
+ * bundle or restarting DSH.
+ */
+export function resolveToken(config = {}, env = process.env) {
+  const inline = config.gatewayToken
+  if (typeof inline === "string" && inline.trim()) return inline.trim()
+  const envName = config.gatewayTokenEnv || DEFAULT_TOKEN_ENV
+  const fromEnv = env[envName]
+  if (fromEnv && fromEnv.trim()) return fromEnv.trim()
+  const file = config.gatewayTokenFile || DEFAULT_TOKEN_FILE
+  try {
+    return readFileSync(file, "utf8").trim()
+  } catch {
+    return ""
+  }
+}
+
 export function apply(ctx, config = {}) {
   const baseUrl = config.gatewayBaseUrl || "http://127.0.0.1:8780"
-  const token = process.env.FILM_STUDIO_API_TOKEN || ""
-  const timeoutMs = Number(config.requestTimeoutMs || 15000)
+  const tokenEnv = config.gatewayTokenEnv || DEFAULT_TOKEN_ENV
+  const timeoutMs = Number(config.requestTimeoutMs || 30000)
+  // Remote gateways are opt-in. Point gatewayBaseUrl at the Ubuntu GPU
+  // machine and set allowRemoteGateway plus, ideally, an explicit host list.
+  const options = {
+    allowRemote: config.allowRemoteGateway === true,
+    allowedHosts: Array.isArray(config.allowedGatewayHosts) ? config.allowedGatewayHosts : [],
+  }
+  // Storyboard Studio is merged into this Host: its rules and the shared JSON
+  // library live beside the gateway tools, so the workbench and the agent use
+  // the same locked assets and learned genes as the standalone bundle.
+  let storyboardRules
+  let storyboardStore
+  let storyboardReady
+  try {
+    storyboardRules = loadRules()
+    storyboardStore = new StorageManager({ dataDir: config.storyboardDataDir })
+    storyboardReady = storyboardStore.open()
+    storyboardReady.catch((error) => {
+      ctx.logger?.warn?.(`dsh-ai-film-studio: storyboard data dir unavailable: ${String(error?.message ?? error)}`)
+    })
+  } catch (error) {
+    ctx.logger?.warn?.(`dsh-ai-film-studio: storyboard engine unavailable: ${String(error?.message ?? error)}`)
+    storyboardReady = Promise.reject(error)
+    storyboardReady.catch(() => { /* reported when a route or tool asks */ })
+  }
+  // Virtual crew: 12 role definitions + per-project structured outputs. It
+  // shares the Host LLM bridge but stores separately from the storyboard lab.
+  let crewStore
+  let crewReady
+  try {
+    crewStore = new CrewStore({ dataDir: config.crewDataDir })
+    crewReady = crewStore.open()
+  } catch (error) {
+    ctx.logger?.warn?.(`dsh-ai-film-studio: crew store unavailable: ${String(error?.message ?? error)}`)
+    crewReady = Promise.reject(error)
+    crewReady.catch(() => { /* reported when a route or tool asks */ })
+  }
   const tools = toolCatalog()
   if (ctx.tools && typeof ctx.tools.register === "function") {
     for (const tool of tools) {
       ctx.tools.register({
         name: tool.name,
-        description: `Call the local Film Integration Gateway: ${tool.method} ${tool.path}`,
+        description: `Call the Film Integration Gateway: ${tool.method} ${tool.path}`,
         parameters: { type: "object", additionalProperties: true },
+        output: GATEWAY_OUTPUT,
         async execute(args = {}) {
-          const result = await callGateway({
+          const token = resolveToken(config)
+          if (!token) {
+            const error = new Error(
+              `Film Studio token is not configured. Put it in ${config.gatewayTokenFile || DEFAULT_TOKEN_FILE}, or set ${tokenEnv}.`,
+            )
+            error.code = "GATEWAY_TOKEN_MISSING"
+            throw error
+          }
+          return callGateway({
             baseUrl,
             token,
             method: tool.method,
             path: tool.path,
             args,
             body: tool.method === "GET" ? undefined : args.body || args,
+            options,
             timeoutMs,
           })
-          return { ...result, output: { render: presentResult(result).render } }
         },
       })
     }
   }
-  ctx.logger?.info?.("dsh-ai-film-studio ready; gateway calls stay on localhost")
+
+  // The DSH model bridge is optional: a profile without `llm` keeps the gateway
+  // tools and the browser route simply reports LLM_UNAVAILABLE.
+  let llmBridge = null
+  let bridgeWaiters = []
+  const setLlmBridge = (bridge) => {
+    llmBridge = bridge
+    for (const resolve of bridgeWaiters) resolve(bridge)
+    bridgeWaiters = []
+  }
+  const waitForLlm = (waitMs = 15000) => new Promise((resolve) => {
+    if (llmBridge) {
+      resolve(llmBridge)
+      return
+    }
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(null)
+    }, waitMs)
+    bridgeWaiters.push((bridge) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(bridge)
+    })
+  })
+  const registerAiTool = (name, description, run) => {
+    if (!ctx.tools || typeof ctx.tools.register !== "function") return
+    ctx.tools.register({
+      name,
+      description,
+      parameters: { type: "object", additionalProperties: true },
+      output: GATEWAY_OUTPUT,
+      async execute(args = {}) {
+        const bridge = await waitForLlm()
+        if (!bridge) {
+          const error = new Error("The DSH llm service is unavailable; configure a model route first.")
+          error.code = "LLM_UNAVAILABLE"
+          throw error
+        }
+        return run(bridge, args)
+      },
+    })
+  }
+  registerAiTool(
+    "film_score_screenplay",
+    "Score one screenplay with one or more DSH models and return per-model scores, dimensions, problems and suggestions.",
+    (bridge, args) => scoreScreenplay(bridge, args),
+  )
+  registerAiTool(
+    "film_optimize_screenplay",
+    "Rewrite a screenplay from review opinions with one chosen DSH model and return the new title and body.",
+    (bridge, args) => optimizeScreenplay(bridge, args),
+  )
+  registerAiTool(
+    "film_write_screenplay",
+    "AI screenwriter: mode='create' expands a synopsis into a short-drama screenplay; mode='revise' rewrites the current body using review diagnostics and an optional doctor draft. Returns {title, body, provider, model}.",
+    (bridge, args) => writeScreenplay(bridge, args),
+  )
+  registerAiTool(
+    "film_list_crew_roles",
+    "List the 12 fixed virtual-crew roles (01 screenwriter … 12 continuity supervisor), their departments, upstream/downstream and delivery contracts.",
+    async () => ({ roles: publicRoles() }),
+  )
+  registerAiTool(
+    "film_run_crew_role",
+    "Run one virtual-crew role for a project. Args: project_id, role_id (01–12 or key), model {provider,model}, input (extra instruction/synopsis), optional project snapshot. Fetch the project from the gateway when project is omitted; returns {output,state}.",
+    async (bridge, args = {}) => {
+      if (!crewStore) {
+        const error = new Error("The crew data directory is unavailable; check DSH_HOME permissions.")
+        error.code = "STORE_UNAVAILABLE"
+        throw error
+      }
+      await crewReady
+      let project = args.project && typeof args.project === "object" ? args.project : null
+      const projectId = String(args.project_id || project?.project_id || "")
+      if (!projectId) throw Object.assign(new Error("project_id is required"), { code: "BAD_REQUEST" })
+      if (!project) {
+        const token = resolveToken(config)
+        if (!token) {
+          const error = new Error(`Film Studio token is not configured. Put it in ${config.gatewayTokenFile || DEFAULT_TOKEN_FILE}, or set ${tokenEnv}.`)
+          error.code = "GATEWAY_TOKEN_MISSING"
+          throw error
+        }
+        project = await callGateway({
+          baseUrl,
+          token,
+          method: "GET",
+          path: "/api/projects/{project_id}",
+          args: { project_id: projectId },
+          options,
+          timeoutMs,
+        })
+      }
+      return runCrewRole({
+        bridge,
+        store: crewStore,
+        roleId: args.role_id,
+        project,
+        model: args.model || args.selection,
+        input: typeof args.input === "string" ? args.input : "",
+      })
+    },
+  )
+  registerAiTool(
+    "film_decompose_screenplay",
+    "Decompose a screenplay into dialogue, characters/items, scenes and time-ordered connected shots; duration_budget sets the per-shot range (auto / 2-3s / 3-5s / 6-8s / 8-10s+), genres/style select the shot-language baseline, and every shot returns the 15 field contract plus emotion/language_reason, script_anchor, beat_type and a coverage audit; scenes carry opening_anchor. Returns an analysis document that film_import_analysis can store.",
+    (bridge, args) => decomposeScreenplay(bridge, args),
+  )
+  registerAiTool(
+    "film_generate_storyboard",
+    "Generate visual-asset prompts and per-vendor shot prompts from a script with Storyboard Studio's five-axis engine. meta: {genres, style, duration_budget, aspect_ratio, audio_mode, vendors, modalities, title, filmProjectId}; knownAssets ({characters,scenes,props}) forces prompts for entities already extracted by the screenplay breakdown; planShots ([{time_range,duration_sec,camera,action,dialogue,scene}]) writes prompts for exactly those shots instead of re-breaking the script down; crewBrief injects the 03/04/05/06/09 role deliveries as upstream context; selectionAssets and selectionShots pick a different model per stage as {provider,model} or 'provider/model'.",
+    async (bridge, args = {}) => {
+      if (!storyboardStore) {
+        const error = new Error("The storyboard data directory is unavailable; check DSH_HOME permissions.")
+        error.code = "STORE_UNAVAILABLE"
+        throw error
+      }
+      await storyboardReady
+      return generateStoryboard({
+        bridge,
+        store: storyboardStore,
+        rules: storyboardRules,
+        script: args.script,
+        meta: args.meta || {},
+        knownAssets: args.knownAssets || args.known_assets,
+        planShots: args.planShots || args.plan_shots || [],
+        crewBrief: args.crewBrief || args.crew_brief || "",
+        selectionAssets: args.selectionAssets || args.assetsModel || args.assets_model,
+        selectionShots: args.selectionShots || args.shotsModel || args.shots_model,
+        maxShotsPerScene: Number(config.maxShotsPerScene ?? 24),
+      })
+    },
+  )
+  registerAiTool(
+    "film_redraw_storyboard_shot",
+    "Redraw one storyboard shot from an instruction, carrying previous/next shots and reference assets; returns the normalized shot.",
+    async (bridge, args = {}) => {
+      if (!storyboardStore) {
+        const error = new Error("The storyboard data directory is unavailable.")
+        error.code = "STORE_UNAVAILABLE"
+        throw error
+      }
+      await storyboardReady
+      return redrawStoryboardShot({
+        bridge,
+        rules: storyboardRules,
+        learned: storyboardStore.enabledLearned(),
+        meta: args.meta || {},
+        assets: args.assets || { characters: [], scenes: [], props: [] },
+        shot: args.shot,
+        previous: args.previous,
+        next: args.next,
+        instruction: args.instruction,
+        selection: args.selection || args.model,
+      })
+    },
+  )
+  registerAiTool(
+    "film_extract_prompt_genes",
+    "Distil one working prompt sample into reusable prompt genes, a placeholder skeleton and tags, storing it in the feed-learning library.",
+    async (bridge, args = {}) => {
+      if (!storyboardStore) {
+        const error = new Error("The storyboard data directory is unavailable.")
+        error.code = "STORE_UNAVAILABLE"
+        throw error
+      }
+      await storyboardReady
+      return learnPromptGenes({
+        bridge,
+        store: storyboardStore,
+        taxonomy: args.taxonomy || {},
+        sample: args.sample,
+        selection: args.selection || args.model,
+      })
+    },
+  )
+  const remote = options.allowRemote && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/.test(baseUrl)
+  // Browser half of the plugin (src/client.js): the workbench page lives in the
+  // same window as the rest of DSH, so it reaches the gateway through this
+  // authenticated same-origin route. Registering it needs both the HTTP carrier
+  // and the browser Connection that owns the Host/Origin fence; a headless
+  // profile simply keeps the model-facing tools (including shot edits and
+  // project revision restore).
+  ctx.inject(["webServer", "connection"], (webCtx) => {
+    const handler = createProxyHandler({
+      config,
+      resolveToken: (current) => resolveToken(current),
+      connection: webCtx.connection,
+      logger: webCtx.logger ?? ctx.logger,
+      timeoutMs,
+    })
+    webCtx.effect(
+      () => webCtx.webServer.register({ kind: "prefix", path: ROUTE_PREFIX, handler }),
+      "dsh-ai-film-studio: workbench bridge route",
+    )
+  })
+  // AI stages run on this composition's own llm service, so the page can pick a
+  // provider/model per step without ever holding a provider key. `/film-studio/ai`
+  // is the longer prefix and wins over the gateway proxy above.
+  const llmTimeoutMs = Number(config.llmTimeoutMs || 180000)
+  ctx.inject(["webServer", "connection", "llm"], (aiCtx) => {
+    const bridge = new LlmBridge(
+      {
+        llm: aiCtx.llm,
+        defaultSelection: () => aiCtx.get("agentDefaultModel")?.currentSelection(),
+      },
+      { ...config, requestTimeoutMs: llmTimeoutMs },
+    )
+    setLlmBridge(bridge)
+    aiCtx.effect(
+      () => aiCtx.webServer.register({
+        kind: "prefix",
+        path: "/film-studio/ai",
+        handler: createAiHandler({
+          connection: aiCtx.connection,
+          bridge,
+          logger: aiCtx.logger ?? ctx.logger,
+        }),
+      }),
+      "dsh-ai-film-studio: AI route",
+    )
+    aiCtx.effect(
+      () => aiCtx.webServer.register({
+        kind: "prefix",
+        path: "/film-studio/storyboard",
+        handler: createStoryboardHandler({
+          bridge,
+          connection: aiCtx.connection,
+          rules: storyboardRules,
+          store: storyboardStore,
+          ready: storyboardReady,
+          config,
+          logger: aiCtx.logger ?? ctx.logger,
+        }),
+      }),
+      "dsh-ai-film-studio: storyboard route",
+    )
+    aiCtx.effect(
+      () => aiCtx.webServer.register({
+        kind: "prefix",
+        path: "/film-studio/crew",
+        handler: createCrewHandler({
+          bridge,
+          connection: aiCtx.connection,
+          store: crewStore,
+          ready: crewReady,
+          logger: aiCtx.logger ?? ctx.logger,
+        }),
+      }),
+      "dsh-ai-film-studio: virtual crew route",
+    )
+    ctx.logger?.info?.("dsh-ai-film-studio: AI, storyboard and crew routes ready")
+  })
+  ctx.logger?.info?.(
+    `dsh-ai-film-studio ready; gateway ${baseUrl}${remote ? " (remote LAN mode)" : " (localhost)"}; token ${
+      resolveToken(config) ? "configured" : "missing"
+    }`,
+  )
   return { name, tools: tools.map((tool) => tool.name) }
 }

@@ -1,0 +1,718 @@
+/**
+ * Storyboard Studio engine, merged into the Film Studio Host.
+ *
+ * The five-axis prompt engine and its rule libraries are the same files the
+ * standalone Storyboard Studio bundle uses; this module owns the HTTP route,
+ * the per-stage model selection and the shared data directory.
+ */
+import { LlmBridgeError } from "./llm.mjs"
+import { normalizeSelection } from "./ai.mjs"
+import { readJsonBody } from "./proxy.mjs"
+import { buildLanguageBrief } from "./storyboard/language.mjs"
+import {
+  buildAssetPrompt,
+  buildGoldenPrompt,
+  buildLearnPrompt,
+  buildPlannedShotsPrompt,
+  buildShotRedrawPrompt,
+  buildShotsPrompt,
+  ensureKnownAssets,
+  normalizeAssets,
+  normalizeKnownAssets,
+  normalizePlannedShots,
+  normalizeShots,
+  normalizeSingleShot,
+  publicRules,
+  resolveAxes,
+  splitScenes,
+} from "./storyboard/engine.mjs"
+
+const PREFIX = "/film-studio/storyboard"
+const MAX_BODY_BYTES = 4 * 1024 * 1024
+const EMPTY_ASSETS = { characters: [], scenes: [], props: [] }
+
+/** One client error carrying an HTTP status and a stable code. */
+function httpError(message, code = "BAD_REQUEST", status = 400) {
+  return Object.assign(new Error(message), { code, status })
+}
+
+function sendJson(res, status, payload) {
+  const text = JSON.stringify(payload)
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
+  res.end(text)
+}
+
+/** Merge freshly extracted assets behind the already-locked ones. */
+function mergeAssets(locked, extracted) {
+  const dedupe = (left, right) => {
+    const byName = new Map()
+    for (const item of [...left, ...right]) {
+      if (item && item.name) byName.set(item.name, item)
+    }
+    return [...byName.values()]
+  }
+  return {
+    characters: dedupe(locked.characters ?? [], extracted.characters ?? []),
+    scenes: dedupe(locked.scenes ?? [], extracted.scenes ?? []),
+    props: dedupe(locked.props ?? [], extracted.props ?? []),
+  }
+}
+
+/**
+ * Split extracted entities into small asset-stage batches. One giant asset
+ * answer is the most common truncation point (dozens of props), while a batch
+ * of six stays comfortably inside an 8k answer budget.
+ */
+function buildAssetBatches(known, size = 6) {
+  const entries = []
+  for (const kind of ["characters", "scenes", "props"]) {
+    for (const item of known?.[kind] ?? []) entries.push({ kind, item })
+  }
+  if (entries.length === 0) return [null]
+  const batches = []
+  for (let offset = 0; offset < entries.length; offset += size) {
+    const batch = { characters: [], scenes: [], props: [] }
+    for (const entry of entries.slice(offset, offset + size)) batch[entry.kind].push(entry.item)
+    batches.push(batch)
+  }
+  return batches
+}
+
+/** One batch -> the same shape with each entity isolated (fallback retry). */
+function flattenAssetBatch(batch) {
+  const singles = []
+  for (const kind of ["characters", "scenes", "props"]) {
+    for (const item of batch?.[kind] ?? []) singles.push({ characters: [], scenes: [], props: [], [kind]: [item] })
+  }
+  return singles
+}
+
+/** Give merged batches globally unique ids so shot refs cannot collide. */
+function reindexAssets(assets) {
+  const result = { characters: [], scenes: [], props: [] }
+  const prefix = { characters: "char", scenes: "scene", props: "prop" }
+  for (const kind of ["characters", "scenes", "props"]) {
+    result[kind] = (assets?.[kind] ?? []).map((item, index) => ({
+      ...item,
+      id: `${prefix[kind]}_${String(index + 1).padStart(2, "0")}`,
+    }))
+  }
+  return result
+}
+
+/** The breakdown's fixed shot list, keeping malformed entries as bare actions. */
+function planItems(planShots) {
+  if (!Array.isArray(planShots)) return []
+  return planShots
+    .filter((item) => item != null)
+    .map((item) => (typeof item === "object" ? item : { action: String(item) }))
+}
+
+/** The scene labels a fixed shot list declares, without duplicates. */
+function planSceneTitles(plan) {
+  return [...new Set(plan.map((item) => String(item?.scene ?? "").trim()).filter(Boolean))]
+}
+
+/**
+ * Run the two stages for one script.
+ * @param {object} options `{ bridge, store, rules, script, meta, selectionAssets,
+ *   selectionShots, knownAssets, planShots, maxScriptChars, maxShotsPerScene,
+ *   onEvent, signal }`. `knownAssets` carries entities already extracted by the
+ *   screenplay breakdown; a non-empty `planShots` is a fixed shot list the shot
+ *   stage must fill instead of re-breaking the script.
+ */
+export async function generateStoryboard({
+  bridge,
+  store,
+  rules,
+  script,
+  meta = {},
+  selectionAssets,
+  selectionShots,
+  knownAssets = null,
+  planShots = [],
+  crewBrief = '',
+  maxScriptChars = 24_000,
+  maxShotsPerScene = 24,
+  onEvent = () => {},
+  signal,
+}) {
+  const text = String(script ?? "").trim()
+  if (!text) throw httpError("剧本为空，请先粘贴或导入剧本")
+  if (text.length > maxScriptChars) {
+    throw httpError(`剧本 ${text.length} 字，超过单次上限 ${maxScriptChars} 字，请分场次生成`, "SCRIPT_TOO_LONG", 413)
+  }
+  const axes = resolveAxes(rules, meta)
+  const languageBrief = buildLanguageBrief({
+    genreIds: Array.isArray(meta.genres) ? meta.genres : [],
+    styleId: meta.style || "",
+  })
+  if (axes.vendors.length === 0) throw httpError("请至少勾选一个目标厂商")
+  if (axes.modalities.length === 0) throw httpError("请至少勾选一个生成模态")
+  const assetsModel = normalizeSelection(selectionAssets) || bridge.current()
+  const shotsModel = normalizeSelection(selectionShots) || bridge.current()
+  if (!assetsModel) throw httpError("请先给「分镜资产」选择模型", "LLM_NO_MODEL", 409)
+  if (!shotsModel) throw httpError("请先给「分镜镜头」选择模型", "LLM_NO_MODEL", 409)
+
+  const useLocked = meta.useLockedAssets !== false
+  const locked = useLocked ? store.lockedAssetLists() : { ...EMPTY_ASSETS }
+  const learned = store.enabledLearned()
+  const scenes = splitScenes(text)
+  if (scenes.length === 0) throw httpError("剧本切分后没有场次")
+  const plan = planItems(planShots)
+  const planMode = plan.length > 0
+  const known = knownAssets ? normalizeKnownAssets(knownAssets) : null
+  // The asset stage writes one prompt per entity. Give it every extracted
+  // entity first; the retry below trims to headline entities if the answer is
+  // still too large. A 4k answer budget used to truncate this JSON.
+  const knownForAssets = known
+  const fixedScenes = planSceneTitles(plan)
+  const startScenes = planMode
+    ? fixedScenes.length > 0 ? fixedScenes : ["拆解镜头"]
+    : scenes.map((scene) => scene.title)
+  const notices = []
+  const draftId = meta.projectId || `proj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
+
+  onEvent({ type: "start", projectId: draftId, scenes: startScenes, meta, lockedAssets: locked })
+  if (useLocked && locked.characters.length + locked.scenes.length + locked.props.length > 0) {
+    notices.push(`复用已锁定资产 ${locked.characters.length + locked.scenes.length + locked.props.length} 项`)
+  }
+
+  const assetBatches = buildAssetBatches(knownForAssets)
+  const extractedAll = { characters: [], scenes: [], props: [] }
+  const collectAssets = (payload) => {
+    const normalized = normalizeAssets(payload, locked)
+    notices.push(...normalized.notices)
+    for (const kind of ["characters", "scenes", "props"]) extractedAll[kind].push(...(normalized[kind] ?? []))
+  }
+  for (const [batchIndex, batch] of assetBatches.entries()) {
+    if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
+    const detail = assetBatches.length > 1
+      ? `抽取视觉资产（第 ${batchIndex + 1}/${assetBatches.length} 批，模型 ${assetsModel.provider}/${assetsModel.model}）`
+      : `抽取视觉资产（${scenes.length} 个场次），模型 ${assetsModel.provider}/${assetsModel.model}`
+    onEvent({ type: "stage", stage: "assets", detail })
+    onEvent({ type: "progress", stage: "assets", done: batchIndex, total: assetBatches.length, message: detail })
+    const request = buildAssetPrompt({
+      rules,
+      meta,
+      learned,
+      existing: locked,
+      known: batch,
+      crewBrief,
+      languageBrief,
+      scene: {
+        title: scenes.length > 1 ? `全篇 ${scenes.length} 个场次` : scenes[0]?.title || "全文",
+        text: scenes.map((scene) => scene.text).join("\n\n").slice(0, 12_000),
+      },
+    })
+    try {
+      const payload = await bridge.completeJson({
+        selection: assetsModel,
+        system: request.system,
+        prompt: request.prompt,
+        signal,
+        maxTokens: 8192,
+        label: assetBatches.length > 1 ? `视觉资产 · ${batchIndex + 1}/${assetBatches.length}` : "视觉资产",
+      })
+      collectAssets(payload)
+    } catch (error) {
+      if (error?.code !== "LLM_BAD_JSON" || !batch) throw error
+      // A batch can still overrun if the model writes long text. Isolate each
+      // entity so every answer is small enough to close.
+      notices.push(`第 ${batchIndex + 1} 批资产返回被截断，改为逐个重试`)
+      for (const single of flattenAssetBatch(batch)) {
+        if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
+        const singleRequest = buildAssetPrompt({
+          rules,
+          meta,
+          learned,
+          existing: locked,
+          known: single,
+          crewBrief,
+          languageBrief,
+          scene: {
+            title: scenes.length > 1 ? `全篇 ${scenes.length} 个场次` : scenes[0]?.title || "全文",
+            text: scenes.map((scene) => scene.text).join("\n\n").slice(0, 12_000),
+          },
+        })
+        const payload = await bridge.completeJson({
+          selection: assetsModel,
+          system: singleRequest.system,
+          prompt: singleRequest.prompt,
+          signal,
+          maxTokens: 4096,
+          label: "视觉资产 · 单项",
+        })
+        collectAssets(payload)
+      }
+    }
+  }
+  const extracted = extractedAll
+  const merged = mergeAssets(locked, extracted)
+  const covered = known ? ensureKnownAssets(merged, known) : null
+  if (covered) notices.push(...covered.notices)
+  if (covered) {
+    // The batched asset calls may still skip a known entity. Fill those one by
+    // one so every extracted character/scene/prop ends up with a prompt.
+    const missing = []
+    for (const kind of ["characters", "scenes", "props"]) {
+      for (const item of covered.assets[kind] ?? []) {
+        if (!item.prompt && item.name) missing.push({ kind, item })
+      }
+    }
+    for (const { kind, item } of missing.slice(0, 12)) {
+      if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
+      try {
+        const single = { characters: [], scenes: [], props: [], [kind]: [{ name: item.name, description: item.description || "" }] }
+        const request = buildAssetPrompt({
+          rules,
+          meta,
+          learned,
+          existing: locked,
+          known: single,
+          crewBrief,
+          languageBrief,
+          scene: {
+            title: scenes.length > 1 ? `全篇 ${scenes.length} 个场次` : scenes[0]?.title || "全文",
+            text: scenes.map((scene) => scene.text).join("\n\n").slice(0, 12_000),
+          },
+        })
+        const payload = await bridge.completeJson({
+          selection: assetsModel,
+          system: request.system,
+          prompt: request.prompt,
+          signal,
+          maxTokens: 4096,
+          label: "补齐资产提示词",
+        })
+        const normalized = normalizeAssets(payload, locked)
+        const found = (normalized[kind] ?? []).find((entry) => entry.name === item.name)
+        if (found) {
+          item.prompt = found.prompt || item.prompt
+          if (found.anchors && found.anchors.length) item.anchors = found.anchors
+          if (found.lighting_tag) item.lighting_tag = found.lighting_tag
+          if (item.prompt) notices.push(`补齐拆解实体「${item.name}」的资产提示词`)
+        }
+      } catch {
+        // Keep the empty prompt; the shot stage can still reference the asset.
+      }
+    }
+  }
+  // normalizeAssets starts ids at char_01 per batch; re-index the merge so
+  // refs in the shot stage are globally unique.
+  const assets = covered
+    ? (assetBatches.length > 1 ? reindexAssets(covered.assets) : covered.assets)
+    : (assetBatches.length > 1 ? reindexAssets(merged) : merged)
+  const shots = []
+  const persistPartial = async () => {
+    try {
+      await store.saveProject({
+        id: draftId,
+        title: meta.title || "未命名分镜",
+        script: text,
+        meta: { ...meta, partial: true, progress: { assets: true, shots: shots.length } },
+        assets,
+        shots,
+      })
+    } catch { /* a failed checkpoint must not abort generation */ }
+  }
+  onEvent({ type: "assets", assets })
+  await persistPartial()
+
+  onEvent({
+    type: "stage",
+    stage: "shots",
+    detail: planMode
+      ? `生成拆解镜头提示词（${plan.length} 镜），模型 ${shotsModel.provider}/${shotsModel.model}`
+      : `生成分镜（${scenes.length} 个场次），模型 ${shotsModel.provider}/${shotsModel.model}`,
+  })
+  let cursor = 0
+  if (planMode) {
+    const batchSize = 3
+    const totalBatches = Math.ceil(plan.length / batchSize)
+    const appendPlan = async (batch, label) => {
+      const request = buildPlannedShotsPrompt({ rules, meta, learned, assets, plan: batch, crewBrief, languageBrief })
+      const payload = await bridge.completeJson({
+        selection: shotsModel,
+        system: request.system,
+        prompt: request.prompt,
+        signal,
+        maxTokens: 12288,
+        label,
+      })
+      const normalized = normalizePlannedShots(payload?.shots ?? payload, {
+        axes,
+        assets,
+        plan: batch,
+        startAt: cursor,
+        shotOffset: shots.length,
+      })
+      cursor = normalized.endAt
+      notices.push(...normalized.notices)
+      for (const [offset, shot] of normalized.shots.entries()) {
+        const title = String(batch[offset]?.scene ?? "").trim() || "拆解镜头"
+        shots.push(shot)
+        onEvent({
+          type: "shot",
+          shot,
+          scene: title,
+          sceneIndex: Math.max(0, startScenes.indexOf(title)),
+          total: startScenes.length,
+        })
+      }
+      await persistPartial()
+    }
+    for (let batchIndex = 0; batchIndex < totalBatches; batchIndex += 1) {
+      if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
+      const batch = plan.slice(batchIndex * batchSize, (batchIndex + 1) * batchSize)
+      const label = totalBatches > 1 ? `拆解镜头提示词 · ${batchIndex + 1}/${totalBatches}` : "拆解镜头提示词"
+      onEvent({ type: "progress", stage: "shots", done: batchIndex, total: totalBatches, shots: shots.length, message: label })
+      onEvent({
+        type: "stage",
+        stage: "shots",
+        detail: totalBatches > 1
+          ? `生成镜头提示词（第 ${batchIndex + 1}/${totalBatches} 批，共 ${plan.length} 镜）`
+          : `生成镜头提示词（${plan.length} 镜）`,
+      })
+      try {
+        await appendPlan(batch, label)
+      } catch (error) {
+        if (error?.code !== "LLM_BAD_JSON") throw error
+        // A four-shot answer can still be cut off; retry one shot at a time so
+        // the rest of the plan is not lost.
+        notices.push(`第 ${batchIndex + 1} 批镜头返回被截断，已逐镜重试`)
+        for (const single of batch) {
+          if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
+          await appendPlan([single], `${label} · 单镜`)
+        }
+      }
+    }
+  } else {
+    for (const [index, scene] of scenes.entries()) {
+      if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
+      const request = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: maxShotsPerScene, crewBrief, languageBrief })
+      let payload
+      try {
+        payload = await bridge.completeJson({
+          selection: shotsModel,
+          system: request.system,
+          prompt: request.prompt,
+          signal,
+          maxTokens: 12288,
+          label: `分镜 · ${scene.title}`,
+        })
+      } catch (error) {
+        if (error?.code !== "LLM_BAD_JSON" && error?.code !== "LLM_EMPTY") throw error
+        // A long scene can overrun the answer budget. Fall back to one shot so
+        // the rest of the project still gets a usable (if partial) breakdown.
+        notices.push(`场次「${scene.title}」返回被截断，已降级为单镜重试`)
+        const fallback = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: 1, crewBrief, languageBrief })
+        try {
+          payload = await bridge.completeJson({
+            selection: shotsModel,
+            system: fallback.system,
+            prompt: fallback.prompt,
+            signal,
+            maxTokens: 4096,
+            label: `分镜 · ${scene.title} · 单镜降级`,
+          })
+        } catch (retryError) {
+          notices.push(`场次「${scene.title}」单镜重试仍失败，已跳过：${retryError?.message ?? retryError}`)
+          continue
+        }
+      }
+      const normalized = normalizeShots(payload?.shots ?? payload, {
+        axes,
+        assets,
+        startAt: cursor,
+        shotOffset: shots.length,
+      })
+      cursor = normalized.endAt
+      notices.push(...normalized.notices)
+      for (const shot of normalized.shots) {
+        shots.push(shot)
+        onEvent({ type: "shot", shot, scene: scene.title, sceneIndex: index, total: scenes.length })
+      }
+      onEvent({ type: "scene-done", sceneIndex: index, total: scenes.length, shots: normalized.shots.length })
+      onEvent({ type: "progress", stage: "shots", done: index + 1, total: scenes.length, shots: shots.length, message: `已完成场次 ${index + 1}/${scenes.length}（${shots.length} 镜）` })
+      if (normalized.shots.length === 0) notices.push(`场次「${scene.title}」没有产出可用分镜`)
+      await persistPartial()
+    }
+  }
+
+  const project = await store.saveProject({
+    id: draftId,
+    title: meta.title,
+    script: text,
+    meta: { ...meta, partial: false },
+    assets,
+    shots,
+  })
+  const result = {
+    project,
+    assets,
+    shots,
+    notices: [...new Set(notices)],
+    counts: { shots: shots.length, scenes: startScenes.length },
+  }
+  onEvent({ type: "done", ...result })
+  return result
+}
+
+/** One redrawn shot, shared by the browser route and the model tool. */
+export async function redrawStoryboardShot({
+  bridge,
+  rules,
+  learned = [],
+  meta = {},
+  assets = EMPTY_ASSETS,
+  shot,
+  previous,
+  next,
+  instruction,
+  selection,
+  signal,
+}) {
+  const axes = resolveAxes(rules, meta)
+  const languageBrief = buildLanguageBrief({
+    genreIds: Array.isArray(meta.genres) ? meta.genres : [],
+    styleId: meta.style || "",
+  })
+  const request = buildShotRedrawPrompt({
+    rules,
+    meta,
+    learned,
+    assets,
+    shot: shot ?? {},
+    previous,
+    next,
+    instruction,
+    languageBrief,
+  })
+  const payload = await bridge.completeJson({
+    selection,
+    system: request.system,
+    prompt: request.prompt,
+    signal,
+    maxTokens: 3072,
+    label: "局部重绘",
+  })
+  return normalizeSingleShot(payload, { axes, assets, previous, next })
+}
+
+/** Distil one prompt sample into reusable genes, shared by route and tool. */
+export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, selection, signal }) {
+  const text = String(sample ?? "").trim()
+  if (text.length < 20) throw httpError("样本太短，至少 20 字")
+  const request = buildLearnPrompt({
+    taxonomy: { ...taxonomy, genres: Array.isArray(taxonomy.genres) ? taxonomy.genres : [] },
+    sample: text,
+    goldenCount: 0,
+  })
+  const payload = await bridge.completeJson({
+    selection,
+    system: request.system,
+    prompt: request.prompt,
+    signal,
+    maxTokens: 3072,
+    label: "基因提炼",
+  })
+  const added = await store.addLearned({
+    taxonomy,
+    genes: payload?.genes ?? [],
+    skeleton: String(payload?.skeleton ?? ""),
+    tags: payload?.tags ?? [],
+  })
+  let golden = null
+  if (added.count >= store.goldenThreshold) {
+    const genes = store.categoryGenes(added.key)
+    const goldenPrompt = buildGoldenPrompt({ label: added.key, genes })
+    const distilled = await bridge.completeJson({
+      selection,
+      system: goldenPrompt.system,
+      prompt: goldenPrompt.prompt,
+      signal,
+      maxTokens: 1024,
+      label: "黄金法则",
+    })
+    golden = await store.setGolden(added.key, distilled?.golden ?? [])
+  }
+  return { ...added, golden, learned: store.snapshot().learned }
+}
+
+/** HTTP route `/film-studio/storyboard/*`. */
+export function createStoryboardHandler({ bridge, connection, rules, store, ready, config = {}, logger }) {
+  const maxScriptChars = Number(config.maxScriptChars ?? 24_000)
+  const maxShotsPerScene = Number(config.maxShotsPerScene ?? 24)
+  return async function handle(req, res) {
+    if (!connection || typeof connection.requestRejection !== "function") {
+      sendJson(res, 503, { ok: false, error: { code: "CONNECTION_UNAVAILABLE", message: "This Host has no browser Connection." } })
+      return
+    }
+    const rejection = connection.requestRejection(req)
+    if (rejection !== undefined) {
+      sendJson(res, rejection, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
+      return
+    }
+    if (!bridge) {
+      sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
+      return
+    }
+    try {
+      await ready
+    } catch (error) {
+      sendJson(res, 503, { ok: false, error: { code: "STORE_UNAVAILABLE", message: String(error?.message ?? error) } })
+      return
+    }
+    const url = new URL(String(req.url), "http://film-studio.invalid")
+    const path = url.pathname.slice(PREFIX.length) || "/"
+    const controller = new AbortController()
+    res.on("close", () => {
+      if (!res.writableEnded) controller.abort()
+    })
+    try {
+      if (req.method === "GET" && path === "/bootstrap") {
+        sendJson(res, 200, {
+          ok: true,
+          rules: publicRules(rules),
+          data: store.snapshot(),
+          selection: bridge.current() ?? null,
+          providers: bridge.listProviders(),
+        })
+        return
+      }
+      if (req.method === "GET" && path === "/models") {
+        const provider = url.searchParams.get("provider") ?? ""
+        sendJson(res, 200, { ok: true, provider, models: await bridge.listModels(provider) })
+        return
+      }
+      if (req.method === "GET" && path === "/project") {
+        const id = url.searchParams.get("id") ?? ""
+        const project = store.getProject(id)
+        if (!project) {
+          sendJson(res, 404, { ok: false, error: { code: "NOT_FOUND", message: "项目不存在" } })
+          return
+        }
+        sendJson(res, 200, { ok: true, result: { project } })
+        return
+      }
+      if (req.method !== "POST") {
+        sendJson(res, 405, { ok: false, error: { code: "METHOD_NOT_ALLOWED", message: "该接口只支持 POST" } })
+        return
+      }
+      const body = await readJsonBody(req, MAX_BODY_BYTES)
+      if (path === "/generate") {
+        res.writeHead(200, {
+          "content-type": "application/x-ndjson; charset=utf-8",
+          "cache-control": "no-store",
+          "x-accel-buffering": "no",
+        })
+        res.flushHeaders?.()
+        const send = (event) => {
+          if (!res.writableEnded) res.write(`${JSON.stringify(event)}\n`)
+        }
+        try {
+          await generateStoryboard({
+            bridge,
+            store,
+            rules,
+            script: body?.script,
+            meta: body?.meta ?? {},
+            selectionAssets: body?.selectionAssets,
+            selectionShots: body?.selectionShots,
+            knownAssets: body?.knownAssets ?? null,
+            planShots: Array.isArray(body?.planShots) ? body.planShots : [],
+            crewBrief: typeof body?.crewBrief === "string" ? body.crewBrief.slice(0, 24_000) : "",
+            maxScriptChars,
+            maxShotsPerScene,
+            onEvent: send,
+            signal: controller.signal,
+          })
+        } catch (error) {
+          send({ type: "error", code: error?.code ?? "GENERATE_FAILED", message: String(error?.message ?? error) })
+        }
+        if (!res.writableEnded) res.end()
+        return
+      }
+      if (path === "/shot") {
+        const shot = await redrawStoryboardShot({
+          bridge,
+          rules,
+          learned: store.enabledLearned(),
+          meta: body?.meta ?? {},
+          assets: body?.assets ?? EMPTY_ASSETS,
+          shot: body?.shot,
+          previous: body?.previous,
+          next: body?.next,
+          instruction: body?.instruction,
+          selection: body?.selection,
+          signal: controller.signal,
+        })
+        sendJson(res, 200, { ok: true, shot })
+        return
+      }
+      if (path === "/project") {
+        const project = await store.saveProject({
+          id: body?.id,
+          title: body?.title,
+          script: body?.script,
+          meta: body?.meta,
+          assets: body?.assets,
+          shots: body?.shots,
+        })
+        sendJson(res, 200, { ok: true, result: { project, projects: store.snapshot().projects } })
+        return
+      }
+      if (path === "/project/delete") {
+        const removed = await store.deleteProject(String(body?.id ?? ""))
+        sendJson(res, 200, { ok: true, result: { removed, projects: store.snapshot().projects } })
+        return
+      }
+      if (path === "/asset") {
+        if (body?.action === "unlock") {
+          const removed = await store.unlockAsset({ kind: body?.kind, name: String(body?.name ?? "") })
+          sendJson(res, 200, { ok: true, result: { removed, assets: store.snapshot().assets } })
+          return
+        }
+        const asset = await store.lockAsset({
+          kind: body?.kind,
+          asset: body?.asset,
+          projectId: body?.projectId,
+        })
+        sendJson(res, 200, { ok: true, result: { asset, assets: store.snapshot().assets } })
+        return
+      }
+      if (path === "/learn") {
+        const result = await learnPromptGenes({
+          bridge,
+          store,
+          taxonomy: body?.taxonomy ?? {},
+          sample: body?.sample,
+          selection: body?.selection,
+          signal: controller.signal,
+        })
+        sendJson(res, 200, { ok: true, result: { ...result, categories: store.learnedCategories() } })
+        return
+      }
+      if (path === "/learned") {
+        const category = await store.updateLearned({
+          key: String(body?.key ?? ""),
+          sampleId: String(body?.sampleId ?? ""),
+          patch: body?.patch,
+          remove: body?.remove === true,
+        })
+        sendJson(res, 200, { ok: true, result: { category, learned: store.snapshot().learned } })
+        return
+      }
+      sendJson(res, 404, { ok: false, error: { code: "NOT_FOUND", message: `未知接口：${path}` } })
+    } catch (error) {
+      const status = Number(error?.status) || (error instanceof LlmBridgeError ? 502 : 500)
+      if (!res.headersSent) {
+        sendJson(res, status, { ok: false, error: { code: error?.code ?? "INTERNAL", message: String(error?.message ?? error) } })
+      } else if (!res.writableEnded) {
+        res.end()
+      }
+      logger?.warn?.(`film-studio storyboard: ${path} failed: ${error?.message || error}`)
+    }
+  }
+}

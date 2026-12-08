@@ -25,6 +25,8 @@ SECTION_KIND = {
 
 
 def parse_markdown(text, *, project_id, video=None, report_path=None, model="Qwen3-VL-4B"):
+    # Windows tools sometimes write a UTF-8 BOM; it would hide the first heading.
+    text = text.lstrip("\ufeff")
     sections = _sections(text)
     characters, scenes, shots = [], [], []
     summary_parts = []
