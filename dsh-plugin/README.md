@@ -1,8 +1,8 @@
-# dsh-ai-film-studio
+﻿# dsh-ai-film-studio
 
 DSH sidebar workbench for the local AI film workstation. The Host half registers
 business tools that call Film Integration Gateway; the browser half adds the
-> **0.9.36 scope:** video analysis and ComfyUI/GPU rendering are removed from the plugin. The workbench ends at shot prompts and writing them back to the project. References below to analysis/render/GPU are historical and are not part of the current UI or tool catalog.
+> **0.9.37 scope:** video analysis and ComfyUI/GPU rendering are removed from the plugin. The workbench ends at shot prompts and writing them back to the project. References below to analysis/render/GPU are historical and are not part of the current UI or tool catalog.
 
 **Film studio** sidebar entry and the visual page behind it. GPU admission stays
 in `gpu-orchestrator`.
@@ -99,3 +99,4 @@ New in 0.9.2: the **Projects** tab is intentionally minimal: create a project (w
 New in 0.9.1: both the screenplay and storyboard stages now enforce a concrete structure contract. AI writing and review use the 11-module screenplay standard (project info, synopsis, characters, outline, scenes, scene description, action, dialogue; optional emotion, SFX, ending hook); review returns a per-module `structure_check`, and a local text audit backs it up. Storyboard generation and plan mode use the 15-field shot contract (scene ID, shot ID, duration, shot size, angle, camera, composition, image description, action, expression, dialogue, SFX, lighting, transition, AI mode); `normalizeShots` returns `field_check`/`missing_fields` per shot, the workbench shows missing-field warnings, and the 04 breakdown output carries the same fields.
 
 See `docs/DETAIL.md` for the page tour, security model, and limitations.
+

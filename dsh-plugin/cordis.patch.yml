@@ -14,8 +14,6 @@
 #   allowedGatewayHosts: ["100.106.208.57"]
 # The token is read per call from, in order:
 #   config.gatewayToken, $FILM_STUDIO_API_TOKEN, ~/.dsh/film-studio.token
-# ComfyUI is reached on the same host at port 8188; set comfyuiBaseUrl only if
-# it runs elsewhere.
 - insert:
     - id: dsh-ai-film-studio
       name: dsh-ai-film-studio

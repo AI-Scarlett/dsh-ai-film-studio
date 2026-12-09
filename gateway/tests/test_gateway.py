@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sys
 from pathlib import Path
 
@@ -106,7 +106,7 @@ def test_shot_can_be_edited_after_creation(client):
     project_id = client.post("/api/projects", headers=headers, json={"name": "改镜头"}).json()["project_id"]
     shot = client.post(
         f"/api/shots?project_id={project_id}", headers=headers,
-        json={"prompt": "原始提示词", "workflow": "h3_fl2va", "duration_seconds": 5},
+        json={"prompt": "原始提示词", "duration_seconds": 5},
     ).json()
     response = client.put(
         f"/api/projects/{project_id}/shots/{shot['shot_id']}",
@@ -121,19 +121,6 @@ def test_shot_can_be_edited_after_creation(client):
     project = client.get(f"/api/projects/{project_id}", headers=headers).json()
     assert project["shots"][0]["prompt"] == "改过的提示词"
     assert project["events"][-1]["event"] == "shot_updated"
-
-
-def test_shot_edit_rejects_an_unknown_workflow(client):
-    headers = {"authorization": "Bearer test-token"}
-    project_id = client.post("/api/projects", headers=headers, json={"name": "非法工作流"}).json()["project_id"]
-    shot = client.post(f"/api/shots?project_id={project_id}", headers=headers, json={"prompt": "x"}).json()
-    response = client.put(
-        f"/api/projects/{project_id}/shots/{shot['shot_id']}",
-        headers=headers,
-        json={"workflow": "wan_2_2"},
-    )
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "workflow_not_allowed"
 
 
 def test_revisions_are_listed_and_can_be_restored(client):
@@ -218,7 +205,7 @@ def test_screenplay_breakdown_import_gate_and_reimport_replaces_shots(client):
 
     manual = client.post(
         f"/api/shots?project_id={project_id}", headers=headers,
-        json={"prompt": "手工镜头", "workflow": "h3_fl2va"},
+        json={"prompt": "手工镜头"},
     ).json()
     approved = client.post(
         "/api/reviews", headers=headers, params={"project_id": project_id},
@@ -253,7 +240,7 @@ def test_apply_shot_prompts_updates_two_shots_in_one_revision(client):
     project_id = client.post("/api/projects", headers=headers, json={"name": "批量改词"}).json()["project_id"]
     first = client.post(
         f"/api/shots?project_id={project_id}", headers=headers,
-        json={"prompt": "第一镜", "workflow": "h3_fl2va"},
+        json={"prompt": "第一镜"},
     ).json()
     second = client.post(
         f"/api/shots?project_id={project_id}", headers=headers,
@@ -264,7 +251,7 @@ def test_apply_shot_prompts_updates_two_shots_in_one_revision(client):
     response = client.post(
         f"/api/projects/{project_id}/shots/apply", headers=headers,
         json={"shots": [
-            {"shot_id": first["shot_id"], "prompt": "新第一镜", "seed": 7, "workflow": "h3_ref2va"},
+            {"shot_id": first["shot_id"], "prompt": "新第一镜", "seed": 7},
             {"shot_id": second["shot_id"], "prompt": "新第二镜", "duration_seconds": 4.5},
         ]},
     )
@@ -276,7 +263,6 @@ def test_apply_shot_prompts_updates_two_shots_in_one_revision(client):
     by_id = {shot["shot_id"]: shot for shot in project["shots"]}
     assert by_id[first["shot_id"]]["prompt"] == "新第一镜"
     assert by_id[first["shot_id"]]["seed"] == 7
-    assert by_id[first["shot_id"]]["workflow"] == "h3_ref2va"
     assert by_id[second["shot_id"]]["prompt"] == "新第二镜"
     assert by_id[second["shot_id"]]["duration_seconds"] == 4.5
     applied = project["events"][-1]
@@ -303,3 +289,4 @@ def test_apply_shot_prompts_updates_two_shots_in_one_revision(client):
     empty = client.post(f"/api/projects/{project_id}/shots/apply", headers=headers, json={"shots": []})
     assert empty.status_code == 400
     assert empty.json()["error"]["code"] == "invalid_payload"
+

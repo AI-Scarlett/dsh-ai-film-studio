@@ -126,8 +126,8 @@ class ProjectRepository:
         project["locations"] = document.get("scenes") or project["locations"]
         if screenplay_breakdown:
             # A re-import is a fresh decomposition of the same screenplay: drop
-            # the previous breakdown shots but never touch manually planned or
-            # rendered shots.
+            # the previous breakdown shots but never touch manually planned
+            # shots.
             version = latest_screenplay["version"]
             project["shots"] = [
                 shot for shot in project["shots"]
@@ -139,7 +139,6 @@ class ProjectRepository:
                 shot = dict(shot)
                 shot.setdefault("shot_id", shot.get("id") or new_id("shot"))
                 shot.setdefault("status", "draft")
-                shot.setdefault("renders", [])
                 if screenplay_breakdown:
                     shot["source"] = "decomposition"
                     shot["screenplay_version"] = version
@@ -197,10 +196,8 @@ class ProjectRepository:
             "shot_id": shot.get("shot_id") or new_id("shot"),
             "status": "draft",
             "review_status": "pending",
-            "renders": [],
             "prompt": shot.get("prompt") or "",
             "negative_prompt": shot.get("negative_prompt"),
-            "workflow": shot.get("workflow"),
             "reference_assets": shot.get("reference_assets") or [],
             "parameters": shot.get("parameters") or {},
             "duration_seconds": shot.get("duration_seconds"),
@@ -213,11 +210,11 @@ class ProjectRepository:
         return item
 
     def update_shot(self, project_id, shot_id, patch):
-        """Edit a planned shot in place; renders already recorded stay attached."""
+        """Edit a planned shot in place."""
         project = self.get(project_id)
         shot = self._find(project["shots"], "shot_id", shot_id)
         editable = {
-            "prompt", "negative_prompt", "workflow", "reference_assets",
+            "prompt", "negative_prompt", "reference_assets",
             "parameters", "duration_seconds", "seed", "scene_id",
         }
         changed = []
@@ -242,7 +239,7 @@ class ProjectRepository:
             raise FilmError("invalid_payload", "shots must not be empty", status_code=400)
         project = self.get(project_id)
         editable = {
-            "prompt", "negative_prompt", "workflow", "reference_assets",
+            "prompt", "negative_prompt", "reference_assets",
             "parameters", "duration_seconds", "seed", "scene_id",
         }
         resolved = []
@@ -266,20 +263,6 @@ class ProjectRepository:
             shot_ids.append(shot["shot_id"])
         self._write(project, "shot_prompts_applied", {"count": len(shot_ids), "shot_ids": shot_ids})
         return updated
-
-    def update_shot_render(self, project_id, shot_id, render):
-        project = self.get(project_id)
-        shot = self._find(project["shots"], "shot_id", shot_id)
-        version = len(shot["renders"]) + 1
-        record = dict(render)
-        record["version"] = version
-        record.setdefault("render_id", new_id("render"))
-        record.setdefault("created_at", utc_now())
-        shot["renders"].append(record)
-        if record.get("status"):
-            shot["status"] = record["status"]
-        self._write(project, "shot_render_recorded", {"shot_id": shot_id, "version": version})
-        return record
 
     def review(self, project_id, *, target_type, target_id, decision, reviewer, notes=""):
         if decision not in {"approved", "rejected", "needs_review"}:

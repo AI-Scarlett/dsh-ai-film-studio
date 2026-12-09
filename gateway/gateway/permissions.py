@@ -9,10 +9,8 @@ ACTIONS = {
     "update_screenplay": {"auto": True, "effect": "new_version"},
     "create_storyboard": {"auto": True, "effect": "draft"},
     "check_continuity": {"auto": True, "effect": "read"},
-    "render_shot": {"auto": False, "effect": "gpu_task", "requires": "project_permission"},
     "overwrite_approved_screenplay": {"auto": False, "effect": "overwrite", "requires": "user_confirmation"},
     "delete_asset": {"auto": False, "effect": "delete", "requires": "user_confirmation"},
-    "modify_comfyui_workflow": {"auto": False, "effect": "mutate_workflow", "requires": "user_confirmation"},
     "update_model_or_nodes": {"auto": False, "effect": "forbidden"},
 }
 

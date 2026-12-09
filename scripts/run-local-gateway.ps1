@@ -3,10 +3,8 @@
 #   pwsh -File scripts/run-local-gateway.ps1
 #
 # The DSH plugin is configured for http://127.0.0.1:8780. The token comes from
-# $FILM_STUDIO_API_TOKEN or ~/.dsh/film-studio.token. The default orchestrator
-# is the in-memory stub, so project/screenplay/review/breakdown/prompt work is
-# local; switch config/film-studio.local.yaml to orchestrator.mode: http when
-# the GPU orchestrator is reachable.
+# $FILM_STUDIO_API_TOKEN or ~/.dsh/film-studio.token. This gateway only serves
+# project/screenplay/review/breakdown/storyboard prompt work.
 param(
   [string]$Config = "",
   [int]$Port = 8780
@@ -31,9 +29,7 @@ if (-not $env:FILM_STUDIO_API_TOKEN) {
 $env:FILM_STUDIO_CONFIG = $Config
 $env:PYTHONPATH = @(
   (Join-Path $repo "shared"),
-  (Join-Path $repo "gateway"),
-  (Join-Path $repo "gpu-orchestrator"),
-  (Join-Path $repo "comfyui-adapter")
+  (Join-Path $repo "gateway")
 ) -join [IO.Path]::PathSeparator
 
 Write-Host "Film gateway: http://127.0.0.1:$Port"

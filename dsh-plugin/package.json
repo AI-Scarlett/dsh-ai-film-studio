@@ -1,6 +1,6 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.9.36",
+  "version": "0.9.37",
   "description": "DSH sidebar workbench for the Film Integration Gateway: AI screenwriter from a synopsis, gated AI script review with script-doctor and AI-writer rewrites, screenplay breakdown, merged Storyboard Studio prompt workbench with per-step model routing, render backfill, reviews and GPU status as visual operations.",
   "license": "MIT",
   "type": "module",
@@ -25,7 +25,10 @@
     },
     "compatibility": {
       "dsh": ">=0.1.0 <0.3.0-0",
-      "profiles": ["web", "desktop"],
+      "profiles": [
+        "web",
+        "desktop"
+      ],
       "desktopEvidence": "not-run"
     }
   },
@@ -39,4 +42,3 @@
     "test": "node --test test/*.test.js"
   }
 }
-
