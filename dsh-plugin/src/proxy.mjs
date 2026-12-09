@@ -11,6 +11,11 @@
  */
 
 import { callGateway, callGatewayRaw, findTool, toolCatalog } from "./gateway-client.mjs"
+import { DEFAULT_UPDATE_REPO, executePluginUpdate, readPluginVersion } from "./updater.mjs"
+
+// Version of the code actually running in Host memory. Re-reading package.json
+// for diskVersion lets the panel spot an updated disk copy awaiting reload.
+const LOADED_VERSION = readPluginVersion()
 
 /** Absolute path prefix this plugin owns. */
 export const ROUTE_PREFIX = "/film-studio"
@@ -108,6 +113,9 @@ export function createProxyHandler({
   logger,
   fetchImpl = fetch,
   timeoutMs = 30000,
+  readVersion = readPluginVersion,
+  loadedVersion = LOADED_VERSION,
+  updatePlugin = executePluginUpdate,
 } = {}) {
   const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const options = {
@@ -219,6 +227,17 @@ export function createProxyHandler({
     }
   }
 
+  async function handleUpdatePlugin(res) {
+    const repoSpec = config.updateRepo || DEFAULT_UPDATE_REPO
+    try {
+      const result = await updatePlugin({ repoSpec })
+      json(res, 200, { ok: true, result })
+    } catch (error) {
+      logger?.warn?.(`film-studio proxy: plugin update failed: ${error?.message || error}`)
+      json(res, 200, { ok: false, error: { code: error?.code || "UPDATE_FAILED", message: String(error?.message || error) } })
+    }
+  }
+
   return async function handle(req, res) {
     try {
       const url = new URL(req.url || "/", "http://film-studio.invalid")
@@ -232,7 +251,15 @@ export function createProxyHandler({
       if (isRead) {
         if (route === "/api/state") {
           if (!authorized(req, res)) return
-          json(res, 200, { ok: true, result: gatewayState(baseUrl, token(), options, localMode) })
+          json(res, 200, {
+            ok: true,
+            result: {
+              ...gatewayState(baseUrl, token(), options, localMode),
+              pluginVersion: loadedVersion,
+              diskVersion: readVersion(),
+              updateRepo: config.updateRepo || DEFAULT_UPDATE_REPO,
+            },
+          })
           return
         }
         fail(res, 404, "NOT_FOUND", "Unknown Film Studio route.")
@@ -245,6 +272,11 @@ export function createProxyHandler({
       if (route === "/api/call") {
         if (!authorized(req, res)) return
         await handleCall(req, res)
+        return
+      }
+      if (route === "/api/update-plugin") {
+        if (!authorized(req, res)) return
+        await handleUpdatePlugin(res)
         return
       }
       if (route === "/upload") {

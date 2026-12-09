@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
+    const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
 
     // ---------------------------------------------------------------- copy ---
     const zh = {
@@ -790,6 +791,20 @@ window.__ModuleLoader__.load({
       "system.unavailable": "无法读取 GPU 状态",
       "system.recovery": "恢复原因",
       "system.lock": "占用者",
+
+      "update.versionPending": "v? 待宿主重载",
+      "update.versionRunning": "正在运行 v{version}",
+      "update.versionDiskSuffix": "（磁盘上已是 v{diskVersion}，刷新 DSH 窗口后生效）",
+      "update.versionHostPending": "宿主进程还没重新加载插件",
+      "update.button": "🔄 自动更新",
+      "update.updating": "⏳ 正在通过 DSH 更新...",
+      "update.confirmTitle": "一键自动更新插件",
+      "update.confirmPrompt": "是否立即自动更新插件至最新版本？\n\n插件将通过 DSH 内置包管理器直接从 GitHub (AI-Scarlett/dsh-ai-film-studio) 拉取并安装最新代码。整个过程全自动，无需手动复制地址或重装。更新后刷新界面即可生效。",
+      "update.confirmAction": "开始自动更新",
+      "update.inProgress": "正在通过 DSH 内置包管理器连接 GitHub 下载并安装最新版本，请稍候约 10-15 秒...",
+      "update.success": "🎉 插件已成功通过 DSH 更新{ver}{commit}！按快捷键 Cmd+R 刷新窗口即可生效。",
+      "update.failed": "自动更新失败：{message}。如遇网络波动，可手动在 DSH 插件管理中安装【github:AI-Scarlett/dsh-ai-film-studio】。",
+      "update.reloadNow": "立即刷新网页",
     }
 
     const en = {
@@ -1564,6 +1579,20 @@ window.__ModuleLoader__.load({
       "system.unavailable": "GPU status is unavailable",
       "system.recovery": "Recovery reason",
       "system.lock": "Lock holder",
+
+      "update.versionPending": "v? Reload pending",
+      "update.versionRunning": "Running v{version}",
+      "update.versionDiskSuffix": " (disk has v{diskVersion}; reload the DSH window to activate)",
+      "update.versionHostPending": "The host process has not reloaded the plugin yet",
+      "update.button": "🔄 Auto Update",
+      "update.updating": "⏳ Updating via DSH...",
+      "update.confirmTitle": "One-Click Plugin Update",
+      "update.confirmPrompt": "Update this plugin to the latest version now?\n\nDSH's built-in package manager will pull and install the latest code from GitHub (AI-Scarlett/dsh-ai-film-studio) automatically. Reload the window after updating to activate.",
+      "update.confirmAction": "Start Update",
+      "update.inProgress": "Downloading and installing the latest version from GitHub via DSH package manager, please wait ~10-15 seconds...",
+      "update.success": "🎉 Plugin updated via DSH{ver}{commit}! Press Cmd+R (or reload) to activate.",
+      "update.failed": "Auto update failed: {message}. If the network is unstable, install [github:AI-Scarlett/dsh-ai-film-studio] manually in DSH Plugin Manager.",
+      "update.reloadNow": "Reload Now",
     }
 
     // ------------------------------------------------------------- transport ---
@@ -1603,6 +1632,26 @@ window.__ModuleLoader__.load({
       const response = await fetch("/film-studio/api/state", { headers: { accept: "application/json" } })
       const envelope = await readEnvelope(response)
       if (!response.ok || !envelope || envelope.ok !== true) return null
+      return envelope.result
+    }
+
+    async function apiUpdatePlugin() {
+      const response = await fetch("/film-studio/api/update-plugin", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+      const envelope = await readEnvelope(response)
+      if (!response.ok) {
+        const error = new Error(envelope?.error?.message || `Film Studio update answered ${response.status}`)
+        error.code = envelope?.error?.code || "BRIDGE_ERROR"
+        throw error
+      }
+      if (!envelope || envelope.ok !== true) {
+        const error = new Error(envelope?.error?.message || "Plugin update failed")
+        error.code = envelope?.error?.code || "UPDATE_FAILED"
+        throw error
+      }
       return envelope.result
     }
 
@@ -2182,10 +2231,16 @@ window.__ModuleLoader__.load({
         hint ? h("span", { className: "fs-hint" }, hint) : null)
     }
 
-    function Notice({ notice, onClose }) {
+    function Notice({ notice, onClose, t }) {
       if (!notice) return null
       return h("div", { className: "fs-notice", "data-kind": notice.kind, role: notice.kind === "error" ? "alert" : "status" },
         h("span", { className: "fs-notice-text" }, notice.text),
+        notice.reload && t
+          ? h(Btn, {
+            className: "sm primary",
+            onClick: () => { if (typeof window !== "undefined" && window.location && typeof window.location.reload === "function") window.location.reload() },
+          }, t("update.reloadNow"))
+          : null,
         h("button", { type: "button", className: "fs-notice-close", onClick: onClose, "aria-label": "Dismiss" }, "×"))
     }
 
@@ -7123,13 +7178,15 @@ window.__ModuleLoader__.load({
       const [storyboardProjects, setStoryboardProjects] = useState([])
       const [tab, setTab] = useState("projects")
       const [busy, setBusy] = useState("")
+      const [updating, setUpdating] = useState(false)
+      const [confirmModal, setConfirmModal] = useState(null)
       const [notice, setNotice] = useState(null)
       const [loading, setLoading] = useState(true)
       const [updated, setUpdated] = useState(null)
       const selectedRef = useRef(null)
       const tabsRef = useRef(null)
       const bootedRef = useRef(false)
-      const notify = useCallback((kind, text) => setNotice({ kind, text }), [])
+      const notify = useCallback((kind, text, extra = null) => setNotice(extra ? { kind, text, ...extra } : { kind, text }), [])
       const dismissNotice = useCallback(() => setNotice(null), [])
       const refreshRef = useRef(null)
       const updateModelSettings = useCallback((patch) => {
@@ -7373,6 +7430,40 @@ window.__ModuleLoader__.load({
                         ? h(LearningSection, { studio })
                         : h(SystemSection, { studio })
 
+      const runningVer = gateway && typeof gateway.pluginVersion === "string" ? gateway.pluginVersion : ""
+      const diskVer = gateway && typeof gateway.diskVersion === "string" ? gateway.diskVersion : ""
+      const versionStale = Boolean(runningVer && diskVer && diskVer !== runningVer)
+      const versionBadgeText = runningVer
+        ? (versionStale ? `v${runningVer} → v${diskVer}` : `v${runningVer}`)
+        : t("update.versionPending")
+      const versionBadgeTitle = runningVer
+        ? `${t("update.versionRunning", { version: runningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
+        : t("update.versionHostPending")
+
+      const requestPluginUpdate = () => {
+        setConfirmModal({
+          title: t("update.confirmTitle"),
+          prompt: t("update.confirmPrompt"),
+          confirmText: t("update.confirmAction"),
+          onConfirm: async () => {
+            setUpdating(true)
+            notify("ok", t("update.inProgress"))
+            try {
+              const res = await apiUpdatePlugin()
+              const first = res && Array.isArray(res.results) ? res.results[0] : null
+              const ver = first && first.updatedVersion ? ` (v${first.updatedVersion})` : ""
+              const commit = first && first.commit ? ` [${String(first.commit).slice(0, 7)}]` : ""
+              notify("ok", t("update.success", { ver, commit }), { reload: true })
+              void refresh({ silent: true })
+            } catch (error) {
+              notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+            } finally {
+              setUpdating(false)
+            }
+          },
+        })
+      }
+
       return h("section", { className: "fs-root", "aria-label": t("title") },
         h("style", null, CSS),
         h("header", { className: "fs-header" },
@@ -7380,12 +7471,23 @@ window.__ModuleLoader__.load({
             h("div", { className: "fs-title-block" },
               h("h1", { className: "fs-title" }, t("title")),
               h("p", { className: "fs-sub" }, t("subtitle"))),
-            h("div", { className: "fs-head-actions" },
+            h("div", { className: "fs-head-actions", "data-window-drag-exclude": DESKTOP ? "" : undefined },
               project ? h("span", { className: "fs-project-chip", title: project.project_id }, project.name) : null,
               gateway && !gateway.tokenConfigured
                 ? h(Badge, { tone: "error" }, t("gatewayMissing"))
                 : null,
-              h(Btn, { className: "fs-btn sm", onClick: () => refresh(), disabled: loading },
+              h("span", {
+                className: "fs-version-badge",
+                "data-pending": !runningVer || versionStale ? "true" : "false",
+                title: versionBadgeTitle,
+              }, versionBadgeText),
+              h(Btn, {
+                className: "sm fs-update-btn",
+                onClick: requestPluginUpdate,
+                disabled: loading || updating,
+                title: t("update.confirmTitle"),
+              }, updating ? t("update.updating") : t("update.button")),
+              h(Btn, { className: "fs-btn sm", onClick: () => refresh(), disabled: loading || updating },
                 loading ? t("refreshing") : t("refresh")))),
           h("div", { className: "fs-tabbar" },
             h("nav", { ref: tabsRef, className: "fs-tabs", role: "tablist", "aria-label": t("title") }, tabNodes),
@@ -7408,7 +7510,7 @@ window.__ModuleLoader__.load({
               ? h("div", { className: "fs-notice", "data-kind": "error" },
                 h("span", null, `${t("gatewayMissing")} — ${t("gatewayMissingHint")}`))
               : null,
-            h(Notice, { notice, onClose: dismissNotice })),
+            h(Notice, { notice, onClose: dismissNotice, t })),
           project && (tab === "projects" || tab === "system")
             ? h("div", { className: "fs-wrap" }, h(PipelineBar, { studio }))
             : project
@@ -7417,7 +7519,26 @@ window.__ModuleLoader__.load({
           h(Boundary, null, body),
           h("footer", { className: "fs-footer" },
             h("span", null, t("updated"), ": ", updated ? updated.toLocaleTimeString() : "—"),
-            h("span", null, gateway ? gateway.gatewayBaseUrl : ""))))
+            h("span", null, gateway ? gateway.gatewayBaseUrl : ""))),
+        confirmModal
+          ? h("div", {
+            className: "fs-modal-backdrop",
+            "data-window-drag-exclude": DESKTOP ? "" : undefined,
+          },
+            h("div", { className: "fs-modal", role: "alertdialog", "aria-modal": "true" },
+              h("h3", { className: "fs-modal-title" }, confirmModal.title),
+              h("p", { className: "fs-modal-prompt" }, confirmModal.prompt),
+              h("div", { className: "fs-modal-actions" },
+                h(Btn, { onClick: () => setConfirmModal(null) }, t("cancel")),
+                h(Btn, {
+                  variant: "primary",
+                  onClick: () => {
+                    const cb = confirmModal.onConfirm
+                    setConfirmModal(null)
+                    if (typeof cb === "function") void cb()
+                  },
+                }, confirmModal.confirmText))))
+          : null)
 
     }
 
@@ -7466,6 +7587,14 @@ window.__ModuleLoader__.load({
 .fs-title{margin:0;font-size:20px;line-height:28px;font-weight:500}
 .fs-sub{margin:2px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px;overflow-wrap:anywhere}
 .fs-head-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fs-version-badge{display:inline-flex;align-items:center;padding:4px 8px;border-radius:6px;font-size:11px;line-height:1.2;background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-tertiary);border:.5px solid var(--dsw-alias-border-l3)}
+.fs-version-badge[data-pending=true]{color:var(--dsw-alias-state-business-primary);border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent)}
+.fs-update-btn{border-color:color-mix(in srgb,var(--dsw-alias-state-business-primary) 45%,transparent);color:var(--dsw-alias-state-business-primary);font-weight:500}
+.fs-modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:99999;padding:16px}
+.fs-modal{background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));border:.5px solid var(--dsw-alias-border-l2);border-radius:12px;padding:20px;max-width:420px;width:100%;box-shadow:0 8px 32px rgba(0,0,0,.35)}
+.fs-modal-title{margin:0 0 10px;font-size:16px;font-weight:500;color:var(--dsw-alias-label-primary)}
+.fs-modal-prompt{margin:0 0 20px;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary);white-space:pre-wrap}
+.fs-modal-actions{display:flex;gap:10px;justify-content:flex-end}
 .fs-project-chip{display:inline-flex;align-items:center;max-width:240px;height:22px;padding:0 10px;border-radius:11px;background:var(--dsw-alias-interactive-bg-hover);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fs-tabbar{display:flex;align-items:center;gap:6px;margin:14px 0 0;padding-bottom:10px;min-width:0}
 .fs-tabs{flex:1;min-width:0;display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--dsw-alias-border-l3) transparent;margin:0;padding:0 0 4px}

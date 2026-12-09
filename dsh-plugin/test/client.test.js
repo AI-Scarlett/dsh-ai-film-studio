@@ -180,3 +180,12 @@ test("the page styles with host theme tokens rather than literal colours", () =>
   const literalHex = css.match(/#[0-9a-fA-F]{3,8}\b/g) || []
   assert.deepEqual(literalHex, [], "no literal hex colours in the page CSS")
 })
+
+test("header renders the dynamic version badge and GitHub auto-update action", () => {
+  assert.match(SOURCE, /gateway\.pluginVersion/)
+  assert.match(SOURCE, /gateway\.diskVersion/)
+  assert.match(SOURCE, /\/film-studio\/api\/update-plugin/)
+  assert.match(SOURCE, /github:AI-Scarlett\/dsh-ai-film-studio/)
+  assert.match(SOURCE, /fs-version-badge/)
+  assert.match(SOURCE, /fs-update-btn/)
+})

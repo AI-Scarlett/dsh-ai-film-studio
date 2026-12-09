@@ -1,0 +1,126 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import {
+  DEFAULT_UPDATE_REPO,
+  executePluginUpdate,
+  readPluginVersion,
+  resolveDshPnpm,
+  resolveDshProfiles,
+} from "../src/updater.mjs"
+
+test("readPluginVersion reads the root package version and handles missing files", () => {
+  const version = readPluginVersion()
+  assert.match(version, /^\d+\.\d+\.\d+$/)
+  assert.equal(readPluginVersion(new URL("file:///nonexistent/package.json")), "")
+})
+
+test("resolveDshProfiles targets profiles that install dsh-ai-film-studio", () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-profiles-"))
+  try {
+    const desktop = join(dir, "profiles", "desktop")
+    const web = join(dir, "profiles", "web")
+    mkdirSync(desktop, { recursive: true })
+    mkdirSync(web, { recursive: true })
+    writeFileSync(join(desktop, "package.json"), JSON.stringify({
+      dependencies: { "dsh-ai-film-studio": "github:AI-Scarlett/dsh-ai-film-studio" },
+    }))
+    writeFileSync(join(web, "package.json"), JSON.stringify({
+      dependencies: { "dsh-x-bot-ops-console": "github:AI-Scarlett/x-bot-ops-console" },
+    }))
+    const profiles = resolveDshProfiles({ dshHome: dir })
+    assert.deepEqual(profiles, [{ name: "desktop", dir: desktop }])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("resolveDshProfiles falls back to all existing profiles when none explicitly list the plugin", () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-profiles-fallback-"))
+  try {
+    const desktop = join(dir, "profiles", "desktop")
+    const web = join(dir, "profiles", "web")
+    mkdirSync(desktop, { recursive: true })
+    mkdirSync(web, { recursive: true })
+    writeFileSync(join(desktop, "package.json"), "{}")
+    writeFileSync(join(web, "package.json"), "{}")
+    const profiles = resolveDshProfiles({ dshHome: dir })
+    assert.deepEqual(profiles, [
+      { name: "desktop", dir: desktop },
+      { name: "web", dir: web },
+    ])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("resolveDshPnpm locates the bundled pnpm script under DSH_HOME", () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-pnpm-"))
+  try {
+    const pnpmMjs = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin", "pnpm.mjs")
+    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin"), { recursive: true })
+    writeFileSync(pnpmMjs, "")
+    assert.equal(resolveDshPnpm({ dshHome: dir, env: {}, resourcesPath: "" }), pnpmMjs)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("executePluginUpdate installs from github:AI-Scarlett/dsh-ai-film-studio and reads updated metadata", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-update-"))
+  try {
+    const desktop = join(dir, "profiles", "desktop")
+    const pkgDir = join(desktop, "node_modules", "dsh-ai-film-studio")
+    const pnpmBin = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin", "pnpm.mjs")
+    const nodeBin = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "node", "bin", "node")
+    mkdirSync(pkgDir, { recursive: true })
+    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin"), { recursive: true })
+    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "node", "bin"), { recursive: true })
+    writeFileSync(pnpmBin, "")
+    writeFileSync(nodeBin, "")
+    writeFileSync(join(desktop, "package.json"), JSON.stringify({
+      dependencies: { "dsh-ai-film-studio": DEFAULT_UPDATE_REPO },
+    }))
+
+    const calls = []
+    const result = await executePluginUpdate({
+      dshHome: dir,
+      env: {},
+      resourcesPath: "",
+      platform: "darwin",
+      execFileImpl: (command, args, opts, cb) => {
+        calls.push({ command, args, opts })
+        writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.10.99" }))
+        writeFileSync(
+          join(desktop, "pnpm-lock.yaml"),
+          "dsh-ai-film-studio@https://codeload.github.com/AI-Scarlett/dsh-ai-film-studio/tar.gz/deadbeef1234567890abcdef:\n",
+        )
+        cb(null, "Done in 1.2s", "")
+      },
+    })
+
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].command, nodeBin)
+    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", DEFAULT_UPDATE_REPO])
+    assert.equal(result.success, true)
+    assert.equal(result.targetSpec, DEFAULT_UPDATE_REPO)
+    assert.equal(result.results[0].profile, "desktop")
+    assert.equal(result.results[0].updatedVersion, "0.10.99")
+    assert.equal(result.results[0].commit, "deadbeef1234567890abcdef")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("executePluginUpdate rejects invalid repo specs and missing profiles", async () => {
+  await assert.rejects(() => executePluginUpdate({ repoSpec: "bad spec with spaces" }), /Invalid plugin repository/)
+  const emptyDir = mkdtempSync(join(tmpdir(), "film-studio-empty-"))
+  try {
+    await assert.rejects(() => executePluginUpdate({ dshHome: emptyDir }), /未检测到 DSH 本地 Profile/)
+  } finally {
+    rmSync(emptyDir, { recursive: true, force: true })
+  }
+})

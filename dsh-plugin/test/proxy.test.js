@@ -269,4 +269,52 @@ test("readJsonBody parses a JSON object and rejects malformed input", async () =
   await assert.rejects(() => readJsonBody(Readable.from([Buffer.from("{oops")])), (error) => error.code === "BAD_JSON")
 })
 
+test("state reports running and disk plugin versions and update-plugin invokes the updater", async () => {
+  const seen = []
+  const h = handler({
+    loadedVersion: "0.10.1",
+    readVersion: () => "0.10.2",
+    updatePlugin: async (opts) => {
+      seen.push(opts)
+      return { success: true, results: [{ profile: "desktop", updatedVersion: "0.10.2", commit: "abcdef1" }] }
+    },
+  })
+
+  const stateRes = new FakeResponse()
+  await h(fakeRequest({ method: "GET", url: `${ROUTE_PREFIX}/api/state` }), stateRes)
+  await settle(stateRes)
+  assert.equal(stateRes.status, 200)
+  const state = stateRes.json()
+  assert.equal(state.ok, true)
+  assert.equal(state.result.pluginVersion, "0.10.1")
+  assert.equal(state.result.diskVersion, "0.10.2")
+  assert.equal(state.result.updateRepo, "github:AI-Scarlett/dsh-ai-film-studio")
+
+  const rejected = new FakeResponse()
+  await handler({ connection: { requestRejection: () => 403 }, updatePlugin: async () => ({}) })(
+    fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), rejected)
+  await settle(rejected)
+  assert.equal(rejected.status, 403)
+
+  const updateRes = new FakeResponse()
+  await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), updateRes)
+  await settle(updateRes)
+  assert.equal(updateRes.status, 200)
+  assert.deepEqual(seen, [{ repoSpec: "github:AI-Scarlett/dsh-ai-film-studio" }])
+  assert.equal(updateRes.json().ok, true)
+  assert.equal(updateRes.json().result.results[0].updatedVersion, "0.10.2")
+
+  const failingHandler = handler({
+    updatePlugin: async () => {
+      throw new Error("network unreachable")
+    },
+  })
+  const failRes = new FakeResponse()
+  await failingHandler(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), failRes)
+  await settle(failRes)
+  assert.equal(failRes.status, 200)
+  assert.equal(failRes.json().ok, false)
+  assert.match(failRes.json().error.message, /network unreachable/)
+})
+
 
