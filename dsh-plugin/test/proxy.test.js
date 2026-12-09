@@ -229,6 +229,41 @@ test("gatewayState reports remote mode from the configured host", () => {
   assert.equal(gatewayState("http://100.106.208.57:8780", "t").tools >= 15, true)
 })
 
+test("local mode needs no token and reports itself as configured", async () => {
+  assert.equal(gatewayState("local", "", {}, true).tokenConfigured, true)
+  const calls = []
+  const localGateway = {
+    callGateway: async (input) => {
+      calls.push(input)
+      return { project_id: "project_local" }
+    },
+    callGatewayRaw: async () => new Response("{}", { status: 200 }),
+  }
+  const localHandler = createProxyHandler({
+    config: { gatewayBaseUrl: "local" },
+    localMode: true,
+    gateway: localGateway,
+    connection,
+    resolveToken: () => "",
+    logger: { warn: () => {} },
+  })
+  const stateRes = new FakeResponse()
+  await localHandler(fakeRequest({ method: "GET", url: `${ROUTE_PREFIX}/api/state` }), stateRes)
+  await settle(stateRes)
+  assert.equal(stateRes.json().result.tokenConfigured, true)
+  assert.equal(stateRes.json().result.local, true)
+
+  const callRes = new FakeResponse()
+  await localHandler(fakeRequest({
+    method: "POST",
+    url: `${ROUTE_PREFIX}/api/call`,
+    body: { tool: "film_list_projects", args: {} },
+  }), callRes)
+  await settle(callRes)
+  assert.equal(callRes.json().ok, true)
+  assert.equal(calls.length, 1)
+})
+
 test("readJsonBody parses a JSON object and rejects malformed input", async () => {
   assert.deepEqual(await readJsonBody(Readable.from([Buffer.from('{"a":1}')])), { a: 1 })
   await assert.rejects(() => readJsonBody(Readable.from([Buffer.from("{oops")])), (error) => error.code === "BAD_JSON")

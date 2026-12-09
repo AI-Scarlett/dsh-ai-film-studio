@@ -1,102 +1,47 @@
-﻿# dsh-ai-film-studio
+# dsh-ai-film-studio
 
-DSH sidebar workbench for the local AI film workstation. The Host half registers
-business tools that call Film Integration Gateway; the browser half adds the
-> **0.9.37 scope:** video analysis and ComfyUI/GPU rendering are removed from the plugin. The workbench ends at shot prompts and writing them back to the project. References below to analysis/render/GPU are historical and are not part of the current UI or tool catalog.
+DSH sidebar workbench for the AI short-drama pipeline.
 
-**Film studio** sidebar entry and the visual page behind it. GPU admission stays
-in `gpu-orchestrator`.
+The plugin is **standalone by default**: the Host embeds the project backend, so
+there is no separate FastAPI gateway and no token to configure. Projects live
+under `$DSH_HOME/film-studio-data` (Windows: `%USERPROFILE%\.dsh\film-studio-data`).
 
-- Host: `src/index.mjs` (tools + authenticated same-origin bridge), `src/proxy.mjs`, `src/gateway-client.mjs`
-- AI review: `src/llm.mjs` (DSH `ctx.llm` bridge), `src/ai.mjs` (multi-model score / rewrite), routes under `/film-studio/ai`
-- Storyboard Studio (merged): `src/storyboard/` (five-axis prompt engine, rule libraries, shared JSON library), `src/storyboard-routes.mjs`, routes under `/film-studio/storyboard`
-- Client: `src/client.js` (sidebar icon + workbench page, plain module-loader bundle)
-- The page never receives the gateway token or provider keys: operations go through `/film-studio/...` on the Host, and model calls run on the Host's own `ctx.llm`.
-- Local gateway: `pwsh -File scripts/run-local-gateway.ps1` starts the gateway at `http://127.0.0.1:8780` with `config/film-studio.local.yaml`; the bundled plugin config points there. Switch the plugin row to the Ubuntu address for the Tailscale deployment.
+## Install
 
-New in 0.3.0: an **AI review** tab with per-step model selection, multi-model screenplay scoring, and a rewrite that saves as a new screenplay version.
+```text
+github:AI-Scarlett/dsh-ai-film-studio
+```
 
-New in 0.4.0: the **Storyboard lab** tab merges Storyboard Studio's five-axis engine (visual assets, per-vendor T2V/I2V/V2V shot prompts) and uses different models for the asset and shot stages. The same engine is exposed as the `film_generate_storyboard` tool and shares the standalone bundle's JSON library.
+Open **影视工作室** and create a project. No gateway process is needed.
 
-New in 0.5.0: the Storyboard lab also has the project library (load/delete/save), JSON/Markdown export, locked-asset locking/unlocking, the feed-learning library (extract genes, enable/disable, delete, golden rules), the read-only rule library view, and per-shot redraw with a written instruction.
+## Current scope
 
-New in 0.5.1: inline editing for asset prompts (a locked asset is updated in the shared library) and for learned genes/skeletons; the redraw and gene-extraction stages are also exposed as the `film_redraw_storyboard_shot` and `film_extract_prompt_genes` tools.
+```text
+project → screenplay → AI review → breakdown → shot assets → shot prompts → write back
+```
 
-New in 0.5.2: screenplay scoring and rewrite run as Host-side jobs (`/film-studio/ai/jobs`), so switching to another DSH panel or refreshing the page no longer loses a long score; the page resumes from the recorded job for the same project and screenplay version (results kept in Host memory for two hours).
+Video analysis, ComfyUI and GPU rendering have been removed.
 
-New in 0.6.0: an **analysis → screenplay decomposition** card extracts dialogue, characters/items, scenes and time-ordered shots whose actions continue from the previous shot; the result is written into the project (analysis report + new screenplay version) and the page offers the next step into Storyboard lab. Storyboard Studio is now fully native inside this plugin (its own engine, routes and client tab), and the standalone `storyboard-studio` bundle is disabled.
+## Architecture
 
-New in 0.7.0: the whole production flow is connected. A project can start empty or from a screenplay in one action; **Script review** records an approval decision that gates breakdown; the new **Breakdown** tab extracts dialogue, cast, items, scenes and shots into the project with re-import deduplication; **Storyboard lab** auto-loads the approved screenplay, the extracted entities and the fixed shot list, writes prompts for exactly those shots, links its saved project to the film project (`filmProjectId`), and can write the generated prompts back to the project shots in one batch. A four-step flow ribbon on every tab shows where the project is.
+- Host: `src/index.mjs` (tools + same-origin bridge), `src/local-backend.mjs`
+  (embedded project/screenplay/version backend), `src/proxy.mjs`
+- AI: `src/llm.mjs` (DSH `ctx.llm` bridge), `src/ai.mjs` (score, doctor,
+  decompose, writer), `src/narrative.mjs` (narrative design + genre matrix)
+- Storyboard Studio (merged): `src/storyboard/`, `src/storyboard-routes.mjs`
+- Client: `src/client.js` (sidebar + workbench page)
 
-New in 0.8.0: the **AI screenwriter** persona is available at both ends of the script stage. On the Projects page, a synopsis can be expanded into an approvable first episode (create mode); after review, the AI review tab can rewrite a new version from the review diagnostics plus the script-doctor draft (revise mode). The script doctor and AI screenwriter are separate model choices, and the screenwriter is also exposed as the `film_write_screenplay` tool. Script review now enforces the six short-drama laws, and the storyboard engine splits the asset designer, shot executor and single-shot redrawer into their own fixed personas with director's four elements.
+## Optional remote gateway
 
-New in 0.9.0: the **V2.0 12-role virtual crew** is woven into the existing production flow rather than a separate page. All twelve roles (01 screenwriter, 02 script doctor, 03 character/relationship architect, 04 director, 05 cinematographer, 06 acting coach, 07 character designer, 08 scene designer, 09 props/costume, 10 image-prompt engineer, 11 video-prompt engineer, 12 continuity supervisor) have fixed system prompts, upstream/downstream contracts, per-role model routes and versioned structured deliveries. Global rules (LOCKED/EDITABLE/TEMPORARY data, clean frames, 3–5s single-shot, I2V/R2V split, no cross-role edits) are injected into every role. Outputs store under `$DSH_HOME/film-studio-crew`; the page also exposes `film_list_crew_roles` and `film_run_crew_role` to the DSH agent.
+Only if you deliberately point at an older external gateway:
 
-New in 0.9.34: generated work is now checkpointed per project. A completed breakdown is auto-saved to the project as a draft analysis version, so leaving the studio no longer loses characters/scenes/shots. Storyboard generation saves a partial project after the asset stage and after every scene/batch, with a version number and a “partial” badge; a network error reports how many shots were saved, and “Import from project” can reopen that partial project. Shot generation also streams a progress bar (assets batches, scenes/batches and shot count) instead of a black box.
+```yaml
+mode: remote
+gatewayBaseUrl: http://your-gateway:8780
+allowRemoteGateway: true
+allowedGatewayHosts:
+  - your-gateway
+```
 
-New in 0.9.33: a truncated JSON answer in **normal (non-planned) shot generation** no longer fails the whole job. The scene is retried as a one-shot fallback, and if that also fails it is skipped with a visible notice; planned batches already had the one-shot retry.
-
-New in 0.9.32: “从项目导入” now loads the linked Storyboard project when one exists (script, assets, prompts), instead of only seeding the script. If there is no linked project, the prompt page explains that import cannot invent prompts and offers a direct “去分镜资产生成” action. A generation that finishes with zero shots now shows an explicit error instead of silently switching to an empty prompt page.
-
-New in 0.9.31: the quality standard is now a **gate**, not just a report. “审核通过” stays disabled until the 13-dimension weighted score is ≥ 80, all 11 format modules are present, there is no compliance veto, and all five AI-generability checks pass. The review page explains exactly which condition is blocking it.
-
-New in 0.9.30: the screenplay standard now separates **format** from **content quality**. Format is the existing 11-module checklist; content is a weighted 13-dimension review — commercial positioning 8, structure 12, opening hook 8, episode pacing 12, conflict 10, character/motivation 10, emotion 8, twist/suspense 7, dialogue 5, scene/producibility 7, logic/continuity 7, compliance 3, AI generability 3. Compliance is an independent veto; AI generability checks character reproducibility, scene generability, action executability, shot decomposability and visual continuity. The writer/doctor prompts now carry these requirements, the score panel shows format status, weighted score, compliance veto, AI five checks and the 80-point pass line, and System has a “剧本生成要求” table explaining the logic.
-
-New in 0.9.29: provider errors are translated. MiniMax’s `402 insufficient_balance_error (1008)` now reads “模型账户余额不足，请充值或改用其他模型” instead of dumping raw JSON; auth failures and rate limits get their own actionable messages too.
-
-New in 0.9.28: long breakdowns are now **checkpointed per chunk** under `$DSH_HOME/film-studio-ai-jobs`. If the plugin reloads, the page refreshes, or a chunk fails, pressing “重新拆解” resumes from the last completed chunk instead of redoing the whole screenplay; completed chunks are skipped. A lost job now says “拆解任务已中断” instead of failing silently.
-
-New in 0.9.27: optional 05/06/09 crew moved to the correct point: **after breakdown, before prompt generation**, on the “1 分镜资产” page. They read the breakdown shot list/entities and produce upstream constraints; they do not run during breakdown and are not required.
-
-New in 0.9.26: **分镜设置 moved into 拆解**. Runtime, shot-duration range, genre, style, aspect, audio, vendor and modality are chosen on the breakdown page together with the optional 05/06/09 crew cards, and are saved as the Storyboard lab's starting configuration. The lab is now only **1 分镜资产 → 2 分镜提示词 → 3 连续性 → 4 生成**, removing the two confusing pre-tabs.
-
-New in 0.9.25: breakdown now streams **step progress** back to the page — split count, current chunk (`3/11`), accumulated shots/dialogue, compact retry and final coverage check, with a progress bar. The storyboard stages are numbered 1–6 and each header says exactly what it does and what comes next; “generate prompts” lives on Shot assets / Shot prompts, not on Shot setup. The top tab bar now shows a draggable horizontal scrollbar instead of only step-by-step arrows.
-
-New in 0.9.24: a breakdown chunk that returns **empty text** is no longer a fatal “3/11 没有返回文本” failure. The chunk is retried once with the compact prompt, then split at a paragraph/sentence boundary and merged if it is still empty; only a genuinely unsplittable empty chunk fails now.
-
-New in 0.9.23: breakdown now uses a three-part hard binding instead of “source_text by convention”. Every scene must declare an `opening_anchor` (time / location / core state) and its first 1–2 shots must show it; every shot must declare a `script_anchor` (the exact screenplay line/action beat); `beat_type` must be `剧本节拍` or `视觉补镜`, and visual fills may only add empty/detail/reaction coverage, never new plot, characters or dialogue. A deterministic coverage audit checks every dialogue line, shot anchor and scene opening anchor; if anything is unclaimed the breakdown is marked failed and the “write to project” action is blocked.
-
-New in 0.9.22: breakdown and shot prompts now enforce the screenplay's opening hook. Shot 1 must be the first three seconds of conflict — the first aggressive line, the first conflict action or the first strong emotion — and environment-only opens (lights, corridor, walking, flashback setup) are explicitly banned. Every shot now carries `source_text` (the exact screenplay passage it covers), shown on the shot card, so a mismatch is visible instead of hidden; the planned-shot prompt also carries that source line.
-
-New in 0.9.21: AI screenwriting now **auto-saves the generated draft as a screenplay version** instead of leaving it only in component state; the 剧本 tab always sees it, and the success state offers “去剧本查看”. Episode count `1` is treated as a **single-episode short drama** (one complete episode, no multi-episode outline), and the create prompt now requires **full synopsis coverage**: every event, character, location, key line and the ending must enter the screenplay, with no fixed 600–800-character cap and no stopping halfway.
-
-New in 0.9.20: **投喂学习** is now its own top-level tab, placed after 系统 under the 学习 group. It no longer sits inside 分镜资产; the asset stage is only about this project, and the learning tab manages the reusable gene library (model, sample, taxonomy, enable/disable, edit/delete).
-
-New in 0.9.19: the big “制作流程” card is gone from most tabs — it stays only on 项目 and 系统; every other tab gets a single compact **主流程 / 可选** text strip under the tab bar, with completed steps in the accent colour and the current step bold. Breakdown vs Shot Setup is now spelled out in the UI: Breakdown only extracts content (dialogue/cast/items/scenes/shots) and never chooses visual style or generates prompts; Shot Setup only chooses prompt-generation specs and never re-breaks down the screenplay.
-
-New in 0.9.18: top tabs are grouped as **主流程 / 辅助资料 / 学习**; AI scoring, crew, analysis, dialogue, cast and storyboard carry a small **可选** marker so non-essential views no longer look like required steps, and a pair of ‹ › scroll buttons sits at the end of the tab bar for narrow plugin widths. The Storyboard stages also lost duplicate actions: one primary flow action stays in the header, “regenerate” moved into the setup card, and revision cards only repeat “fix this” when there is actually an issue list.
-
-New in 0.9.17: the Storyboard lab now lives in **top-level tabs in business order**: 分镜设置 → 岗位 → 分镜资产 → 分镜提示词 → 连续性. Each tab only shows that stage's content; the nested sub-tabs are gone. Target runtime moved back to screenplay generation as a **range** (`单集时长区间`, e.g. 90–120s), and Breakdown now selects a **per-shot duration range** (`按需自动 / 2–3s / 3–5s / 6–8s / 8–10s+`) instead of a fixed total runtime.
-
-New in 0.9.16: the Storyboard lab is simplified around one top **生成设置** card — genre, style, duration/max, aspect and audio in one place; vendors/modalities move into Advanced; the 23-genre checklist becomes a single select; the large rules reference is removed from the lab (it lives in System). A current-selection strip stays visible on every sub-tab with an Adjust action. Breakdown briefly asked for a **target runtime** here; 0.9.17 corrected that: runtime belongs to screenplay generation (as a range), and Breakdown selects a per-shot duration range instead.
-
-New in 0.9.15: role deliveries are explained in plain language. `REVISION_REQUIRED` now says “this is a review verdict, not a system error”; issue lists are rendered as severity / location / problem / suggestion / responsible role instead of raw JSON, each with a “fix this item” jump. If the model returns only status metadata, the card offers “Ask AI to fill the issue list” plus “fix in shots / assets / screenplay”; raw JSON stays folded away. The role-12 prompt now forbids returning `REVISION_REQUIRED` with no concrete issue.
-
-New in 0.9.14: the Storyboard lab is split into **flow-ordered sub-tabs** — 剧本与设置 → 岗位 → 资产 → 分镜 → 连续性 — so generation, crew cards, assets, shot prompts and continuity no longer pile into one long page. Also fixed the stale duration warning: after switching to “按需自动”, the old shot flags are hidden and a “重新生成后生效” notice appears instead, with a direct regenerate action. The warning no longer keeps counting shots generated under the old budget.
-
-New in 0.9.13: shot duration is now **flexible**. The Storyboard lab defaults to “按需自动”: it calculates each shot from dialogue speech rate + pauses + action buffer, with a user-set maximum (1–20s, default 20) instead of forcing every shot into 3–5s. Breakdown can now produce shots up to 20s, and the plan stage preserves a longer shot instead of clamping it to the short-drama budget. The 3–5s warning now only appears when the line genuinely exceeds the chosen upper bound.
-
-New in 0.9.12: every visual style in the System tab now starts with a plain-language “what it is / what stories it suits / when to use / when to avoid” before listing production, environment, lighting, palette and texture. Duration budgets, aspect ratios, audio modes and generation modalities also carry beginner explanations; the screenplay and storyboard data contracts now explain every field instead of only naming it. Default genre/style buttons remain; the System tab is a learning page, not a control panel.
-
-New in 0.9.11: each genre in the System tab now teaches **what story it tells** before showing camera rules. Every one of the 23 genres has a story description, core conflict, audience and common scenes; the live 创作坐标 details show story → conflict → audience → scenes → camera/rhythm/micro-actions/beat/avoid. The same story/conflict/audience is injected into the 04/11 `languageBrief`, so the visual grammar is tied to the drama, not just decorative camera labels.
-
-New in 0.9.10: genre and visual style now have **defaults**. Open System → 创作坐标 → 题材/画面风格 and press “设为默认” on one item. New projects, the breakdown selector and the Storyboard lab all start from that default and remain changeable in their dropdowns. The New Project genre is now a dropdown populated from the 23-genre rule library instead of a free-text input.
-
-New in 0.9.8: the visual library is now **explicitly matched to the existing rule genres**. All ten selectable rule genres resolve to a profile: family→family, revenge→revenge, melodrama→urban_romance, youth→youth, craft→inspiring_craft, suspense→suspense, comedy→comedy, action→wuxia, commercial→commercial, explainer→explainer. The three rule-only genres (craft, commercial, explainer) are added as extensions, and the other 13 reference genres (palace intrigue, xianxia, horror, rural, time travel, sci-fi, workplace, war, medical, crime, myth, clan, survival) are now real rule genres in `genres.json`. The rule dropdowns and the language library are unified at 23 genres, with a matching table on the System tab.
-
-New in 0.9.7: shot language is now **called by the storyboard engine**, not just displayed on the System tab. `language.mjs` holds the 20-genre visual library, 8-dimension shot-language library and emotion/scene/light/colour maps; `buildLanguageBrief()` is injected into 04 breakdown, 11 shot-plan prompts, asset prompts and single-shot redraw. Breakdown now has genre/style selectors. Every shot carries `emotion` and `language_reason`, and selected genre/style shapes the shot-size/angle/movement/composition baseline while story and emotion remain the final override.
-
-New in 0.9.6: the System tab's **shot-language** section is now a real reference library: 8 dimensions (shot size, angle, movement, composition, lens/DOF, focus, transition, special shots), a 20-genre visual-style table (core, visual keywords, shot sizes/angles/movements/composition, scenes), scene/light/color language, a 10-row emotion→shot mapping, 6 genre shot-combination templates, and the core principle that genre sets the baseline style while story/emotion/scene choose each shot. It also lists the six planned knowledge databases and the three next deepening modules.
-
-New in 0.9.5: the System tab now explains the **operating logic of each stage** — run logic, specific requirements, system abilities, deliverables and gates — and adds a **creative-coordinate library** read from the live storyboard rules: genres (camera/rhythm/micro-actions/beats/avoid), visual styles (production/environment/lighting/palette/texture), duration budgets, aspect/audio and vendors/modalities, plus a **shot-language guide** (shot size, angle, camera movement, composition, lighting, transitions, sound). The screenplay stage now spells out its exact constraints: 600–800-character scene body, 250–350 dialogue characters, ≤25 characters per line, ≤3 scenes, first-3s hook, 30s reversal, ending hook, 11 required modules and structure audit.
-
-New in 0.9.4: the **System** tab is now a pure capability graph, not a GPU dashboard and not a project console. It shows the nine production-stage capabilities (needs / abilities / deliverables / hard constraints), then 12 “role soul” cards (what the role does, one-line soul, beliefs, personality and tone, professional instincts, musts, prohibitions, self-check, output contract), then three auxiliary capabilities (single-shot redrawer, reverse prompt engineer, prompt librarian), then the screenplay 11-module, storyboard 15-field and ID/duration contracts. No project status and no “enter this step” actions.
-
-New in 0.9.3: the project's **story synopsis** is the factual baseline for both doctor rewrites and AI screenwriter rewrites. It is saved on the project (new `PUT /api/projects/{id}` / `film_update_project`), passed into the optimize/revise prompts, and checked after each rewrite: lost scenes or more than 10% of key dialogue trigger one automatic repair pass, and any remaining loss is shown as a red warning. Scoring output tokens were raised to 8k so `deepseek-flash` no longer returns `LLM_EMPTY` after burning its budget on reasoning.
-
-New in 0.9.2: the **Projects** tab is intentionally minimal: create a project (with an optional story) or open a historical project. A new project can be created empty and get its story later; the same card writes the story and generates the first screenplay. Stage chips, skip-stage, asset upload, exports, metrics and revision history were removed from this tab. Scoring also allocates 8k output tokens so `deepseek-flash` no longer exhausts its budget on reasoning and returns `LLM_EMPTY`.
-
-New in 0.9.1: both the screenplay and storyboard stages now enforce a concrete structure contract. AI writing and review use the 11-module screenplay standard (project info, synopsis, characters, outline, scenes, scene description, action, dialogue; optional emotion, SFX, ending hook); review returns a per-module `structure_check`, and a local text audit backs it up. Storyboard generation and plan mode use the 15-field shot contract (scene ID, shot ID, duration, shot size, angle, camera, composition, image description, action, expression, dialogue, SFX, lighting, transition, AI mode); `normalizeShots` returns `field_check`/`missing_fields` per shot, the workbench shows missing-field warnings, and the 04 breakdown output carries the same fields.
-
-See `docs/DETAIL.md` for the page tour, security model, and limitations.
-
+Remote mode also needs the same token file on both sides. Default local mode
+does not read a token.

@@ -1,0 +1,437 @@
+/**
+ * Embedded project backend.
+ *
+ * The DSH plugin is a single install: no separate FastAPI gateway, no token and
+ * no second service to start. This module implements the small project API the
+ * workbench needs, backed by JSON files under the plugin's own data directory.
+ *
+ * Remote mode still exists for people who deliberately point at another
+ * gateway; `gatewayBaseUrl` + `mode: "remote"` keeps the old HTTP path.
+ */
+
+import { randomUUID } from "node:crypto"
+import { existsSync } from "node:fs"
+import { mkdir, readFile, readdir, unlink, writeFile, rename } from "node:fs/promises"
+import { homedir } from "node:os"
+import { join } from "node:path"
+
+const now = () => new Date().toISOString()
+const newId = (prefix) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 12)}`
+
+function localError(code, message, status = 400) {
+  const error = new Error(message)
+  error.code = code
+  error.status = status
+  return error
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value))
+}
+
+function projectCounts(project) {
+  return {
+    assets: Array.isArray(project.assets) ? project.assets.length : 0,
+    shots: Array.isArray(project.shots) ? project.shots.length : 0,
+    screenplays: Array.isArray(project.screenplays) ? project.screenplays.length : 0,
+    reports: Array.isArray(project.analysis_reports) ? project.analysis_reports.length : 0,
+  }
+}
+
+function summary(project) {
+  return {
+    project_id: project.project_id,
+    name: project.name,
+    brief: project.brief || "",
+    stage: project.stage || "created",
+    status: project.status || "draft",
+    updated_at: project.updated_at,
+    created_at: project.created_at,
+    counts: projectCounts(project),
+    narrative_design: project.narrative_design || null,
+  }
+}
+
+export function resolveDataDir(config = {}) {
+  const configured = typeof config.localDataDir === "string" ? config.localDataDir.trim() : ""
+  if (configured) return configured
+  const home = process.env.DSH_HOME || join(homedir(), ".dsh")
+  return join(home, "film-studio-data")
+}
+
+export function createLocalBackend(config = {}) {
+  const dataDir = resolveDataDir(config)
+  const projectsRoot = join(dataDir, "projects")
+
+  const projectDir = (projectId) => join(projectsRoot, projectId)
+  const projectFile = (projectId) => join(projectDir(projectId), "project.json")
+  const revisionsDir = (projectId) => join(projectDir(projectId), "revisions")
+
+  let opened = null
+  async function open() {
+    if (!opened) {
+      opened = (async () => {
+        await mkdir(projectsRoot, { recursive: true })
+        return dataDir
+      })()
+    }
+    return opened
+  }
+
+  async function readProject(projectId) {
+    try {
+      return JSON.parse(await readFile(projectFile(projectId), "utf8"))
+    } catch {
+      throw localError("not_found", `project ${projectId} not found`, 404)
+    }
+  }
+
+  async function persist(project, event) {
+    await open()
+    const revision = Number(project.revision || 0) + 1
+    project.revision = revision
+    project.updated_at = now()
+    await mkdir(projectDir(project.project_id), { recursive: true })
+    const target = projectFile(project.project_id)
+    const temporary = `${target}.${process.pid}.tmp`
+    await writeFile(temporary, JSON.stringify(project, null, 2), "utf8")
+    await rename(temporary, target)
+    await mkdir(revisionsDir(project.project_id), { recursive: true })
+    const snapshot = { revision, event, at: project.updated_at, counts: projectCounts(project), project: clone(project) }
+    await writeFile(join(revisionsDir(project.project_id), `${revision}.json`), JSON.stringify(snapshot, null, 2), "utf8")
+    return project
+  }
+
+  async function listProjects() {
+    await open()
+    let entries = []
+    try {
+      entries = await readdir(projectsRoot, { withFileTypes: true })
+    } catch {
+      return []
+    }
+    const result = []
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      try {
+        result.push(summary(await readProject(entry.name)))
+      } catch { /* ignore a half-written project */ }
+    }
+    return result.sort((left, right) => String(right.updated_at).localeCompare(String(left.updated_at)))
+  }
+
+  async function listRevisions(projectId) {
+    await open()
+    let names = []
+    try {
+      names = (await readdir(revisionsDir(projectId))).filter((name) => /^\d+\.json$/.test(name))
+    } catch {
+      throw localError("not_found", `project ${projectId} not found`, 404)
+    }
+    const revisions = []
+    for (const name of names) {
+      try {
+        const item = JSON.parse(await readFile(join(revisionsDir(projectId), name), "utf8"))
+        revisions.push({ revision: item.revision, event: item.event, at: item.at, counts: item.counts || {} })
+      } catch { /* skip malformed */ }
+    }
+    return revisions.sort((left, right) => Number(left.revision) - Number(right.revision))
+  }
+
+  function route(path) {
+    return new URL(path, "http://film-studio.local")
+  }
+
+  async function callGateway({ method, path, args = {}, body } = {}) {
+    await open()
+    let resolvedPath = String(path || "")
+    for (const [key, value] of Object.entries(args)) {
+      if (value === undefined || value === null) continue
+      resolvedPath = resolvedPath.replaceAll(`{${key}}`, encodeURIComponent(String(value)))
+    }
+    const url = route(resolvedPath)
+    const query = url.searchParams
+    const projectId = args.project_id || query.get("project_id") || ""
+    const methodName = String(method || "GET").toUpperCase()
+
+    if (url.pathname === "/api/projects" && methodName === "POST") {
+      const name = String(body?.name ?? "").trim()
+      if (!name) throw localError("invalid_payload", "project name is required", 400)
+      const project = {
+        project_id: newId("project"),
+        name,
+        brief: String(body?.brief ?? ""),
+        narrative_design: null,
+        owner: null,
+        status: "draft",
+        stage: "created",
+        created_at: now(),
+        updated_at: now(),
+        assets: [],
+        analysis_reports: [],
+        characters: [],
+        locations: [],
+        screenplays: [],
+        storyboards: [],
+        shots: [],
+        reviews: [],
+        exports: [],
+        events: [],
+        skipped_stages: [],
+        revision: 0,
+      }
+      await persist(project, "project_created")
+      return project
+    }
+    if (url.pathname === "/api/projects" && methodName === "GET") {
+      return { projects: await listProjects() }
+    }
+    if (!projectId) throw localError("invalid_payload", "project_id is required", 400)
+
+    if (url.pathname === `/api/projects/${projectId}` && methodName === "GET") {
+      return readProject(projectId)
+    }
+    if (url.pathname === `/api/projects/${projectId}` && methodName === "PUT") {
+      const project = await readProject(projectId)
+      if (body?.name !== undefined) {
+        if (!String(body.name).trim()) throw localError("invalid_payload", "project name is required", 400)
+        project.name = String(body.name).trim()
+      }
+      if (body?.brief !== undefined) project.brief = String(body.brief)
+      if (body?.narrative !== undefined) {
+        if (!body.narrative || typeof body.narrative !== "object") throw localError("invalid_payload", "narrative must be an object", 400)
+        project.narrative_design = body.narrative
+      }
+      await persist(project, "project_updated")
+      return project
+    }
+
+    const project = await readProject(projectId)
+
+    if (url.pathname === `/api/projects/${projectId}/analysis` && methodName === "POST") {
+      const latest = project.screenplays[project.screenplays.length - 1]
+      if (!latest) throw localError("screenplay_required", "save a screenplay before importing its breakdown", 409)
+      if (latest.status !== "approved") throw localError("screenplay_review_required", "approve the screenplay before importing its breakdown", 409)
+      const declared = body?.screenplay_version ?? body?.source?.screenplay_version
+      if (declared !== undefined && Number(declared) !== Number(latest.version)) {
+        throw localError("screenplay_version_mismatch", "breakdown does not match the latest screenplay version", 409)
+      }
+      if (!body || typeof body !== "object") throw localError("invalid_payload", "analysis document is required", 400)
+      const document = clone(body)
+      document.project_id = projectId
+      document.analysis_version = Number(document.analysis_version || project.analysis_reports.length + 1)
+      document.status = document.status || "draft"
+      project.analysis_reports.push(document)
+      if (Array.isArray(document.characters)) project.characters = clone(document.characters)
+      if (Array.isArray(document.scenes)) project.locations = clone(document.scenes)
+      project.shots = (project.shots || []).filter((shot) => shot.source !== "decomposition" && !String(shot.shot_id || shot.id || "").startsWith("decomp_"))
+      if (Array.isArray(document.shots)) {
+        for (const shot of document.shots) {
+          const item = clone(shot)
+          item.shot_id = item.shot_id || newId("decomp")
+          item.source = "decomposition"
+          item.screenplay_version = latest.version
+          item.status = item.status || "draft"
+          project.shots.push(item)
+        }
+      }
+      project.stage = "analysis_imported"
+      await persist(project, "analysis_imported")
+      return document
+    }
+
+    if (url.pathname === `/api/projects/${projectId}/screenplay` && methodName === "PUT") {
+      const current = project.screenplays[project.screenplays.length - 1]
+      if (current?.status === "locked") throw localError("locked", "locked screenplay cannot be overwritten", 409)
+      if (current?.status === "approved" && body?.revision_request !== true) {
+        throw localError("confirmation_required", "approved screenplay cannot be overwritten without an explicit revision request", 409)
+      }
+      const item = {
+        screenplay_id: newId("screenplay"),
+        version: (current?.version || 0) + 1,
+        title: String(body?.title || "未命名剧本"),
+        body: String(body?.body || ""),
+        author: String(body?.author || "user"),
+        status: "draft",
+        created_at: now(),
+      }
+      if (!item.body.trim()) throw localError("invalid_payload", "screenplay body is required", 400)
+      project.screenplays.push(item)
+      project.stage = "screenplay"
+      await persist(project, "screenplay_saved")
+      return item
+    }
+
+    if (url.pathname === `/api/projects/${projectId}/characters` && methodName === "PUT") {
+      project.characters = Array.isArray(body?.items) ? clone(body.items) : []
+      await persist(project, "characters_saved")
+      return { characters: project.characters }
+    }
+    if (url.pathname === `/api/projects/${projectId}/scenes` && methodName === "PUT") {
+      project.locations = Array.isArray(body?.items) ? clone(body.items) : []
+      await persist(project, "locations_saved")
+      return { locations: project.locations }
+    }
+    if (url.pathname === `/api/projects/${projectId}/storyboards` && methodName === "POST") {
+      const item = {
+        storyboard_id: newId("storyboard"),
+        title: String(body?.title || "分镜表"),
+        shot_ids: Array.isArray(body?.shot_ids) ? body.shot_ids.map(String) : [],
+        created_at: now(),
+      }
+      project.storyboards.push(item)
+      project.stage = "storyboard"
+      await persist(project, "storyboard_created")
+      return item
+    }
+    if (url.pathname === `/api/projects/${projectId}/shots/apply` && methodName === "POST") {
+      const patches = Array.isArray(body?.shots) ? body.shots : []
+      if (patches.length === 0) throw localError("invalid_payload", "shots must not be empty", 400)
+      const editable = new Set(["prompt", "negative_prompt", "reference_assets", "parameters", "duration_seconds", "seed", "scene_id"])
+      const resolved = patches.map((patch) => {
+        const shot = project.shots.find((item) => item.shot_id === patch.shot_id || item.id === patch.shot_id)
+        if (!shot) throw localError("not_found", `shot ${patch.shot_id} not found`, 404)
+        return [shot, patch]
+      })
+      for (const [shot, patch] of resolved) {
+        for (const [key, value] of Object.entries(patch)) {
+          if (key === "shot_id" || !editable.has(key)) continue
+          shot[key] = value
+        }
+        shot.updated_at = now()
+      }
+      await persist(project, "shot_prompts_applied")
+      return resolved.map(([shot]) => shot)
+    }
+    const shotMatch = url.pathname.match(new RegExp(`^/api/projects/${projectId}/shots/([^/]+)$`))
+    if (shotMatch && methodName === "PUT") {
+      const shot = project.shots.find((item) => item.shot_id === decodeURIComponent(shotMatch[1]) || item.id === decodeURIComponent(shotMatch[1]))
+      if (!shot) throw localError("not_found", "shot not found", 404)
+      const editable = new Set(["prompt", "negative_prompt", "reference_assets", "parameters", "duration_seconds", "seed", "scene_id"])
+      for (const [key, value] of Object.entries(body || {})) if (editable.has(key)) shot[key] = value
+      shot.updated_at = now()
+      await persist(project, "shot_updated")
+      return shot
+    }
+
+    if (url.pathname === "/api/reviews" && methodName === "POST") {
+      const decision = String(body?.decision || "")
+      if (!["approved", "rejected", "needs_review"].includes(decision)) throw localError("invalid_review", "invalid review decision", 400)
+      const review = {
+        review_id: newId("review"),
+        target_type: String(body?.target_type || "screenplay"),
+        target_id: String(body?.target_id || ""),
+        decision,
+        reviewer: String(body?.reviewer || "user"),
+        notes: String(body?.notes || ""),
+        created_at: now(),
+      }
+      if (review.target_type === "screenplay") {
+        const item = project.screenplays.find((entry) => entry.screenplay_id === review.target_id)
+        if (!item) throw localError("not_found", "screenplay not found", 404)
+        item.status = decision === "approved" ? "approved" : decision === "rejected" ? "rejected" : "needs_review"
+      } else if (review.target_type === "shot") {
+        const item = project.shots.find((entry) => entry.shot_id === review.target_id || entry.id === review.target_id)
+        if (item) item.review_status = decision
+      }
+      project.reviews.push(review)
+      await persist(project, "review_recorded")
+      return review
+    }
+
+    if (url.pathname === `/api/projects/${projectId}/skip` && methodName === "POST") {
+      const entry = {
+        stage: String(body?.stage || ""),
+        reason: String(body?.reason || ""),
+        skipped_at: now(),
+      }
+      if (!entry.stage.trim()) throw localError("invalid_payload", "stage is required", 400)
+      project.skipped_stages.push(entry)
+      await persist(project, "stage_skipped")
+      return entry
+    }
+
+    if (url.pathname === `/api/projects/${projectId}/revisions` && methodName === "GET") {
+      return { revisions: await listRevisions(projectId) }
+    }
+    const restoreMatch = url.pathname.match(new RegExp(`^/api/projects/${projectId}/revisions/([^/]+)/restore$`))
+    if (restoreMatch && methodName === "POST") {
+      const serial = Number(decodeURIComponent(restoreMatch[1]))
+      if (!Number.isInteger(serial) || serial < 1) throw localError("invalid_revision", "revision must be a number", 400)
+      let snapshot
+      try {
+        snapshot = JSON.parse(await readFile(join(revisionsDir(projectId), `${serial}.json`), "utf8"))
+      } catch {
+        throw localError("not_found", "revision not found", 404)
+      }
+      const restored = clone(snapshot.project)
+      restored.revision = project.revision
+      await persist(restored, "revision_restored")
+      return restored
+    }
+
+    if (url.pathname === `/api/projects/${projectId}/export` && methodName === "POST") {
+      const destination = join(dataDir, "exports", projectId)
+      await mkdir(destination, { recursive: true })
+      const target = join(destination, "project.json")
+      await writeFile(target, JSON.stringify(project, null, 2), "utf8")
+      const record = { export_id: newId("export"), path: target, status: "completed", created_at: now() }
+      project.exports.push(record)
+      project.stage = "exported"
+      await persist(project, "project_exported")
+      return record
+    }
+
+    throw localError("not_found", `unknown local route ${methodName} ${url.pathname}`, 404)
+  }
+
+  async function readBody(body) {
+    if (!body) return Buffer.alloc(0)
+    if (Buffer.isBuffer(body)) return body
+    if (typeof body.arrayBuffer === "function") return Buffer.from(await body.arrayBuffer())
+    const chunks = []
+    for await (const chunk of body) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+    return Buffer.concat(chunks)
+  }
+
+  async function callGatewayRaw({ path, args = {}, query = {}, body, headers = {} } = {}) {
+    await open()
+    const url = route(path)
+    if (url.pathname !== "/api/projects/{project_id}/assets/upload" && !url.pathname.endsWith("/assets/upload")) {
+      throw localError("not_found", `unknown local upload route ${url.pathname}`, 404)
+    }
+    const projectId = args.project_id || ""
+    const project = await readProject(projectId)
+    const kind = String(query.kind || "image")
+    const filename = String(query.filename || "upload.bin").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "upload.bin"
+    const content = await readBody(body)
+    if (content.length === 0) throw localError("empty_upload", "request body is empty", 400)
+    const destination = join(dataDir, "ingest", projectId)
+    await mkdir(destination, { recursive: true })
+    const target = join(destination, `${newId("upload")}-${filename}`)
+    await writeFile(target, content)
+    const asset = { asset_id: newId("asset"), path: target, kind, source: "upload", bytes: content.length, created_at: now() }
+    project.assets.push(asset)
+    await persist(project, "asset_uploaded")
+    return new Response(JSON.stringify(asset), { status: 200, headers: { "content-type": "application/json", ...headers } })
+  }
+
+  return {
+    dataDir,
+    open,
+    callGateway,
+    callGatewayRaw,
+    state: () => ({
+      gatewayBaseUrl: "local",
+      remote: false,
+      allowRemote: false,
+      allowedHosts: [],
+      tokenConfigured: true,
+      local: true,
+      tools: 16,
+      dataDir,
+    }),
+  }
+}
+
+export { localError }

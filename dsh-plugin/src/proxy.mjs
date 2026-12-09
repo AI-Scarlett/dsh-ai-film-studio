@@ -70,7 +70,7 @@ export function readJsonBody(req, limit = MAX_JSON_BYTES) {
 }
 
 /** Report the configured gateway without revealing the token itself. */
-export function gatewayState(baseUrl, token, { allowRemote = false, allowedHosts = [] } = {}) {
+export function gatewayState(baseUrl, token, { allowRemote = false, allowedHosts = [] } = {}, local = false) {
   let remote = false
   try {
     const host = new URL(baseUrl).hostname.toLowerCase()
@@ -79,11 +79,12 @@ export function gatewayState(baseUrl, token, { allowRemote = false, allowedHosts
     remote = false
   }
   return {
-    gatewayBaseUrl: baseUrl,
-    remote,
+    gatewayBaseUrl: local ? "local" : baseUrl,
+    local,
+    remote: local ? false : remote,
     allowRemote,
     allowedHosts,
-    tokenConfigured: Boolean(token),
+    tokenConfigured: local ? true : Boolean(token),
     tools: toolCatalog().length,
   }
 }
@@ -103,11 +104,12 @@ export function createProxyHandler({
   resolveToken,
   connection,
   gateway = { callGateway, callGatewayRaw },
+  localMode = false,
   logger,
   fetchImpl = fetch,
   timeoutMs = 30000,
 } = {}) {
-  const baseUrl = config.gatewayBaseUrl || "http://127.0.0.1:8780"
+  const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const options = {
     allowRemote: config.allowRemoteGateway === true,
     allowedHosts: Array.isArray(config.allowedGatewayHosts) ? config.allowedGatewayHosts : [],
@@ -115,6 +117,7 @@ export function createProxyHandler({
   const token = () => (typeof resolveToken === "function" ? resolveToken(config) : "")
 
   async function requireToken(res) {
+    if (localMode) return "local"
     const value = token()
     if (!value) {
       fail(
@@ -229,7 +232,7 @@ export function createProxyHandler({
       if (isRead) {
         if (route === "/api/state") {
           if (!authorized(req, res)) return
-          json(res, 200, { ok: true, result: gatewayState(baseUrl, token(), options) })
+          json(res, 200, { ok: true, result: gatewayState(baseUrl, token(), options, localMode) })
           return
         }
         fail(res, 404, "NOT_FOUND", "Unknown Film Studio route.")

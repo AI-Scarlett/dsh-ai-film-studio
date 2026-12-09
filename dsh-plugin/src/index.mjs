@@ -4,6 +4,7 @@ import { join } from "node:path"
 
 import { callGateway, toolCatalog } from "./gateway-client.mjs"
 import { createProxyHandler, ROUTE_PREFIX } from "./proxy.mjs"
+import { createLocalBackend } from "./local-backend.mjs"
 import { LlmBridge } from "./llm.mjs"
 import { createAiHandler, decomposeScreenplay, optimizeScreenplay, scoreScreenplay, writeScreenplay } from "./ai.mjs"
 import { loadRules } from "./storyboard/engine.mjs"
@@ -50,7 +51,12 @@ export function resolveToken(config = {}, env = process.env) {
 }
 
 export function apply(ctx, config = {}) {
-  const baseUrl = config.gatewayBaseUrl || "http://127.0.0.1:8780"
+  // Standalone is the default: projects live in the plugin's own data dir and
+  // no second process or token is required. Remote gateways are opt-in.
+  const localMode = config.mode !== "remote"
+  const localBackend = localMode ? createLocalBackend({ localDataDir: config.localDataDir }) : null
+  const localReady = localBackend ? localBackend.open() : null
+  const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const tokenEnv = config.gatewayTokenEnv || DEFAULT_TOKEN_ENV
   const timeoutMs = Number(config.requestTimeoutMs || 30000)
   // Remote gateways are opt-in. Point gatewayBaseUrl at the Ubuntu GPU
@@ -94,10 +100,21 @@ export function apply(ctx, config = {}) {
     for (const tool of tools) {
       ctx.tools.register({
         name: tool.name,
-        description: `Call the Film Integration Gateway: ${tool.method} ${tool.path}`,
+        description: localMode
+          ? `Film Studio local operation: ${tool.method} ${tool.path}`
+          : `Call the Film Integration Gateway: ${tool.method} ${tool.path}`,
         parameters: { type: "object", additionalProperties: true },
         output: GATEWAY_OUTPUT,
         async execute(args = {}) {
+          if (localMode) {
+            await localReady
+            return localBackend.callGateway({
+              method: tool.method,
+              path: tool.path,
+              args,
+              body: tool.method === "GET" ? undefined : args.body || args,
+            })
+          }
           const token = resolveToken(config)
           if (!token) {
             const error = new Error(
@@ -200,21 +217,30 @@ export function apply(ctx, config = {}) {
       const projectId = String(args.project_id || project?.project_id || "")
       if (!projectId) throw Object.assign(new Error("project_id is required"), { code: "BAD_REQUEST" })
       if (!project) {
-        const token = resolveToken(config)
-        if (!token) {
-          const error = new Error(`Film Studio token is not configured. Put it in ${config.gatewayTokenFile || DEFAULT_TOKEN_FILE}, or set ${tokenEnv}.`)
-          error.code = "GATEWAY_TOKEN_MISSING"
-          throw error
+        if (localMode) {
+          await localReady
+          project = await localBackend.callGateway({
+            method: "GET",
+            path: "/api/projects/{project_id}",
+            args: { project_id: projectId },
+          })
+        } else {
+          const token = resolveToken(config)
+          if (!token) {
+            const error = new Error(`Film Studio token is not configured. Put it in ${config.gatewayTokenFile || DEFAULT_TOKEN_FILE}, or set ${tokenEnv}.`)
+            error.code = "GATEWAY_TOKEN_MISSING"
+            throw error
+          }
+          project = await callGateway({
+            baseUrl,
+            token,
+            method: "GET",
+            path: "/api/projects/{project_id}",
+            args: { project_id: projectId },
+            options,
+            timeoutMs,
+          })
         }
-        project = await callGateway({
-          baseUrl,
-          token,
-          method: "GET",
-          path: "/api/projects/{project_id}",
-          args: { project_id: projectId },
-          options,
-          timeoutMs,
-        })
       }
       return runCrewRole({
         bridge,
@@ -308,9 +334,11 @@ export function apply(ctx, config = {}) {
   // project revision restore).
   ctx.inject(["webServer", "connection"], (webCtx) => {
     const handler = createProxyHandler({
-      config,
+      config: localMode ? { ...config, gatewayBaseUrl: "local" } : config,
       resolveToken: (current) => resolveToken(current),
       connection: webCtx.connection,
+      gateway: localMode ? localBackend : undefined,
+      localMode,
       logger: webCtx.logger ?? ctx.logger,
       timeoutMs,
     })
