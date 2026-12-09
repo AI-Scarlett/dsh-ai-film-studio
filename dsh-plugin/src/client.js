@@ -380,6 +380,7 @@ window.__ModuleLoader__.load({
       "narrative.hint": "先确定故事怎么讲：结构、信息释放、情绪推进、冲突、节奏、反转、悬念和每集钩子。生成剧本时会按这套设计执行。",
       "narrative.empty": "还没有叙事设计。建议先生成，再让 01 首席编剧写剧本。",
       "narrative.structure": "结构",
+      "narrative.constraints": "本题材硬约束",
       "narrative.view": "查看完整叙事方案",
       "narrative.model": "叙事设计模型",
       "narrative.saved": "叙事设计已保存到项目",
@@ -1153,6 +1154,7 @@ window.__ModuleLoader__.load({
       "narrative.hint": "Decide how the story is told first: structure, information release, emotional curve, conflict, pacing, twists, suspense and per-episode hooks. The screenwriter follows this design.",
       "narrative.empty": "No narrative design yet. Design it before the head writer drafts the screenplay.",
       "narrative.structure": "Structure",
+      "narrative.constraints": "Genre constraints",
       "narrative.view": "View full narrative plan",
       "narrative.model": "Narrative model",
       "narrative.saved": "Narrative design saved to project",
@@ -2857,6 +2859,11 @@ window.__ModuleLoader__.load({
                 h("div", { className: "fs-row" },
                   (narrative.narrative_strategy || []).map((item) => h(Badge, { key: `s-${item}`, tone: "neutral" }, item)),
                   (narrative.narrative_techniques || []).map((item) => h(Badge, { key: `t-${item}`, tone: "neutral" }, item))),
+                (narrative.constraints || []).length
+                  ? h("div", { className: "fs-col" },
+                    h("span", { className: "fs-section-label" }, t("narrative.constraints")),
+                    h("ul", { className: "fs-list" }, narrative.constraints.map((item) => h("li", { key: item }, item))))
+                  : null,
                 h("details", { className: "fs-details" },
                   h("summary", null, t("narrative.view")),
                   h(Pre, { value: JSON.stringify({
@@ -6647,6 +6654,31 @@ window.__ModuleLoader__.load({
                 h("li", null, "题材视觉风格库：视觉美学/场景/镜头偏好/灯光/色彩/剪辑/案例"),
                 h("li", null, "剧情情绪 → 镜头语言映射库：让导演岗位做最终决策")))))
         )
+      const narrativeGenres = [
+        ["家庭伦理 / 温情亲情", "多视角共情 + 代际价值冲突", "多视角、误会、秘密揭露、道德困境、先抑后扬、留白", "不靠绝症/失忆/车祸；不强行包饺子；每集看见难处，允许有边界的和解"],
+        ["爽文逆袭 / 战神打脸", "压制后反击 + 身份隐藏", "先抑后扬、身份反差、信息差、连续反转、爽感兑现", "爽点必须由主角行动兑现"],
+        ["虐恋情深 / 现代言情", "情感落差 + 延迟揭示", "先扬后抑、倒叙、延迟揭示、情绪爆发、遗憾", "虐点不能只靠误会硬拖"],
+        ["青春校园 / 治愈日常", "成长阵痛 + 同伴关系", "限知、情绪递进、误会、关系反转、留白", "不刻意摆拍青春"],
+        ["正能量励志 / 非遗匠人", "目标驱动 + 专业成长", "先抑后扬、阶段递进、共情、细节特写、延迟回报", "不喊口号，用工序和行动证明"],
+        ["悬疑惊悚 / 规则怪谈", "信息控制 + 规则压迫", "限知、信息差、误导、延迟揭示、多视角、冷开场", "规则必须先展示后惩罚"],
+        ["搞笑沙雕 / 反转喜剧", "认知错位 + 意外收尾", "误会、反差、重复递进、意外反转、情境反差", "反转前必须有停顿"],
+        ["热血打斗 / 动作对抗", "对抗升级 + 力量成长", "连续升级、多重危机、限时、先抑后扬、爽感兑现", "动作空间方向必须清晰"],
+        ["种草带货 / 产品叙事", "结果前置 + 使用证据", "结果前置、对比、时间压缩、重复递进", "先给效果，再给过程"],
+        ["知识科普 / 商业拆解", "问题驱动 + 拆解递进", "提问、对比、案例递进、留白、重复强化", "每段只讲一个结论"],
+        ["古装权谋 / 宫斗", "利益博弈 + 局中局", "多线、计谋反转、信息差、人物对抗、权力反转", "权谋必须有代价"],
+        ["仙侠 / 玄幻", "能力成长 + 等级跃迁", "阶段递进、任务驱动、危机升级、预言、命运选择", "奇观服务人物选择"],
+        ["恐怖 / 灵异", "未知威胁 + 封闭空间", "悬念、延迟揭示、限知、冷开场、留白", "惊吓前先建立安全假象"],
+        ["乡村 / 现实生活", "人物命运 + 群像成长", "群像、成长、冲突递进、情感共鸣、留白", "不滤镜化苦难"],
+        ["穿越 / 重生", "命运改变 + 先知信息差", "重生、时间对照、先知信息差、命运反转", "先知不能变成无代价外挂"],
+        ["科幻 / 末日 / 未来", "生存与未知 + 世界观揭秘", "悬念、倒计时、世界观揭秘、多线、多重危机", "规则自洽优先"],
+        ["职场 / 商战", "利益竞争 + 局中局", "双线、人性博弈、局中局、权力反转、逆转", "谈判必须有筹码"],
+        ["战争 / 军事 / 谍战", "生存与使命 + 情报博弈", "多线、限时、信息差、伪装、牺牲、命运选择", "空间与阵营必须清晰"],
+        ["医疗 / 医患 / 救援", "时间压力 + 专业抉择", "倒计时、限时、多重危机、群像、情绪递进", "器械与流程不能出错"],
+        ["刑侦 / 警匪", "信息控制 + 追踪调查", "双线、限知、误导、线索递进、反转", "推理必须有证据链"],
+        ["神话 / 民俗 / 志怪", "仪式规则 + 因果报应", "预言、仪式、延迟揭示、多视角、留白", "仪式动作不切碎"],
+        ["豪门 / 家族 / 继承", "身份与利益博弈 + 继承冲突", "多线、身份错位、秘密揭露、权力反转、人性博弈", "家族对峙要有利益筹码"],
+        ["无限流 / 生存游戏", "规则生存 + 任务闯关", "规则叙事、倒计时、多重危机、群像、连续升级、循环", "规则先讲清，再让人物破局"],
+      ]
       const narrativeCard = h(Card, { title: "叙事设计模块 · 先定怎么讲，再写剧本" },
         h("p", { className: "fs-muted" }, "故事 → 题材/子题材识别 → 叙事策略 → 叙事手法组合 → 结构/分集 → 剧本。叙事手法决定故事怎么讲；镜头语言和分镜设计是后面的独立层级。"),
         h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
@@ -6662,7 +6694,15 @@ window.__ModuleLoader__.load({
               const [name, body] = line.split("：")
               return h("tr", { key: name }, h("td", null, h("strong", null, name)), h("td", null, body))
             })))),
-        h("p", { className: "fs-muted" }, "输出：narrative_structure、narrative_techniques、information_strategy、emotional_strategy、conflict_strategy、pacing_strategy、twist_strategy、suspense_strategy、episode_hooks、audience_expectation。"),
+        h("p", { className: "fs-muted" }, "已有题材全部保留；下面是每个题材的优先叙事策略、手法和硬约束。"),
+        h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
+          h("thead", null, h("tr", null, h("th", null, "题材"), h("th", null, "叙事策略"), h("th", null, "优先手法"), h("th", null, "硬约束"))),
+          h("tbody", null, narrativeGenres.map(([name, strategy, techniques, constraint]) => h("tr", { key: name },
+            h("td", null, h("strong", null, name)),
+            h("td", null, strategy),
+            h("td", null, techniques),
+            h("td", null, constraint)))))),
+        h("p", { className: "fs-muted" }, "输出：narrative_structure、narrative_techniques、information_strategy、emotional_strategy、conflict_strategy、pacing_strategy、twist_strategy、suspense_strategy、episode_hooks、audience_expectation、constraints、avoid、emotional_curve、relationship_patterns、episode_rule。"),
         h("p", { className: "fs-muted" }, "题材矩阵只给优先策略，不强制套模板；同一题材的子类型可以切换叙事方式。"))
 
       return h("div", { className: "fs-wrap" },

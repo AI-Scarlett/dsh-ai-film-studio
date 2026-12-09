@@ -98,32 +98,181 @@ export const GENRE_MATRIX = {
   },
 }
 
+/**
+ * Coverage for the genre library shipped with the plugin. The first matrix
+ * above follows the generic short-drama taxonomy; this block adds the formats
+ * that exist in the product's 23-item genre picker and deepens 家庭伦理/温情.
+ * Existing genres are preserved; aliases below map their full picker labels.
+ */
+Object.assign(GENRE_MATRIX, {
+  "家庭伦理": {
+    strategy: ["多视角共情", "代际价值冲突", "秘密与边界修复"],
+    techniques: ["多视角叙事", "误会冲突", "秘密揭露", "道德困境", "先抑后扬", "情感留白", "关系反转"],
+    subgenres: {
+      "温情亲情": ["日常细节共情", "小善意", "误会与解释", "有边界的和解"],
+      "养老照护": ["照护分工", "老人尊严", "时间压力", "家庭会议"],
+      "亲子关系": ["控制与独立", "代际语言差", "迟到的道歉", "选择权归还"],
+      "婚姻修复": ["信息差", "责任分配", "信任重建", "不强行大团圆"],
+      "婆媳/姻亲": ["边界冲突", "面子与里子", "中间人困境", "价值让步"],
+      "遗产/赡养": ["利益冲突", "旧账揭露", "公平与偏爱", "法律与亲情"],
+    },
+    constraints: [
+      "核心不是制造恶人，而是让每个家庭成员都有自己的难处和可理解的动机。",
+      "冲突必须落在具体家庭事务：照护、钱、房子、遗产、婚姻边界、子女教育、老人尊严。",
+      "每集至少有一次“看见对方的难处”的时刻；不能只靠吵架推进。",
+      "秘密可以延迟揭示，但误会不能靠角色集体不说话硬拖超过一集。",
+      "反转优先是“理解反转/立场反转”，不是突然加私生子、绝症、失忆。",
+      "和解不等于强行大团圆；允许保留边界、遗憾和未解决的问题。",
+      "老人、儿童、照护者不能工具化；要写他们的主动选择。",
+      "对白生活化、留白，少金句说教；情绪靠动作、停顿、物件承载。",
+      "不美化不孝、家暴、重男轻女、操控；不拿疾病/死亡做廉价刺激。",
+      "结尾要给一个具体选择或代价，而不是所有人突然想通。",
+    ],
+    avoid: ["绝症/失忆/车祸三件套", "全员恶人", "长镜头嚎哭", "说教式台词", "强行包饺子大团圆"],
+    emotional_curve: ["日常压力", "小冲突", "看见难处", "选择代价", "有边界的和解"],
+    relationship_patterns: ["代际照护", "夫妻责任分配", "兄弟姐妹旧账", "姻亲边界", "亲子控制与独立"],
+    audience_expectation: "被理解、被看见；在家庭难题里看到自己的处境，而不是被教育。",
+    episode_rule: "每集一个具体家庭事件 + 一次关系变化 + 一个未解决的选择/秘密。",
+  },
+  "青春校园": {
+    strategy: ["成长阵痛", "同伴关系", "自我认同"],
+    techniques: ["限知叙事", "情绪递进", "误会冲突", "关系反转", "留白叙事", "时间压缩"],
+    subgenres: { "治愈日常": ["小事件", "同伴支持", "自我接纳"], "校园暗恋": ["信息差", "错过", "延迟揭示"], "升学压力": ["倒计时", "家庭期待", "选择"] },
+  },
+  "正能量励志": {
+    strategy: ["目标驱动", "手艺/专业成长", "尊严兑现"],
+    techniques: ["先抑后扬", "阶段递进", "共情叙事", "细节特写", "延迟回报"],
+    subgenres: { "非遗匠人": ["工序", "传承", "时间"], "基层奋斗": ["现实阻力", "互助", "小胜利"], "体育竞技": ["训练蒙太奇", "倒计时", "团队"] },
+  },
+  "悬疑惊悚": {
+    strategy: ["信息控制", "规则压迫", "逐步揭秘"],
+    techniques: ["限知叙事", "信息差", "误导叙事", "延迟揭示", "多视角叙事", "反转叙事", "冷开场"],
+    subgenres: { "规则怪谈": ["规则展示", "违规则代价", "循环"], "心理惊悚": ["主观视角", "认知不可靠", "声音先行"], "密室": ["封闭空间", "时间限制", "线索拼图"], "犯罪": ["双线", "追踪", "证据链"] },
+  },
+  "恐怖": {
+    strategy: ["未知威胁", "封闭空间", "感官压迫"],
+    techniques: ["悬念叙事", "延迟揭示", "限知叙事", "冷开场", "留白叙事", "多重危机"],
+    subgenres: { "灵异": ["民俗禁忌", "仪式", "不可解释"], "心理恐怖": ["幻觉", "创伤", "不可靠叙述"], "生存恐怖": ["倒计时", "资源耗尽", "空间封锁"] },
+  },
+  "热血打斗": {
+    strategy: ["对抗升级", "力量成长", "目标夺回"],
+    techniques: ["连续升级", "多重危机", "限时任务", "先抑后扬", "爽感兑现"],
+    subgenres: { "动作对抗": ["一对一", "力量差", "反击"], "竞技": ["赛制", "倒计时", "团队"], "复仇": ["目标", "隐忍", "清算"] },
+  },
+  "仙侠玄幻": {
+    strategy: ["能力成长", "等级跃迁", "宿命选择"],
+    techniques: ["阶段递进", "任务驱动", "等级跃迁", "危机升级", "预言叙事", "命运选择"],
+    subgenres: { "仙侠": ["师门", "因果", "渡劫"], "玄幻": ["等级", "血脉", "势力"], "志怪": ["规则", "民俗", "报应"] },
+  },
+  "种草带货": {
+    strategy: ["结果前置", "使用证据", "信任建立"],
+    techniques: ["结果前置", "对比叙事", "时间压缩", "重复递进", "爽感兑现"],
+    subgenres: { "产品叙事": ["痛点", "使用", "效果"], "测评": ["对比", "实验", "结论"], "剧情带货": ["生活场景", "问题", "解决"] },
+  },
+  "知识科普": {
+    strategy: ["问题驱动", "拆解递进", "结论回收"],
+    techniques: ["提问叙事", "对比叙事", "案例递进", "留白叙事", "重复强化"],
+    subgenres: { "商业拆解": ["现象", "拆解", "结论"], "生活科普": ["误区", "解释", "行动"], "历史人文": ["时间线", "人物", "因果"] },
+  },
+  "医疗救援": {
+    strategy: ["时间压力", "专业抉择", "生命尊严"],
+    techniques: ["倒计时叙事", "限时任务", "多重危机", "群像叙事", "情绪递进"],
+    subgenres: { "急诊": ["分诊", "抢救", "家属"], "医患": ["信息差", "信任", "选择"], "救援": ["空间", "资源", "牺牲"] },
+  },
+  "刑侦警匪": {
+    strategy: ["信息控制", "追踪调查", "证据揭示"],
+    techniques: ["双线叙事", "限知叙事", "误导叙事", "线索递进", "反转叙事"],
+    subgenres: { "刑侦": ["案件", "证据", "审讯"], "警匪": ["追捕", "卧底", "身份"], "法医": ["尸检", "细节", "时间线"] },
+  },
+  "神话民俗": {
+    strategy: ["仪式规则", "因果报应", "命运选择"],
+    techniques: ["预言叙事", "仪式叙事", "延迟揭示", "多视角叙事", "留白叙事"],
+    subgenres: { "神话": ["神性", "试炼", "牺牲"], "民俗": ["禁忌", "仪式", "乡土"], "志怪": ["异闻", "规则", "因果"] },
+  },
+  "豪门家族": {
+    strategy: ["身份与利益博弈", "继承冲突", "秘密分层揭露"],
+    techniques: ["多线叙事", "身份错位", "秘密揭露", "权力反转", "关系反转", "人性博弈"],
+    subgenres: { "继承": ["遗嘱", "股权", "站队"], "家族恩怨": ["旧账", "血缘", "联姻"], "豪门婚恋": ["契约", "误会", "权力"] },
+  },
+  "无限流": {
+    strategy: ["规则生存", "任务闯关", "人性博弈"],
+    techniques: ["规则叙事", "倒计时叙事", "多重危机", "群像叙事", "连续升级", "无限循环"],
+    subgenres: { "生存游戏": ["规则", "淘汰", "联盟"], "副本闯关": ["关卡", "线索", "代价"], "循环": ["重复", "变量", "破局"] },
+  },
+  "战争谍战": {
+    strategy: ["生存与使命", "情报博弈", "牺牲选择"],
+    techniques: ["多线叙事", "限时叙事", "信息差", "伪装叙事", "牺牲叙事", "命运选择"],
+    subgenres: { "战争": ["任务", "阵地", "牺牲"], "谍战": ["卧底", "情报", "反转"], "军事": ["指挥", "团队", "时限"] },
+  },
+  "都市爱情": {
+    strategy: ["关系递进", "现实阻力", "双向成长"],
+    techniques: ["双线叙事", "误会冲突", "情绪递进", "关系反转", "延迟揭示", "留白叙事"],
+    subgenres: { "甜宠": ["关系升温", "小误会", "兑现"], "虐恋": ["先扬后抑", "错过", "遗憾"], "职场爱情": ["利益冲突", "边界", "选择"] },
+  },
+})
+
 const ALIASES = {
+  "家庭伦理": "家庭伦理",
+  "温情": "家庭伦理",
+  "亲情": "家庭伦理",
+  "伦理": "家庭伦理",
+  "青春": "青春校园",
+  "校园": "青春校园",
+  "励志": "正能量励志",
+  "非遗": "正能量励志",
+  "匠人": "正能量励志",
+  "悬疑惊悚": "悬疑惊悚",
+  "规则怪谈": "悬疑惊悚",
+  "悬疑": "悬疑推理",
+  "推理": "悬疑推理",
+  "恐怖": "恐怖",
+  "灵异": "恐怖",
+  "惊悚": "惊悚恐怖",
+  "热血": "热血打斗",
+  "打斗": "热血打斗",
+  "动作": "热血打斗",
+  "种草": "种草带货",
+  "带货": "种草带货",
+  "产品": "种草带货",
+  "知识": "知识科普",
+  "科普": "知识科普",
+  "拆解": "知识科普",
+  "仙侠": "仙侠玄幻",
+  "玄幻": "仙侠玄幻",
+  "修仙": "仙侠玄幻",
+  "古装": "古装权谋",
+  "权谋": "古装权谋",
+  "宫斗": "古装权谋",
+  "豪门": "豪门家族",
+  "家族": "豪门家族",
+  "继承": "豪门家族",
   "都市": "都市逆袭",
   "逆袭": "都市逆袭",
-  "豪门": "豪门恩怨",
+  "爽文": "都市逆袭",
   "爱情": "甜宠爱情",
   "甜宠": "甜宠爱情",
   "虐恋": "虐恋情感",
-  "悬疑": "悬疑推理",
-  "推理": "悬疑推理",
-  "恐怖": "惊悚恐怖",
-  "惊悚": "惊悚恐怖",
+  "现代言情": "都市爱情",
   "复仇": "复仇爽剧",
-  "古装": "古装权谋",
-  "权谋": "古装权谋",
   "重生": "重生穿越",
   "穿越": "重生穿越",
-  "玄幻": "玄幻修仙",
-  "修仙": "玄幻修仙",
-  "家庭": "家庭伦理",
-  "伦理": "家庭伦理",
   "职场": "职场商战",
   "商战": "职场商战",
   "喜剧": "喜剧搞笑",
   "搞笑": "喜剧搞笑",
-  "军事": "军事战争",
-  "战争": "军事战争",
+  "军事": "战争谍战",
+  "战争": "战争谍战",
+  "谍战": "战争谍战",
+  "医疗": "医疗救援",
+  "医患": "医疗救援",
+  "救援": "医疗救援",
+  "刑侦": "刑侦警匪",
+  "警匪": "刑侦警匪",
+  "神话": "神话民俗",
+  "民俗": "神话民俗",
+  "志怪": "神话民俗",
+  "无限流": "无限流",
+  "生存": "无限流",
   "乡村": "乡村现实",
   "现实": "乡村现实",
   "科幻": "科幻末世",
@@ -149,6 +298,12 @@ export function narrativeKnowledge(genre) {
     strategy: resolved.entry.strategy,
     techniques: resolved.entry.techniques,
     subgenres: Object.entries(subgenres).map(([name, techniques]) => ({ name, techniques })),
+    constraints: resolved.entry.constraints || [],
+    avoid: resolved.entry.avoid || [],
+    emotional_curve: resolved.entry.emotional_curve || [],
+    relationship_patterns: resolved.entry.relationship_patterns || [],
+    audience_expectation: resolved.entry.audience_expectation || "",
+    episode_rule: resolved.entry.episode_rule || "",
   }
 }
 
@@ -181,6 +336,11 @@ ${NARRATIVE_LAYERS.map(([key, name, examples]) => `- ${name}（${key}）：${exa
   "suspense_strategy": ["箱底刻字", "沈聿为什么懂琴"],
   "episode_hooks": [{"episode": 1, "hook": "具体结尾钩子"}],
   "audience_expectation": "观众被承诺什么，何时兑现",
+  "constraints": ["本题材必须做到的硬约束"],
+  "avoid": ["本题材必须避免的写法"],
+  "emotional_curve": ["日常压力", "小冲突", "看见难处", "选择代价", "有边界的和解"],
+  "relationship_patterns": ["代际照护", "夫妻责任分配"],
+  "episode_rule": "每集必须完成的关系变化和钩子",
   "structure_outline": [{"act": "第一幕", "purpose": "建立压制", "beats": ["..."]}],
   "episode_outline": [{"episode": 1, "conflict": "...", "turn": "...", "hook": "..."}],
   "relationship_arc": [{"characters": "顾言/沈聿", "from": "...", "to": "..."}]
@@ -222,7 +382,12 @@ export function normalizeNarrative(payload, fallback = {}) {
     twist_strategy: asList(source.twist_strategy),
     suspense_strategy: asList(source.suspense_strategy),
     episode_hooks: asObjects(source.episode_hooks, ["episode", "hook"], 40),
-    audience_expectation: String(source.audience_expectation || "").trim(),
+    audience_expectation: String(source.audience_expectation || knowledge.audience_expectation || "").trim(),
+    constraints: asList(source.constraints).length ? asList(source.constraints) : knowledge.constraints,
+    avoid: asList(source.avoid).length ? asList(source.avoid) : knowledge.avoid,
+    emotional_curve: asList(source.emotional_curve).length ? asList(source.emotional_curve) : knowledge.emotional_curve,
+    relationship_patterns: asList(source.relationship_patterns).length ? asList(source.relationship_patterns) : knowledge.relationship_patterns,
+    episode_rule: String(source.episode_rule || knowledge.episode_rule || "").trim(),
     structure_outline: asObjects(source.structure_outline, ["act", "purpose", "beats"], 12),
     episode_outline: asObjects(source.episode_outline, ["episode", "conflict", "turn", "hook"], 40),
     relationship_arc: asObjects(source.relationship_arc, ["characters", "from", "to"], 20),
@@ -235,12 +400,18 @@ export function buildNarrativePrompt({ title, synopsis, genre, episodeCount, dur
   const matrix = knowledge.subgenres.length
     ? `\n子题材优先手法：\n${knowledge.subgenres.map((item) => `- ${item.name}：${item.techniques.join("、")}`).join("\n")}`
     : ""
+  const constraints = knowledge.constraints.length
+    ? `\n【本题材硬约束】\n${knowledge.constraints.map((item) => `- ${item}`).join("\n")}`
+    : ""
+  const avoid = knowledge.avoid.length
+    ? `\n【必须避免】\n${knowledge.avoid.map((item) => `- ${item}`).join("\n")}`
+    : ""
   return `请为下面的短剧设计叙事方案。
 
 【标题】${title || "未命名"}
 【题材】${genre || "未指定"}
 【系统推荐策略】${knowledge.strategy.join("、")}
-【系统推荐手法】${knowledge.techniques.join("、")}${matrix}
+【系统推荐手法】${knowledge.techniques.join("、")}${matrix}${constraints}${avoid}
 【集数】${episodeCount || 1}
 【单集时长】${duration || "90-120 秒"}
 【额外要求】${requirement || "无"}
@@ -288,6 +459,10 @@ export function narrativeBrief(narrative) {
     `节奏：${(narrative.pacing_strategy || []).join("；")}`,
     `反转：${(narrative.twist_strategy || []).join("；")}`,
     `悬念：${(narrative.suspense_strategy || []).join("；")}`,
+    `情绪曲线：${(narrative.emotional_curve || []).join(" → ")}`,
+    `关系模式：${(narrative.relationship_patterns || []).join("、")}`,
+    `题材硬约束：${(narrative.constraints || []).join("；")}`,
+    `必须避免：${(narrative.avoid || []).join("；")}`,
   ]
   const hooks = (narrative.episode_hooks || []).map((item) => `第${item.episode}集：${item.hook}`)
   if (hooks.length) lines.push(`每集钩子：${hooks.join(" / ")}`)
