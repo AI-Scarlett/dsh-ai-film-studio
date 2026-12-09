@@ -21,6 +21,7 @@ import {
   writeScreenplay,
 } from "../src/ai.mjs"
 import { LlmBridgeError } from "../src/llm.mjs"
+import { ProductionAuditStore } from "../src/production-constraints.mjs"
 
 function selection() {
   return { provider: "p", model: "m" }
@@ -642,6 +643,57 @@ test("a screenplay decomposition also runs as a background job", async () => {
   assert.equal(statusRes.json().result.status, "done")
   assert.equal(statusRes.json().result.result.decomposition.shots, 1)
   assert.equal(statusRes.json().result.result.shots[0].action, "坐下")
+})
+
+test("automatic screenplay postflight audit is persisted by project before the job completes", async () => {
+  const { mkdtemp, readFile, rm } = await import("node:fs/promises")
+  const { join } = await import("node:path")
+  const { tmpdir } = await import("node:os")
+  const dir = await mkdtemp(join(tmpdir(), "film-ai-audit-job-"))
+  try {
+    const auditStore = await new ProductionAuditStore({ dataDir: dir }).open()
+    const bridge = {
+      current: () => ({ provider: "p", model: "m" }),
+      complete: async () => "【场景】走廊\n顾言：“你来了。”\n",
+      completeJson: async (request) => request.label?.startsWith("生产约束检查") ? { summary: "语义后审完成", findings: [] } : {},
+    }
+    const handler = createAiHandler({ connection: { requestRejection: () => undefined }, bridge, auditStore })
+    const startRes = fakeResponse()
+    await handler(fakeRequest({ method: "POST", url: "/film-studio/ai/jobs", body: {
+      kind: "writer", mode: "create", project_id: "project_42", title: "审计剧本",
+      synopsis: "顾言在走廊遇见旧友。", model: { provider: "p", model: "m" },
+    } }), startRes)
+    const jobId = startRes.json().result.job_id
+    let job
+    for (let i = 0; i < 30; i += 1) {
+      const statusRes = fakeResponse()
+      await handler(fakeRequest({ method: "GET", url: `/film-studio/ai/jobs/${jobId}` }), statusRes)
+      job = statusRes.json().result
+      if (job.status !== "running") break
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    assert.equal(job.status, "done")
+    assert.ok(job.result.constraint_audit_record.id)
+    const rows = auditStore.list("project_42")
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].source_type, "auto")
+    assert.match(rows[0].source_id, /writer:create/)
+    // A subsequent equivalent automatic pass must preserve a prior decision.
+    const finding = { id: "manual-finding", severity: "review" }
+    const manualRecord = await auditStore.save({
+      projectId: "project_42",
+      fingerprint: "stable-human-decision",
+      audit: { stage: "screenplay", findings: [finding] },
+      sourceType: "manual",
+    })
+    await auditStore.decide({ projectId: "project_42", auditId: manualRecord.id, findingId: finding.id, state: "intentional", note: "导演确认" })
+    await auditStore.save({ projectId: "project_42", fingerprint: "stable-human-decision", audit: { stage: "screenplay", findings: [finding] }, sourceType: "auto" })
+    assert.equal(auditStore.list("project_42").find((item) => item.fingerprint === "stable-human-decision").decisions[finding.id].state, "intentional")
+    const persisted = JSON.parse(await readFile(join(dir, "audits.json"), "utf8"))
+    assert.equal(persisted.audits.project_42.length, 2)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test("an AI screenwriter job runs in the background", async () => {

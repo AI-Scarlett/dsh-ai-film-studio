@@ -7,7 +7,7 @@
 1. **生成前（Preflight）**：检查本阶段输入与上游已知资料，输出有原文依据的候选发现。
 2. **生成中（Generation contract）**：把固定规则、上游角色/场景/服装/道具资料、未解决候选注入模型调用；要求不造事实、保留状态链、分清“明确矛盾/待确认/建议”。
 3. **生成后（Postflight）**：对生成结果做本地规则扫描，并用 DSH 语义模型复查；保存完整 findings 与证据。
-4. **人工触发（Manual review）**：系统 Tab 的“全流程逻辑约束”卡片中可选检查阶段和模型，对最新剧本/拆解/Storyboard 手动检查；也可通过 Host API 提交指定工件。每个项目的报告按指纹去重并保留最近 30 次。
+4. **人工触发（Manual review）**：系统 Tab 的“全流程逻辑约束”卡片中可选审计模型，对最新剧本/拆解/Storyboard 手动检查；也可通过 Host API 提交指定工件。每个项目的报告按指纹去重并保留最近 30 次；人工标注随相同输入版本合并保存，不会被自动重跑覆盖丢失。
 
 系统不是“自动改稿器”。未经授权不会替换项目剧本或镜头；可生成的修复是单独的完整草稿，并自动再审一次，由用户比较和确认是否写入。
 
@@ -28,7 +28,7 @@
 - 项目存储：`$DSH_HOME/film-studio-audits/audits.json`，同项目最多 30 个报告；只保存报告/证据片段，不保存完整工件正文。
 - 接口：`POST /film-studio/ai/audit`（异步 Job，支持自动审计与可选草稿修复）；`GET /film-studio/ai/audits?project_id=...`；Storyboard 的 `POST /film-studio/storyboard/audit`、`GET /film-studio/storyboard/audit/history?project_id=...`。
 - Agent Tool：`film_audit_production_constraints`，只返回带出处结果；不隐式改写用户资料。
-- 自动触发：AI 剧本生成/重写后置审计；拆解在返回文档中携带 preflight/postflight；Storyboard 资产生成流暴露 preflight event，完成时返回并保存后置连续性审计。
+- 自动触发：AI 剧本生成/重写后置审计并在项目 ID 可用时自动保存；拆解在返回文档中携带 preflight/postflight 并保存报告；Storyboard 资产生成流暴露 preflight event，完成时返回并保存后置连续性审计。
 - 手动 UI：系统 Tab 同时显示当前项目模型选择、发现分类、严重度、逐字证据、建议、模型调用状态和最近记录。
 
 ## 限制
