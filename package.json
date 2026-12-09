@@ -5,8 +5,9 @@
   "license": "MIT",
   "private": false,
   "type": "module",
-  "main": "./dsh-plugin/src/index.mjs",
+  "main": "./src/index.mjs",
   "files": [
+    "src",
     "dsh-plugin/src",
     "dsh-plugin/locale",
     "dsh-plugin/docs",
@@ -32,7 +33,7 @@
     }
   },
   "exports": {
-    ".": "./dsh-plugin/src/index.mjs",
+    ".": "./src/index.mjs",
     "./client": "./dsh-plugin/src/client.js",
     "./icon": "./dsh-plugin/icon.svg",
     "./locale/*.json": "./dsh-plugin/locale/*.json"
