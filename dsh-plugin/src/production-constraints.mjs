@@ -242,9 +242,16 @@ export class ProductionAuditStore {
     record.source_type = String(sourceType || "manual").slice(0, 32)
     record.source_id = String(sourceId || "").slice(0, 160)
     record.decision = record.decision && typeof record.decision === "object" ? record.decision : { state: "open", note: "" }
+    record.decisions = record.decisions && typeof record.decisions === "object" ? record.decisions : {}
     const key = record.project_id || "_unattached"
     const list = Array.isArray(this.state.audits[key]) ? this.state.audits[key] : []
-    this.state.audits[key] = [record, ...list.filter((entry) => entry.fingerprint !== fingerprint)].slice(0, 30)
+    const existing = list.find((entry) => entry.fingerprint === record.fingerprint)
+    if (existing) {
+      record.decisions = existing.decisions || {}
+      record.created_at = existing.created_at || record.created_at
+      record.id = existing.id || record.id
+    }
+    this.state.audits[key] = [record, ...list.filter((entry) => entry.fingerprint !== record.fingerprint)].slice(0, 30)
     this.pending = this.pending.then(() => this.#flush(), () => this.#flush())
     await this.pending
     return record
@@ -266,6 +273,7 @@ export class ProductionAuditStore {
       ...previous,
       [target]: { state, note: String(note).slice(0, 1000), updated_at: new Date().toISOString() },
     }
+    record.decision = { state: "reviewed", note: "逐条结论已保存。", updated_at: new Date().toISOString() }
     this.pending = this.pending.then(() => this.#flush(), () => this.#flush())
     await this.pending
     return JSON.parse(JSON.stringify(record))

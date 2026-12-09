@@ -803,7 +803,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     const findings = detectDeterministicFindings({ stage: "screenplay", text, context: { world_defaults: request.world_defaults || {} } })
     constraintPostflight = { stage: "screenplay", status: "partial", findings, model_checked: false, errors: ["LLM_AUDIT_UNAVAILABLE"] }
   }
-  return {
+  const result = {
     provider: selection.provider,
     model: selection.model,
     mode,
@@ -816,6 +816,11 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     constraint_preflight: { stage: "screenplay", findings: constraintPrefindings },
     constraint_audit: constraintPostflight,
   }
+  if (typeof request.saveAudit === "function") {
+    try { result.constraint_audit_record = await request.saveAudit({ audit: constraintPostflight, stage: "screenplay", text, projectId: request.projectId || "", sourceId: request.sourceId || "" }) }
+    catch (error) { result.constraint_audit_persistence_error = String(error?.message || error) }
+  }
+  return result
 }
 
 /** Providers and their models, plus the composition default. */
@@ -1438,6 +1443,10 @@ export async function decomposeScreenplay(bridge, request = {}) {
       model_checked: false,
       errors: ["LLM_AUDIT_UNAVAILABLE"],
     }
+  if (typeof request.saveAudit === "function") {
+    try { document.constraint_audit_record = await request.saveAudit({ audit: document.constraint_audit, stage: "breakdown", text: document, projectId: request.projectId || "", sourceId: request.sourceId || "" }) }
+    catch (error) { document.constraint_audit_persistence_error = String(error?.message || error) }
+  }
   clearDecomposeCheckpoint(checkpointPath)
   return document
 }
@@ -1491,10 +1500,12 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
               selection: payload.model || payload.repairModel,
               signal: payload.signal,
             })
-            return { ...baseAudit, repair: { changed: true, changes: Array.isArray(repair.changes) ? repair.changes.slice(0, 20) : [], text: repairedText, postflight } }
+            const record = auditStore?.save ? await auditStore.save({ projectId: payload?.project_id || payload?.projectId || "", audit: baseAudit, fingerprint: ProductionAuditStore.fingerprint(baseAudit.stage, text), sourceType: auditedSource, sourceId: payload?.source_id || "" }) : null
+           return { ...baseAudit, audit_record: record, repair: { changed: true, changes: Array.isArray(repair.changes) ? repair.changes.slice(0, 20) : [], text: repairedText, postflight } }
           }
         }
-        return { ...baseAudit, repair: { changed: false, reason: "无可安全自动修复的问题，或未提供修复模型。", postflight } }
+        const record = auditStore?.save ? await auditStore.save({ projectId: payload?.project_id || payload?.projectId || "", audit: baseAudit, fingerprint: ProductionAuditStore.fingerprint(baseAudit.stage, text), sourceType: auditedSource, sourceId: payload?.source_id || "" }) : null
+        return { ...baseAudit, audit_record: record, repair: { changed: false, reason: "无可安全自动修复的问题，或未提供修复模型。", postflight } }
       })()
       : kind === "score"
         ? scoreScreenplay(bridge, payload)
@@ -1502,16 +1513,40 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
         ? decomposeScreenplay(bridge, {
           ...payload,
           onProgress: (progress) => { job.progress = { ...progress, at: Date.now() } },
+          projectId: payload?.project_id || payload?.projectId || "",
+          saveAudit: async ({ audit, stage, text, projectId, sourceId }) => auditStore?.save ? auditStore.save({ projectId, audit, fingerprint: ProductionAuditStore.fingerprint(stage, text), sourceType: "auto", sourceId: sourceId || "breakdown" }) : null,
         })
         : kind === "narrative"
           ? designNarrative(bridge, payload)
           : kind === "writer"
-            ? writeScreenplay(bridge, payload)
+            ? writeScreenplay(bridge, {
+          ...payload,
+          projectId: payload?.project_id || payload?.projectId || "",
+          saveAudit: async ({ audit, stage, text, projectId, sourceId }) => auditStore?.save ? auditStore.save({ projectId, audit, fingerprint: ProductionAuditStore.fingerprint(stage, text), sourceType: "auto", sourceId: sourceId || `writer:${payload?.mode || "create"}` }) : null,
+        })
             : optimizeScreenplay(bridge, payload)
     task
-      .then((result) => {
+      .then(async (result) => {
+        const audit = result?.constraint_audit || result?.constraint_postflight
+        const projectId = String(payload?.project_id || payload?.projectId || "")
+        let finalResult = result
+        if (audit && projectId && auditStore?.save && !result?.constraint_audit_record) {
+          try {
+            const record = await auditStore.save({
+              projectId,
+              audit,
+              fingerprint: ProductionAuditStore.fingerprint(audit.stage || kind, result?.body || result?.text || JSON.stringify(result)),
+              sourceType: "auto",
+              sourceId: `${kind}:${result?.model || result?.provider || ""}`,
+            })
+            finalResult = { ...result, constraint_audit_record: record }
+          } catch (error) {
+            logger?.warn?.(`film-studio ai: audit persistence failed: ${error?.message || error}`)
+            finalResult = { ...result, constraint_audit_persistence_error: String(error?.message || error) }
+          }
+        }
         job.status = "done"
-        job.result = result
+        job.result = finalResult
         job.finishedAt = Date.now()
       })
       .catch((error) => {
@@ -1564,6 +1599,16 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
         }
         send(res, 202, { ok: true, result: startJob("audit", payload) })
         return
+      }
+
+      // Keep compatibility endpoint for callers that expect an immediate audit response.
+      if (req.method === "POST" && path === "/audit-sync") {
+        const payload = await readJsonBody(req, 2 * 1024 * 1024)
+        if (!bridge) { send(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } }); return }
+        const text = String(payload?.text ?? payload?.body ?? "")
+        const audit = await auditProductionArtifact({ bridge, stage: payload?.stage, text, context: payload?.context || {}, selection: payload?.model || payload?.selection })
+        const result = await auditStore.save({ projectId: payload?.project_id || "", audit, fingerprint: ProductionAuditStore.fingerprint(audit.stage, text), sourceType: payload?.source_type || "manual", sourceId: payload?.source_id || "" })
+        send(res, 200, { ok: true, result }); return
       }
       if (req.method === "GET" && path === "/models") {
         send(res, 200, { ok: true, result: await listModelCatalog(bridge) })

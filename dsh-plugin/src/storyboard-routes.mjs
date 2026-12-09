@@ -686,7 +686,8 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           selection: body?.selection || body?.model || audit?.selection?.(),
           signal: controller.signal,
         })
-        const saved = audit?.save ? await audit.save({ stage: auditResult.stage, text: body?.text ?? body?.artifact, audit: auditResult, projectId: body?.projectId || body?.project_id || "" }) : auditResult
+        const projectId = body?.projectId || body?.project_id || ""
+        const saved = audit?.save ? await audit.save({ stage: auditResult.stage, text: body?.text ?? body?.artifact, audit: auditResult, projectId, fingerprint: ProductionAuditStore.fingerprint(auditResult.stage, body?.text ?? body?.artifact), sourceType: "manual", sourceId: body?.source_id || "" }) : auditResult
         sendJson(res, 200, { ok: true, result: saved })
         return
       }
@@ -719,6 +720,8 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
                 audit: result,
                 projectId: projectId || body?.meta?.filmProjectId || body?.meta?.projectId || "",
                 fingerprint: ProductionAuditStore.fingerprint(stage, text),
+                sourceType: "auto",
+                sourceId: `storyboard:${projectId || body?.meta?.filmProjectId || body?.meta?.projectId || "local"}`,
               }),
             } : null,
             maxScriptChars,

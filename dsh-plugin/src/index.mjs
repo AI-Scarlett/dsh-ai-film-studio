@@ -224,6 +224,7 @@ export function apply(ctx, config = {}) {
       resolve(bridge)
     })
   })
+  let aiCtxDefaultModel = null
   const registerAiTool = (name, description, run) => {
     if (!ctx.tools || typeof ctx.tools.register !== "function") return
     ctx.tools.register({
@@ -327,7 +328,7 @@ export function apply(ctx, config = {}) {
         throw error
       }
       await storyboardReady
-      return generateStoryboard({
+      const result = await generateStoryboard({
         bridge,
         store: storyboardStore,
         rules: storyboardRules,
@@ -339,7 +340,18 @@ export function apply(ctx, config = {}) {
         selectionAssets: args.selectionAssets || args.assetsModel || args.assets_model,
         selectionShots: args.selectionShots || args.shotsModel || args.shots_model,
         maxShotsPerScene: Number(config.maxShotsPerScene ?? 24),
+        audit: {
+          selection: args.meta?.constraintModel || (() => aiCtxDefaultModel?.currentSelection?.()),
+          save: async ({ stage, text, audit }) => productionAuditStore.save({
+            projectId: args.meta?.filmProjectId || args.meta?.projectId || "",
+            audit,
+            fingerprint: ProductionAuditStore.fingerprint(stage, text),
+            sourceType: "auto",
+            sourceId: "tool:film_generate_storyboard",
+          }),
+        },
       })
+      return result
     },
   )
   registerAiTool(
@@ -428,6 +440,7 @@ export function apply(ctx, config = {}) {
   // is the longer prefix and wins over the gateway proxy above.
   const llmTimeoutMs = Number(config.llmTimeoutMs || 180000)
   ctx.inject(["webServer", "connection", "llm"], (aiCtx) => {
+    aiCtxDefaultModel = aiCtx.get("agentDefaultModel")
     const bridge = new LlmBridge(
       {
         llm: aiCtx.llm,
@@ -461,14 +474,13 @@ export function apply(ctx, config = {}) {
           ready: storyboardReady,
           audit: {
             selection: () => aiCtx.get("agentDefaultModel")?.currentSelection(),
-            save: async ({ stage, text, audit, projectId }) => {
-              const record = await productionAuditStore.save({
-                projectId,
-                audit,
-                fingerprint: ProductionAuditStore.fingerprint(stage, text),
-              })
-              return record
-            },
+            save: async ({ stage, text, audit, projectId, sourceType = "auto", sourceId = "" }) => productionAuditStore.save({
+              projectId,
+              audit,
+              fingerprint: ProductionAuditStore.fingerprint(stage, text),
+              sourceType,
+              sourceId,
+            }),
             list: (projectId) => productionAuditStore.list(projectId),
             decide: (args) => productionAuditStore.decide(args),
           },

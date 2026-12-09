@@ -5055,14 +5055,17 @@ window.__ModuleLoader__.load({
         setConstraintManualError("")
         try {
           const result = await postStoryboard("/audit", {
-            stage: "continuity",
-            text,
-            project_id: project?.project_id || "",
-            context: { script: saved.script, assets: saved.assets, shots: saved.shots, world_defaults: saved.meta?.world_defaults || {} },
-            selection: meta?.constraintModel || undefined,
-          })
+          stage: "continuity",
+          text,
+          project_id: project?.project_id || "",
+          context: { script: saved.script, assets: saved.assets, shots: saved.shots, world_defaults: saved.meta?.world_defaults || {} },
+          selection: meta?.constraintModel || undefined,
+        })
           const audit = result.result || result
           setConstraintPostflight(audit)
+          setConstraintAudit(audit)
+          const rows = await loadProductionAudits(project?.project_id || "").catch(() => [])
+          setConstraintAudits(rows.length ? rows : [audit])
           notify("ok", `${t("constraint.manual")}: ${t(`constraint.status.${audit.status}`)}`)
         } catch (failure) {
           setConstraintManualError(failure.message || String(failure))
@@ -6770,21 +6773,25 @@ window.__ModuleLoader__.load({
         const latestScript = latestScreenplay(project)
         const latestBreakdown = latestBreakdownReport(project)
         const linked = (storyboardProjects || []).find((item) => item.filmProjectId === project.project_id || item.meta?.filmProjectId === project.project_id)
-        const text = linked
-          ? JSON.stringify({ script: linked.script, assets: linked.assets, shots: linked.shots }, null, 2)
-          : latestBreakdown ? JSON.stringify(latestBreakdown, null, 2) : String(latestScript?.body || "")
+        const sourceArtifact = linked
+          ? { stage: "continuity", text: JSON.stringify({ script: linked.script, assets: linked.assets, shots: linked.shots }, null, 2) }
+          : latestBreakdown
+            ? { stage: "breakdown", text: JSON.stringify(latestBreakdown, null, 2) }
+            : { stage: "screenplay", text: String(latestScript?.body || "") }
+        const { stage, text } = sourceArtifact
         if (!text.trim()) {
           setConstraintError(t("constraint.noArtifact"))
           return
         }
-        const stage = linked ? "continuity" : latestBreakdown ? "breakdown" : "screenplay"
-        await runProductionAudit({
+        const result = await runProductionAudit({
           stage,
           text,
           projectId: project.project_id,
           model: modelSettings.constraint || modelSettings.decompose || undefined,
           context: { ...project, characters: project.characters || [], costumes: project.costumes || [], latest_screenplay: latestScript || null, latest_breakdown: latestBreakdown || null },
+          sourceId: linked ? `storyboard:${linked.id || linked.projectId}` : latestBreakdown ? `breakdown:${latestBreakdown.imported_at || latestBreakdown.version || "latest"}` : `screenplay:${latestScript?.screenplay_id || latestScript?.version || "latest"}`,
         })
+        if (result?.status) notify("ok", `${t("constraint.manual")}: ${t(`constraint.status.${result.status}`)}`)
       }
       const recordFindingDecision = async (record, findingId, decision) => {
         try {
@@ -6795,8 +6802,9 @@ window.__ModuleLoader__.load({
             state: decision,
             note: constraintDecisionNote,
           })
-          setConstraintAudits((current) => current.map((item) => item.id === updated.id ? updated : item))
-          setConstraintAudit((current) => current?.id === updated.id ? updated : current)
+          const latestRows = await loadProductionAudits(record.project_id).catch(() => [])
+          setConstraintAudits(latestRows.length ? latestRows : [updated])
+          setConstraintAudit((current) => current?.id === updated.id ? (latestRows.find((item) => item.id === updated.id) || updated) : current)
           notify("ok", t("constraint.decisionSaved"))
         } catch (failure) {
           setConstraintError(failure.message || String(failure))
@@ -7943,6 +7951,7 @@ window.__ModuleLoader__.load({
       const [constraintHistoryLoading, setConstraintHistoryLoading] = useState(false)
       const [constraintBusy, setConstraintBusy] = useState(false)
       const [constraintError, setConstraintError] = useState("")
+      const [constraintDecisionNote, setConstraintDecisionNote] = useState("")
       const [busy, setBusy] = useState("")
       const [updating, setUpdating] = useState(false)
       const [confirmModal, setConfirmModal] = useState(null)
@@ -8022,11 +8031,11 @@ window.__ModuleLoader__.load({
         if (id && refreshRef.current) void refreshRef.current({ silent: true })
       }, [])
 
-      const runProductionAudit = useCallback(async ({ stage, text, context = {}, projectId = "", model = null }) => {
+      const runProductionAudit = useCallback(async ({ stage, text, context = {}, projectId = "", model = null, sourceId = "" }) => {
         setConstraintBusy(true)
         setConstraintError("")
         try {
-          const result = await auditProductionArtifact({ stage, text, context, project_id: projectId, model })
+          const result = await auditProductionArtifact({ stage, text, context, project_id: projectId, model, source_id: sourceId })
           setConstraintAudit(result)
           const rows = await loadProductionAudits(projectId).catch(() => [])
           setConstraintAudits(rows.length ? rows : [result])
@@ -8147,8 +8156,11 @@ window.__ModuleLoader__.load({
         modelCatalog,
         updateModelSettings,
         constraintHistoryLoading,
-        modelCatalog,
-        updateModelSettings,
+        constraintDecisionNote,
+        setConstraintDecisionNote,
+        setConstraintAudits,
+        setConstraintAudit,
+        runProductionAudit,
         projects,
         project,
         selectedId,
@@ -8168,7 +8180,7 @@ window.__ModuleLoader__.load({
         goTab: setTab,
         loading,
         updated,
-      }), [t, gateway, constraintAudit, constraintAudits, constraintBusy, constraintError, constraintHistoryLoading, projects, project, selectedId, chooseProject, refresh, request, busy, notice, notify, dismissNotice, modelCatalog, modelSettings, catalogLoading, updateModelSettings, storyboardProjects, refreshStoryboardProjects, loading, updated])
+      }), [t, gateway, constraintAudit, constraintAudits, constraintBusy, constraintError, constraintHistoryLoading, constraintDecisionNote, runProductionAudit, projects, project, selectedId, chooseProject, refresh, request, busy, notice, notify, dismissNotice, modelCatalog, modelSettings, catalogLoading, updateModelSettings, storyboardProjects, refreshStoryboardProjects, loading, updated])
 
       const tabs = [
         ["projects", t("tab.projects")],
