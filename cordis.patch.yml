@@ -1,0 +1,27 @@
+# Adds one Host row and one browser bundle (package.json dsh.client). It does
+# not disable, replace, or shadow official DSH entries.
+#
+# The Host row registers the model-facing gateway tools and the same-origin
+# /film-studio bridge the sidebar workbench calls; the browser bundle adds the
+# sidebar entry and the visual page.
+#
+# This checkout runs the gateway on the same Windows machine at 127.0.0.1:8780
+# (config/film-studio.local.yaml, scripts/run-local-gateway.ps1).
+# For the Ubuntu GPU server, point this row at its Tailscale/LAN address and
+# opt in explicitly:
+#   gatewayBaseUrl: http://100.106.208.57:8780
+#   allowRemoteGateway: true
+#   allowedGatewayHosts: ["100.106.208.57"]
+# The token is read per call from, in order:
+#   config.gatewayToken, $FILM_STUDIO_API_TOKEN, ~/.dsh/film-studio.token
+# ComfyUI is reached on the same host at port 8188; set comfyuiBaseUrl only if
+# it runs elsewhere.
+- insert:
+    - id: dsh-ai-film-studio
+      name: dsh-ai-film-studio
+      config:
+        gatewayBaseUrl: http://127.0.0.1:8780
+        allowRemoteGateway: false
+        allowedGatewayHosts: []
+        gatewayTokenEnv: FILM_STUDIO_API_TOKEN
+        requestTimeoutMs: 30000

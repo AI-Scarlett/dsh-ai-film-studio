@@ -2,6 +2,30 @@
 
 统一影视工作台的本地集成代码。DSH 是入口，Film Integration Gateway 管项目和审核，GPU Orchestrator 负责让 Qwen3-VL-4B 与 MiniMax-H3 共用一张显卡。现有 Script AI、ComfyUI 和生产工作流保持原样，通过适配器接入。
 
+## 作为 DSH 插件安装
+
+这个仓库现在根目录就有插件 `package.json`，所以可以直接在 DSH 的插件安装里填：
+
+```text
+github:AI-Scarlett/dsh-ai-film-studio
+```
+
+或：
+
+```text
+https://github.com/AI-Scarlett/dsh-ai-film-studio
+```
+
+仓库不是 `app-ai-film-studio`，正确名称是 `dsh-ai-film-studio`。
+
+如果安装器支持 pnpm 子目录语法，也可以继续用：
+
+```text
+git+https://github.com/AI-Scarlett/dsh-ai-film-studio.git&path:dsh-plugin
+```
+
+根目录包只做入口转发，真正的插件源码在 `dsh-plugin/`；修改插件时仍以 `dsh-plugin/` 为准。
+
 DSH 侧边栏里有一个「影视工作室」插件，整条制作流程是可点击的：**创建项目或直接写剧本 → AI 剧本审核 → 审核通过后拆解台词/人物/物品/场景/分镜 → 分镜工坊按拆解结果生成提示词 → 回填镜头并渲染**。页面顶部有制作流程进度条，每一步也能单独进入；未审核的剧本不能拆解，分镜工坊会自动带入已审核剧本和拆解结果。剧本/人物/分镜可以直接在页面里改，也可以把「修改要求」交给 DSH 的 AI 调用工具改。每次写入都有版本号，项目页可以按快照恢复。页面不持有网关令牌，所有操作经 Host 的同源 `/film-studio` 路由转发，令牌只留在 Host 进程里。安装与页面说明见 [dsh-plugin/docs/DETAIL.md](dsh-plugin/docs/DETAIL.md)。
 
 ## 本地运行（Windows）
