@@ -16,6 +16,7 @@ import {
   auditScreenplayStructure,
   auditRewritePreservation,
   auditDecompositionCoverage,
+  repairDialogueCoverage,
   splitDecompositionChunks,
   writeScreenplay,
 } from "../src/ai.mjs"
@@ -414,6 +415,49 @@ test("decomposition coverage requires every dialogue line, shot anchor and scene
   assert.equal(bad.missing_dialogue.length, 1)
   assert.deepEqual(bad.unanchored_shots, [2])
   assert.deepEqual(bad.scenes_missing_anchor, ["杂物间"])
+})
+
+test("coverage accepts one dialogue line split across several shots", () => {
+  const document = {
+    dialogues: [{
+      speaker: "顾言",
+      text: "普通合板贴皮也敢吹进口货……下个月就是省残联汇演了，小念眼睛看不见，有了这层旧棉袄内胆和防雨布，再也不用拿蛇皮袋裹琴淋雨了。",
+    }],
+    scenes: [{ name: "杂物间", opening_anchor: { time: "夜", location: "杂物间", core_state: "顾言修琴箱" } }],
+    shots: [
+      { shot_id: "s1", dialogue: "普通合板贴皮也敢吹进口货", script_anchor: "赵明吹嘘进口货", beat_type: "剧本节拍" },
+      { shot_id: "s2", dialogue: "下个月就是省残联汇演了", script_anchor: "顾言想到妹妹汇演", beat_type: "剧本节拍" },
+      { shot_id: "s3", dialogue: "小念眼睛看不见，有了这层旧棉袄内胆和防雨布", script_anchor: "顾言缝内胆", beat_type: "剧本节拍" },
+      { shot_id: "s4", dialogue: "再也不用拿蛇皮袋裹琴淋雨了", script_anchor: "顾言看着修好的琴箱", beat_type: "剧本节拍" },
+    ],
+  }
+  const covered = auditDecompositionCoverage(document)
+  assert.equal(covered.ok, true)
+  assert.equal(covered.missing_dialogue.length, 0)
+
+  document.shots = document.shots.slice(0, 3)
+  const missing = auditDecompositionCoverage(document)
+  assert.equal(missing.ok, false)
+  assert.equal(missing.missing_dialogue.length, 1)
+})
+
+test("a genuinely missing line is attached to the closest shot instead of forcing a full retry", () => {
+  const document = {
+    dialogues: [{ speaker: "顾言", text: "这是我自己的衣服" }],
+    scenes: [{ name: "杂物间", opening_anchor: { time: "夜", location: "杂物间", core_state: "顾言护着衣服" } }],
+    shots: [{
+      shot_id: "s1",
+      dialogue: "",
+      action: "顾言抱着湿透的衣服解释",
+      script_anchor: "顾言拿着湿透的衣服解释",
+      beat_type: "剧本节拍",
+    }],
+  }
+  const coverage = repairDialogueCoverage(document)
+  assert.equal(coverage.ok, true)
+  assert.equal(coverage.repaired_count, 1)
+  assert.match(document.shots[0].dialogue, /这是我自己的衣服/)
+  assert.match(document.shots[0].script_anchor, /这是我自己的衣服/)
 })
 
 test("a long screenplay is decomposed in chunks and merged", async () => {

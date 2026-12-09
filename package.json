@@ -1,6 +1,6 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.10.3",
+  "version": "0.10.4",
   "description": "Standalone DSH short-drama workbench with an embedded project backend, AI screenplay review, breakdown, narrative design and Storyboard Studio prompt generation.",
   "license": "MIT",
   "private": false,

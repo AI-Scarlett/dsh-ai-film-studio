@@ -302,6 +302,7 @@ window.__ModuleLoader__.load({
       "extract.unanchoredShots": "缺少 script_anchor 的镜头",
       "extract.openingAnchorMissing": "缺少 opening_anchor 的场次",
       "extract.coverageBlocked": "拆解覆盖不合格，先重拆",
+      "extract.coverageRepaired": "已自动把 {count} 条未认领台词补到最相近的镜头，请检查后再写入。",
       "extract.result": "拆解文本",
       "extract.script": "剧本正文",
       "extract.characterList": "人物设定",
@@ -1090,6 +1091,7 @@ window.__ModuleLoader__.load({
       "extract.unanchoredShots": "Shots missing script_anchor",
       "extract.openingAnchorMissing": "Scenes missing opening_anchor",
       "extract.coverageBlocked": "Coverage failed — re-break down first",
+      "extract.coverageRepaired": "Attached {count} unclaimed dialogue line(s) to the closest shots; review before writing.",
       "extract.result": "Breakdown text",
       "extract.script": "Screenplay body",
       "extract.characterList": "Characters",
@@ -3752,6 +3754,9 @@ window.__ModuleLoader__.load({
                 })),
                 coverage.missing_dialogue && coverage.missing_dialogue.length
                   ? h("p", { className: "fs-error" }, `${t("extract.missingDialogue")}: ${coverage.missing_dialogue.slice(0, 8).join(" / ")}`)
+                  : null,
+                coverage.repaired_count > 0
+                  ? h("p", { className: "fs-warn" }, t("extract.coverageRepaired", { count: coverage.repaired_count }))
                   : null,
                 coverage.unanchored_shots && coverage.unanchored_shots.length
                   ? h("p", { className: "fs-error" }, `${t("extract.unanchoredShots")}: ${coverage.unanchored_shots.join("、")}`)

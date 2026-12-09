@@ -1071,6 +1071,29 @@ function normalizeCoverageText(value) {
 }
 
 /**
+ * A single screenplay line can be split across several shots. Comparing only
+ * the full normalized string falsely rejects that valid decomposition. Check
+ * each clause against the combined shot text first; a genuinely missing clause
+ * still fails. Short connective fragments are ignored so punctuation or a
+ * one-character interjection cannot turn into fake coverage.
+ */
+function dialogueCoverageFragments(text) {
+  return String(text ?? "")
+    .split(/(?:……|\.{3,}|[。！？!?；;，,])+/)
+    .map(normalizeCoverageText)
+    .filter((fragment) => fragment.length >= 4)
+}
+
+function isDialogueCovered(text, shotText) {
+  const whole = normalizeCoverageText(text)
+  if (!whole) return true
+  if (shotText.includes(whole)) return true
+  const fragments = dialogueCoverageFragments(text)
+  if (fragments.length < 2) return false
+  return fragments.every((fragment) => shotText.includes(fragment))
+}
+
+/**
  * Hard coverage audit: every extracted dialogue line must appear in at least
  * one shot, every shot must have a script anchor, and every scene must declare
  * its opening anchor. This is deliberately conservative; the UI blocks writing
@@ -1085,7 +1108,7 @@ export function auditDecompositionCoverage(document) {
   for (const line of dialogues) {
     const text = String(line?.text || "").trim()
     if (!text) continue
-    if (!shotText.includes(normalizeCoverageText(text))) missingDialogue.push(text)
+    if (!isDialogueCovered(text, shotText)) missingDialogue.push(text)
   }
   const unanchoredShots = shots.filter((shot) => !String(shot?.script_anchor || shot?.source_text || "").trim()).map((shot) => shot.shot_id || shot.id || "?")
   const scenesMissingAnchor = scenes.filter((scene) => {
@@ -1103,6 +1126,49 @@ export function auditDecompositionCoverage(document) {
     scenes_missing_anchor: scenesMissingAnchor,
     visual_fill_count: shots.filter((shot) => shot?.beat_type === "视觉补镜").length,
     ok: missingDialogue.length === 0 && unanchoredShots.length === 0 && scenesMissingAnchor.length === 0,
+  }
+}
+
+/**
+ * If a line is genuinely missing (not just split across shots), attach it to
+ * the shot with the strongest clause/anchor overlap instead of forcing a full
+ * re-decomposition. The repair is explicit in `coverage.repaired` so the page
+ * can ask the user to review it before writing.
+ */
+export function repairDialogueCoverage(document) {
+  const initial = auditDecompositionCoverage(document)
+  if (initial.ok || initial.missing_dialogue.length === 0) return { ...initial, repaired: [] }
+  const shots = Array.isArray(document?.shots) ? document.shots : []
+  const repaired = []
+  for (const line of initial.missing_dialogue) {
+    const fragments = dialogueCoverageFragments(line)
+    let best = null
+    let bestScore = 0
+    const lineNormalized = normalizeCoverageText(line)
+    const lineChars = [...new Set(lineNormalized.split(""))]
+    for (const shot of shots) {
+      const text = normalizeCoverageText(`${shot.dialogue || ""} ${shot.script_anchor || shot.source_text || ""} ${shot.action || ""}`)
+      const hits = fragments.filter((fragment) => text.includes(fragment)).length
+      const overlap = lineChars.filter((char) => text.includes(char)).length
+      const score = hits * 20 + (text.includes(lineNormalized) ? 100 : 0) + overlap
+      const enoughOverlap = hits > 0 || overlap >= Math.min(3, lineChars.length)
+      if (enoughOverlap && score > bestScore) {
+        bestScore = score
+        best = shot
+      }
+    }
+    if (!best) continue
+    best.dialogue = [best.dialogue, line].filter(Boolean).join("\n")
+    best.script_anchor = [best.script_anchor || best.source_text, line].filter(Boolean).join("\n")
+    best.coverage_repaired = true
+    repaired.push({ text: line, shot_id: best.shot_id || best.id || "?" })
+  }
+  const final = auditDecompositionCoverage(document)
+  return {
+    ...final,
+    repaired,
+    repaired_count: repaired.length,
+    ok: final.ok,
   }
 }
 
@@ -1296,7 +1362,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
     scenes: document.scenes.length,
     message: `正在做覆盖检查：${document.shots.length} 镜 / ${document.dialogues.length} 句台词`,
   })
-  document.coverage = auditDecompositionCoverage(document)
+  document.coverage = repairDialogueCoverage(document)
   clearDecomposeCheckpoint(checkpointPath)
   return document
 }
