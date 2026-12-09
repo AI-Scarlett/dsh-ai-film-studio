@@ -23,7 +23,7 @@ export const DEFAULT_CRITERIA = "商业定位、故事结构、开篇钩子、�
  * required module; review must check all of them explicitly.
  */
 export const SCREENPLAY_MODULES = [
-  { key: "project_info", name: "项目信息", required: true, content: "剧名、题材、集数、单集时长" },
+  { key: "project_info", name: "项目信息", required: true, content: "剧名、题材、集数、单集时长、叙事结构、核心叙事手法" },
   { key: "synopsis", name: "故事梗概", required: true, content: "整个故事的核心内容" },
   { key: "characters", name: "人物设定", required: true, content: "人物身份、性格、外貌、关系" },
   { key: "outline", name: "故事大纲", required: true, content: "每集剧情发展" },
@@ -60,7 +60,7 @@ export const SCREENPLAY_QUALITY_STANDARDS = [
 const QUALITY_BY_KEY = new Map(SCREENPLAY_QUALITY_STANDARDS.map((item) => [item.key, item]))
 
 const STRUCTURE_PATTERNS = {
-  project_info: /项目信息|剧名\s*[:：]|题材\s*[:：]|集数\s*[:：]|单集时长/,
+  project_info: /项目信息|剧名\s*[:：]|题材\s*[:：]|集数\s*[:：]|单集时长|叙事结构|叙事方法|叙事手法/,
   synopsis: /故事梗概|内容梗概|剧情梗概|^梗概/m,
   characters: /人物设定|人物小传|角色设定|角色小传/,
   outline: /故事大纲|分集大纲|剧情大纲/,
@@ -121,7 +121,8 @@ const SCREENPLAY_QUALITY_RULES = `【短剧内容质量要求（与 11 模块格
 ${SCREENPLAY_QUALITY_STANDARDS.map((item) => `${item.name}：${item.focus}`).join("\n")}
 合规是一票否决：不得侵权、违法、未经授权使用真实人物/素材，不得违反平台内容规范。
 AI 可生成性：角色外貌要可稳定复现，场景要有明确空间结构，动作要具体可执行，镜头要能拆分，角色/服装/场景/道具要能做视觉连续性。
-格式与内容都必须成立：11 模块齐全只代表“能被解析”，13 项内容质量才代表“值得拍、拍得出来”。`
+格式与内容都必须成立：11 模块齐全只代表“能被解析”，13 项内容质量才代表“值得拍、拍得出来”。
+项目信息里必须写清叙事结构、核心叙事手法、信息释放/情绪推进，让导演、编剧、拆解和分镜都能理解讲述方式。`
 
 const SCORE_SYSTEM = `你是资深短剧评审 + AI 视频生产可行性审核。只输出 JSON，不要 Markdown 代码块，不要解释。
 必须把“格式规范”和“内容质量”分开报告：格式按 11 模块检查；内容按 13 项质量维度评分。
@@ -445,6 +446,9 @@ ${request.narrative ? `【叙事设计（重写必须保持的讲述方式）】
 ${narrativeBrief(request.narrative)}
 ` : ""}
 
+【项目信息必须保留叙事方法】
+重写后的「项目信息」必须保留或补写叙事结构、核心叙事手法、信息释放/情绪推进；不能只留剧名、题材、集数和时长。
+
 【硬性保留】
 1. 保留原剧本的所有场次和场次顺序，不得合并、删除、跳过场次。
 2. 保留所有人物和关键台词；只修改有问题的句子，不得整段重写导致信息丢失。
@@ -631,6 +635,13 @@ ${narrativeBrief(request.narrative)}
 4. 单集短剧也要把叙事设计里的开场钩子和结尾钩子落到剧本首尾。
 ` : ""}
 
+【项目信息里必须写明叙事方法】
+在「项目信息」模块中，除了剧名/题材/集数/单集时长，还要明确写出：
+- 叙事结构：${request.narrative?.narrative_structure || "你为本片选择的结构（如顺叙/倒叙/双线/环形）"}
+- 核心叙事手法：${(request.narrative?.narrative_techniques || []).join("、") || "你选择的主要手法（如信息差、先抑后扬、误导、延迟揭示）"}
+- 信息释放与情绪推进：用一句话说明观众什么时候知道什么、情绪如何变化
+这不是给观众看的宣传语，是让导演、编剧、拆解和分镜执行时能看懂的创作约定。
+
 【标题】
 ${title}
 
@@ -669,6 +680,9 @@ ${request.synopsis || request.story || "（未提供，按当前剧本理解）"
 ${request.narrative ? `【叙事设计（重写必须保持的讲述方式）】
 ${narrativeBrief(request.narrative)}
 ` : ""}
+
+【项目信息必须保留叙事方法】
+重写后的「项目信息」必须保留或补写叙事结构、核心叙事手法、信息释放/情绪推进；不能只留剧名、题材、集数和时长。
 
 【硬性保留】
 1. 保留当前剧本的所有场次和场次顺序，不得合并、删除、跳过场次。

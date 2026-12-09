@@ -6378,26 +6378,29 @@ window.__ModuleLoader__.load({
         { title: "8. 特殊镜头（Special Shots）", items: [["Whip Pan", "快速甩镜，突发事件"], ["Crash Zoom", "突然快速变焦，震惊/发现"], ["Bullet Time", "子弹时间，关键动作"], ["Slow Motion", "慢动作，强化情绪/动作"], ["Time Lapse", "延时摄影，时间流逝"], ["Hyperlapse", "移动延时，空间变化"], ["POV", "人物主观视角"], ["Split Screen", "分屏，多线叙事"], ["Dolly Zoom", "希区柯克变焦，心理失衡"], ["Long Take", "长镜头，动作/空间连续"]] },
       ]
       const genreVisual = [
-        { name: "都市情感 / 霸总爱情", drive: "情绪", core: "爱情/阶层/误会/占有欲/身份反差", visual: "高级感/距离感/人物压迫感", scenes: "豪宅/办公室/酒店/餐厅", sizes: "中近景/特写", angles: "低机位/平视", moves: "缓推/跟拍", comp: "中心/对称" },
+        { name: "虐恋情深 / 现代言情", drive: "情绪", core: "爱情/阶层/误会/占有欲/身份反差", visual: "高级感/距离感/人物压迫感", scenes: "豪宅/办公室/酒店/餐厅", sizes: "中近景/特写", angles: "低机位/平视", moves: "缓推/跟拍", comp: "中心/对称" },
         { name: "古装权谋 / 宫斗", drive: "权力", core: "权力/阴谋/等级/背叛/博弈", visual: "秩序/纵深/对称/威严", scenes: "皇宫/朝堂/庭院/密室", sizes: "中景/全景", angles: "平视/俯拍", moves: "缓摇/横移", comp: "对称/纵深" },
-        { name: "武侠 / 江湖", drive: "恩怨", core: "恩怨/复仇/门派/侠义/决斗", visual: "动态/力量/速度/空间感", scenes: "山崖/竹林/客栈/古镇", sizes: "全景/中景", angles: "低机位/侧拍", moves: "跟拍/环绕", comp: "对角线" },
+        { name: "热血打斗 / 动作对抗", drive: "恩怨", core: "恩怨/复仇/门派/侠义/决斗", visual: "动态/力量/速度/空间感", scenes: "山崖/竹林/客栈/古镇", sizes: "全景/中景", angles: "低机位/侧拍", moves: "跟拍/环绕", comp: "对角线" },
         { name: "仙侠 / 玄幻", drive: "宿命", core: "修炼/飞升/宿命/神魔/力量觉醒", visual: "宏大/空灵/奇幻/超现实", scenes: "仙山/宗门/秘境/天宫", sizes: "大远景/全景", angles: "仰拍/俯拍", moves: "升降/环绕", comp: "留白/纵深" },
-        { name: "复仇 / 逆袭", drive: "爽点", core: "羞辱/反击/翻盘/身份揭露", visual: "强对比/强势构图/戏剧性", scenes: "宴会厅/会议室/豪宅/法庭", sizes: "特写/中近景", angles: "低机位/平视", moves: "推进/拉远", comp: "中心/对峙" },
-        { name: "悬疑 / 推理 / 犯罪", drive: "未知", core: "线索/谜团/真相/反转/追踪", visual: "阴影/遮挡/未知/压迫", scenes: "案发现场/地下室/走廊/审讯室", sizes: "特写/中景", angles: "俯拍/侧拍", moves: "缓推/横移", comp: "遮挡/负空间" },
+        { name: "爽文逆袭 / 战神打脸", drive: "爽点", core: "羞辱/反击/翻盘/身份揭露", visual: "强对比/强势构图/戏剧性", scenes: "宴会厅/会议室/豪宅/法庭", sizes: "特写/中近景", angles: "低机位/平视", moves: "推进/拉远", comp: "中心/对峙" },
+        { name: "悬疑惊悚 / 规则怪谈", drive: "未知", core: "线索/谜团/真相/反转/追踪", visual: "阴影/遮挡/未知/压迫", scenes: "案发现场/地下室/走廊/审讯室", sizes: "特写/中景", angles: "俯拍/侧拍", moves: "缓推/横移", comp: "遮挡/负空间" },
         { name: "恐怖 / 灵异", drive: "恐惧", core: "未知/惊吓/心理恐惧/超自然", visual: "低照度/留白/阴影/异常空间", scenes: "老宅/医院/废弃建筑/地下", sizes: "大远景/特写", angles: "主观/低机位", moves: "缓推/固定", comp: "留白/遮挡" },
-        { name: "家庭伦理 / 婚姻情感", drive: "亲情", core: "亲情/婚姻/冲突/代际关系", visual: "生活化/情绪特写/真实感", scenes: "客厅/卧室/医院/餐桌", sizes: "中景/近景", angles: "平视/过肩", moves: "轻微推拉", comp: "三分法" },
+        { name: "家庭伦理 / 温情亲情", drive: "亲情", core: "亲情/婚姻/冲突/代际关系", visual: "生活化/情绪特写/真实感", scenes: "客厅/卧室/医院/餐桌", sizes: "中景/近景", angles: "平视/过肩", moves: "轻微推拉", comp: "三分法" },
         { name: "乡村 / 现实生活", drive: "生活", core: "生活/奋斗/亲情/乡土/人情", visual: "自然光/纪实感/环境叙事", scenes: "村庄/田地/农舍/集市", sizes: "全景/中景", angles: "平视", moves: "跟拍/摇镜", comp: "纪实/自然" },
         { name: "穿越 / 重生", drive: "命运", core: "时空错位/改变命运/先知优势", visual: "时空对比/视觉转场/身份反差", scenes: "现代都市/古代街道/宫殿", sizes: "中景/特写", angles: "主观/仰拍", moves: "环绕/推进", comp: "时空对比" },
         { name: "科幻 / 末日 / 未来", drive: "生存", core: "科技/灾难/生存/文明冲突", visual: "冷色调/机械感/空间尺度", scenes: "实验室/废墟/未来城市/基地", sizes: "大远景/全景", angles: "低机位/俯拍", moves: "升降/跟拍", comp: "几何/纵深" },
         { name: "职场 / 商战", drive: "利益", core: "竞争/利益/权力/谈判/逆袭", visual: "理性/秩序/构图对峙", scenes: "会议室/办公室/金融机构", sizes: "中景/中近景", angles: "平视/低机位", moves: "缓推/横移", comp: "对称/对峙" },
-        { name: "青春 / 校园 / 成长", drive: "成长", core: "青春/友情/爱情/成长/遗憾", visual: "明亮/柔和/自然/轻盈", scenes: "教室/操场/天台/校园", sizes: "中景/近景", angles: "平视", moves: "跟拍/轻摇", comp: "三分法/留白" },
-        { name: "喜剧 / 搞笑 / 荒诞", drive: "误会", core: "误会/反差/夸张/包袱/反转", visual: "节奏感/反应镜头/喜剧停顿", scenes: "家庭/办公室/街道/餐馆", sizes: "中景/特写", angles: "平视", moves: "固定/快速摇", comp: "中心/反差" },
+        { name: "青春校园 / 治愈日常", drive: "成长", core: "青春/友情/爱情/成长/遗憾", visual: "明亮/柔和/自然/轻盈", scenes: "教室/操场/天台/校园", sizes: "中景/近景", angles: "平视", moves: "跟拍/轻摇", comp: "三分法/留白" },
+        { name: "搞笑沙雕 / 反转喜剧", drive: "误会", core: "误会/反差/夸张/包袱/反转", visual: "节奏感/反应镜头/喜剧停顿", scenes: "家庭/办公室/街道/餐馆", sizes: "中景/特写", angles: "平视", moves: "固定/快速摇", comp: "中心/反差" },
         { name: "战争 / 军事 / 谍战", drive: "任务", core: "战争/牺牲/任务/信仰/潜伏", visual: "纪实/紧张/空间调度/动态", scenes: "战场/指挥部/街巷/交通站", sizes: "全景/中景", angles: "低机位/主观", moves: "手持/跟拍", comp: "不规则/纵深" },
         { name: "医疗 / 医患 / 救援", drive: "生命", core: "生命/救治/抉择/责任/情感", visual: "真实/紧迫/细节/情绪", scenes: "手术室/急诊室/病房/走廊", sizes: "近景/特写", angles: "平视/俯拍", moves: "跟拍/快速推进", comp: "细节/对角线" },
         { name: "刑侦 / 警匪", drive: "正义", core: "追捕/调查/对抗/证据/正义", visual: "手持/跟拍/冷峻/紧张", scenes: "警局/审讯室/街道/仓库", sizes: "中景/特写", angles: "平视/低机位", moves: "手持/跟拍", comp: "遮挡/纵深" },
         { name: "神话 / 民俗 / 志怪", drive: "因果", core: "神灵/妖怪/民俗/禁忌/因果", visual: "神秘/仪式感/奇观/传统美学", scenes: "古村/祠堂/祭坛/山林", sizes: "大远景/特写", angles: "仰拍/俯拍", moves: "缓摇/升降", comp: "对称/留白" },
         { name: "豪门 / 家族 / 继承", drive: "血缘", core: "继承权/家族秘密/利益/血缘", visual: "空间等级/人物对峙/精致华丽", scenes: "庄园/家族会议厅/宴会厅", sizes: "全景/中近景", angles: "平视/低机位", moves: "缓推/横移", comp: "对称/空间分层" },
         { name: "无限流 / 生存游戏", drive: "规则", core: "规则/闯关/生存/团队/未知", visual: "空间压迫/快速剪辑/悬念", scenes: "密闭空间/迷宫/废弃学校/实验室", sizes: "全景/特写", angles: "主观/俯拍", moves: "手持/快速跟拍", comp: "框架/纵深" },
+        { name: "正能量励志 / 非遗匠人", drive: "尊严", core: "手艺/传承/现实阻力/小胜利", visual: "真实质感/手部细节/材料纹理", scenes: "作坊/工坊/展馆/材料市场", sizes: "手部特写/中景", angles: "平视/俯拍", moves: "微距推近/固定", comp: "细节/中心" },
+        { name: "种草带货 / 产品叙事", drive: "信任", core: "痛点/使用/效果/对比/复购", visual: "干净/清晰/产品质感/结果前置", scenes: "家中/工作室/店铺/使用场景", sizes: "产品特写/中近景", angles: "平视/俯拍", moves: "环绕/缓推", comp: "中心/留白" },
+        { name: "知识科普 / 商业拆解", drive: "理解", core: "问题/拆解/案例/结论/行动", visual: "信息层级/图表/实物/口播", scenes: "书房/办公室/白板/实景", sizes: "中景/特写", angles: "平视", moves: "固定/轻推", comp: "三分法/信息分层" },
       ]
       const ruleCoverage = [
         ["01_family_ethics", "家庭伦理 / 温情亲情", "family 家庭伦理", "直接匹配"],
@@ -6521,7 +6524,7 @@ window.__ModuleLoader__.load({
           h("ul", { className: "fs-list" }, dim.items.map(([name, desc]) => h("li", { key: name },
             h("strong", null, name),
             `：${desc}`)))))))
-      const genreVisualCard = h(Card, { title: "题材视觉风格库 · 20 类" },
+      const genreVisualCard = h(Card, { title: `题材视觉风格库 · ${genreVisual.length} 类` },
         h("p", { className: "fs-muted" }, "题材决定基础视觉风格（景别/机位/运镜/构图/色彩/场景倾向），但不直接决定每一个镜头。下表是创作倾向，不是固定模板。想看“这个题材讲什么故事、核心冲突、受众”，请打开上方「创作坐标 → 题材」的每一项。"),
         h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
           h("thead", null, h("tr", null,
@@ -6545,14 +6548,14 @@ window.__ModuleLoader__.load({
             h("td", null, item.comp),
             h("td", null, item.scenes)))))))
       const ruleCoverageCard = h(Card, { title: "题材 ↔ 镜头语言库 匹配" },
-        h("p", { className: "fs-muted" }, "规则库与镜头语言库已经合并为 23 个题材：20 类参考题材 + 3 个规则库专属扩展。工作台和拆解页现在都能选到全部 23 个。"),
+        h("p", { className: "fs-muted" }, `规则库、镜头语言库、叙事知识库和系统页使用同一套 ${ruleCoverage.length} 个题材；工作台和拆解页都能选到全部 ${ruleCoverage.length} 个。`),
         h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
           h("thead", null, h("tr", null, h("th", null, "题材"), h("th", null, "镜头语言 Profile"), h("th", null, "匹配状态"))),
           h("tbody", null, ruleCoverage.map(([id, name, profile, status]) => h("tr", { key: id },
             h("td", null, h("strong", null, name), h("br"), h("span", { className: "fs-mono" }, id)),
             h("td", null, profile),
             h("td", null, h(Badge, { tone: status === "直接匹配" ? "ok" : "warn" }, status))))))),
-        h("p", { className: "fs-muted" }, "3 个规则库专属扩展：正能量励志/非遗匠人、商业种草/产品叙事、知识科普/商业拆解。20 类参考题材已全部加入规则库下拉，不再有“只在系统页、选不到”的题材。"))
+        h("p", { className: "fs-muted" }, "23 类全部进入统一题材库；题材视觉风格、镜头语言、叙事策略和拆解/分镜下拉不再出现数量或命名不一致。"))
       const sceneLightCard = h(Card, { title: "场景语言 · 灯光语言 · 色彩语言" },
         h("div", { className: "fs-doc-grid" },
           h("div", { className: "fs-doc-block" },
@@ -7656,3 +7659,4 @@ img.fs-media-item{object-fit:cover;aspect-ratio:16/9}
     return { inject: ["slots", "locale"], apply }
   },
 })
+

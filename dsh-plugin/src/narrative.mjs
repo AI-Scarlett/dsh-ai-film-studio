@@ -147,7 +147,15 @@ Object.assign(GENRE_MATRIX, {
   "悬疑惊悚": {
     strategy: ["信息控制", "规则压迫", "逐步揭秘"],
     techniques: ["限知叙事", "信息差", "误导叙事", "延迟揭示", "多视角叙事", "反转叙事", "冷开场"],
-    subgenres: { "规则怪谈": ["规则展示", "违规则代价", "循环"], "心理惊悚": ["主观视角", "认知不可靠", "声音先行"], "密室": ["封闭空间", "时间限制", "线索拼图"], "犯罪": ["双线", "追踪", "证据链"] },
+    subgenres: {
+      "本格推理": ["线索铺设", "逻辑推演", "真相揭示"],
+      "心理悬疑": ["限知叙事", "主观视角", "认知误导"],
+      "犯罪悬疑": ["双线叙事", "追踪调查", "层层揭秘"],
+      "密室悬疑": ["封闭空间", "时间限制", "线索拼图"],
+      "身份悬疑": ["身份错位", "信息差", "身份反转"],
+      "复仇悬疑": ["倒叙", "秘密揭露", "动机反转"],
+      "规则怪谈": ["规则展示", "违规则代价", "循环"],
+    },
   },
   "恐怖": {
     strategy: ["未知威胁", "封闭空间", "感官压迫"],
@@ -211,6 +219,41 @@ Object.assign(GENRE_MATRIX, {
   },
 })
 
+export const PRODUCT_GENRES = [
+  "家庭伦理", "爽文逆袭", "虐恋情深", "青春校园", "正能量励志",
+  "悬疑惊悚", "搞笑沙雕", "热血打斗", "种草带货", "知识科普",
+  "古装权谋", "仙侠玄幻", "恐怖", "乡村现实", "穿越重生",
+  "科幻末世", "职场商战", "战争谍战", "医疗救援", "刑侦警匪",
+  "神话民俗", "豪门家族", "无限流",
+]
+
+Object.assign(GENRE_MATRIX, {
+  "爽文逆袭": {
+    strategy: ["压制后反击", "身份隐藏", "观众期待兑现"],
+    techniques: ["先抑后扬", "身份反差", "信息差", "连续反转", "爽感兑现"],
+    subgenres: { "战神打脸": ["羞辱", "隐忍", "身份揭露", "反制"], "都市逆袭": ["低谷", "机会", "翻盘"], "复仇": ["目标", "布局", "清算"] },
+  },
+  "虐恋情深": {
+    strategy: ["情感落差", "延迟揭示", "关系反转"],
+    techniques: ["先扬后抑", "倒叙", "延迟揭示", "误会冲突", "情绪爆发", "遗憾叙事"],
+    subgenres: { "现代言情": ["相遇", "误会", "错过", "重逢"], "霸总爱情": ["阶层", "契约", "占有欲", "平等"], "虐恋": ["先甜后虐", "牺牲", "遗憾"] },
+  },
+  "搞笑沙雕": {
+    strategy: ["认知错位", "误会升级", "意外收尾"],
+    techniques: ["误会", "反差", "重复递进", "意外反转", "情境反差"],
+    subgenres: { "反转喜剧": ["铺垫", "停顿", "反转"], "沙雕日常": ["错位", "夸张", "回收"], "职场喜剧": ["规则", "误会", "打脸"] },
+  },
+  "穿越重生": {
+    strategy: ["命运改变", "时间对照", "先知信息差"],
+    techniques: ["重生叙事", "时间对照", "先知信息差", "命运反转", "复仇兑现"],
+    subgenres: { "重生": ["前世", "节点", "改命"], "穿越": ["时空", "身份", "适应"], "穿书": ["剧情", "角色", "反套路"] },
+  },
+})
+
+for (const key of Object.keys(GENRE_MATRIX)) {
+  if (!PRODUCT_GENRES.includes(key)) delete GENRE_MATRIX[key]
+}
+
 const ALIASES = {
   "家庭伦理": "家庭伦理",
   "温情": "家庭伦理",
@@ -223,11 +266,11 @@ const ALIASES = {
   "匠人": "正能量励志",
   "悬疑惊悚": "悬疑惊悚",
   "规则怪谈": "悬疑惊悚",
-  "悬疑": "悬疑推理",
-  "推理": "悬疑推理",
+  "悬疑": "悬疑惊悚",
+  "推理": "悬疑惊悚",
   "恐怖": "恐怖",
   "灵异": "恐怖",
-  "惊悚": "惊悚恐怖",
+  "惊悚": "悬疑惊悚",
   "热血": "热血打斗",
   "打斗": "热血打斗",
   "动作": "热血打斗",
@@ -246,20 +289,20 @@ const ALIASES = {
   "豪门": "豪门家族",
   "家族": "豪门家族",
   "继承": "豪门家族",
-  "都市": "都市逆袭",
-  "逆袭": "都市逆袭",
-  "爽文": "都市逆袭",
-  "爱情": "甜宠爱情",
-  "甜宠": "甜宠爱情",
-  "虐恋": "虐恋情感",
-  "现代言情": "都市爱情",
-  "复仇": "复仇爽剧",
-  "重生": "重生穿越",
-  "穿越": "重生穿越",
+  "都市": "爽文逆袭",
+  "逆袭": "爽文逆袭",
+  "爽文": "爽文逆袭",
+  "爱情": "虐恋情深",
+  "甜宠": "虐恋情深",
+  "虐恋": "虐恋情深",
+  "现代言情": "虐恋情深",
+  "复仇": "爽文逆袭",
+  "重生": "穿越重生",
+  "穿越": "穿越重生",
   "职场": "职场商战",
   "商战": "职场商战",
-  "喜剧": "喜剧搞笑",
-  "搞笑": "喜剧搞笑",
+  "喜剧": "搞笑沙雕",
+  "搞笑": "搞笑沙雕",
   "军事": "战争谍战",
   "战争": "战争谍战",
   "谍战": "战争谍战",
@@ -281,12 +324,12 @@ const ALIASES = {
 
 export function resolveGenre(value) {
   const text = String(value || "").trim()
-  if (!text) return { genre: "都市逆袭", entry: GENRE_MATRIX["都市逆袭"], matched: false }
+  if (!text) return { genre: "爽文逆袭", entry: GENRE_MATRIX["爽文逆袭"], matched: false }
   if (GENRE_MATRIX[text]) return { genre: text, entry: GENRE_MATRIX[text], matched: true }
   for (const [alias, genre] of Object.entries(ALIASES)) {
     if (text.includes(alias)) return { genre, entry: GENRE_MATRIX[genre], matched: true }
   }
-  return { genre: "都市逆袭", entry: GENRE_MATRIX["都市逆袭"], matched: false }
+  return { genre: "爽文逆袭", entry: GENRE_MATRIX["爽文逆袭"], matched: false }
 }
 
 export function narrativeKnowledge(genre) {
@@ -367,8 +410,8 @@ function asObjects(value, keys, limit = 20) {
 
 export function normalizeNarrative(payload, fallback = {}) {
   const source = payload && typeof payload === "object" ? payload : {}
-  const genre = String(source.genre || fallback.genre || "都市逆袭").trim()
-  const knowledge = narrativeKnowledge(genre)
+  const knowledge = narrativeKnowledge(source.genre || fallback.genre || "爽文逆袭")
+  const genre = knowledge.genre
   return {
     genre,
     sub_genre: String(source.sub_genre || knowledge.genre).trim(),

@@ -4,13 +4,14 @@ import assert from "node:assert/strict"
 import {
   buildNarrativePrompt,
   designNarrative,
+  GENRE_MATRIX,
   normalizeNarrative,
   narrativeKnowledge,
   resolveGenre,
 } from "../src/narrative.mjs"
 
 test("the genre matrix resolves aliases and keeps subgenre techniques", () => {
-  assert.equal(resolveGenre("悬疑").genre, "悬疑推理")
+  assert.equal(resolveGenre("悬疑").genre, "悬疑惊悚")
   assert.equal(resolveGenre("都市逆袭").matched, true)
   const knowledge = narrativeKnowledge("悬疑推理")
   assert.ok(knowledge.strategy.includes("信息控制"))
@@ -26,6 +27,7 @@ test("the genre matrix resolves aliases and keeps subgenre techniques", () => {
 })
 
 test("every product genre has a narrative strategy and the family genre is constrained", () => {
+  assert.equal(Object.keys(GENRE_MATRIX).length, 23)
   const labels = [
     "家庭伦理 / 温情亲情",
     "爽文逆袭 / 战神打脸",
@@ -81,7 +83,7 @@ test("normalizeNarrative fills the ten design fields and keeps model output", ()
     episode_hooks: [{ episode: 1, hook: "琴箱夹层里的名字" }],
     audience_expectation: "看主角拿回尊严",
   })
-  assert.equal(result.genre, "复仇爽剧")
+  assert.equal(result.genre, "爽文逆袭")
   assert.equal(result.narrative_structure, "倒叙 + 单集卡点")
   assert.deepEqual(result.narrative_techniques, ["倒叙", "信息差"])
   assert.equal(result.episode_hooks[0].hook, "琴箱夹层里的名字")
@@ -108,7 +110,7 @@ test("designNarrative sends the story and returns the normalized design", async 
     genre: "悬疑",
     episodeCount: 1,
   })
-  assert.equal(result.genre, "悬疑推理")
+  assert.equal(result.genre, "悬疑惊悚")
   assert.equal(result.sub_genre, "身份悬疑")
   assert.equal(calls.length, 1)
   assert.match(calls[0].prompt, /被冤枉偷琴箱/)
