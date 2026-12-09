@@ -1,6 +1,6 @@
 [Unit]
 Description=DSH Film Integration Gateway
-After=network.target postgresql.service redis-server.service
+After=network.target
 
 [Service]
 Type=simple
