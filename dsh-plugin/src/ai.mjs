@@ -1425,13 +1425,26 @@ export function createAiHandler({ connection, bridge, logger }) {
       send(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
       return
     }
-    if (!bridge) {
-      send(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
-      return
-    }
     const url = new URL(String(req.url), "http://film-studio.invalid")
     const path = url.pathname.replace(/^\/film-studio\/ai/, "") || "/"
     try {
+      // Coverage repair is deterministic and must also work on a profile with
+      // no model configured. Keep it before the bridge availability check.
+      if (req.method === "POST" && path === "/coverage") {
+        const payload = await readJsonBody(req, 4 * 1024 * 1024)
+        if (!payload?.document || typeof payload.document !== "object") {
+          send(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "document is required" } })
+          return
+        }
+        const document = payload.document
+        const coverage = repairDialogueCoverage(document)
+        send(res, 200, { ok: true, result: { document, coverage } })
+        return
+      }
+      if (!bridge) {
+        send(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
+        return
+      }
       if (req.method === "GET" && path === "/models") {
         send(res, 200, { ok: true, result: await listModelCatalog(bridge) })
         return

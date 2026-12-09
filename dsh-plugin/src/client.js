@@ -303,6 +303,9 @@ window.__ModuleLoader__.load({
       "extract.openingAnchorMissing": "缺少 opening_anchor 的场次",
       "extract.coverageBlocked": "拆解覆盖不合格，先重拆",
       "extract.coverageRepaired": "已自动把 {count} 条未认领台词补到最相近的镜头，请检查后再写入。",
+      "extract.coverageRecheck": "重新检查覆盖",
+      "extract.coverageRechecking": "检查中…",
+      "extract.coverageRechecked": "覆盖已重新检查，缺失内容已尽量补到镜头",
       "extract.result": "拆解文本",
       "extract.script": "剧本正文",
       "extract.characterList": "人物设定",
@@ -1092,6 +1095,9 @@ window.__ModuleLoader__.load({
       "extract.openingAnchorMissing": "Scenes missing opening_anchor",
       "extract.coverageBlocked": "Coverage failed — re-break down first",
       "extract.coverageRepaired": "Attached {count} unclaimed dialogue line(s) to the closest shots; review before writing.",
+      "extract.coverageRecheck": "Recheck coverage",
+      "extract.coverageRechecking": "Checking…",
+      "extract.coverageRechecked": "Coverage rechecked; missing dialogue was attached where possible",
       "extract.result": "Breakdown text",
       "extract.script": "Screenplay body",
       "extract.characterList": "Characters",
@@ -3372,6 +3378,7 @@ window.__ModuleLoader__.load({
       const [decompProgress, setDecompProgress] = useState(null)
       const [decompError, setDecompError] = useState("")
       const [decompResult, setDecompResult] = useState(null)
+      const [decompRechecking, setDecompRechecking] = useState(false)
       const [decompSaved, setDecompSaved] = useState(false)
       const autoDecompRef = useRef("")
       const [decompRules, setDecompRules] = useState(null)
@@ -3543,6 +3550,28 @@ window.__ModuleLoader__.load({
         } catch (error) {
           setDecompRunning(false)
           setDecompError(error.message)
+        }
+      }
+
+      const recheckCoverage = async () => {
+        if (!decompResult) return
+        setDecompRechecking(true)
+        try {
+          const response = await fetch("/film-studio/ai/coverage", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ document: decompResult }),
+          })
+          const envelope = await readEnvelope(response)
+          if (!response.ok || !envelope || envelope.ok !== true) {
+            throw new Error(envelope?.error?.message || t("ai.failed"))
+          }
+          setDecompResult(envelope.result.document)
+          notify("ok", t("extract.coverageRechecked"))
+        } catch (failure) {
+          notify("error", failure.message)
+        } finally {
+          setDecompRechecking(false)
         }
       }
 
@@ -3763,6 +3792,13 @@ window.__ModuleLoader__.load({
                   : null,
                 coverage.scenes_missing_anchor && coverage.scenes_missing_anchor.length
                   ? h("p", { className: "fs-error" }, `${t("extract.openingAnchorMissing")}: ${coverage.scenes_missing_anchor.join("、")}`)
+                  : null,
+                !coverage.ok
+                  ? h("div", { className: "fs-row" },
+                    h(Btn, {
+                      disabled: decompRechecking,
+                      onClick: recheckCoverage,
+                    }, decompRechecking ? t("extract.coverageRechecking") : t("extract.coverageRecheck")))
                   : null)
               : null,
             hasText ? null : h("p", { className: "fs-error" }, t("extract.noText")),
