@@ -173,6 +173,6 @@ export async function executePluginUpdate({
     success: true,
     results,
     targetSpec,
-    note: "已通过 DSH 内置包管理器成功更新至 GitHub 最新版本！请在 DSH 中按 Cmd+R 刷新界面即可生效。",
+    note: "已通过 DSH 内置包管理器成功更新至 GitHub 最新版本！请完全退出并重启 DSH（Cmd+R 仅刷新前端页面，宿主 AI/后端代码需重启 DSH 才会生效）。",
   }
 }

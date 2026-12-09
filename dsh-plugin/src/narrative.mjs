@@ -514,7 +514,7 @@ function matchMdKey(label) {
   if (/主题材/.test(normalized)) return "genre"
   if (/子题材/.test(normalized)) return "sub_genre"
   if (/叙事结构|整体结构/.test(normalized)) return "narrative_structure"
-  if (/叙事策略/.test(normalized)) return "narrative_strategy"
+  if (/叙事策略|叙事定调|叙事基调/.test(normalized)) return "narrative_strategy"
   if (/叙事手法/.test(normalized)) return "narrative_techniques"
   if (/信息释放|信息策略|信息控制/.test(normalized)) return "information_strategy"
   if (/情绪曲线/.test(normalized)) return "emotional_curve"
@@ -524,7 +524,7 @@ function matchMdKey(label) {
   if (/反转/.test(normalized) && /策略|设计/.test(normalized)) return "twist_strategy"
   if (/悬念/.test(normalized) && /策略|设置|设计/.test(normalized)) return "suspense_strategy"
   if (/每集钩子|分集钩子|钩子/.test(normalized)) return "episode_hooks"
-  if (/观众期待|预期/.test(normalized)) return "audience_expectation"
+  if (/观众期待|预期|核心立意/.test(normalized)) return "audience_expectation"
   if (/硬约束/.test(normalized)) return "constraints"
   if (/必须避免/.test(normalized)) return "avoid"
   if (/关系模式/.test(normalized)) return "relationship_patterns"
@@ -541,10 +541,10 @@ export function parseNarrativeMarkdownFallback(raw, fallback = {}) {
   const text = String(raw ?? "").trim()
   if (text.length < 60) return null
   const markerHits = [
-    /主题材|题材判定/,
+    /主题材|题材判定|题材定位|核心题材/,
     /子题材/,
     /叙事结构|整体结构/,
-    /叙事策略|核心策略/,
+    /叙事策略|核心策略|叙事定调/,
     /叙事手法/,
     /信息释放|信息策略|信息控制/,
     /情绪策略|情绪推进|情绪曲线/,
@@ -555,6 +555,13 @@ export function parseNarrativeMarkdownFallback(raw, fallback = {}) {
     /每集钩子|分集钩子|第\s*\d+\s*集/,
   ].filter((re) => re.test(text)).length
   if (markerHits < 2) return null
+
+  // If a stubborn reply collapsed onto a single line (or inline bullets after a
+  // heading), split before Markdown headings and `* **Label：**` bullets so
+  // the line-based parser below handles both multi-line and collapsed prose.
+  const preparedText = text
+    .replace(/\s+(#{1,4}\s+)/g, "\n$1")
+    .replace(/\s+([*-]\s+\*\*[^*\n]{1,24}[：:])/g, "\n$1")
 
   const draft = {
     genre: "",
@@ -592,10 +599,10 @@ export function parseNarrativeMarkdownFallback(raw, fallback = {}) {
   ])
 
   let activeKey = null
-  for (const rawLine of text.split(/\r?\n/)) {
+  for (const rawLine of preparedText.split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line || /^[-*_]{3,}$/.test(line)) continue
-    const headingMatch = line.match(/^#{1,4}\s*(.+)$/)
+    const headingMatch = line.match(/^#{1,4}\s*(.+)$/) || line.match(/^\*\*([^*]{2,40})\*\*$/)
     if (headingMatch) {
       const matched = matchMdKey(headingMatch[1].replace(/^[一二三四五六七八九十\d]+[、.\s]*/, ""))
       activeKey = matched
@@ -603,9 +610,16 @@ export function parseNarrativeMarkdownFallback(raw, fallback = {}) {
     }
     const labelValue = cleanMdText(line).match(/^([^：:]{1,20})[：:]\s*(.*)$/)
     if (labelValue) {
+      const epLabel = labelValue[1].trim().match(/^第\s*(\d+)\s*集$/)
+      if (epLabel) {
+        activeKey = "episode_hooks"
+        const value = cleanMdText(labelValue[2])
+        if (value) draft.episode_hooks.push({ episode: Number(epLabel[1]), hook: value })
+        continue
+      }
       const key = matchMdKey(labelValue[1])
+      activeKey = key
       if (key) {
-        activeKey = key
         const value = cleanMdText(labelValue[2])
         if (!value) continue
         if (key === "genre") {
@@ -626,6 +640,7 @@ export function parseNarrativeMarkdownFallback(raw, fallback = {}) {
         }
         continue
       }
+      continue
     }
     if (!activeKey) continue
     const cleaned = cleanMdText(line)
@@ -674,9 +689,11 @@ export async function designNarrative(bridge, request = {}) {
     return normalizeNarrative(payload, { genre: resolved.genre })
   } catch (error) {
     if (error?.code === "LLM_BAD_JSON") {
-      const rawCandidate = error?.details?.firstRaw || error?.details?.raw || error?.details?.recoveredRaw
-      const extracted = parseNarrativeMarkdownFallback(rawCandidate, { genre: resolved.genre })
-      if (extracted) return extracted
+      const candidates = [error?.details?.firstRaw, error?.details?.recoveredRaw, error?.details?.raw].filter(Boolean)
+      for (const candidate of candidates) {
+        const extracted = parseNarrativeMarkdownFallback(candidate, { genre: resolved.genre })
+        if (extracted) return extracted
+      }
     }
     throw error
   }

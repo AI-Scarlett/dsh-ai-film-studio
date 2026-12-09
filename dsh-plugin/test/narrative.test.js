@@ -214,4 +214,46 @@ test("designNarrative recovers when a model answers in Markdown instead of JSON"
     synopsis: "顾言被冤枉偷琴箱。",
     genre: "爽文逆袭",
   }), (error) => error.code === "LLM_BAD_JSON")
+
+  // Real-world stubborn family-drama Markdown proposal (both multi-line and collapsed).
+  const familyMarkdown = [
+    "### 一、 题材定位与核心立意",
+    "* **主题材：** 家庭伦理（以“底层手足照护与尊严守护”为内里核心，职场事件作为外部压力测试）",
+    "* **子题材：** 温情亲情（日常细节共情、小善意、有边界的体面与和解）",
+    "* **叙事定调：** 虽然梗概中段包含“职场刁难与上司解围”的强冲突，但按本剧题材约束，不走极端打脸路线。",
+    "### 二、 叙事结构与每集钩子",
+    "* **叙事结构：** 顺叙为主 + 日常细节铺垫 + 双线照应",
+    "* **第1集：** 姐姐凌晨赶早班前悄悄把热牛奶放进妹妹书包。",
+  ].join("\n")
+  const familyExtracted = parseNarrativeMarkdownFallback(familyMarkdown, { genre: "家庭伦理" })
+  assert.equal(familyExtracted.genre, "家庭伦理")
+  assert.match(familyExtracted.sub_genre, /温情亲情/)
+  assert.ok(familyExtracted.narrative_strategy.some((item) => item.includes("职场刁难")))
+  assert.match(familyExtracted.narrative_structure, /顺叙为主/)
+  assert.equal(familyExtracted.episode_hooks[0].hook, "姐姐凌晨赶早班前悄悄把热牛奶放进妹妹书包。")
+
+  const collapsedFamilyExtracted = parseNarrativeMarkdownFallback(familyMarkdown.replace(/\n/g, " "), { genre: "家庭伦理" })
+  assert.equal(collapsedFamilyExtracted.genre, "家庭伦理")
+  assert.match(collapsedFamilyExtracted.sub_genre, /温情亲情/)
+
+  // If firstRaw lacked narrative markers but recoveredRaw returned Markdown, fallback still checks recoveredRaw.
+  let step = 0
+  const recoveredMarkdownBridge = new LlmBridge({
+    llm: {
+      async *stream() {
+        step += 1
+        const text = step === 1 ? "好的，我先为您整理一份方案。" : familyMarkdown
+        yield { type: "text-delta", text }
+        yield { type: "finish", reason: { kind: "stop" } }
+      },
+    },
+    defaultSelection: () => ({ provider: "p", model: "m" }),
+  })
+  const recoveredFamily = await designNarrative(recoveredMarkdownBridge, {
+    title: "早班热牛奶",
+    synopsis: "姐姐照顾妹妹上学并在职场守住尊严。",
+    genre: "家庭伦理",
+  })
+  assert.equal(recoveredFamily.genre, "家庭伦理")
+  assert.match(recoveredFamily.sub_genre, /温情亲情/)
 })
