@@ -1,6 +1,6 @@
 # DSH AI Film Studio
 
-统一影视工作台的本地集成代码。DSH 是入口，Film Integration Gateway 管项目和审核，GPU Orchestrator 负责让 Qwen3-VL-4B 与 MiniMax-H3 共用一张显卡。现有 Script AI、ComfyUI 和生产工作流保持原样，通过适配器接入。
+统一影视工作台的本地集成代码。DSH 是入口，Film Integration Gateway 管项目和审核。**当前插件只覆盖：项目 → 剧本 → 审核 → 拆解 → 分镜资产 → 分镜提示词。视频解析、ComfyUI 渲染和 GPU 队列已从插件移除。**
 
 ## 作为 DSH 插件安装
 
@@ -26,7 +26,7 @@ git+https://github.com/AI-Scarlett/dsh-ai-film-studio.git&path:dsh-plugin
 
 根目录包只做入口转发，真正的插件源码在 `dsh-plugin/`；修改插件时仍以 `dsh-plugin/` 为准。
 
-DSH 侧边栏里有一个「影视工作室」插件，整条制作流程是可点击的：**创建项目或直接写剧本 → AI 剧本审核 → 审核通过后拆解台词/人物/物品/场景/分镜 → 分镜工坊按拆解结果生成提示词 → 回填镜头并渲染**。页面顶部有制作流程进度条，每一步也能单独进入；未审核的剧本不能拆解，分镜工坊会自动带入已审核剧本和拆解结果。剧本/人物/分镜可以直接在页面里改，也可以把「修改要求」交给 DSH 的 AI 调用工具改。每次写入都有版本号，项目页可以按快照恢复。页面不持有网关令牌，所有操作经 Host 的同源 `/film-studio` 路由转发，令牌只留在 Host 进程里。安装与页面说明见 [dsh-plugin/docs/DETAIL.md](dsh-plugin/docs/DETAIL.md)。
+DSH 侧边栏里有一个「影视工作室」插件，整条制作流程是可点击的：**创建项目或直接写剧本 → AI 剧本审核 → 审核通过后拆解台词/人物/物品/场景/分镜 → 分镜工坊按拆解结果生成提示词 → 回填项目镜头**。渲染和视频解析已不在插件里。页面顶部有制作流程进度条，每一步也能单独进入；未审核的剧本不能拆解，分镜工坊会自动带入已审核剧本和拆解结果。剧本/人物/分镜可以直接在页面里改，也可以把「修改要求」交给 DSH 的 AI 调用工具改。每次写入都有版本号，项目页可以按快照恢复。页面不持有网关令牌，所有操作经 Host 的同源 `/film-studio` 路由转发，令牌只留在 Host 进程里。安装与页面说明见 [dsh-plugin/docs/DETAIL.md](dsh-plugin/docs/DETAIL.md)。
 
 ## 本地运行（Windows）
 
@@ -34,12 +34,12 @@ DSH 侧边栏里有一个「影视工作室」插件，整条制作流程是可�
 
 ```powershell
 # 1) 令牌：写入 ~/.dsh/film-studio.token，或设置 FILM_STUDIO_API_TOKEN
-# 2) 启动网关（默认内存调度器，项目/剧本/审核/拆解/提示词可用；视频分析和 H3 渲染会排队）
+# 2) 启动网关（项目/剧本/审核/拆解/提示词；不再启动视频分析或 ComfyUI 渲染）
 pwsh -File scripts/run-local-gateway.ps1
 # 3) 刷新 DSH 页面；侧边栏「影视工作室」→ 项目 → 直接写剧本开始
 ```
 
-需要真实视频分析和 H3 渲染时，把 `config/film-studio.local.yaml` 的 `orchestrator.mode` 改成 `http` 并指向 GPU 编排器（例如 `http://100.106.208.57:8765`），或把插件行切回 Ubuntu 网关地址。完整远程部署见 [docs/remote-lan.md](docs/remote-lan.md)。
+视频分析、ComfyUI 渲染和 GPU 队列已从插件移除，因此本地只启动项目/剧本/审核/拆解/提示词所需的网关即可。远程部署文档中残留的 GPU/ComfyUI 段落仅保留为后端仓库历史说明，不随插件暴露。
 
 ## 安装
 

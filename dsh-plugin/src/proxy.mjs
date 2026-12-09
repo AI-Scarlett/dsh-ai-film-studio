@@ -9,7 +9,6 @@
  * browser-session authentication, and only catalog entries can be reached, so
  * the route is a closed allowlist rather than an open proxy.
  */
-import { Readable } from "node:stream"
 
 import { callGateway, callGatewayRaw, findTool, toolCatalog } from "./gateway-client.mjs"
 
@@ -94,43 +93,6 @@ function isPlainObject(value) {
 }
 
 /**
- * ComfyUI runs beside the gateway on port 8188. By default it is reached on
- * the gateway host, so a LAN-only plugin configuration also reaches ComfyUI
- * over the LAN; an explicit `comfyuiBaseUrl` overrides that.
- */
-export function resolveComfyBaseUrl(configured, gatewayBaseUrl) {
-  const explicit = typeof configured === "string" ? configured.trim() : ""
-  const candidate = explicit || (() => {
-    const url = new URL(gatewayBaseUrl)
-    url.port = "8188"
-    url.pathname = "/"
-    url.search = ""
-    url.hash = ""
-    return url.toString()
-  })()
-  const url = new URL(candidate)
-  if (!["http:", "https:"].includes(url.protocol)) {
-    throw new Error("comfyui URL must use http or https")
-  }
-  if (url.username || url.password) {
-    throw new Error("comfyui URL must not embed credentials")
-  }
-  return url.toString().replace(/\/+$/, "")
-}
-
-/** Reduce one ComfyUI queue tuple to the fields the workbench displays. */
-export function summarizeComfyItem(item) {
-  if (!Array.isArray(item)) return { number: null, promptId: null, kinds: [] }
-  const prompt = item[2] && typeof item[2] === "object" ? item[2] : {}
-  const kinds = []
-  for (const node of Object.values(prompt)) {
-    const kind = node && typeof node === "object" ? node.class_type : undefined
-    if (typeof kind === "string" && !kinds.includes(kind)) kinds.push(kind)
-  }
-  return { number: item[0] ?? null, promptId: item[1] ?? null, kinds: kinds.slice(0, 8) }
-}
-
-/**
  * Build the route handler.
  *
  * @param options - gateway address, token resolver, and the Connection service
@@ -150,7 +112,6 @@ export function createProxyHandler({
     allowRemote: config.allowRemoteGateway === true,
     allowedHosts: Array.isArray(config.allowedGatewayHosts) ? config.allowedGatewayHosts : [],
   }
-  const comfyBaseUrl = resolveComfyBaseUrl(config.comfyuiBaseUrl, baseUrl)
   const token = () => (typeof resolveToken === "function" ? resolveToken(config) : "")
 
   async function requireToken(res) {
@@ -178,45 +139,6 @@ export function createProxyHandler({
       return false
     }
     return true
-  }
-
-  async function handleComfyQueue(res) {
-    if (!comfyBaseUrl) {
-      fail(res, 503, "COMFYUI_UNCONFIGURED", "ComfyUI is not configured for this host.")
-      return
-    }
-    try {
-      const [queueResponse, statsResponse] = await Promise.all([
-        fetchImpl(`${comfyBaseUrl}/queue`, { signal: AbortSignal.timeout(5000) }),
-        fetchImpl(`${comfyBaseUrl}/system_stats`, { signal: AbortSignal.timeout(5000) }).catch(() => null),
-      ])
-      if (!queueResponse.ok) {
-        fail(res, 502, "COMFYUI_UNAVAILABLE", `ComfyUI answered ${queueResponse.status}`)
-        return
-      }
-      const queue = await queueResponse.json()
-      let version = null
-      if (statsResponse && statsResponse.ok) {
-        try {
-          const stats = await statsResponse.json()
-          version = stats?.system?.comfyui_version ?? null
-        } catch { /* version is optional */ }
-      }
-      const running = Array.isArray(queue.queue_running) ? queue.queue_running : []
-      const pending = Array.isArray(queue.queue_pending) ? queue.queue_pending : []
-      json(res, 200, {
-        ok: true,
-        result: {
-          baseUrl: comfyBaseUrl,
-          version,
-          running: running.slice(0, 20).map(summarizeComfyItem),
-          pending: pending.slice(0, 20).map(summarizeComfyItem),
-        },
-      })
-    } catch (error) {
-      logger?.warn?.(`film-studio proxy: ComfyUI queue failed: ${error?.message || error}`)
-      fail(res, 502, "COMFYUI_UNAVAILABLE", String(error?.message || error))
-    }
   }
 
   async function handleCall(req, res) {
@@ -294,50 +216,6 @@ export function createProxyHandler({
     }
   }
 
-  async function handleView(req, res, url) {
-    const filename = url.searchParams.get("filename") || ""
-    const subfolder = url.searchParams.get("subfolder") || ""
-    const type = url.searchParams.get("type") || "output"
-    if (!filename) {
-      fail(res, 400, "INVALID_FILENAME", "A rendered filename is required.")
-      return
-    }
-    const bearer = await requireToken(res)
-    if (bearer === undefined) return
-    try {
-      const upstream = await gateway.callGatewayRaw({
-        baseUrl, token: bearer, method: "GET", path: "/api/comfy/view",
-        query: { filename, subfolder, type }, options, timeoutMs: 120000,
-      })
-      if (!upstream.ok) {
-        const text = await upstream.text()
-        let message = `gateway returned ${upstream.status}`
-        try {
-          message = JSON.parse(text)?.error?.message || message
-        } catch { /* keep the status message */ }
-        fail(res, 502, "VIEW_FAILED", message)
-        return
-      }
-      const headers = {
-        "content-type": upstream.headers.get("content-type") || "application/octet-stream",
-        "cache-control": "no-store",
-      }
-      const length = upstream.headers.get("content-length")
-      if (length) headers["content-length"] = length
-      res.writeHead(200, headers)
-      if (!upstream.body) {
-        res.end()
-        return
-      }
-      const stream = Readable.fromWeb(upstream.body)
-      stream.on("error", () => res.destroy())
-      stream.pipe(res)
-    } catch (error) {
-      logger?.warn?.(`film-studio proxy: preview failed: ${error?.message || error}`)
-      fail(res, 502, error?.code || "VIEW_FAILED", String(error?.message || error))
-    }
-  }
-
   return async function handle(req, res) {
     try {
       const url = new URL(req.url || "/", "http://film-studio.invalid")
@@ -352,16 +230,6 @@ export function createProxyHandler({
         if (route === "/api/state") {
           if (!authorized(req, res)) return
           json(res, 200, { ok: true, result: gatewayState(baseUrl, token(), options) })
-          return
-        }
-        if (route === "/api/comfy") {
-          if (!authorized(req, res)) return
-          await handleComfyQueue(res)
-          return
-        }
-        if (route === "/view") {
-          if (!authorized(req, res)) return
-          await handleView(req, res, url)
           return
         }
         fail(res, 404, "NOT_FOUND", "Unknown Film Studio route.")

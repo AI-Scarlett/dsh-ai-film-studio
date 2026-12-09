@@ -146,23 +146,13 @@ test("the workbench registers every operation the gateway exposes", async () => 
     "film_get_project",
     "film_export_project",
     "film_skip_stage",
-    "film_submit_analysis",
     "film_import_analysis",
     "film_update_screenplay",
     "film_update_cast",
     "film_update_locations",
     "film_create_storyboard",
-    "film_create_shot",
     "film_apply_shot_prompts",
-    "film_render_shot",
-    "film_get_render_status",
     "film_review_shot",
-    "gpu_get_status",
-    "gpu_get_queue",
-    "gpu_cancel_task",
-    "gpu_enter_maintenance",
-    "gpu_exit_maintenance",
-    "gpu_reset_recovery",
   ]) {
     assert.ok(source.includes(`"${tool}"`), `client calls ${tool}`)
   }

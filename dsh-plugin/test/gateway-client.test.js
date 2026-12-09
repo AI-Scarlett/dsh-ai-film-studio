@@ -2,10 +2,13 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { assertToolName, buildUrl, callGateway, TOOL_NAME_PATTERN, toolCatalog } from "../src/gateway-client.mjs"
 
-test("catalog covers the planned business tools", () => {
+test("catalog covers the screenplay-to-storyboard business tools only", () => {
   const names = toolCatalog().map((tool) => tool.name)
-  assert.ok(names.includes("film_render_shot"))
-  assert.ok(names.includes("gpu_enter_maintenance"))
+  assert.ok(names.includes("film_import_analysis"))
+  assert.ok(names.includes("film_apply_shot_prompts"))
+  assert.equal(names.includes("film_submit_analysis"), false)
+  assert.equal(names.includes("film_render_shot"), false)
+  assert.equal(names.includes("gpu_enter_maintenance"), false)
   assert.equal(names.includes("comfy_update_nodes"), false)
 })
 

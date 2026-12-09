@@ -593,12 +593,11 @@ test("the workbench renders every tab against recorded gateway data", async () =
   assert.equal(pipelineSteps.length, 4, "the ribbon has screenplay, review, breakdown and lab steps")
 
   const tabs = findNodes(tree, (node) => node.props && node.props.role === "tab")
-  assert.equal(tabs.length, 15)
+  assert.equal(tabs.length, 13)
   const scrollButtons = findNodes(tree, (node) => node.props && node.props.className === "fs-tabscroll")
   assert.equal(scrollButtons.length, 2, "the tab bar offers left/right scroll buttons")
   const expectations = {
     projects: /cross-host pipeline/,
-    analysis: /时长: 20\.00 秒/,
     screenplay: /第一幕/,
     dialogue: /吃什么呢 给我尝尝/,
     ai: /Model One/,
@@ -608,7 +607,6 @@ test("the workbench renders every tab against recorded gateway data", async () =
     wbAssets: /workbench\.lockedAssets/,
     wbShots: /workbench\.projects/,
     wbContinuity: /workbench\.continuityStage|workbench\.continuityEmpty/,
-    render: /电影感，中景，未来指挥室/,
     review: /可以/,
     learning: /learning\.title/,
     system: /overview\.title/,
@@ -627,16 +625,6 @@ test("the workbench renders every tab against recorded gateway data", async () =
     if (expected === "projects") {
       assert.match(body, /projects\.(newTitle|continueTitle)/, "the project story card is rendered")
       assert.match(body, /ai\.synopsis/, "the synopsis field is rendered")
-    }
-    if (expected === "analysis") {
-      const videoInputs = findNodes(tree, (node) => node.tag === "input"
-        && node.props.type === "file" && String(node.props.accept || "").includes("video"))
-      assert.ok(videoInputs.length >= 1, "the analysis tab offers a local video picker")
-      const pickers = findNodes(tree, (node) => node.tag === "select" && node.props.value === "/data/in/clip20.mp4")
-      assert.equal(pickers.length, 1, "the analysis tab preselects the project's uploaded video")
-      const options = findNodes(pickers[0], (node) => node.tag === "option")
-      assert.equal(options.length, 1)
-      assert.match(body, /extract\.title/, "the analysis tab points to the breakdown tab")
     }
     if (expected === "extract") {
       assert.match(body, /extract\.gate/, "a draft screenplay is blocked from breakdown")
@@ -688,36 +676,6 @@ test("the workbench renders every tab against recorded gateway data", async () =
     && call.body && call.body.target_type === "screenplay")
   assert.ok(reviewCall, "approving the screenplay calls film_review_shot")
   assert.equal(reviewCall.body.target_id, "sp1")
-
-  const renderTab = tabs.find((node) => collectText(node).join("") === "tab.render")
-  renderTab.props.onClick()
-  tree = harness.render()
-  await settle()
-  tree = harness.render()
-  text = collectText(tree).join(" ")
-  assert.match(text, /shot_1/, "shot id is rendered")
-  assert.match(text, /task_1/, "GPU task id is rendered")
-  const images = findNodes(tree, (node) => node.tag === "img" && typeof node.props.src === "string")
-  assert.ok(images.some((node) => node.props.src.includes("out.png")), "the rendered file is previewed")
-
-  // Shot editing calls the new update tool with the edited fields.
-  const editButton = findNodes(tree, (node) => node.tag === "button"
-    && collectText(node).join("") === "shots.edit")[0]
-  assert.ok(editButton, "every shot offers an edit action")
-  editButton.props.onClick()
-  tree = harness.render()
-  const promptField = findNodes(tree, (node) => node.tag === "textarea"
-    && node.props.value === "电影感，中景，未来指挥室")[0]
-  assert.ok(promptField, "the edit form is prefilled with the shot prompt")
-  const saveButton = findNodes(tree, (node) => node.tag === "button"
-    && collectText(node).join("") === "save")[0]
-  assert.ok(saveButton, "the edit form can be saved")
-  saveButton.props.onClick()
-  await settle()
-  const shotCall = state.calls.find((call) => call.tool === "film_update_shot")
-  assert.ok(shotCall, "saving a shot calls film_update_shot")
-  assert.equal(shotCall.args.shot_id, "shot_1")
-  assert.equal(shotCall.body.prompt, "电影感，中景，未来指挥室")
 
   // The screenplay tab offers the AI instruction and a version restore.
   const screenplayTab = tabs.find((node) => collectText(node).join("") === "tab.screenplay")

@@ -2,6 +2,8 @@
 
 DSH sidebar workbench for the local AI film workstation. The Host half registers
 business tools that call Film Integration Gateway; the browser half adds the
+> **0.9.36 scope:** video analysis and ComfyUI/GPU rendering are removed from the plugin. The workbench ends at shot prompts and writing them back to the project. References below to analysis/render/GPU are historical and are not part of the current UI or tool catalog.
+
 **Film studio** sidebar entry and the visual page behind it. GPU admission stays
 in `gpu-orchestrator`.
 

@@ -1581,13 +1581,6 @@ window.__ModuleLoader__.load({
     }
 
     /** ComfyUI's own queue, which the workbench shows beside its own tasks. */
-    async function apiComfyQueue() {
-      const response = await fetch("/film-studio/api/comfy", { headers: { accept: "application/json" } })
-      const envelope = await readEnvelope(response)
-      if (!response.ok || !envelope || envelope.ok !== true) return null
-      return envelope.result
-    }
-
     async function apiAiModels() {
       const response = await fetch("/film-studio/ai/models", { headers: { accept: "application/json" } })
       const envelope = await readEnvelope(response)
@@ -3078,7 +3071,7 @@ window.__ModuleLoader__.load({
         h("div", { className: "fs-form-grid" },
           h(Field, { label: t("projects.uploadKind") },
             h("select", { className: "fs-select", value: kind, onChange: (event) => setKind(event.target.value) },
-              ["video", "image", "audio", "document"].map((value) => h("option", { key: value, value }, value)))),
+              ["image", "audio", "document"].map((value) => h("option", { key: value, value }, value)))),
           h(Field, { label: t("projects.uploadChoose") },
             h("input", { className: "fs-input", type: "file", ref: fileRef }))),
         assetRows.length === 0
@@ -3095,17 +3088,7 @@ window.__ModuleLoader__.load({
               h("td", { className: "fs-path" }, asset.path),
               h("td", null, formatBytes(asset.bytes)),
               h("td", null, formatTime(asset.created_at)),
-              h("td", null, asset.kind === "video"
-                ? h(Btn, {
-                  className: "fs-btn sm",
-                  disabled: busy === "submit-analysis",
-                  onClick: async () => {
-                    const result = await request("submit-analysis", "film_submit_analysis",
-                      { project_id: project.project_id, video_path: asset.path }, {}, t("analysis.submitted"))
-                    if (result.ok) await refresh({ silent: true })
-                  },
-                }, t("analysis.submit"))
-                : null)))))))
+              h("td", null, null)))))))
         : null
 
       const skippedList = project && (project.skipped_stages || []).length
@@ -3655,214 +3638,6 @@ window.__ModuleLoader__.load({
       }
       return h("div", { className: "fs-wrap" },
         h(DecomposePanel, { studio }))
-    }
-
-    function AnalysisSection({ studio }) {
-      const { t, project, request, busy, goTab } = studio
-      const [document, setDocument] = useState("")
-      const [videoPath, setVideoPath] = useState("")
-      const [lastTask, setLastTask] = useState("")
-      const [hasFile, setHasFile] = useState(false)
-      const [uploading, setUploading] = useState(false)
-      const fileRef = useRef(null)
-      const uploadRef = useRef(null)
-      const projectId = project ? project.project_id : ""
-      // A path from the previous project must never leak into this one: a
-      // controlled select whose value matches no option renders blank, which
-      // reads as "cannot pick an asset".
-      useEffect(() => {
-        setVideoPath("")
-        setLastTask("")
-        setHasFile(false)
-        if (uploadRef.current) uploadRef.current.value = ""
-        if (fileRef.current) fileRef.current.value = ""
-      }, [projectId])
-
-      if (!project) return h(Empty, null, t("selectProjectFirst"))
-      const reports = project.analysis_reports || []
-      const videos = (project.assets || []).filter((asset) => asset.kind === "video" || isMediaVideo(asset.path))
-      const videoPaths = videos.map((asset) => asset.path)
-      const chosen = videoPaths.includes(videoPath) ? videoPath : (videoPaths[0] || "")
-
-      const importReport = async () => {
-        let parsed
-        try {
-          parsed = JSON.parse(document)
-        } catch (cause) {
-          studio.notify("error", `${t("analysis.invalidJson")}: ${cause.message}`)
-          return
-        }
-        const result = await request("import-analysis", "film_import_analysis",
-          { project_id: project.project_id }, parsed, t("analysis.imported"))
-        if (result.ok) {
-          setDocument("")
-          await studio.refresh({ silent: true })
-        }
-      }
-
-      const submitAnalysis = async () => {
-        if (!chosen) return
-        const result = await request("submit-analysis", "film_submit_analysis",
-          { project_id: project.project_id, video_path: chosen }, {}, t("analysis.submitted"))
-        if (result.ok) {
-          setLastTask(result.result && result.result.task_id ? result.result.task_id : "")
-          await studio.refresh({ silent: true })
-        }
-      }
-
-      const uploadAndAnalyze = async () => {
-        const picked = uploadRef.current && uploadRef.current.files ? uploadRef.current.files[0] : null
-        if (!picked) {
-          studio.notify("error", t("analysis.chooseVideo"))
-          return
-        }
-        setUploading(true)
-        try {
-          const asset = await uploadFile(project.project_id, "video", picked)
-          if (uploadRef.current) uploadRef.current.value = ""
-          setHasFile(false)
-          if (asset && asset.path) setVideoPath(asset.path)
-          const result = await request("submit-analysis", "film_submit_analysis",
-            { project_id: project.project_id, video_path: asset.path }, {}, t("analysis.uploaded"))
-          if (result.ok) {
-            setLastTask(result.result && result.result.task_id ? result.result.task_id : "")
-            await studio.refresh({ silent: true })
-          }
-        } catch (error) {
-          studio.notify("error", error.message)
-        } finally {
-          setUploading(false)
-        }
-      }
-
-      const uploadRow = h("div", { className: "fs-form-grid" },
-        h(Field, { label: t("analysis.chooseVideo"), hint: t("analysis.uploadHint") },
-          h("input", {
-            className: "fs-input",
-            type: "file",
-            accept: "video/*,.mp4,.mov,.mkv,.webm,.avi,.m4v",
-            ref: uploadRef,
-            onChange: (event) => setHasFile(Boolean(event.target.files && event.target.files[0])),
-          })),
-        h("div", { className: "fs-row fs-row-end" },
-          h(Btn, {
-            variant: "primary",
-            disabled: uploading || !hasFile,
-            onClick: uploadAndAnalyze,
-          }, uploading ? t("analysis.uploading") : t("analysis.uploadDo"))))
-
-      const existingPicker = videos.length === 0
-        ? h("p", { className: "fs-muted" }, t("analysis.noVideos"))
-        : h("div", { className: "fs-col" },
-          h("span", { className: "fs-section-label" }, t("analysis.pickExisting")),
-          h("div", { className: "fs-form-grid" },
-            h(Field, { label: t("analysis.video") },
-              h("select", {
-                className: "fs-select",
-                value: chosen,
-                onChange: (event) => setVideoPath(event.target.value),
-              }, videos.map((asset) => h("option", {
-                key: asset.asset_id,
-                value: asset.path,
-                title: asset.path,
-              }, `${baseName(asset.path)} · ${formatBytes(asset.bytes)}`)))),
-            h("div", { className: "fs-row fs-row-end" },
-              h(Btn, {
-                disabled: busy === "submit-analysis" || uploading || !chosen,
-                onClick: submitAnalysis,
-              }, busy === "submit-analysis" ? t("saving") : t("analysis.submit")))))
-
-      const breakdownCard = h(Card, { title: t("extract.title"), subtitle: t("extract.hint") },
-        h("div", { className: "fs-row fs-row-between" },
-          h("span", { className: "fs-muted" }, latestScreenplay(project)
-            ? `${t("screenplay.version", { version: latestScreenplay(project).version })} · ${latestScreenplay(project).title}`
-            : t("extract.needScreenplay")),
-          h(Btn, { variant: "primary", onClick: () => goTab("extract") }, t("pipeline.open"))))
-
-      return h("div", { className: "fs-wrap" },
-        h(Card, { title: t("analysis.submit"), subtitle: t("analysis.submitHint") },
-          h("div", { className: "fs-col" },
-            uploadRow,
-            lastTask ? h("div", { className: "fs-row" }, h(Badge, { tone: "warn" }, `${t("analysis.task")}: ${lastTask}`)) : null,
-            existingPicker)),
-
-        breakdownCard,
-
-        h(Card, { title: t("analysis.import"), subtitle: t("analysis.importHint") },
-          h("div", { className: "fs-col" },
-            h("textarea", {
-              className: "fs-textarea fs-code",
-              rows: 8,
-              spellCheck: false,
-              value: document,
-              placeholder: t("analysis.importPlaceholder"),
-              onChange: (event) => setDocument(event.target.value),
-            }),
-            h("div", { className: "fs-row" },
-              h("input", {
-                className: "fs-input",
-                type: "file",
-                accept: ".json,application/json",
-                ref: fileRef,
-                onChange: async (event) => {
-                  const file = event.target.files && event.target.files[0]
-                  if (!file) return
-                  try {
-                    setDocument(await file.text())
-                  } catch (error) {
-                    studio.notify("error", error.message)
-                  }
-                },
-              }),
-              h(Btn, { variant: "primary", disabled: busy === "import-analysis" || !document.trim(), onClick: importReport },
-                busy === "import-analysis" ? t("saving") : t("analysis.importDo"))))),
-
-        h(Card, {
-          title: t("analysis.reports"),
-          actions: h(Btn, { onClick: () => studio.refresh() }, t("refresh")),
-        },
-        reports.length === 0
-          ? h(Empty, null, t("analysis.empty"))
-          : h("div", { className: "fs-col" }, reports.map((report, index) => {
-            const shots = report.shots || []
-            const analysis = report.analysis || {}
-            const decomposition = report.decomposition || {}
-            return h("article", { key: report.imported_at || index, className: "fs-report" },
-              h("div", { className: "fs-row fs-row-between" },
-                h("div", { className: "fs-row" },
-                  h(Badge, { tone: toneForStatus(report.review_status) }, report.review_status || "pending"),
-                  h("span", { className: "fs-muted" }, `${t("analysis.importedAt")}: ${formatTime(report.imported_at)}`)),
-                h("span", { className: "fs-muted" }, analysis.model || "")),
-              analysis.summary ? h("p", { className: "fs-item-text" }, analysis.summary) : null,
-              h("div", { className: "fs-stats" },
-                h(Stat, { key: "screenplay", label: t("projects.screenplays"), value: decomposition.screenplay ? 1 : 0 }),
-                h(Stat, { key: "dialogues", label: t("dialogue.title"), value: decomposition.dialogues ?? (report.dialogues || []).length }),
-                h(Stat, { key: "characters", label: t("projects.characters"), value: (report.characters || []).length }),
-                h(Stat, { key: "items", label: t("cast.items"), value: decomposition.items ?? (report.items || []).length }),
-                h(Stat, { key: "shots", label: t("analysis.shots"), value: shots.length })),
-              shots.length
-                ? h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
-                  h("thead", null, h("tr", null,
-                    h("th", null, t("analysis.shotName")),
-                    h("th", null, t("analysis.shotTime")),
-                    h("th", null, t("analysis.shotSize")),
-                    h("th", null, t("analysis.dialogue")))),
-                  h("tbody", null, shots.map((shot, shotIndex) => {
-                    const attributes = shot.attributes || {}
-                    const time = attributes["时间"] || (shot.start_seconds !== undefined && shot.start_seconds !== null
-                      ? `${shot.start_seconds}s – ${shot.end_seconds}s` : "")
-                    const size = attributes["景别"] || shot.shot_size || ""
-                    const dialogue = attributes["对白"] || shot.dialogue || ""
-                    return h("tr", { key: shot.id || shot.shot_id || shotIndex },
-                      h("td", null, shot.name || shot.id || `${shotIndex + 1}`),
-                      h("td", null, time),
-                      h("td", null, size),
-                      h("td", { className: "fs-cell-text" }, h("span", { title: dialogue }, clip(dialogue, 120))))
-                  }))))
-                : null,
-              h(JsonToggle, { labelShow: t("viewRaw"), labelHide: t("hideRaw"), value: report }))
-          }))))
-
     }
 
     function DialogueSection({ studio }) {
@@ -6039,264 +5814,6 @@ window.__ModuleLoader__.load({
 
     }
 
-    function RenderSection({ studio }) {
-      const { t, project, request, busy } = studio
-      const [prompt, setPrompt] = useState("")
-      const [workflow, setWorkflow] = useState("h3_fl2va")
-      const [duration, setDuration] = useState("5")
-      const [seed, setSeed] = useState("")
-      const [references, setReferences] = useState([])
-      const [rendering, setRendering] = useState("")
-      const projectId = project ? project.project_id : ""
-      useEffect(() => { setReferences([]) }, [projectId])
-      if (!project) return h(Empty, null, t("selectProjectFirst"))
-      const shots = project.shots || []
-      const assets = (project.assets || []).filter((asset) => asset.kind === "image" || asset.kind === "video")
-
-      const create = async (andRender) => {
-        if (!prompt.trim()) return
-        const payload = {
-          prompt: prompt.trim(),
-          workflow,
-          duration_seconds: duration ? Number(duration) : null,
-          seed: seed ? Number(seed) : null,
-          reference_assets: references,
-        }
-        const created = await request("create-shot", "film_create_shot", { project_id: project.project_id }, payload, t("render.created"))
-        if (!created.ok) return
-        if (andRender && created.result && created.result.shot_id) {
-          const queued = await request("render-shot", "film_render_shot",
-            { project_id: project.project_id, shot_id: created.result.shot_id }, { actor: "user" }, t("render.queued"))
-          if (queued.ok) {
-            setPrompt("")
-            setSeed("")
-            setReferences([])
-          }
-        } else {
-          setPrompt("")
-          setSeed("")
-        }
-        await studio.refresh({ silent: true })
-      }
-
-      const render = async (shotId) => {
-        setRendering(shotId)
-        const result = await request("render-shot", "film_render_shot",
-          { project_id: project.project_id, shot_id: shotId }, { actor: "user" }, t("render.queued"))
-        setRendering("")
-        if (result.ok) await studio.refresh({ silent: true })
-      }
-
-      const refreshStatuses = async () => {
-        const pending = shots.filter((shot) => (shot.renders || []).some((record) => record.status === "queued" || record.status === "running"))
-        setRendering("__status__")
-        await Promise.all(pending.map((shot) => request("status", "film_get_render_status",
-          { project_id: project.project_id, shot_id: shot.shot_id }, {}, null)))
-        setRendering("")
-        studio.notify("ok", t("render.statusRefreshed"))
-        await studio.refresh({ silent: true })
-      }
-
-      return h("div", { className: "fs-wrap" },
-        h(Card, { title: t("render.newShot") },
-          h("div", { className: "fs-col" },
-            h(Field, { label: t("render.prompt") },
-              h("textarea", {
-                className: "fs-textarea",
-                rows: 3,
-                value: prompt,
-                placeholder: t("render.promptPlaceholder"),
-                onChange: (event) => setPrompt(event.target.value),
-              })),
-            h("div", { className: "fs-form-grid" },
-              h(Field, { label: t("render.workflow") },
-                h("select", { className: "fs-select", value: workflow, onChange: (event) => setWorkflow(event.target.value) },
-                  ["h3_fl2va", "h3_ref2va"].map((value) => h("option", { key: value, value }, value)))),
-              h(Field, { label: t("render.duration") },
-                h("input", { className: "fs-input", type: "number", min: "1", step: "1", value: duration, onChange: (event) => setDuration(event.target.value) })),
-              h(Field, { label: t("render.seed") },
-                h("input", { className: "fs-input", type: "number", value: seed, placeholder: "0", onChange: (event) => setSeed(event.target.value) })),
-              h(Field, { label: t("render.reference"), hint: t("render.pickReference") },
-                h("select", {
-                  className: "fs-select fs-multi",
-                  multiple: true,
-                  value: references,
-                  onChange: (event) => setReferences(Array.from(event.target.selectedOptions, (option) => option.value)),
-                }, assets.map((asset) => h("option", { key: asset.asset_id, value: asset.path }, asset.path))))),
-            h("div", { className: "fs-row" },
-              h(Btn, { disabled: busy === "create-shot" || !prompt.trim(), onClick: () => create(false) }, t("render.create")),
-              h(Btn, { variant: "primary", disabled: busy === "create-shot" || !prompt.trim(), onClick: () => create(true) },
-                busy === "create-shot" ? t("render.rendering") : t("render.createAndRender"))))),
-
-        h(Card, {
-          title: t("render.shots"),
-          actions: h(Btn, { onClick: refreshStatuses, disabled: rendering === "__status__" }, t("render.refreshStatus")),
-        },
-        shots.length === 0
-          ? h(Empty, null, t("render.empty"))
-          : h("div", { className: "fs-col" },
-            shots.slice().reverse().map((shot) => h(ShotCard, {
-              key: shot.shot_id,
-              studio,
-              shot,
-              rendering,
-              assets,
-              onRender: render,
-            })))))
-
-    }
-
-    function ShotCard({ studio, shot, rendering, onRender, assets }) {
-      const { t } = studio
-      const [editing, setEditing] = useState(false)
-      const [draft, setDraft] = useState(null)
-      const renders = (shot.renders || []).slice().reverse()
-      const referenceOptions = (assets || []).filter((asset) => asset.kind === "image" || asset.kind === "video")
-
-      const startEdit = () => {
-        setDraft({
-          prompt: shot.prompt || "",
-          negative_prompt: shot.negative_prompt || "",
-          workflow: shot.workflow || "h3_fl2va",
-          duration_seconds: shot.duration_seconds === null || shot.duration_seconds === undefined ? "" : String(shot.duration_seconds),
-          seed: shot.seed === null || shot.seed === undefined ? "" : String(shot.seed),
-          reference_assets: shot.reference_assets || [],
-        })
-        setEditing(true)
-      }
-      const saveEdit = async () => {
-        const patch = {
-          prompt: draft.prompt,
-          negative_prompt: draft.negative_prompt,
-          workflow: draft.workflow,
-          duration_seconds: draft.duration_seconds === "" ? null : Number(draft.duration_seconds),
-          seed: draft.seed === "" ? null : Number(draft.seed),
-          reference_assets: draft.reference_assets,
-        }
-        const result = await studio.request("update-shot", "film_update_shot",
-          { project_id: studio.project.project_id, shot_id: shot.shot_id }, patch, t("shots.saved"))
-        if (result.ok) {
-          setEditing(false)
-          setDraft(null)
-          await studio.refresh({ silent: true })
-        }
-      }
-
-      const editForm = editing && draft
-        ? h("div", { className: "fs-col fs-inset" },
-          h(Field, { label: t("shots.prompt") },
-            h("textarea", {
-              className: "fs-textarea",
-              rows: 3,
-              value: draft.prompt,
-              onChange: (event) => setDraft({ ...draft, prompt: event.target.value }),
-            })),
-          h(Field, { label: t("shots.negative") },
-            h("textarea", {
-              className: "fs-textarea",
-              rows: 2,
-              value: draft.negative_prompt,
-              onChange: (event) => setDraft({ ...draft, negative_prompt: event.target.value }),
-            })),
-          h("div", { className: "fs-form-grid" },
-            h(Field, { label: t("shots.workflow") },
-              h("select", {
-                className: "fs-select",
-                value: draft.workflow,
-                onChange: (event) => setDraft({ ...draft, workflow: event.target.value }),
-              }, ["h3_fl2va", "h3_ref2va"].map((value) => h("option", { key: value, value }, value)))),
-            h(Field, { label: t("shots.duration") },
-              h("input", {
-                className: "fs-input",
-                type: "number",
-                min: "1",
-                step: "1",
-                value: draft.duration_seconds,
-                onChange: (event) => setDraft({ ...draft, duration_seconds: event.target.value }),
-              })),
-            h(Field, { label: t("shots.seed") },
-              h("input", {
-                className: "fs-input",
-                type: "number",
-                value: draft.seed,
-                onChange: (event) => setDraft({ ...draft, seed: event.target.value }),
-              })),
-            h(Field, { label: t("shots.references"), hint: t("render.pickReference") },
-              h("select", {
-                className: "fs-select fs-multi",
-                multiple: true,
-                value: draft.reference_assets,
-                onChange: (event) => setDraft({
-                  ...draft,
-                  reference_assets: Array.from(event.target.selectedOptions, (option) => option.value),
-                }),
-              }, referenceOptions.map((asset) => h("option", { key: asset.asset_id, value: asset.path }, asset.path))))),
-          h("div", { className: "fs-row" },
-            h(Btn, { variant: "primary", disabled: studio.busy === "update-shot", onClick: saveEdit },
-              studio.busy === "update-shot" ? t("saving") : t("save")),
-            h(Btn, { onClick: () => { setEditing(false); setDraft(null) } }, t("shots.cancel"))))
-        : null
-
-      return h("article", { className: "fs-shot" },
-        h("div", { className: "fs-row fs-row-between" },
-          h("div", { className: "fs-row" },
-            h(Badge, { tone: toneForStatus(shot.status) }, shot.status || "draft"),
-            h("span", { className: "fs-mono" }, shot.shot_id)),
-          h("div", { className: "fs-row" },
-            h("span", { className: "fs-muted" }, shot.workflow || ""),
-            h(Btn, { className: "fs-btn sm", onClick: editing ? () => { setEditing(false); setDraft(null) } : startEdit },
-              editing ? t("shots.cancel") : t("shots.edit")),
-            h(Btn, {
-              className: "fs-btn sm",
-              variant: "primary",
-              disabled: rendering === shot.shot_id,
-              onClick: () => onRender(shot.shot_id),
-            }, rendering === shot.shot_id ? t("render.rendering") : t("render.render")))),
-        h("p", { className: "fs-item-text" }, shot.prompt || "—"),
-        h("div", { className: "fs-row" },
-          shot.duration_seconds ? h(Badge, { key: "duration", tone: "neutral" }, `${shot.duration_seconds}s`) : null,
-          shot.seed !== null && shot.seed !== undefined ? h(Badge, { key: "seed", tone: "neutral" }, `seed ${shot.seed}`) : null,
-          (shot.reference_assets || []).length ? h(Badge, { key: "refs", tone: "neutral" }, t("render.references", { count: shot.reference_assets.length })) : null),
-        editForm,
-        renders.length
-          ? h("div", { className: "fs-col" }, renders.map((record) => h(RenderRow, {
-            key: record.render_id || record.version,
-            record,
-            t,
-          })))
-          : null)
-    }
-
-    function RenderRow({ record, t }) {
-      return h("div", { className: "fs-render" },
-        h("div", { className: "fs-row fs-row-between" },
-          h("div", { className: "fs-row" },
-            h(Badge, { tone: toneForStatus(record.status) }, record.status || "queued"),
-            h("span", { className: "fs-muted" }, t("render.version", { version: record.version || "—" })),
-            record.gpu_task_id ? h("code", { className: "fs-code-inline" }, record.gpu_task_id) : null),
-          h("span", { className: "fs-muted" }, formatTime(record.created_at))),
-        renderFiles(record, t))
-    }
-
-    function renderFiles(record, t) {
-      const files = record && record.result && Array.isArray(record.result.output_files) ? record.result.output_files : []
-      if (!files.length) {
-        return h("p", { className: "fs-muted" }, t("render.noPreview"))
-      }
-      return h("div", { className: "fs-media" }, files.map((file, index) => {
-        const url = viewUrl(file)
-        const name = file.filename || file.name || `file-${index}`
-        if (isMediaImage(name)) {
-          return h("a", { key: index, href: url, target: "_blank", rel: "noreferrer", className: "fs-media-item" },
-            h("img", { src: url, alt: name, loading: "lazy" }))
-        }
-        if (isMediaVideo(name)) {
-          return h("video", { key: index, className: "fs-media-item", controls: true, preload: "metadata", src: url })
-        }
-        return h("a", { key: index, href: url, target: "_blank", rel: "noreferrer", className: "fs-link" }, `${t("render.openFile")}: ${name}`)
-      }))
-    }
-
     function ReviewSection({ studio }) {
       const { t, project, request, busy } = studio
       const [notes, setNotes] = useState({})
@@ -7414,144 +6931,12 @@ window.__ModuleLoader__.load({
         h(Card, { title: t("overview.contracts") }, contracts))
     }
 
-    function LegacySystemSection({ studio }) {
-      const { t, gateway, gpu, queue, comfy, request, busy, refresh } = studio
-      const [reason, setReason] = useState("")
-      const tasks = Array.isArray(queue) ? queue : (queue && Array.isArray(queue.tasks) ? queue.tasks : [])
-      const comfyRunning = comfy && Array.isArray(comfy.running) ? comfy.running : []
-      const comfyPending = comfy && Array.isArray(comfy.pending) ? comfy.pending : []
-      const comfyBusy = comfyRunning.length > 0 && (gpu && gpu.queue_depth ? gpu.queue_depth : 0) === 0
-      const device = gpu && gpu.gpu ? gpu.gpu : null
-      const usedRatio = device && device.total_mb ? Math.min(100, Math.round((device.used_mb / device.total_mb) * 100)) : 0
-
-      const comfyList = (label, items) => items.length === 0
-        ? null
-        : h("div", { className: "fs-col" },
-          h("span", { className: "fs-section-label" }, `${label} · ${items.length}`),
-          items.map((item) => h("div", { key: item.promptId || `${item.number}`, className: "fs-item" },
-            h("div", { className: "fs-row fs-row-between" },
-              h("code", { className: "fs-code-inline" }, item.promptId || "—"),
-              h("span", { className: "fs-muted" }, `#${item.number ?? "?"}`)),
-            h("p", { className: "fs-muted" }, (item.kinds || []).join(" · ")))))
-
-
-      const maintenance = async (enter) => {
-        const tool = enter ? "gpu_enter_maintenance" : "gpu_exit_maintenance"
-        const result = await request("maintenance", tool, {}, enter && reason.trim() ? { reason: reason.trim() } : {},
-          enter ? t("system.entered") : t("system.exited"))
-        if (result.ok) await refresh({ silent: true })
-      }
-      const reset = async () => {
-        const result = await request("recovery", "gpu_reset_recovery", {}, reason.trim() ? { reason: reason.trim() } : {}, t("system.resetDone"))
-        if (result.ok) await refresh({ silent: true })
-      }
-      const cancelTask = async (taskId) => {
-        const result = await request("cancel-task", "gpu_cancel_task", { task_id: taskId }, {}, t("system.cancelled"))
-        if (result.ok) await refresh({ silent: true })
-      }
-
-      return h("div", { className: "fs-wrap" },
-        h(Card, { title: t("system.gateway") },
-          gateway
-            ? h("div", { className: "fs-col" },
-              h("div", { className: "fs-kv" },
-                h("span", null, t("system.baseUrl")),
-                h("code", { className: "fs-code-inline" }, gateway.gatewayBaseUrl)),
-              h("div", { className: "fs-kv" },
-                h("span", null, t("system.token")),
-                h(Badge, { tone: gateway.tokenConfigured ? "ok" : "error" },
-                  gateway.tokenConfigured ? t("system.tokenOk") : t("system.tokenMissing"))),
-              h("div", { className: "fs-kv" },
-                h("span", null, t("system.mode")),
-                h("span", null, gateway.remote ? t("system.remote") : t("system.local"))),
-              h("div", { className: "fs-kv" },
-                h("span", null, t("system.tools")),
-                h("span", null, String(gateway.tools))))
-            : h(Empty, null, t("loading"))),
-
-        h(Card, {
-          title: t("system.gpu"),
-          actions: h(Btn, { onClick: () => refresh() }, t("refresh")),
-          subtitle: gpu ? `${t("system.queueDepth")}: ${gpu.queue_depth || 0}${gpu.active_task_id ? ` · ${t("system.activeTask")}: ${gpu.active_task_id}` : ""}` : null,
-        },
-        !gpu
-          ? h(Empty, null, t("system.unavailable"))
-          : h("div", { className: "fs-col" },
-            h("div", { className: "fs-row fs-row-between" },
-              h("div", { className: "fs-row" },
-                h(Badge, { tone: toneForStatus(gpu.system_status) }, gpu.system_status || "unknown"),
-                h(Badge, { tone: gpu.maintenance ? "warn" : "ok" }, gpu.maintenance ? t("system.maintenanceOn") : t("system.maintenanceOff")),
-                gpu.maintenance_reason ? h("span", { className: "fs-muted" }, `${t("system.maintenanceReason")}: ${gpu.maintenance_reason}`) : null),
-              device ? h("span", { className: "fs-mono" }, device.name) : null),
-            device
-              ? h("div", { className: "fs-col" },
-                h("div", { className: "fs-bar", title: `${usedRatio}%` }, h("span", { style: { width: `${usedRatio}%` } })),
-                h("div", { className: "fs-row" },
-                  h(Stat, { label: t("system.memory"), value: `${device.used_mb} / ${device.total_mb} MB` }),
-                  h(Stat, { label: t("system.utilization"), value: `${device.gpu_utilization}%` }),
-                  h(Stat, { label: t("system.temperature"), value: `${device.temperature}°C` }),
-                  h(Stat, { label: t("system.processes"), value: (device.processes || []).length })))
-              : h("p", { className: "fs-muted" }, t("system.unavailable")),
-            gpu.recovery_reason ? h("p", { className: "fs-error" }, `${t("system.recovery")}: ${gpu.recovery_reason}`) : null,
-            gpu.lock_holder ? h("p", { className: "fs-muted" }, `${t("system.lock")}: ${gpu.lock_holder}`) : null,
-            h("div", { className: "fs-row" },
-              h("input", {
-                className: "fs-input fs-grow",
-                value: reason,
-                placeholder: t("system.reasonPlaceholder"),
-                onChange: (event) => setReason(event.target.value),
-              }),
-              gpu.maintenance
-                ? h(Btn, { disabled: busy === "maintenance", onClick: () => maintenance(false) }, t("system.exitMaintenance"))
-                : h(Btn, { variant: "primary", disabled: busy === "maintenance", onClick: () => maintenance(true) }, t("system.enterMaintenance")),
-              h(Btn, { className: "fs-btn danger", disabled: busy === "recovery", onClick: reset }, t("system.reset"))),
-            h(JsonToggle, { labelShow: t("system.raw"), labelHide: t("hideRaw"), value: gpu }))),
-
-        h(Card, {
-          title: t("system.comfy"),
-          subtitle: comfy ? `${t("system.comfyVersion")} ${comfy.version || "?"} · ${comfy.baseUrl}` : null,
-        },
-        comfyBusy ? h("p", { className: "fs-error" }, t("system.comfyBusy")) : null,
-        !comfy
-          ? h(Empty, null, t("system.comfyUnavailable"))
-          : (comfyRunning.length + comfyPending.length === 0
-            ? h(Empty, null, t("system.comfyEmpty"))
-            : h("div", { className: "fs-col" },
-              comfyList(t("system.comfyRunning"), comfyRunning),
-              comfyList(t("system.comfyPending"), comfyPending))),
-        h("p", { className: "fs-muted" }, t("system.comfyHint"))),
-
-        h(Card, { title: t("system.queue") },
-          tasks.length === 0
-            ? h(Empty, null, t("system.noQueue"))
-            : h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
-              h("thead", null, h("tr", null,
-                h("th", null, t("id")),
-                h("th", null, t("status")),
-                h("th", null, t("kind")),
-                h("th", null, t("project")),
-                h("th", null, t("actions")))),
-              h("tbody", null, tasks.map((task) => h("tr", { key: task.task_id },
-                h("td", null, h("code", { className: "fs-code-inline" }, task.task_id)),
-                h("td", null, h(Badge, { tone: toneForStatus(task.status) }, task.status)),
-                h("td", null, task.task_type || task.engine || ""),
-                h("td", { className: "fs-mono" }, task.project_id || ""),
-                h("td", null,
-                  ["queued", "running"].includes(task.status)
-                    ? h(Btn, { className: "fs-btn sm danger", disabled: busy === "cancel-task", onClick: () => cancelTask(task.task_id) }, t("system.cancelTask"))
-                    : null))))))))
-    }
-
-    // -------------------------------------------------------------- page ------
     function StudioPage(props) {
       const t = props && props.t ? props.t : (key) => key
       const [gateway, setGateway] = useState(null)
       const [projects, setProjects] = useState([])
       const [project, setProject] = useState(null)
       const [selectedId, setSelectedId] = useState(null)
-      const [gpu, setGpu] = useState(null)
-      const [queue, setQueue] = useState([])
-      const [comfy, setComfy] = useState(null)
       const [modelCatalog, setModelCatalog] = useState(null)
       const [modelSettings, setModelSettings] = useState(() => loadModelSettings())
       const [catalogLoading, setCatalogLoading] = useState(true)
@@ -7646,14 +7031,6 @@ window.__ModuleLoader__.load({
             let detail = null
             try {
               detail = await apiCall("film_get_project", { project_id: id })
-              const pending = (detail.shots || []).filter((shot) => (shot.renders || []).some((record) => record.status === "queued" || record.status === "running"))
-              if (pending.length) {
-                await Promise.all(pending.slice(0, 8).map((shot) => apiCall("film_get_render_status", {
-                  project_id: id,
-                  shot_id: shot.shot_id,
-                }).catch(() => null)))
-                detail = await apiCall("film_get_project", { project_id: id })
-              }
               setProject(detail)
             } catch (error) {
               if (/not found/i.test(error.message) || error.code === "not_found") {
@@ -7666,14 +7043,6 @@ window.__ModuleLoader__.load({
           } else {
             setProject(null)
           }
-          const [status, queued, comfyQueue] = await Promise.all([
-            apiCall("gpu_get_status").catch(() => null),
-            apiCall("gpu_get_queue").catch(() => null),
-            apiComfyQueue().catch(() => null),
-          ])
-          if (status) setGpu(status)
-          if (queued) setQueue(queued)
-          setComfy(comfyQueue)
           setUpdated(new Date())
         } catch (error) {
           if (!silent) notify("error", error.message)
@@ -7739,9 +7108,6 @@ window.__ModuleLoader__.load({
         notice,
         notify,
         dismissNotice,
-        gpu,
-        queue,
-        comfy,
         modelCatalog,
         modelSettings,
         catalogLoading,
@@ -7751,7 +7117,7 @@ window.__ModuleLoader__.load({
         goTab: setTab,
         loading,
         updated,
-      }), [t, gateway, projects, project, selectedId, chooseProject, refresh, request, busy, notice, notify, dismissNotice, gpu, queue, comfy, modelCatalog, modelSettings, catalogLoading, updateModelSettings, storyboardProjects, refreshStoryboardProjects, loading, updated])
+      }), [t, gateway, projects, project, selectedId, chooseProject, refresh, request, busy, notice, notify, dismissNotice, modelCatalog, modelSettings, catalogLoading, updateModelSettings, storyboardProjects, refreshStoryboardProjects, loading, updated])
 
       const tabs = [
         ["projects", t("tab.projects")],
@@ -7762,16 +7128,14 @@ window.__ModuleLoader__.load({
         ["wb-assets", t("tab.wbAssets")],
         ["wb-shots", t("tab.wbShots")],
         ["wb-continuity", t("tab.wbContinuity")],
-        ["render", t("tab.render")],
-        ["analysis", t("tab.analysis")],
         ["dialogue", t("tab.dialogue")],
         ["cast", t("tab.cast")],
         ["storyboard", t("tab.storyboard")],
         ["system", t("tab.system")],
         ["learning", t("tab.learning")],
       ]
-      const CORE_TABS = new Set(["projects", "screenplay", "ai", "review", "extract", "wb-assets", "wb-shots", "wb-continuity", "render"])
-      const OPTIONAL_TABS = new Set(["ai", "analysis", "dialogue", "cast", "storyboard"])
+      const CORE_TABS = new Set(["projects", "screenplay", "ai", "review", "extract", "wb-assets", "wb-shots", "wb-continuity"])
+      const OPTIONAL_TABS = new Set(["ai", "dialogue", "cast", "storyboard"])
       const tabGroupOf = (id) => CORE_TABS.has(id) ? "flow" : id === "system" || id === "learning" ? "system" : "data"
       const scrollTabs = (direction) => {
         const node = tabsRef.current
@@ -7809,10 +7173,8 @@ window.__ModuleLoader__.load({
         ? h("div", { className: "fs-empty fs-loading" }, h(Spinner), " ", t("loading"))
         : tab === "projects"
           ? h(ProjectsSection, { studio })
-          : tab === "analysis"
-            ? h(AnalysisSection, { studio })
-            : tab === "screenplay"
-              ? h(ScreenplaySection, { studio })
+          : tab === "screenplay"
+            ? h(ScreenplaySection, { studio })
               : tab === "dialogue"
                 ? h(DialogueSection, { studio })
                 : tab === "ai"
@@ -7825,8 +7187,6 @@ window.__ModuleLoader__.load({
                     ? h(StoryboardSection, { studio })
                     : tab.startsWith("wb-")
                       ? h(WorkbenchSection, { studio, stageTab: tab.slice(3) })
-                      : tab === "render"
-                        ? h(RenderSection, { studio })
                       : tab === "review"
                         ? h(ReviewSection, { studio })
                       : tab === "learning"
@@ -7844,7 +7204,7 @@ window.__ModuleLoader__.load({
               project ? h("span", { className: "fs-project-chip", title: project.project_id }, project.name) : null,
               gateway && !gateway.tokenConfigured
                 ? h(Badge, { tone: "error" }, t("gatewayMissing"))
-                : gpu ? h(Badge, { tone: toneForStatus(gpu.system_status) }, `${t("system.gpu")}: ${gpu.system_status}`) : null,
+                : null,
               h(Btn, { className: "fs-btn sm", onClick: () => refresh(), disabled: loading },
                 loading ? t("refreshing") : t("refresh")))),
           h("div", { className: "fs-tabbar" },

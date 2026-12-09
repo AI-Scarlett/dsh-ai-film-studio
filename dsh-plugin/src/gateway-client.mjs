@@ -5,7 +5,6 @@ const TOOLS = [
   ["film_list_projects", "GET", "/api/projects"],
   ["film_import_analysis", "POST", "/api/projects/{project_id}/analysis"],
   ["film_add_asset", "POST", "/api/projects/{project_id}/assets"],
-  ["film_submit_analysis", "POST", "/api/analysis?project_id={project_id}&video_path={video_path}"],
   ["film_skip_stage", "POST", "/api/projects/{project_id}/skip"],
   ["film_update_screenplay", "PUT", "/api/projects/{project_id}/screenplay"],
   ["film_update_cast", "PUT", "/api/projects/{project_id}/characters"],
@@ -14,20 +13,11 @@ const TOOLS = [
   ["film_create_shot", "POST", "/api/shots?project_id={project_id}"],
   ["film_update_shot", "PUT", "/api/projects/{project_id}/shots/{shot_id}"],
   ["film_apply_shot_prompts", "POST", "/api/projects/{project_id}/shots/apply"],
-  ["film_render_shot", "POST", "/api/shots/{shot_id}/render?project_id={project_id}"],
-  ["film_get_render_status", "GET", "/api/shots/{shot_id}/renders?project_id={project_id}"],
   ["film_review_shot", "POST", "/api/reviews?project_id={project_id}"],
   ["film_list_revisions", "GET", "/api/projects/{project_id}/revisions"],
   ["film_restore_revision", "POST", "/api/projects/{project_id}/revisions/{revision}/restore"],
   ["film_export_project", "POST", "/api/projects/{project_id}/export"],
-  ["gpu_get_status", "GET", "/api/gpu/status"],
-  ["gpu_get_queue", "GET", "/api/gpu/queue"],
-  ["gpu_get_task", "GET", "/api/gpu/tasks/{task_id}"],
-  ["gpu_submit_task", "POST", "/api/gpu/tasks"],
-  ["gpu_cancel_task", "POST", "/api/gpu/tasks/{task_id}/cancel"],
-  ["gpu_enter_maintenance", "POST", "/api/gpu/maintenance"],
-  ["gpu_exit_maintenance", "POST", "/api/gpu/maintenance/exit"],
-  ["gpu_reset_recovery", "POST", "/api/gpu/recovery/reset"],
+
 ]
 
 // Model-facing names become function names, and the API rejects anything

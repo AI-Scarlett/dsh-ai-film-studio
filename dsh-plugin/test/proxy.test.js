@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { Readable, Writable } from "node:stream"
 
-import { createProxyHandler, gatewayState, readJsonBody, resolveComfyBaseUrl, ROUTE_PREFIX } from "../src/proxy.mjs"
+import { createProxyHandler, gatewayState, readJsonBody, ROUTE_PREFIX } from "../src/proxy.mjs"
 
 function fakeRequest({ method = "GET", url = "/", headers = {}, body } = {}) {
   const source = Readable.from(body === undefined ? [] : [Buffer.from(typeof body === "string" ? body : JSON.stringify(body))])
@@ -210,30 +210,6 @@ test("upload accepts a CJK file name and lets the gateway sanitize it", async ()
   assert.equal(res.json().ok, true)
 })
 
-test("render preview streams the upstream bytes through the bridge", async () => {
-  const res = new FakeResponse()
-  const upstream = new Response(Buffer.from("png-bytes"), {
-    status: 200, headers: { "content-type": "image/png", "content-length": "9" },
-  })
-  const seen = {}
-  await handler({
-    gateway: {
-      callGatewayRaw: async (input) => {
-        Object.assign(seen, input)
-        return upstream
-      },
-    },
-  })(fakeRequest({
-    method: "GET",
-    url: `${ROUTE_PREFIX}/view?filename=out.png&subfolder=&type=output`,
-  }), res)
-  await settle(res)
-  assert.equal(res.status, 200)
-  assert.equal(res.headers["content-type"], "image/png")
-  assert.equal(res.body, "png-bytes")
-  assert.equal(seen.path, "/api/comfy/view")
-})
-
 test("unknown routes and methods are answered explicitly", async () => {
   const notFound = new FakeResponse()
   await handler()(fakeRequest({ method: "GET", url: `${ROUTE_PREFIX}/nope` }), notFound)
@@ -250,7 +226,7 @@ test("gatewayState reports remote mode from the configured host", () => {
   assert.equal(gatewayState("http://127.0.0.1:8780", "t").remote, false)
   assert.equal(gatewayState("http://100.106.208.57:8780", "t").remote, true)
   assert.equal(gatewayState("http://127.0.0.1:8780", "").tokenConfigured, false)
-  assert.equal(gatewayState("http://100.106.208.57:8780", "t").tools >= 20, true)
+  assert.equal(gatewayState("http://100.106.208.57:8780", "t").tools >= 15, true)
 })
 
 test("readJsonBody parses a JSON object and rejects malformed input", async () => {
@@ -258,47 +234,4 @@ test("readJsonBody parses a JSON object and rejects malformed input", async () =
   await assert.rejects(() => readJsonBody(Readable.from([Buffer.from("{oops")])), (error) => error.code === "BAD_JSON")
 })
 
-test("the ComfyUI queue is read on the gateway host and summarized", async () => {
-  const res = new FakeResponse()
-  const calls = []
-  await handler({
-    fetchImpl: async (url) => {
-      calls.push(String(url))
-      if (String(url).endsWith("/queue")) {
-        return new Response(JSON.stringify({
-          queue_running: [[1, "prompt_1", { "3": { class_type: "KSampler" }, "9": { class_type: "SaveVideo" } }]],
-          queue_pending: [[2, "prompt_2", { "4": { class_type: "LoadImage" } }]],
-        }), { status: 200, headers: { "content-type": "application/json" } })
-      }
-      return new Response(JSON.stringify({ system: { comfyui_version: "0.46.0" } }), {
-        status: 200, headers: { "content-type": "application/json" },
-      })
-    },
-  })(fakeRequest({ method: "GET", url: `${ROUTE_PREFIX}/api/comfy` }), res)
-  await settle(res)
-  const payload = res.json()
-  assert.equal(payload.ok, true)
-  assert.equal(payload.result.version, "0.46.0")
-  assert.equal(payload.result.running.length, 1)
-  assert.equal(payload.result.running[0].promptId, "prompt_1")
-  assert.deepEqual(payload.result.running[0].kinds, ["KSampler", "SaveVideo"])
-  assert.equal(payload.result.pending[0].promptId, "prompt_2")
-  assert.ok(calls.some((url) => url.includes("100.106.208.57:8188/queue")), "queue URL is derived from the gateway host")
-})
-
-test("ComfyUI queue failures are reported, not thrown", async () => {
-  const res = new FakeResponse()
-  await handler({
-    fetchImpl: async () => { throw new Error("connect ECONNREFUSED") },
-  })(fakeRequest({ method: "GET", url: `${ROUTE_PREFIX}/api/comfy` }), res)
-  await settle(res)
-  assert.equal(res.status, 502)
-  assert.equal(res.json().error.code, "COMFYUI_UNAVAILABLE")
-})
-
-test("the ComfyUI address defaults beside the gateway and honours an override", () => {
-  assert.equal(resolveComfyBaseUrl(undefined, "http://192.168.3.26:8780"), "http://192.168.3.26:8188")
-  assert.equal(resolveComfyBaseUrl("http://10.0.0.5:8188/", "http://100.1.1.1:8780"), "http://10.0.0.5:8188")
-  assert.throws(() => resolveComfyBaseUrl("ftp://10.0.0.5", "http://127.0.0.1:8780"))
-})
 
