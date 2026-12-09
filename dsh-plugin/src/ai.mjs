@@ -404,6 +404,7 @@ export async function scoreScreenplay(bridge, request = {}) {
         // JSON answer and the structure checklist.
         maxTokens: 8192,
         label: `评分 ${label}`,
+        retryOnSyntaxError: true,
       })
       const normalized = normalizeScore(payload)
       if (normalized.structure_check.length === 0) {

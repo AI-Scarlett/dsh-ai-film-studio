@@ -7,8 +7,63 @@ test("the loose JSON reader strips fences and prose", () => {
   assert.deepEqual(parseJsonLoose('{"a": 1,}'), { a: 1 })
   assert.deepEqual(parseJsonLoose('{a: 1}'), { a: 1 })
   assert.deepEqual(parseJsonLoose('[{"a":1}]'), [{ a: 1 }])
+  assert.deepEqual(
+    parseJsonLoose('基于[单集3-5分钟]与参考[1]说明：\n{"genre": "爽文逆袭", "url": "https://example.com//x"}'),
+    { genre: "爽文逆袭", url: "https://example.com//x" },
+  )
+  assert.deepEqual(
+    parseJsonLoose('<think>先构思{"draft": true}</think>\n```json\n{\n  // 注释\n  "title": "旧琴箱",\n  "note": "第一行\n第二行"\n}\n```'),
+    { title: "旧琴箱", note: "第一行\n第二行" },
+  )
   assert.throws(() => parseJsonLoose(""), (error) => error.code === "LLM_BAD_JSON")
   assert.throws(() => parseJsonLoose("no json here"), (error) => error.code === "LLM_BAD_JSON")
+})
+
+test("completeJson automatically converts Markdown prose replies into JSON", async () => {
+  const calls = []
+  const llm = {
+    async *stream(options) {
+      calls.push(options)
+      if (calls.length === 1) {
+        yield {
+          type: "text-delta",
+          text: "基于您提供的【故事梗概】，以下为您设计《三块钱的旧琴箱》完整叙事方案。\n\n### 一、题材判定\n* 主题材：爽文逆袭",
+        }
+      } else {
+        yield { type: "text-delta", text: '{"genre":"爽文逆袭","sub_genre":"都市逆袭"}' }
+      }
+      yield { type: "finish", reason: { kind: "stop" } }
+    },
+  }
+  const bridge = new LlmBridge({ llm, defaultSelection: () => ({ provider: "p", model: "m" }) })
+  const result = await bridge.completeJson({
+    system: '输出 JSON 字段：\n{"genre": "主题材", "sub_genre": "子题材"}',
+    prompt: "设计叙事",
+    label: "叙事设计",
+  })
+  assert.deepEqual(result, { genre: "爽文逆袭", sub_genre: "都市逆袭" })
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].messages[0].content[0].text, /三块钱的旧琴箱/)
+  assert.match(calls[1].system, /JSON 格式转换器/)
+})
+
+test("completeJson retries syntax errors when retryOnSyntaxError is enabled", async () => {
+  let count = 0
+  const llm = {
+    async *stream() {
+      count += 1
+      if (count === 1) {
+        yield { type: "text-delta", text: '{"genre": "爽文逆袭", "items": [' }
+      } else {
+        yield { type: "text-delta", text: '{"genre": "爽文逆袭", "items": ["a"]}' }
+      }
+      yield { type: "finish", reason: { kind: "stop" } }
+    },
+  }
+  const bridge = new LlmBridge({ llm, defaultSelection: () => ({ provider: "p", model: "m" }) })
+  const result = await bridge.completeJson({ prompt: "x", retryOnSyntaxError: true })
+  assert.deepEqual(result, { genre: "爽文逆袭", items: ["a"] })
+  assert.equal(count, 2)
 })
 
 test("plain-text provider notices become actionable errors, not JSON errors", async () => {

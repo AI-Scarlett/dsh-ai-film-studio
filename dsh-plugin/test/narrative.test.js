@@ -1,12 +1,14 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
+import { LlmBridge } from "../src/llm.mjs"
 import {
   buildNarrativePrompt,
   designNarrative,
   GENRE_MATRIX,
   normalizeNarrative,
   narrativeKnowledge,
+  parseNarrativeMarkdownFallback,
   resolveGenre,
 } from "../src/narrative.mjs"
 
@@ -115,4 +117,101 @@ test("designNarrative sends the story and returns the normalized design", async 
   assert.equal(calls.length, 1)
   assert.match(calls[0].prompt, /被冤枉偷琴箱/)
   assert.match(calls[0].system, /narrative_structure/)
+})
+
+test("designNarrative recovers when a model answers in Markdown instead of JSON", async () => {
+  const markdownPlan = [
+    "基于您提供的【故事梗概（事实基线）】与【单集3-5分钟】的体量要求，以下为您设计《三块钱的旧琴箱》完整叙事方案。",
+    "---",
+    "### 一、 题材判定与核心策略定调",
+    "1. **题材判定**",
+    "* **主题材：** 爽文逆袭（都市底层逆袭 × 职场贵人撑腰）。",
+    "* **子题材：** **都市逆袭（低谷—机会—翻盘）**",
+    "2. **叙事结构：** 倒叙冷开场 + 双线交汇 + 单集卡点",
+    "3. **叙事策略：** 压制后反击、身份隐藏",
+    "4. **叙事手法：** 先抑后扬、信息差、连续反转",
+    "### 二、 冲突与反转设计",
+    "* **冲突策略：** 赵明当众羞辱夺箱；沈聿用三块钱规则反制",
+    "* **反转策略：** 第1集三块钱反杀",
+    "* **每集钩子：** 第1集：箱底露出旧刻字",
+  ].join("\n")
+
+  let calls = 0
+  const bridge = new LlmBridge({
+    llm: {
+      async *stream() {
+        calls += 1
+        if (calls === 1) {
+          yield { type: "text-delta", text: markdownPlan }
+        } else {
+          yield {
+            type: "text-delta",
+            text: JSON.stringify({
+              genre: "爽文逆袭",
+              sub_genre: "都市逆袭",
+              narrative_structure: "倒叙冷开场 + 双线交汇 + 单集卡点",
+              narrative_strategy: ["压制后反击", "身份隐藏"],
+              narrative_techniques: ["先抑后扬", "信息差", "连续反转"],
+              episode_hooks: [{ episode: 1, hook: "箱底露出旧刻字" }],
+            }),
+          }
+        }
+        yield { type: "finish", reason: { kind: "stop" } }
+      },
+    },
+    defaultSelection: () => ({ provider: "p", model: "m" }),
+  })
+
+  const recovered = await designNarrative(bridge, {
+    title: "三块钱的旧琴箱",
+    synopsis: "顾言被赵明逼着交出旧琴箱，沈聿花三块钱买下。",
+    genre: "爽文逆袭",
+    episodeCount: 1,
+    duration: "3-5分钟",
+  })
+  assert.equal(calls, 2)
+  assert.equal(recovered.genre, "爽文逆袭")
+  assert.equal(recovered.sub_genre, "都市逆袭")
+  assert.equal(recovered.episode_hooks[0].hook, "箱底露出旧刻字")
+
+  // Even if a stubborn model refuses JSON on the conversion retry too, the
+  // Markdown fallback extracts the narrative plan instead of failing.
+  const stubbornBridge = new LlmBridge({
+    llm: {
+      async *stream() {
+        yield { type: "text-delta", text: markdownPlan }
+        yield { type: "finish", reason: { kind: "stop" } }
+      },
+    },
+    defaultSelection: () => ({ provider: "p", model: "m" }),
+  })
+  const extracted = await designNarrative(stubbornBridge, {
+    title: "三块钱的旧琴箱",
+    synopsis: "顾言被赵明逼着交出旧琴箱，沈聿花三块钱买下。",
+    genre: "爽文逆袭",
+    episodeCount: 1,
+  })
+  assert.equal(extracted.genre, "爽文逆袭")
+  assert.match(extracted.sub_genre, /都市逆袭/)
+  assert.match(extracted.narrative_structure, /倒叙冷开场/)
+  assert.ok(extracted.narrative_strategy.includes("压制后反击"))
+  assert.ok(extracted.narrative_techniques.includes("信息差"))
+  assert.equal(extracted.episode_hooks[0].hook, "箱底露出旧刻字")
+
+  // Non-narrative garbage must still reject instead of fabricating a plan.
+  assert.equal(parseNarrativeMarkdownFallback("无法处理该请求"), null)
+  const garbageBridge = new LlmBridge({
+    llm: {
+      async *stream() {
+        yield { type: "text-delta", text: "抱歉，我现在无法回答。" }
+        yield { type: "finish", reason: { kind: "stop" } }
+      },
+    },
+    defaultSelection: () => ({ provider: "p", model: "m" }),
+  })
+  await assert.rejects(() => designNarrative(garbageBridge, {
+    title: "旧琴箱",
+    synopsis: "顾言被冤枉偷琴箱。",
+    genre: "爽文逆袭",
+  }), (error) => error.code === "LLM_BAD_JSON")
 })

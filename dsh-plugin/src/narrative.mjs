@@ -362,7 +362,7 @@ ${NARRATIVE_LAYERS.map(([key, name, examples]) => `- ${name}（${key}）：${exa
 3. 短剧必须在前 3 秒建立观看理由，每集有相对完整的冲突推进，结尾有钩子。
 4. 不能所有题材都套同一种爽剧模板；要从题材矩阵出发，结合故事做选择。
 5. 反转必须有铺垫并在之后产生新后果；悬念必须有信息控制，不是单纯藏答案。
-6. 输出只返回 JSON，不要 Markdown，不要解释。
+6. 输出格式铁律：只输出一个合法、完整闭合的 JSON 对象。第一个字符必须是 {，最后一个字符必须是 }。严禁输出 Markdown 标题（###）、列表、代码块围栏（\`\`\`）、开场白、说明或总结。
 
 输出 JSON 字段：
 {
@@ -387,7 +387,9 @@ ${NARRATIVE_LAYERS.map(([key, name, examples]) => `- ${name}（${key}）：${exa
   "structure_outline": [{"act": "第一幕", "purpose": "建立压制", "beats": ["..."]}],
   "episode_outline": [{"episode": 1, "conflict": "...", "turn": "...", "hook": "..."}],
   "relationship_arc": [{"characters": "顾言/沈聿", "from": "...", "to": "..."}]
-}`
+}
+
+再次提醒：不要写 Markdown 分析报告，只返回单个合法 JSON 对象。`
 
 function asList(value, limit = 12) {
   if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean).slice(0, limit)
@@ -462,7 +464,186 @@ export function buildNarrativePrompt({ title, synopsis, genre, episodeCount, dur
 【故事梗概（事实基线，不能改）】
 ${synopsis}
 
-请先判断主题材和子题材，再决定叙事结构、信息释放、情绪推进、冲突、节奏、反转、悬念和每集钩子。`
+【严格输出格式】
+请先判断主题材和子题材，再决定叙事结构、信息释放、情绪推进、冲突、节奏、反转、悬念和每集钩子。
+但最终回复**只输出一个合法 JSON 对象**（以 { 开头、以 } 结尾），严禁输出 Markdown 标题（###）、解释、开场白或代码块以外的任何文字。`
+}
+
+function cleanMdText(text) {
+  return String(text ?? "")
+    .replace(/\*\*/g, "")
+    .replace(/__/g, "")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/^\s*(?:[-*+•]|\d+[.)、])\s*/, "")
+    .trim()
+}
+
+function splitInlineItems(text) {
+  return cleanMdText(text)
+    .split(/[、，,;；]+/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+const MD_SECTION_RULES = [
+  ["genre", /^(?:主题材|题材类型|核心题材)$/],
+  ["sub_genre", /^子题材$/],
+  ["narrative_structure", /^(?:叙事结构|整体结构|结构框架)$/],
+  ["narrative_strategy", /^(?:叙事策略|核心策略)$/],
+  ["narrative_techniques", /^(?:叙事手法|核心手法|叙事技巧)$/],
+  ["information_strategy", /^(?:信息策略|信息释放|信息控制|信息差策略)$/],
+  ["emotional_strategy", /^(?:情绪策略|情绪推进|情绪节奏)$/],
+  ["conflict_strategy", /^(?:冲突策略|戏剧冲突|冲突设计)$/],
+  ["pacing_strategy", /^(?:节奏策略|节奏控制|推进节奏)$/],
+  ["twist_strategy", /^(?:反转策略|反转设计|核心反转)$/],
+  ["suspense_strategy", /^(?:悬念策略|悬念设置|核心悬念)$/],
+  ["episode_hooks", /^(?:每集钩子|分集钩子|结尾钩子|钩子设计)$/],
+  ["audience_expectation", /^(?:观众期待|爽点兑现|观众预期)$/],
+  ["constraints", /^(?:题材硬约束|硬约束|必须做到)$/],
+  ["avoid", /^(?:必须避免|避坑|禁忌)$/],
+  ["emotional_curve", /^(?:情绪曲线)$/],
+  ["relationship_patterns", /^(?:关系模式)$/],
+  ["episode_rule", /^(?:单集规则|单集要求)$/],
+]
+
+function matchMdKey(label) {
+  const normalized = cleanMdText(label).replace(/[：:（）()\s]/g, "")
+  for (const [key, pattern] of MD_SECTION_RULES) {
+    if (pattern.test(normalized)) return key
+  }
+  if (/主题材/.test(normalized)) return "genre"
+  if (/子题材/.test(normalized)) return "sub_genre"
+  if (/叙事结构|整体结构/.test(normalized)) return "narrative_structure"
+  if (/叙事策略/.test(normalized)) return "narrative_strategy"
+  if (/叙事手法/.test(normalized)) return "narrative_techniques"
+  if (/信息释放|信息策略|信息控制/.test(normalized)) return "information_strategy"
+  if (/情绪曲线/.test(normalized)) return "emotional_curve"
+  if (/情绪/.test(normalized) && /策略|推进|设计/.test(normalized)) return "emotional_strategy"
+  if (/冲突/.test(normalized) && /策略|设计|推进/.test(normalized)) return "conflict_strategy"
+  if (/节奏/.test(normalized) && /策略|控制|推进/.test(normalized)) return "pacing_strategy"
+  if (/反转/.test(normalized) && /策略|设计/.test(normalized)) return "twist_strategy"
+  if (/悬念/.test(normalized) && /策略|设置|设计/.test(normalized)) return "suspense_strategy"
+  if (/每集钩子|分集钩子|钩子/.test(normalized)) return "episode_hooks"
+  if (/观众期待|预期/.test(normalized)) return "audience_expectation"
+  if (/硬约束/.test(normalized)) return "constraints"
+  if (/必须避免/.test(normalized)) return "avoid"
+  if (/关系模式/.test(normalized)) return "relationship_patterns"
+  if (/单集规则/.test(normalized)) return "episode_rule"
+  return null
+}
+
+/**
+ * Last-resort extractor when a stubborn model refuses JSON even after conversion
+ * retry and responds with a structured Markdown narrative proposal. Returns
+ * `null` if the text does not actually look like a narrative design plan.
+ */
+export function parseNarrativeMarkdownFallback(raw, fallback = {}) {
+  const text = String(raw ?? "").trim()
+  if (text.length < 60) return null
+  const markerHits = [
+    /主题材|题材判定/,
+    /子题材/,
+    /叙事结构|整体结构/,
+    /叙事策略|核心策略/,
+    /叙事手法/,
+    /信息释放|信息策略|信息控制/,
+    /情绪策略|情绪推进|情绪曲线/,
+    /冲突策略|戏剧冲突/,
+    /节奏策略|节奏控制/,
+    /反转策略|反转设计/,
+    /悬念策略|悬念设置/,
+    /每集钩子|分集钩子|第\s*\d+\s*集/,
+  ].filter((re) => re.test(text)).length
+  if (markerHits < 2) return null
+
+  const draft = {
+    genre: "",
+    sub_genre: "",
+    narrative_structure: "",
+    narrative_strategy: [],
+    narrative_techniques: [],
+    information_strategy: [],
+    emotional_strategy: [],
+    conflict_strategy: [],
+    pacing_strategy: [],
+    twist_strategy: [],
+    suspense_strategy: [],
+    episode_hooks: [],
+    audience_expectation: "",
+    constraints: [],
+    avoid: [],
+    emotional_curve: [],
+    relationship_patterns: [],
+    episode_rule: "",
+  }
+  const arrayKeys = new Set([
+    "narrative_strategy",
+    "narrative_techniques",
+    "information_strategy",
+    "emotional_strategy",
+    "conflict_strategy",
+    "pacing_strategy",
+    "twist_strategy",
+    "suspense_strategy",
+    "constraints",
+    "avoid",
+    "emotional_curve",
+    "relationship_patterns",
+  ])
+
+  let activeKey = null
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || /^[-*_]{3,}$/.test(line)) continue
+    const headingMatch = line.match(/^#{1,4}\s*(.+)$/)
+    if (headingMatch) {
+      const matched = matchMdKey(headingMatch[1].replace(/^[一二三四五六七八九十\d]+[、.\s]*/, ""))
+      activeKey = matched
+      continue
+    }
+    const labelValue = cleanMdText(line).match(/^([^：:]{1,20})[：:]\s*(.*)$/)
+    if (labelValue) {
+      const key = matchMdKey(labelValue[1])
+      if (key) {
+        activeKey = key
+        const value = cleanMdText(labelValue[2])
+        if (!value) continue
+        if (key === "genre") {
+          const core = value.split(/[（(×/]/)[0].trim()
+          if (core) draft.genre = core
+        } else if (key === "sub_genre") {
+          draft.sub_genre = value
+        } else if (key === "narrative_structure" || key === "audience_expectation" || key === "episode_rule") {
+          draft[key] = draft[key] ? `${draft[key]}；${value}` : value
+        } else if (key === "episode_hooks") {
+          const ep = value.match(/第\s*(\d+)\s*集[：:\s]*(.+)/)
+          draft.episode_hooks.push({ episode: ep ? Number(ep[1]) : draft.episode_hooks.length + 1, hook: (ep ? ep[2] : value).trim() })
+        } else if (arrayKeys.has(key)) {
+          const items = (key === "narrative_strategy" || key === "narrative_techniques" || key === "emotional_curve" || key === "relationship_patterns")
+            ? splitInlineItems(value)
+            : [value]
+          draft[key].push(...items)
+        }
+        continue
+      }
+    }
+    if (!activeKey) continue
+    const cleaned = cleanMdText(line)
+    if (!cleaned) continue
+    if (activeKey === "episode_hooks") {
+      const ep = cleaned.match(/第\s*(\d+)\s*集[：:\s]*(.+)/)
+      draft.episode_hooks.push({ episode: ep ? Number(ep[1]) : draft.episode_hooks.length + 1, hook: (ep ? ep[2] : cleaned).trim() })
+    } else if (activeKey === "narrative_structure" || activeKey === "audience_expectation" || activeKey === "episode_rule") {
+      draft[activeKey] = draft[activeKey] ? `${draft[activeKey]}；${cleaned}` : cleaned
+    } else if (arrayKeys.has(activeKey)) {
+      const items = (activeKey === "narrative_strategy" || activeKey === "narrative_techniques" || activeKey === "emotional_curve" || activeKey === "relationship_patterns")
+        ? splitInlineItems(cleaned)
+        : [cleaned]
+      draft[activeKey].push(...items)
+    }
+  }
+
+  return normalizeNarrative(draft, fallback)
 }
 
 /** Run one narrative-design call. */
@@ -480,14 +661,25 @@ export async function designNarrative(bridge, request = {}) {
     duration: request.duration,
     requirement: request.requirement,
   })
-  const payload = await bridge.completeJson({
-    selection,
-    system: NARRATIVE_SYSTEM,
-    prompt,
-    maxTokens: 12000,
-    label: "叙事设计",
-  })
-  return normalizeNarrative(payload, { genre: resolved.genre })
+  try {
+    const payload = await bridge.completeJson({
+      selection,
+      system: NARRATIVE_SYSTEM,
+      prompt,
+      signal: request.signal,
+      maxTokens: 12000,
+      label: "叙事设计",
+      retryOnSyntaxError: true,
+    })
+    return normalizeNarrative(payload, { genre: resolved.genre })
+  } catch (error) {
+    if (error?.code === "LLM_BAD_JSON") {
+      const rawCandidate = error?.details?.firstRaw || error?.details?.raw || error?.details?.recoveredRaw
+      const extracted = parseNarrativeMarkdownFallback(rawCandidate, { genre: resolved.genre })
+      if (extracted) return extracted
+    }
+    throw error
+  }
 }
 
 export function narrativeBrief(narrative) {

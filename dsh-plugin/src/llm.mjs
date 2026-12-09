@@ -81,45 +81,269 @@ function deadline(signal, timeoutMs) {
   }
 }
 
-/** Best-effort textual repair of the two failures chat models produce most. */
+/** Strip leading/inline reasoning wrapper tags when real answer text exists outside them. */
+function stripThinkingTags(text) {
+  const stripped = text
+    .replace(/<(?:think|thinking|reasoning)>[\s\S]*?<\/(?:think|thinking|reasoning)>/gi, "")
+    .trim()
+  return stripped || text
+}
+
+/** Transform non-string regions while keeping double-quoted JSON strings intact. */
+function mapOutsideStrings(text, transformGap) {
+  const parts = []
+  const stringPattern = /"(?:\\.|[^"\\])*"/g
+  let last = 0
+  for (const match of text.matchAll(stringPattern)) {
+    const at = match.index ?? 0
+    if (at > last) parts.push(transformGap(text.slice(last, at)))
+    parts.push(match[0])
+    last = at + match[0].length
+  }
+  if (last < text.length) parts.push(transformGap(text.slice(last)))
+  return parts.join("")
+}
+
+/** Best-effort textual repair of common LLM JSON issues without corrupting string literals. */
 function repair(text) {
-  return text
+  let out = ""
+  let i = 0
+  const n = text.length
+  let inString = false
+  let quoteChar = "\""
+  while (i < n) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === "\\") {
+        if (i + 1 < n) {
+          out += ch + text[i + 1]
+          i += 2
+        } else {
+          out += "\\\\"
+          i += 1
+        }
+        continue
+      }
+      if (ch === quoteChar || (quoteChar === "\u201c" && ch === "\u201d")) {
+        inString = false
+        out += "\""
+        i += 1
+        continue
+      }
+      if (ch === "\n") { out += "\\n"; i += 1; continue }
+      if (ch === "\r") { out += "\\r"; i += 1; continue }
+      if (ch === "\t") { out += "\\t"; i += 1; continue }
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === "\"" || ch === "\u201c" || ch === "\u201d") {
+      inString = true
+      quoteChar = ch === "\u201c" ? "\u201c" : ch
+      out += "\""
+      i += 1
+      continue
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      i += 2
+      while (i < n && text[i] !== "\n") i += 1
+      continue
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2
+      while (i < n && !(text[i] === "*" && text[i + 1] === "/")) i += 1
+      i += 2
+      continue
+    }
+    out += ch
+    i += 1
+  }
+  return mapOutsideStrings(out, (gap) => gap
     .replace(/,\s*([}\]])/g, "$1")
-    .replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g, "$1\"$2\":")
-    .replace(/[\u201c\u201d]/g, "\"")
+    .replace(/([{,]\s*)([A-Za-z_$][\w$]*)\s*:/g, "$1\"$2\":"))
+}
+
+/** Collect fenced code blocks (explicit json fences first, then untagged, then unclosed). */
+function extractFencedBlocks(text) {
+  const jsonFences = []
+  const otherFences = []
+  for (const match of text.matchAll(/```(json|JSON|[a-zA-Z]*)[ \t]*\r?\n?([\s\S]*?)```/g)) {
+    const lang = (match[1] || "").toLowerCase()
+    const body = (match[2] || "").trim()
+    if (!body) continue
+    if (lang === "json") jsonFences.push(body)
+    else otherFences.push(body)
+  }
+  if (jsonFences.length === 0 && otherFences.length === 0) {
+    const unclosed = text.match(/```(?:json|JSON)?[ \t]*\r?\n?([\s\S]+)$/)
+    if (unclosed?.[1]?.trim()) otherFences.push(unclosed[1].trim())
+  }
+  return [...jsonFences, ...otherFences]
 }
 
 /**
- * Loose JSON reader: strips Markdown fences and prose around the object, drops
- * trailing commas, and retries once after quoting bare keys. It never invents
- * fields; a body it cannot repair raises `LLM_BAD_JSON` with the head of the
- * offending text so the page can show what the model actually said.
+ * Scan for balanced top-level `{...}` / `[...]` slices while ignoring prose
+ * before each block and respecting JSON string escaping inside the block.
+ */
+function extractBalancedSlices(text) {
+  const slices = []
+  const n = text.length
+  let i = 0
+  while (i < n) {
+    const startCh = text[i]
+    if (startCh !== "{" && startCh !== "[") {
+      i += 1
+      continue
+    }
+    const stack = [startCh]
+    let inString = false
+    let j = i + 1
+    let closedAt = -1
+    while (j < n) {
+      const ch = text[j]
+      if (inString) {
+        if (ch === "\\") { j += 2; continue }
+        if (ch === "\"") inString = false
+        j += 1
+        continue
+      }
+      if (ch === "\"") {
+        inString = true
+        j += 1
+        continue
+      }
+      if (ch === "{" || ch === "[") {
+        stack.push(ch)
+      } else if (ch === "}" || ch === "]") {
+        const expected = stack[stack.length - 1] === "{" ? "}" : "]"
+        if (ch !== expected) break
+        stack.pop()
+        if (stack.length === 0) {
+          closedAt = j
+          break
+        }
+      }
+      j += 1
+    }
+    if (closedAt >= i) {
+      slices.push({ type: startCh, text: text.slice(i, closedAt + 1) })
+      i = closedAt + 1
+    } else {
+      i += 1
+    }
+  }
+  // Prefer object literals over array footnotes like `[1]`, and longer structures over short snippets.
+  slices.sort((a, b) => {
+    if (a.type !== b.type) return a.type === "{" ? -1 : 1
+    return b.text.length - a.text.length
+  })
+  return slices.map((entry) => entry.text)
+}
+
+function tryParseJsonCandidate(candidate) {
+  for (const variant of [candidate, repair(candidate)]) {
+    try {
+      return { ok: true, value: JSON.parse(variant) }
+    } catch { /* try repaired variant */ }
+  }
+  return { ok: false }
+}
+
+/**
+ * Loose JSON reader: strips thinking tags, Markdown fences and prose around
+ * the object, skips `[footnote]` markers in prose, repairs common syntax bugs,
+ * and retries once after quoting bare keys. It never invents fields; a body it
+ * cannot repair raises `LLM_BAD_JSON` with details so callers can recover.
  */
 export function parseJsonLoose(raw) {
-  const text = String(raw ?? "").trim()
-  if (!text) throw new LlmBridgeError("模型返回为空", "LLM_BAD_JSON")
-  const fenced = text.match(/```(?:json|JSON)?\s*([\s\S]*?)```/)
-  const body = (fenced ? fenced[1] : text).trim()
-  const start = body.search(/[[{]/)
+  const rawText = String(raw ?? "").trim()
+  if (!rawText) throw new LlmBridgeError("模型返回为空", "LLM_BAD_JSON", { kind: "empty", raw: "" })
+  const text = stripThinkingTags(rawText)
+
+  const candidates = []
+  const fenced = extractFencedBlocks(text)
+  candidates.push(...fenced)
+
+  const searchBody = fenced.length > 0 ? `${fenced.join("\n")}\n${text}` : text
+  const balanced = extractBalancedSlices(searchBody)
+  for (const slice of balanced) {
+    if (!candidates.includes(slice)) candidates.push(slice)
+  }
+
+  const start = text.search(/[[{]/)
+  const fallbackSlice = (() => {
+    if (start < 0) return ""
+    const open = text[start]
+    const close = open === "{" ? "}" : "]"
+    const end = text.lastIndexOf(close)
+    return end > start ? text.slice(start, end + 1) : text.slice(start)
+  })()
+  if (fallbackSlice && !candidates.includes(fallbackSlice)) candidates.push(fallbackSlice)
+
+  for (const candidate of candidates) {
+    const parsed = tryParseJsonCandidate(candidate)
+    if (parsed.ok) return parsed.value
+  }
+
   if (start < 0) {
-    const friendly = providerTextFailure(body)
-    if (friendly) throw new LlmBridgeError(friendly.message, friendly.code, { text: body.slice(0, 800) })
-    throw new LlmBridgeError(`模型返回不是 JSON：${body.slice(0, 160)}`, "LLM_BAD_JSON")
+    const friendly = providerTextFailure(text)
+    if (friendly) throw new LlmBridgeError(friendly.message, friendly.code, { text: text.slice(0, 800) })
+    throw new LlmBridgeError(`模型返回不是 JSON：${text.slice(0, 160)}`, "LLM_BAD_JSON", {
+      kind: "non_json",
+      raw: text,
+    })
   }
-  const open = body[start]
-  const close = open === "{" ? "}" : "]"
-  const end = body.lastIndexOf(close)
-  const slice = end > start ? body.slice(start, end + 1) : body.slice(start)
-  for (const candidate of [slice, repair(slice)]) {
-    try {
-      return JSON.parse(candidate)
-    } catch { /* try the repaired candidate */ }
-  }
+  const friendly = providerTextFailure(text)
+  if (friendly) throw new LlmBridgeError(friendly.message, friendly.code, { text: text.slice(0, 800) })
+  const snippet = fallbackSlice || text.slice(start)
   throw new LlmBridgeError(
-    `模型返回的 JSON 无法解析（末尾：${slice.slice(-160)}）`,
+    `模型返回的 JSON 无法解析（末尾：${snippet.slice(-160)}）`,
     "LLM_BAD_JSON",
-    { head: slice.slice(0, 400), tail: slice.slice(-400) },
+    { kind: "bad_syntax", head: snippet.slice(0, 400), tail: snippet.slice(-400), raw: text },
   )
+}
+
+/** Extract the JSON field/schema guidance from a system/user prompt when present. */
+function extractJsonSchemaSection(systemText = "", promptText = "") {
+  const combined = `${systemText}\n${promptText}`
+  const idx = combined.search(/(?:输出\s*JSON\s*字段|只输出\s*JSON|返回\s*JSON\s*格式|输出格式)/)
+  if (idx >= 0) return combined.slice(idx, idx + 4000).trim()
+  const brace = combined.indexOf("{")
+  if (brace >= 0) return combined.slice(brace, brace + 4000).trim()
+  return ""
+}
+
+function buildJsonRecoveryRequest(request, raw, kind) {
+  const schemaHint = request.jsonSchemaHint || extractJsonSchemaSection(request.system, request.prompt)
+  if (kind === "non_json") {
+    return {
+      selection: request.selection,
+      signal: request.signal,
+      temperature: 0.1,
+      maxTokens: request.maxTokens || 8192,
+      label: `${request.label ?? "生成"} · JSON转换`,
+      system: [
+        "你是严格的 JSON 格式转换器。",
+        "任务：把用户提供的回复原文完整转换为严格合法的 JSON，不要漏掉字段，不要编造原文没有的内容。",
+        "硬性规则：",
+        "1. 只输出一个完整闭合的 JSON 对象（或要求的 JSON 数组）。",
+        "2. 第一个字符必须是 {（或 [），最后一个字符必须是 }（或 ]）。",
+        "3. 严禁输出 Markdown 标题（###）、列表、代码块围栏（```）、开场白或任何解释文字。",
+        "4. 字符串内的换行请转义为 \\n，双引号请转义为 \\\"。",
+        schemaHint ? `\n目标 JSON 字段结构参考：\n${schemaHint}` : "",
+      ].filter(Boolean).join("\n"),
+      prompt: `请把下面这段回复严格转换为目标结构的合法 JSON（只输出纯 JSON，不要任何解释或 Markdown）：\n\n${String(raw ?? "").slice(0, 24_000)}`,
+    }
+  }
+  return {
+    selection: request.selection,
+    signal: request.signal,
+    temperature: 0.1,
+    maxTokens: request.maxTokens || 8192,
+    label: `${request.label ?? "生成"} · JSON修复重试`,
+    system: `${request.system ? `${request.system}\n\n` : ""}【JSON 严格修复模式】上一次输出出现了 JSON 语法错误或截断。请精简每条文本的长度，确保输出一个完整闭合的合法 JSON 对象，以 { 开头、以 } 结尾；严禁任何 Markdown 标题、解释文字或未转义换行。`,
+    prompt: `${request.prompt}\n\n【严格输出要求】只输出一个完整闭合的纯 JSON 对象，不要任何前后说明或 Markdown。`,
+  }
 }
 
 /** Model enumeration plus one streamed completion. */
@@ -239,8 +463,31 @@ export class LlmBridge {
     return text
   }
 
-  /** One streamed completion parsed as JSON, with the loose reader applied. */
+  /** One streamed completion parsed as JSON, recovering prose/Markdown replies automatically. */
   async completeJson(request) {
-    return parseJsonLoose(await this.complete(request))
+    const raw = await this.complete(request)
+    try {
+      return parseJsonLoose(raw)
+    } catch (error) {
+      if (!(error instanceof LlmBridgeError) || error.code !== "LLM_BAD_JSON") throw error
+      if (request.retryOnBadJson === false) throw error
+      const kind = error.details?.kind
+      const shouldRetry = kind === "non_json" || request.retryOnSyntaxError === true
+      if (!shouldRetry) throw error
+      const recovery = buildJsonRecoveryRequest(request, raw, kind)
+      const recoveredRaw = await this.complete(recovery)
+      try {
+        return parseJsonLoose(recoveredRaw)
+      } catch (retryError) {
+        if (retryError instanceof LlmBridgeError && retryError.code === "LLM_BAD_JSON") {
+          retryError.details = {
+            ...retryError.details,
+            firstRaw: raw,
+            recoveredRaw,
+          }
+        }
+        throw retryError
+      }
+    }
   }
 }
