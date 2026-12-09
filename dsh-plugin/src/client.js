@@ -371,6 +371,18 @@ window.__ModuleLoader__.load({
       "ai.characterStageHint": "剧本通过后运行：建立 CHAR_ID、心理档案、REL_ID、VOICE_ID 和信息差矩阵，交付给 04/07/09 与分镜提示词。",
       "ai.writerSaved": "已保存为新的剧本版本（AI 编剧）",
       "ai.writerNoContext": "还没有评审或医生稿，AI 编剧会主要按你的要求重写；建议先评分和医生优化。",
+      "narrative.agent": "叙事设计 Agent",
+      "narrative.ready": "已设计",
+      "narrative.pending": "未设计",
+      "narrative.design": "生成叙事设计",
+      "narrative.redesign": "重新设计",
+      "narrative.working": "设计中…",
+      "narrative.hint": "先确定故事怎么讲：结构、信息释放、情绪推进、冲突、节奏、反转、悬念和每集钩子。生成剧本时会按这套设计执行。",
+      "narrative.empty": "还没有叙事设计。建议先生成，再让 01 首席编剧写剧本。",
+      "narrative.structure": "结构",
+      "narrative.view": "查看完整叙事方案",
+      "narrative.model": "叙事设计模型",
+      "narrative.saved": "叙事设计已保存到项目",
       "ai.writerCreate": "01 首席编剧 · 从故事概要生成剧本",
       "ai.writerCreateHint": "给一段故事概要，AI 编剧按短剧六铁律写出可审核的第 1 集；生成后保存为剧本版本，再去剧本审核。",
       "ai.synopsis": "故事概要",
@@ -1132,6 +1144,18 @@ window.__ModuleLoader__.load({
       "ai.characterStageHint": "Run after the screenplay is approved: builds CHAR_ID, psychology, REL_ID, VOICE_ID and the information-gap matrix for 04/07/09 and the prompt stages.",
       "ai.writerSaved": "Saved as a new screenplay version (AI screenwriter)",
       "ai.writerNoContext": "No review or doctor draft yet; the AI screenwriter will mainly follow your requirement. Running score and doctor first is recommended.",
+      "narrative.agent": "Narrative design agent",
+      "narrative.ready": "Designed",
+      "narrative.pending": "Not designed",
+      "narrative.design": "Design narrative",
+      "narrative.redesign": "Redesign",
+      "narrative.working": "Designing…",
+      "narrative.hint": "Decide how the story is told first: structure, information release, emotional curve, conflict, pacing, twists, suspense and per-episode hooks. The screenwriter follows this design.",
+      "narrative.empty": "No narrative design yet. Design it before the head writer drafts the screenplay.",
+      "narrative.structure": "Structure",
+      "narrative.view": "View full narrative plan",
+      "narrative.model": "Narrative model",
+      "narrative.saved": "Narrative design saved to project",
       "ai.writerCreate": "01 Head writer · start from a synopsis",
       "ai.writerCreateHint": "Give a synopsis; the AI screenwriter writes an approvable episode 1 under the six short-drama laws, then saves it as a screenplay version for review.",
       "ai.synopsis": "Story synopsis",
@@ -1818,7 +1842,7 @@ window.__ModuleLoader__.load({
     }
 
     function loadModelSettings() {
-      const empty = { score: [], optimize: null, writer: null, assets: null, shots: null, redraw: null, learn: null, decompose: null, crew: {} }
+      const empty = { score: [], optimize: null, writer: null, narrative: null, assets: null, shots: null, redraw: null, learn: null, decompose: null, crew: {} }
       try {
         const raw = localStorage.getItem(MODEL_STORAGE_KEY)
         if (!raw) return empty
@@ -1829,6 +1853,7 @@ window.__ModuleLoader__.load({
           score: Array.isArray(parsed.score) ? parsed.score.filter(valid) : [],
           optimize: valid(parsed.optimize) ? parsed.optimize : null,
           writer: valid(parsed.writer) ? parsed.writer : null,
+          narrative: valid(parsed.narrative) ? parsed.narrative : null,
           crew: parsed.crew && typeof parsed.crew === "object" && !Array.isArray(parsed.crew) ? parsed.crew : {},
           assets: valid(parsed.assets) ? parsed.assets : null,
           shots: valid(parsed.shots) ? parsed.shots : null,
@@ -2462,6 +2487,7 @@ window.__ModuleLoader__.load({
       const { t, project, busy, modelCatalog, modelSettings, updateModelSettings, chooseProject, refresh, notify, request, goTab } = studio
       const options = allModelOptions(modelCatalog)
       const writerSelection = modelSettings.writer || (options[0] ? options[0].selection : null)
+      const narrativeSelection = modelSettings.narrative || writerSelection
       const [name, setName] = useState("")
       const [title, setTitle] = useState("")
       const [synopsis, setSynopsis] = useState("")
@@ -2476,6 +2502,9 @@ window.__ModuleLoader__.load({
       const [job, setJob] = useState(null)
       const [result, setResult] = useState(null)
       const [autoSaved, setAutoSaved] = useState(false)
+      const [narrative, setNarrative] = useState(null)
+      const [narrativeBusy, setNarrativeBusy] = useState(false)
+      const [narrativeError, setNarrativeError] = useState("")
       const [error, setError] = useState("")
       const projectId = project ? project.project_id : ""
       const loadedBriefFor = useRef("")
@@ -2497,6 +2526,7 @@ window.__ModuleLoader__.load({
           setSynopsis("")
           setGenre(loadDefaultSelection(DEFAULT_GENRE_KEY))
           setRequirement("")
+          setNarrative(null)
           return
         }
         if (loadedBriefFor.current === projectId) return
@@ -2504,6 +2534,7 @@ window.__ModuleLoader__.load({
         setTitle("")
         setGenre(loadDefaultSelection(DEFAULT_GENRE_KEY))
         setRequirement("")
+        setNarrative(project?.narrative_design || null)
         setSynopsis(projectStory(project))
       }, [projectId])
 
@@ -2581,6 +2612,46 @@ window.__ModuleLoader__.load({
         }
       }, [job])
 
+      const designNarrative = async () => {
+        if (!synopsis.trim()) {
+          setNarrativeError(t("ai.synopsisRequired"))
+          return
+        }
+        setNarrativeBusy(true)
+        setNarrativeError("")
+        try {
+          const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
+          const started = await startAiJob("narrative", {
+            title: title.trim() || name.trim() || (project && project.name) || "未命名短剧",
+            synopsis: synopsis.trim(),
+            genre: genreLabel,
+            episodeCount: Number(episodeCount) || undefined,
+            duration: duration.trim(),
+            requirement: requirement.trim(),
+            model: narrativeSelection,
+          })
+          let state = null
+          for (let attempt = 0; attempt < 240; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 1200))
+            state = await getAiJob(started.job_id)
+            if (state.status !== "running") break
+          }
+          if (!state || state.status !== "done") {
+            throw new Error(state?.error?.message || t("ai.failed"))
+          }
+          setNarrative(state.result)
+          if (projectId) {
+            await apiCall("film_update_project", { project_id: projectId }, { narrative: state.result })
+            await refresh({ silent: true })
+          }
+          notify("ok", t("narrative.saved"))
+        } catch (failure) {
+          setNarrativeError(failure.message)
+        } finally {
+          setNarrativeBusy(false)
+        }
+      }
+
       const generate = async () => {
         if (!synopsis.trim()) {
           notify("error", t("ai.synopsisRequired"))
@@ -2614,6 +2685,9 @@ window.__ModuleLoader__.load({
             // the text used for this generation is also saved on the project.
             await apiCall("film_update_project", { project_id: id }, { brief: synopsis.trim() })
           }
+          if (narrative) {
+            await apiCall("film_update_project", { project_id: id }, { narrative })
+          }
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
           const started = await startAiJob("writer", {
             mode: "create",
@@ -2623,6 +2697,7 @@ window.__ModuleLoader__.load({
             episodeCount: Number(episodeCount) || undefined,
             duration: duration.trim(),
             requirement: requirement.trim(),
+            narrative: narrative || project?.narrative_design || null,
             model: writerSelection,
           })
           saveWriterJobRecord({ id: started.job_id, projectId: id })
@@ -2766,6 +2841,47 @@ window.__ModuleLoader__.load({
             placeholder: project ? t("projects.storyPlaceholder") : t("ai.synopsisPlaceholder"),
             onChange: (event) => setSynopsis(event.target.value),
           })),
+          h("div", { className: "fs-narrative" },
+            h("div", { className: "fs-row fs-row-between" },
+              h("div", { className: "fs-row" },
+                h(Badge, { tone: "neutral" }, t("narrative.agent")),
+                narrative ? h(Badge, { tone: "ok" }, t("narrative.ready")) : h(Badge, { tone: "warn" }, t("narrative.pending"))),
+              h(Btn, {
+                disabled: narrativeBusy || !synopsis.trim(),
+                onClick: designNarrative,
+              }, narrativeBusy ? t("narrative.working") : narrative ? t("narrative.redesign") : t("narrative.design"))),
+            h("p", { className: "fs-muted" }, t("narrative.hint")),
+            narrative
+              ? h("div", { className: "fs-col" },
+                h("p", { className: "fs-item-text" }, `${t("narrative.structure")}：${narrative.narrative_structure || "—"}`),
+                h("div", { className: "fs-row" },
+                  (narrative.narrative_strategy || []).map((item) => h(Badge, { key: `s-${item}`, tone: "neutral" }, item)),
+                  (narrative.narrative_techniques || []).map((item) => h(Badge, { key: `t-${item}`, tone: "neutral" }, item))),
+                h("details", { className: "fs-details" },
+                  h("summary", null, t("narrative.view")),
+                  h(Pre, { value: JSON.stringify({
+                    information_strategy: narrative.information_strategy,
+                    emotional_strategy: narrative.emotional_strategy,
+                    conflict_strategy: narrative.conflict_strategy,
+                    pacing_strategy: narrative.pacing_strategy,
+                    twist_strategy: narrative.twist_strategy,
+                    suspense_strategy: narrative.suspense_strategy,
+                    episode_hooks: narrative.episode_hooks,
+                    audience_expectation: narrative.audience_expectation,
+                  }, null, 2) })))
+              : h("p", { className: "fs-muted" }, t("narrative.empty")),
+            h(Field, { label: t("narrative.model") },
+              h("select", {
+                className: "fs-select",
+                value: narrativeSelection ? selectionKey(narrativeSelection) : "",
+                onChange: (event) => {
+                  const option = options.find((item) => item.key === event.target.value)
+                  updateModelSettings({ narrative: option ? option.selection : null })
+                },
+              }, options.length === 0
+                ? h("option", { value: "" }, t("ai.noModels"))
+                : options.map((option) => h("option", { key: option.key, value: option.key }, option.label)))),
+            narrativeError ? h("p", { className: "fs-error" }, narrativeError) : null),
           h("details", { className: "fs-details" },
             h("summary", null, t("ai.moreSettings")),
             h("div", { className: "fs-col" },
@@ -5283,6 +5399,7 @@ window.__ModuleLoader__.load({
             title: latest.title,
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
+            narrative: project?.narrative_design || null,
             model: optimizeSelection,
             requirement: requirement.trim(),
             opinions,
@@ -5315,6 +5432,7 @@ window.__ModuleLoader__.load({
             title: latest.title,
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
+            narrative: project?.narrative_design || null,
             model: writerSelection,
             review: scores || undefined,
             doctor: optimized || undefined,
@@ -6529,6 +6647,24 @@ window.__ModuleLoader__.load({
                 h("li", null, "题材视觉风格库：视觉美学/场景/镜头偏好/灯光/色彩/剪辑/案例"),
                 h("li", null, "剧情情绪 → 镜头语言映射库：让导演岗位做最终决策")))))
         )
+      const narrativeCard = h(Card, { title: "叙事设计模块 · 先定怎么讲，再写剧本" },
+        h("p", { className: "fs-muted" }, "故事 → 题材/子题材识别 → 叙事策略 → 叙事手法组合 → 结构/分集 → 剧本。叙事手法决定故事怎么讲；镜头语言和分镜设计是后面的独立层级。"),
+        h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
+          h("thead", null, h("tr", null, h("th", null, "叙事层"), h("th", null, "包含的手法"))),
+          h("tbody", null,
+            ["故事结构：顺叙、倒叙、插叙、双线、环形、多时空",
+              "信息呈现：悬念、信息差、误导、反转、揭秘、限知/全知、多视角、留白、延迟揭示",
+              "情绪推进：压抑、爆发、先抑后扬、先扬后抑、递进、反差、共情、虐心、爽感、治愈",
+              "人物关系：对抗、利益、价值观、身份错位/反差、三角、关系反转、权力反转、误会、道德困境、博弈",
+              "节奏时间：快速切入、冷开场、时间压缩、倒计时、限时任务、连续升级、多重危机、卡点",
+              "特殊创意：重生、穿越、系统、无限流、契约、复仇、寻亲、伪装、预言、命运选择、循环",
+            ].map((line) => {
+              const [name, body] = line.split("：")
+              return h("tr", { key: name }, h("td", null, h("strong", null, name)), h("td", null, body))
+            })))),
+        h("p", { className: "fs-muted" }, "输出：narrative_structure、narrative_techniques、information_strategy、emotional_strategy、conflict_strategy、pacing_strategy、twist_strategy、suspense_strategy、episode_hooks、audience_expectation。"),
+        h("p", { className: "fs-muted" }, "题材矩阵只给优先策略，不强制套模板；同一题材的子类型可以切换叙事方式。"))
+
       return h("div", { className: "fs-wrap" },
         h(Card, { title: t("overview.title"), subtitle: t("overview.hint") },
           h("div", { className: "fs-system-hero" }, stageCaps.map((stage) => h("span", { key: stage.no, className: "fs-system-chip" }, `${stage.no} ${stage.title}`))),
@@ -6558,6 +6694,7 @@ window.__ModuleLoader__.load({
         emotionTemplateCard,
         auxiliaryCard,
         screenplayQualityCard,
+        narrativeCard,
         principleCard,
         h(Card, { title: "数据契约" },
           h("div", { className: "fs-contract-grid" },

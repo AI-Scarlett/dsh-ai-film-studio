@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { LlmBridgeError, parseJsonLoose } from "./llm.mjs"
+import { designNarrative, narrativeBrief } from "./narrative.mjs"
 import { readJsonBody } from "./proxy.mjs"
 import { estimateDialogueTiming } from "./storyboard/timing.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
@@ -440,6 +441,10 @@ export async function optimizeScreenplay(bridge, request = {}) {
 【故事概要（全剧事实基线，不能改）】
 ${request.synopsis || request.story || "（未提供，按当前剧本理解）"}
 
+${request.narrative ? `【叙事设计（重写必须保持的讲述方式）】
+${narrativeBrief(request.narrative)}
+` : ""}
+
 【硬性保留】
 1. 保留原剧本的所有场次和场次顺序，不得合并、删除、跳过场次。
 2. 保留所有人物和关键台词；只修改有问题的句子，不得整段重写导致信息丢失。
@@ -617,6 +622,15 @@ ${singleEpisode
   ? "这是单集短剧：本集必须完整覆盖故事概要里的全部事件、人物、地点、关键对白和结尾，按顺序推进，不得只取前半段、不得把后半段概括掉、不得停在中途。概要内容多就增加场次，不设固定字数上限。不要为了留钩子砍掉概要结尾：先写完概要的完整结局，再在结局后留余味/新悬念。"
   : "故事概要是全剧事实基线：本集覆盖开篇事件，不得改动概要里的因果、人物关系和关键事件；后续集数按概要继续展开，不得砍掉概要中的后半段。"}
 
+${request.narrative ? `【叙事设计（编剧必须执行，不能另起一套结构）】
+${narrativeBrief(request.narrative)}
+执行要求：
+1. 故事事实仍以概要为准，叙事设计只决定怎么讲，不能增删人物、事件和结局。
+2. 结构、信息释放、情绪推进、冲突设计、节奏、反转、悬念、每集钩子必须落实到具体场次和台词。
+3. 反转必须有前面的铺垫；悬念必须通过信息差/延迟揭示实现，不能靠角色突然改口。
+4. 单集短剧也要把叙事设计里的开场钩子和结尾钩子落到剧本首尾。
+` : ""}
+
 【标题】
 ${title}
 
@@ -651,6 +665,10 @@ ${SCREENPLAY_STRUCTURE}
 
 【故事概要（全剧事实基线，不能改）】
 ${request.synopsis || request.story || "（未提供，按当前剧本理解）"}
+
+${request.narrative ? `【叙事设计（重写必须保持的讲述方式）】
+${narrativeBrief(request.narrative)}
+` : ""}
 
 【硬性保留】
 1. 保留当前剧本的所有场次和场次顺序，不得合并、删除、跳过场次。
@@ -1250,7 +1268,7 @@ export function createAiHandler({ connection, bridge, logger }) {
     }
   }
   const startJob = (kind, payload) => {
-    if (!["score", "optimize", "decompose", "writer"].includes(kind)) {
+    if (!["score", "optimize", "decompose", "writer", "narrative"].includes(kind)) {
       throw Object.assign(new Error("未知 AI 任务类型"), { code: "BAD_REQUEST" })
     }
     pruneJobs()
@@ -1264,9 +1282,11 @@ export function createAiHandler({ connection, bridge, logger }) {
           ...payload,
           onProgress: (progress) => { job.progress = { ...progress, at: Date.now() } },
         })
-        : kind === "writer"
-          ? writeScreenplay(bridge, payload)
-          : optimizeScreenplay(bridge, payload)
+        : kind === "narrative"
+          ? designNarrative(bridge, payload)
+          : kind === "writer"
+            ? writeScreenplay(bridge, payload)
+            : optimizeScreenplay(bridge, payload)
     task
       .then((result) => {
         job.status = "done"

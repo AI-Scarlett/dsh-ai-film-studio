@@ -29,6 +29,7 @@ class ProjectRepository:
             "project_id": project_id,
             "name": name.strip(),
             "brief": brief or "",
+            "narrative_design": None,
             "owner": owner,
             "status": "draft",
             "stage": "created",
@@ -56,8 +57,8 @@ class ProjectRepository:
         require_id(project_id, "project_id")
         return self._read(project_id)
 
-    def update_project(self, project_id, *, name=None, brief=None):
-        """Update the project's own name/story brief without touching assets."""
+    def update_project(self, project_id, *, name=None, brief=None, narrative=None):
+        """Update the project's own name, story brief or narrative design."""
         project = self.get(project_id)
         changed = []
         if name is not None:
@@ -70,6 +71,11 @@ class ProjectRepository:
                 raise FilmError("invalid_payload", "project brief must be a string", status_code=400)
             project["brief"] = brief
             changed.append("brief")
+        if narrative is not None:
+            if not isinstance(narrative, dict):
+                raise FilmError("invalid_payload", "project narrative must be an object", status_code=400)
+            project["narrative_design"] = narrative
+            changed.append("narrative_design")
         if changed:
             project["updated_at"] = utc_now()
             self._write(project, "project_updated", {"fields": changed})

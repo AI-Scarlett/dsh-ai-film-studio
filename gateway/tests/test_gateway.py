@@ -70,6 +70,11 @@ def test_project_brief_can_be_updated(client):
     assert "旧琴箱" in updated.json()["brief"]
     reloaded = client.get(f"/api/projects/{project_id}", headers=headers).json()
     assert reloaded["brief"].startswith("顾言")
+    narrative = client.put(f"/api/projects/{project_id}", headers=headers, json={
+        "narrative": {"genre": "悬疑推理", "sub_genre": "密室悬疑", "narrative_structure": "限知叙事"},
+    })
+    assert narrative.status_code == 200
+    assert narrative.json()["narrative_design"]["sub_genre"] == "密室悬疑"
     revisions = client.get(f"/api/projects/{project_id}/revisions", headers=headers).json()["revisions"]
     assert any("project_updated" in str(item.get("event")) for item in revisions)
 
