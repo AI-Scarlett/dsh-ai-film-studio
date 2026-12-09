@@ -1,4 +1,4 @@
-﻿import os
+import os
 import sys
 from pathlib import Path
 
@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "shared"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from film_studio.config import load_config
+from film_studio.ids import new_id
 from film_studio.repository import ProjectRepository
 
 from gateway.main import create_app
@@ -22,6 +23,26 @@ def client(tmp_path, monkeypatch):
     cfg["paths"]["data_root"] = str(tmp_path)
     app = create_app(cfg, ProjectRepository(cfg["paths"]["projects_root"]))
     return TestClient(app)
+
+
+def add_shot(client, project_id, **fields):
+    repo = client.app.state.repo
+    project = repo.get(project_id)
+    item = {
+        "shot_id": fields.get("shot_id") or new_id("shot"),
+        "status": "draft",
+        "review_status": "pending",
+        "prompt": fields.get("prompt") or "",
+        "negative_prompt": fields.get("negative_prompt"),
+        "reference_assets": fields.get("reference_assets") or [],
+        "parameters": fields.get("parameters") or {},
+        "duration_seconds": fields.get("duration_seconds"),
+        "seed": fields.get("seed"),
+        "scene_id": fields.get("scene_id"),
+    }
+    project["shots"].append(item)
+    repo._write(project, "test_shot_created", {"shot_id": item["shot_id"]})
+    return item
 
 
 def test_project_screenplay_and_review_gate(client):
@@ -104,10 +125,7 @@ def test_upload_rejects_empty_body(tmp_path, monkeypatch):
 def test_shot_can_be_edited_after_creation(client):
     headers = {"authorization": "Bearer test-token"}
     project_id = client.post("/api/projects", headers=headers, json={"name": "改镜头"}).json()["project_id"]
-    shot = client.post(
-        f"/api/shots?project_id={project_id}", headers=headers,
-        json={"prompt": "原始提示词", "duration_seconds": 5},
-    ).json()
+    shot = add_shot(client, project_id, prompt="原始提示词", duration_seconds=5)
     response = client.put(
         f"/api/projects/{project_id}/shots/{shot['shot_id']}",
         headers=headers,
@@ -203,10 +221,7 @@ def test_screenplay_breakdown_import_gate_and_reimport_replaces_shots(client):
     assert project["analysis_reports"] == []
     assert project["shots"] == []
 
-    manual = client.post(
-        f"/api/shots?project_id={project_id}", headers=headers,
-        json={"prompt": "手工镜头"},
-    ).json()
+    manual = add_shot(client, project_id, prompt="手工镜头")
     approved = client.post(
         "/api/reviews", headers=headers, params={"project_id": project_id},
         json={"target_type": "screenplay", "target_id": screenplay["screenplay_id"], "decision": "approved", "reviewer": "user"},
@@ -238,14 +253,8 @@ def test_screenplay_breakdown_import_gate_and_reimport_replaces_shots(client):
 def test_apply_shot_prompts_updates_two_shots_in_one_revision(client):
     headers = {"authorization": "Bearer test-token"}
     project_id = client.post("/api/projects", headers=headers, json={"name": "批量改词"}).json()["project_id"]
-    first = client.post(
-        f"/api/shots?project_id={project_id}", headers=headers,
-        json={"prompt": "第一镜"},
-    ).json()
-    second = client.post(
-        f"/api/shots?project_id={project_id}", headers=headers,
-        json={"prompt": "第二镜", "duration_seconds": 3},
-    ).json()
+    first = add_shot(client, project_id, prompt="第一镜")
+    second = add_shot(client, project_id, prompt="第二镜", duration_seconds=3)
     before = client.get(f"/api/projects/{project_id}/revisions", headers=headers).json()["revisions"]
 
     response = client.post(

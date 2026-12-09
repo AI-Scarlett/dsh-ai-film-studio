@@ -28,12 +28,6 @@ class ProjectPatch(BaseModel):
     brief: Optional[str] = None
 
 
-class AssetIn(BaseModel):
-    path: str
-    kind: str
-    source: str = "import"
-
-
 class ScreenplayIn(BaseModel):
     title: str
     body: str
@@ -48,16 +42,6 @@ class CollectionIn(BaseModel):
 class StoryboardIn(BaseModel):
     title: str
     shot_ids: list = Field(default_factory=list)
-
-
-class ShotIn(BaseModel):
-    prompt: str = ""
-    reference_assets: list = Field(default_factory=list)
-    parameters: dict = Field(default_factory=dict)
-    duration_seconds: Optional[float] = None
-    seed: Optional[int] = None
-    scene_id: Optional[str] = None
-    negative_prompt: Optional[str] = None
 
 
 class ShotPatchIn(BaseModel):
@@ -138,12 +122,8 @@ def create_app(config=None, repository=None):
     def update_project(project_id: str, body: ProjectPatch):
         return app.state.repo.update_project(project_id, name=body.name, brief=body.brief)
 
-    @app.post("/api/projects/{project_id}/assets")
-    def add_asset(project_id: str, body: AssetIn):
-        return app.state.repo.add_asset(project_id, path=body.path, kind=body.kind, source=body.source)
-
     @app.post("/api/projects/{project_id}/assets/upload")
-    async def upload_asset(project_id: str, request: Request, kind: str = "video", filename: str = "upload.bin"):
+    async def upload_asset(project_id: str, request: Request, kind: str = "image", filename: str = "upload.bin"):
         """Stream raw bytes from another machine into the ingest directory.
 
         A browser or the DSH plugin may run on a different host than the
@@ -198,10 +178,6 @@ def create_app(config=None, repository=None):
     @app.post("/api/projects/{project_id}/storyboards")
     def storyboard(project_id: str, body: StoryboardIn):
         return app.state.repo.create_storyboard(project_id, title=body.title, shot_ids=body.shot_ids)
-
-    @app.post("/api/shots")
-    def create_shot(project_id: str, body: ShotIn):
-        return app.state.repo.create_shot(project_id, body.model_dump())
 
     @app.put("/api/projects/{project_id}/shots/{shot_id}")
     def update_shot(project_id: str, shot_id: str, body: ShotPatchIn):

@@ -190,25 +190,6 @@ class ProjectRepository:
         self._write(project, "storyboard_created", {"storyboard_id": item["storyboard_id"]})
         return item
 
-    def create_shot(self, project_id, shot):
-        project = self.get(project_id)
-        item = {
-            "shot_id": shot.get("shot_id") or new_id("shot"),
-            "status": "draft",
-            "review_status": "pending",
-            "prompt": shot.get("prompt") or "",
-            "negative_prompt": shot.get("negative_prompt"),
-            "reference_assets": shot.get("reference_assets") or [],
-            "parameters": shot.get("parameters") or {},
-            "duration_seconds": shot.get("duration_seconds"),
-            "seed": shot.get("seed"),
-            "scene_id": shot.get("scene_id"),
-            "created_at": utc_now(),
-        }
-        project["shots"].append(item)
-        self._write(project, "shot_created", {"shot_id": item["shot_id"]})
-        return item
-
     def update_shot(self, project_id, shot_id, patch):
         """Edit a planned shot in place."""
         project = self.get(project_id)
