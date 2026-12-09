@@ -10,6 +10,7 @@ import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
 import { normalizeSelection } from "../ai.mjs"
 import { parseDurationInteger } from "../storyboard/timing.mjs"
 import { buildCrewPrompt, GLOBAL_RULES, ROLES } from "./roles.mjs"
+import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "../production-constraints.mjs"
 
 function normalizeCrewDurations(value) {
   if (!value || typeof value !== "object") return value
@@ -62,7 +63,7 @@ function summaryOf(role, data, raw) {
 /**
  * @param {object} options `{ bridge, store, roleId, project, model, input, signal }`.
  */
-export async function runCrewRole({ bridge, store, roleId, project, model, input = "", signal } = {}) {
+export async function runCrewRole({ bridge, store, roleId, project, model, input = "", signal, auditStore = null } = {}) {
   const role = findRole(roleId)
   if (!project || typeof project !== "object") {
     throw new LlmBridgeError("缺少项目快照；先选择项目再运行岗位", "BAD_REQUEST")
@@ -73,11 +74,14 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (!projectId) throw new LlmBridgeError("项目缺少 project_id", "BAD_REQUEST")
   const outputs = store.snapshot(projectId)
   const prompt = buildCrewPrompt(role, { project, outputs, input })
-  const system = `${GLOBAL_RULES}\n\n【你的岗位】${role.id} ${role.name}（${role.dept}）\n${role.system}`
+  const system = `${GLOBAL_RULES}\n\n${PRODUCTION_CONSTRAINTS}\n\n【你的岗位】${role.id} ${role.name}（${role.dept}）\n${role.system}`
+  const upstreamText = JSON.stringify({ project, outputs })
+  const preflightFindings = detectDeterministicFindings({ stage: "continuity", text: upstreamText, context: { ...project, costumes: project.costumes || [], characters: project.characters || [] } })
+  const generationPrompt = `${prompt}\n\n【本次上游生产约束候选】\n${preflightFindings.length ? JSON.stringify(preflightFindings).slice(0, 8000) : "没有本地规则候选；仍请按生成约束核对上游证据。"}\n任何候选必须结合证据/意图决定，不得无依据改写。`
   let raw = await bridge.complete({
     selection,
     system,
-    prompt,
+    prompt: generationPrompt,
     signal,
     maxTokens: 16384,
     label: `虚拟剧组 ${role.id} ${role.name}`,
@@ -95,7 +99,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       const retryRaw = await bridge.complete({
         selection,
         system: `${system}\n\n【压缩重试】上一次回答过长或被截断。只输出最小可用 JSON：保留最重要的 5 条（或前 5 个镜头），字段精简，完整闭合；不要解释；在 summary 写“本批部分交付，下一批继续”。`,
-        prompt: `${prompt}\n\n【压缩重试】请只交付本批最重要的 5 条/镜头，严格闭合 JSON。`,
+        prompt: `${generationPrompt}\n\n【压缩重试】请只交付本批最重要的 5 条/镜头，严格闭合 JSON。`,
         signal,
         maxTokens: 8192,
         label: `虚拟剧组 ${role.id} ${role.name} · 压缩重试`,
@@ -113,6 +117,47 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     ? data.status
     : null
   const status = parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
+  let postflightAudit = null
+  if (data && typeof data === "object" && !parseError) {
+    try {
+      postflightAudit = await auditProductionArtifact({
+        bridge: typeof bridge.completeJson === "function" ? bridge : null,
+        stage: role.id === "01" || role.id === "02" ? "screenplay" : role.id === "04" ? "breakdown" : role.id === "10" ? "storyboard_assets" : role.id === "11" ? "storyboard_shots" : "continuity",
+        text: raw,
+        context: { ...project, crew_outputs: outputs, costumes: project.costumes || [] },
+        selection,
+        signal,
+      })
+      data.production_constraint_audit = postflightAudit
+    } catch (error) {
+      postflightAudit = { stage: "continuity", status: "partial", findings: [], errors: [String(error?.message || error)] }
+    }
+    try {
+      const findings = postflightAudit?.findings || detectDeterministicFindings({ stage: "continuity", text: raw, context: { ...project, crew_outputs: outputs } })
+      data.production_constraint_findings = findings
+      data.production_constraint_audit = postflightAudit
+      const previousRoleOutput = store.get?.(projectId, role.id)
+      const previousAuditId = previousRoleOutput?.data?.production_constraint_audit_record?.id || previousRoleOutput?.data?.production_constraint_audit?.id
+      if (previousAuditId && auditStore?.decide) {
+        const previousFindings = previousRoleOutput?.data?.production_constraint_audit_record?.findings || previousRoleOutput?.data?.production_constraint_findings || []
+        const currentIds = new Set((postflightAudit?.findings || []).map((finding) => finding.id))
+        for (const finding of previousFindings) {
+          if (finding.severity === "blocker" && !currentIds.has(finding.id)) {
+            await auditStore.decide({ projectId, auditId: previousAuditId, findingId: finding.id, state: "fixed", note: "岗位新版本生成后复审，旧 blocker 不再出现。" }).catch(() => {})
+          }
+        }
+      }
+      if (auditStore?.save && postflightAudit) {
+        data.production_constraint_audit_record = await auditStore.save({
+          projectId,
+          audit: postflightAudit,
+          fingerprint: ProductionAuditStore.fingerprint(postflightAudit.stage, raw),
+          sourceType: "crew",
+          sourceId: `${role.id}:${selection.provider}/${selection.model}`,
+        })
+      }
+    } catch { data.production_constraint_findings = [] }
+  }
   const screenplays = Array.isArray(project.screenplays) ? project.screenplays : []
   const latest = screenplays.length ? screenplays[screenplays.length - 1] : null
   const reports = Array.isArray(project.analysis_reports) ? project.analysis_reports : []

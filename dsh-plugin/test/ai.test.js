@@ -303,6 +303,10 @@ test("the AI screenwriter expands a synopsis into a first episode", async () => 
       request = input
       return "【场景】走廊\n【时间】夜\n【人物】顾言\n【台词】顾言：“你来了。”\n"
     },
+    completeJson: async (input) => {
+      prompts.push(input.prompt)
+      return { summary: "清楚", findings: [], generation_contract: "保持时空与服装状态连续" }
+    },
   }
   const result = await writeScreenplay(bridge, {
     mode: "create",
@@ -319,6 +323,7 @@ test("the AI screenwriter expands a synopsis into a first episode", async () => 
   })
   assert.match(request.system, /AI 短剧编剧/)
   assert.match(request.prompt, /叙事设计/)
+  assert.match(request.system, /服装与人物外貌连续/)
   assert.match(request.prompt, /项目信息里必须写明叙事方法/)
   assert.match(request.prompt, /倒叙 \+ 单集卡点/)
   assert.match(result.body, /项目信息/)
@@ -349,6 +354,7 @@ test("the AI screenwriter revises with review and doctor input", async () => {
       request = input
       return "【场景】走廊\n【时间】夜\n顾言：“这次我不会再退。”\n"
     },
+    completeJson: async () => ({ summary: "清楚", findings: [] }),
   }
   const result = await writeScreenplay(bridge, {
     mode: "revise",
@@ -362,7 +368,9 @@ test("the AI screenwriter revises with review and doctor input", async () => {
   assert.match(request.system, /AI 短剧编剧/)
   assert.match(request.prompt, /开场太慢/)
   assert.match(request.prompt, /医生稿：把开场改成赵明抢琴箱/)
+  assert.match(request.system, /服装与人物外貌连续/)
   assert.match(request.prompt, /结尾钩子再狠一点/)
+  assert.match(request.system, /动作和物理交互连续/)
   assert.equal(result.mode, "revise")
 })
 
@@ -372,6 +380,9 @@ test("decomposeScreenplay calls the chosen model and returns the document", asyn
     current: () => ({ provider: "p", model: "m" }),
     completeJson: async (request) => {
       calls.push(request)
+      if (request.label?.startsWith("生产约束检查")) {
+        return { summary: "暂无候选问题", findings: [] }
+      }
       return {
         dialogues: [{ speaker: "人物1", at: "00:00", text: "hi" }],
         shots: [{ duration_sec: 5, camera: "中景", action: "推门", connect_prev: false, source_text: "赵明推门冲进来。" }],
@@ -388,6 +399,7 @@ test("decomposeScreenplay calls the chosen model and returns the document", asyn
   })
   assert.deepEqual(calls[0].selection, { provider: "q", model: "n" })
   assert.match(calls[0].prompt, /题材视觉基线/)
+  assert.match(calls[0].prompt, /全流程生产硬约束/)
   assert.match(calls[0].prompt, /单镜时长区间.*3-5 秒/)
   assert.match(calls[0].prompt, /开场硬约束/)
   assert.match(calls[0].prompt, /script_anchor/)
@@ -397,6 +409,8 @@ test("decomposeScreenplay calls the chosen model and returns the document", asyn
   assert.equal(document.shots.length, 1)
   assert.equal(document.shots[0].source_text, "赵明推门冲进来。")
   assert.equal(document.shots[0].time_range, "00:00 - 00:05")
+  assert.equal(document.constraint_preflight.stage, "breakdown")
+  assert.equal(document.constraint_audit.model_checked, true)
 })
 
 test("decomposition coverage requires every dialogue line, shot anchor and scene opening anchor", () => {
@@ -467,7 +481,8 @@ test("a long screenplay is decomposed in chunks and merged", async () => {
   let calls = 0
   const bridge = {
     current: () => selection(),
-    completeJson: async () => {
+    completeJson: async (input) => {
+      if (input.label?.startsWith("生产约束检查")) return { summary: "ok", findings: [] }
       calls += 1
       return {
         dialogues: [{ speaker: "顾言", at: "00:00", text: "这一段" }],
@@ -494,7 +509,8 @@ test("a dense chunk is split and merged when both answers are malformed", async 
   let calls = 0
   const bridge = {
     current: () => selection(),
-    completeJson: async () => {
+    completeJson: async (input) => {
+      if (input.label?.startsWith("生产约束检查")) return { summary: "ok", findings: [] }
       calls += 1
       if (calls <= 2) throw new LlmBridgeError("模型返回的 JSON 无法解析", "LLM_BAD_JSON")
       return {
@@ -513,7 +529,8 @@ test("a malformed chunk is retried once with the compact prompt", async () => {
   let calls = 0
   const bridge = {
     current: () => selection(),
-    completeJson: async () => {
+    completeJson: async (input) => {
+      if (input.label?.startsWith("生产约束检查")) return { summary: "ok", findings: [] }
       calls += 1
       if (calls === 1) throw new LlmBridgeError("模型返回的 JSON 无法解析", "LLM_BAD_JSON")
       return {
@@ -531,10 +548,9 @@ test("decomposition reports chunk progress with shot counts", async () => {
   const progress = []
   const bridge = {
     current: () => selection(),
-    completeJson: async () => ({
-      dialogues: [{ speaker: "顾言", at: "00:00", text: "hi" }],
-      shots: [{ duration_sec: 4, camera: "中景", action: "推门", dialogue: "hi", scene: "走廊" }],
-    }),
+    completeJson: async (input) => input.label?.startsWith("生产约束检查")
+      ? ({ summary: "ok", findings: [] })
+      : ({ dialogues: [{ speaker: "顾言", at: "00:00", text: "hi" }], shots: [{ duration_sec: 4, camera: "中景", action: "推门", dialogue: "hi", scene: "走廊" }] }),
   }
   await decomposeScreenplay(bridge, {
     title: "进度",
@@ -552,7 +568,8 @@ test("an empty chunk is retried with the compact prompt instead of failing the w
   let calls = 0
   const bridge = {
     current: () => selection(),
-    completeJson: async () => {
+    completeJson: async (input) => {
+      if (input.label?.startsWith("生产约束检查")) return { summary: "ok", findings: [] }
       calls += 1
       if (calls === 1) throw new LlmBridgeError("剧本拆解 1/3 没有返回文本", "LLM_EMPTY")
       return {
@@ -744,7 +761,8 @@ test("screenplay writer and decomposition preserve orthogonal ethnicity and cult
       return "一、项目信息\n剧名：跨国谈判\n二、故事梗概\n商战。\n三、人物设定\n塔里克\n四、故事大纲\n第一集。\n五、场次正文\n第一场\n塔里克推门。"
     },
     completeJson: async (request) => {
-      prompts.push(request.prompt)
+      prompts.push(`${request.system || ""}\n${request.prompt || ""}`)
+      if (request.label?.startsWith("生产约束检查")) return { summary: "检查完毕", findings: [] }
       return {
         dialogues: [{ speaker: "塔里克", at: "00:00", text: "签字吧。" }],
         characters: [{ name: "塔里克", ethnicity: "中东 / 阿拉伯裔", cultural_style: "现代都市商务", description: "小麦色皮肤，炭灰风衣" }],
@@ -757,13 +775,16 @@ test("screenplay writer and decomposition preserve orthogonal ethnicity and cult
   const world_defaults = { ethnicity: "东亚裔 / 黄种人", cultural_style: "现代都市商务" }
   await writeScreenplay(bridge, { mode: "create", title: "跨国谈判", synopsis: "商战", world_defaults })
   assert.match(prompts[0], /世界观默认族裔与文化服饰基调/)
+  assert.match(prompts[1], /世界观默认族裔与文化服饰基调/)
   assert.match(prompts[0], /生物族裔\/物种、文化\/时代服饰风格/)
 
   await writeScreenplay(bridge, { mode: "revise", title: "跨国谈判", body: "第一场\n塔里克推门。", world_defaults })
-  assert.match(prompts[1], /世界观默认族裔与文化服饰基调/)
+  assert.match(prompts[2], /世界观默认族裔与文化服饰基调/)
+  assert.match(prompts[0], /全流程生产硬约束/)
+  assert.match(prompts[3], /动作和物理交互连续/)
 
   const decomp = await decomposeScreenplay(bridge, { title: "跨国谈判", body: "第一场\n塔里克：签字吧。", world_defaults })
-  assert.match(prompts[2], /项目默认族裔与文化服饰基调/)
+  assert.match(prompts[4], /项目默认族裔与文化服饰基调/)
   assert.equal(decomp.characters[0].ethnicity, "中东 / 阿拉伯裔")
   assert.equal(decomp.characters[0].cultural_style, "现代都市商务")
 })

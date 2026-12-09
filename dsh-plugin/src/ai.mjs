@@ -15,6 +15,7 @@ import { readJsonBody } from "./proxy.mjs"
 import { estimateDialogueTiming, normalizeShotDuration } from "./storyboard/timing.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-profile.mjs"
+import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "./production-constraints.mjs"
 
 /** Default review dimensions when the caller does not supply criteria. */
 export const DEFAULT_CRITERIA = "商业定位、故事结构、开篇钩子、单集节奏、戏剧冲突、人物动机、情绪设计、反转悬念、对白、可拍摄性、逻辑连续性、合规原创、AI 可生成性"
@@ -467,6 +468,9 @@ export async function optimizeScreenplay(bridge, request = {}) {
   const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
   const prompt = `请根据以下故事概要、修改要求与评审意见，重写剧本。
 
+【全流程生产硬约束】
+${PRODUCTION_CONSTRAINTS}
+
 【故事概要（全剧事实基线，不能改）】
 ${request.synopsis || request.story || "（未提供，按当前剧本理解）"}
 ${worldBrief ? `\n【世界观默认族裔与文化服饰基调（人物设定须保持正交一致）】\n${worldBrief}\n` : ""}
@@ -491,7 +495,7 @@ ${opinions || "（无，按修改要求优化）"}
 ${body}`
   const call = (nextPrompt) => bridge.complete({
     selection: request.model,
-    system: OPTIMIZE_SYSTEM,
+    system: `${OPTIMIZE_SYSTEM}\n\n${PRODUCTION_CONSTRAINTS}`,
     prompt: nextPrompt,
     signal: request.signal,
     maxTokens: 16384,
@@ -639,12 +643,22 @@ export async function writeScreenplay(bridge, request = {}) {
   if (!selection) throw new LlmBridgeError("没有可用的 AI 编剧模型", "LLM_NO_MODEL")
   const title = String(request.title || "未命名剧本").trim() || "未命名剧本"
   const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
+  const constraintPrefindings = detectDeterministicFindings({
+    stage: "screenplay",
+    text: String(request.synopsis || request.body || ""),
+    context: { world_defaults: request.world_defaults || {}, costumes: request.costumes || [] },
+  })
   let prompt
   if (mode === "create") {
     const synopsis = String(request.synopsis ?? "").trim()
     if (!synopsis) throw new LlmBridgeError("故事概要为空", "BAD_REQUEST")
     const singleEpisode = !request.episodeCount || Number(request.episodeCount) === 1
     prompt = `请把下面的故事概要扩写成一版可审核、可拍摄的短剧文学剧本。
+
+【全流程生产硬约束】
+${PRODUCTION_CONSTRAINTS}
+
+${constraintPrefindings.length ? `【概要预检候选：生成时必须针对每项补全事实依据，或保留为明确的用户待确认事项；禁止掩盖或擅自补造】\n${JSON.stringify(constraintPrefindings)}\n` : ""}
 
 ${SHORT_DRAMA_LAWS}
 
@@ -744,7 +758,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
   }
   const raw = await bridge.complete({
     selection,
-    system: mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM,
+    system: `${mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM}\n\n${PRODUCTION_CONSTRAINTS}`,
     prompt,
     signal: request.signal,
     maxTokens: 16384,
@@ -759,7 +773,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     if (preservation.damage) {
       const repaired = stripFences(await bridge.complete({
         selection,
-        system: WRITER_REVISE_SYSTEM,
+        system: `${WRITER_REVISE_SYSTEM}\n\n${PRODUCTION_CONSTRAINTS}`,
         prompt: repairPromptFor(prompt, preservation, text),
         signal: request.signal,
         maxTokens: 16384,
@@ -775,6 +789,20 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
   }
   text = ensureNarrativeProjectInfo(text, request.narrative)
   const structureCheck = auditScreenplayStructure(text)
+  let constraintPostflight
+  if (typeof bridge.completeJson === "function") {
+    constraintPostflight = await auditProductionArtifact({
+      bridge,
+      stage: "screenplay",
+      text,
+      context: { synopsis: request.synopsis || request.story || "", world_defaults: request.world_defaults || {} },
+      selection,
+      signal: request.signal,
+    })
+  } else {
+    const findings = detectDeterministicFindings({ stage: "screenplay", text, context: { world_defaults: request.world_defaults || {} } })
+    constraintPostflight = { stage: "screenplay", status: "partial", findings, model_checked: false, errors: ["LLM_AUDIT_UNAVAILABLE"] }
+  }
   return {
     provider: selection.provider,
     model: selection.model,
@@ -785,6 +813,8 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     structure_check: structureCheck,
     missing_modules: structureCheck.filter((entry) => entry.required && !entry.present).map((entry) => entry.module),
     preservation,
+    constraint_preflight: { stage: "screenplay", findings: constraintPrefindings },
+    constraint_audit: constraintPostflight,
   }
 }
 
@@ -1026,7 +1056,7 @@ const DECOMPOSE_SHOT_RANGES = {
   "8-10s+": "8-10 秒+：长台词/情绪释放/复杂动作",
 }
 
-function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, languageBrief = "", durationBudget = "auto", worldBrief = "" }) {
+function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, languageBrief = "", durationBudget = "auto", worldBrief = "", prefindings = [] }) {
   const rules = compact
     ? `1. 台词只保留 speaker、at、text；对白、独白、旁白、画外音都要拆，独白/旁白 speaker 写「独白」或角色名；
 2. characters/items/scenes 只保留 name（characters 可选填简短 ethnicity 与 cultural_style），description 留空字符串；
@@ -1043,6 +1073,9 @@ function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, langua
 
 【单镜时长区间｜${DECOMPOSE_SHOT_RANGES[durationBudget] || DECOMPOSE_SHOT_RANGES.auto}】
 按这个区间拆镜头（duration_sec 必须是秒的整数，禁止小数点）。台词/独白放不下时，优先延长到区间上限；仍放不下再拆镜，不要为了套时长删台词。
+【全流程生产硬约束】
+${PRODUCTION_CONSTRAINTS}
+${prefindings.length ? `【上游逻辑候选（不能静默丢弃；拆镜须保留 source anchor，必要时标待确认）】\n${JSON.stringify(prefindings).slice(0, 8000)}\n` : ""}
 ${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}${index === 1 ? "【开场硬约束｜第 1 镜】第 1 镜必须直接承接剧本前 3 秒的强钩子：第一句冲突对白、第一个冲突动作或第一个强情绪。禁止环境空镜、灯管、走廊、人物走路、铺垫闪回开场；剧本标了【0—3 秒｜强开场】就逐字承接，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
 {
   "dialogues": [{"speaker": "人物1", "at": "00:00", "text": "台词"}],
@@ -1241,6 +1274,17 @@ export async function decomposeScreenplay(bridge, request = {}) {
   const report = (progress) => {
     if (typeof request.onProgress === "function") request.onProgress(progress)
   }
+  const upstreamFindings = detectDeterministicFindings({
+    stage: "breakdown",
+    text: body,
+    context: { characters: request.characters || [], costumes: request.costumes || [], world_defaults: request.world_defaults || {}, synopsis: request.synopsis || request.story || "" },
+  })
+  const productionPromptContext = `【上游生产约束】\n${PRODUCTION_CONSTRAINTS}\n${upstreamFindings.length ? `【预检候选】${JSON.stringify(upstreamFindings).slice(0, 8000)}\n` : ""}`
+  if (upstreamFindings.length) report({
+    stage: "constraintPreflight",
+    findings: upstreamFindings,
+    message: `拆解前发现 ${upstreamFindings.length} 条服装/动作/状态候选，请检查上游剧本后继续；生成提示将保留这些约束。`,
+  })
   const checkpointPath = decomposeCheckpointPath(request, body)
   const checkpoint = request.resume ? loadDecomposeCheckpoint(checkpointPath) : null
   const resumable = checkpoint && checkpoint.chunks.length === chunks.length ? checkpoint : null
@@ -1299,11 +1343,12 @@ export async function decomposeScreenplay(bridge, request = {}) {
     })
     const call = (compact) => bridge.completeJson({
       selection,
-      system: DECOMPOSE_SYSTEM,
-      prompt: buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, worldBrief }),
+      system: `${DECOMPOSE_SYSTEM}\n\n${PRODUCTION_CONSTRAINTS}\n\n${productionPromptContext}`,
+      prompt: `${productionPromptContext}\n${buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, worldBrief, prefindings: upstreamFindings })}`,
       signal: request.signal,
       maxTokens: compact ? 8192 : 16384,
       label,
+      ...(!request.onProgress ? { retryOnSyntaxError: true } : {}),
     })
     let payload
     try {
@@ -1376,11 +1421,28 @@ export async function decomposeScreenplay(bridge, request = {}) {
     message: `正在做覆盖检查：${document.shots.length} 镜 / ${document.dialogues.length} 句台词`,
   })
   document.coverage = repairDialogueCoverage(document)
+  document.constraint_preflight = { stage: "breakdown", findings: upstreamFindings }
+  document.constraint_audit = typeof bridge.completeJson === "function"
+    ? await auditProductionArtifact({
+      bridge,
+      stage: "breakdown",
+      text: document,
+      context: { synopsis: request.synopsis || "", world_defaults: request.world_defaults || {}, characters: document.characters, scenes: document.scenes },
+      selection,
+      signal: request.signal,
+    })
+    : {
+      stage: "breakdown",
+      status: "partial",
+      findings: detectDeterministicFindings({ stage: "breakdown", text: JSON.stringify(document), context: { characters: document.characters, world_defaults: request.world_defaults || {} } }),
+      model_checked: false,
+      errors: ["LLM_AUDIT_UNAVAILABLE"],
+    }
   clearDecomposeCheckpoint(checkpointPath)
   return document
 }
 
-export function createAiHandler({ connection, bridge, logger }) {
+export function createAiHandler({ connection, bridge, logger, auditStore = null }) {
   // Long score/rewrite calls run as Host-side jobs so unmounting the page panel
   // (or switching to another DSH panel) cannot lose the work.
   const jobs = new Map()
@@ -1392,15 +1454,50 @@ export function createAiHandler({ connection, bridge, logger }) {
     }
   }
   const startJob = (kind, payload) => {
-    if (!["score", "optimize", "decompose", "writer", "narrative"].includes(kind)) {
+    if (!["score", "optimize", "decompose", "writer", "narrative", "audit"].includes(kind)) {
       throw Object.assign(new Error("未知 AI 任务类型"), { code: "BAD_REQUEST" })
     }
     pruneJobs()
     const id = `ai_job_${randomUUID()}`
     const job = { id, kind, status: "running", createdAt: Date.now(), startedAt: Date.now(), result: null, error: null, progress: null }
     jobs.set(id, job)
-    const task = kind === "score"
-      ? scoreScreenplay(bridge, payload)
+    const task = kind === "audit"
+      ? (async () => {
+        const project = payload?.project && typeof payload.project === "object" ? payload.project : null
+        const text = String(payload?.text ?? payload?.body ?? "")
+        if (!text.trim()) throw new LlmBridgeError("待检查内容为空", "BAD_REQUEST")
+        const context = { ...(project || {}), ...(payload?.context || {}) }
+        const baseAudit = typeof bridge.completeJson === "function"
+          ? await auditProductionArtifact({ bridge, stage: payload?.stage || "screenplay", text, context, selection: payload?.model || payload?.selection })
+          : { stage: payload?.stage || "screenplay", status: "partial", findings: detectDeterministicFindings({ stage: payload?.stage || "screenplay", text, context }), model_checked: false, errors: ["LLM_AUDIT_UNAVAILABLE"] }
+        const auditedSource = payload?.source_id || payload?.sourceType || "manual"
+        let postflight = null
+        if (text && payload?.disableRepair !== true && payload?.allowRepair === true && (baseAudit.status === "blocked" || (baseAudit.findings || []).some((item) => item.severity === "review")) && normalizeSelection(payload?.repairModel || payload?.model)) {
+          const repair = await bridge.completeJson({
+            selection: normalizeSelection(payload.repairModel || payload.model),
+            system: `${PRODUCTION_CONSTRAINTS}\\n你是最小编辑修复器。只能修正 findings 中被逐字 evidence 证实的问题；不得删剧情、台词、人物、场次或新增无依据事实。拿不准时原样保留。输出 JSON：{\\"text\\":\\"修复后的完整原文\\",\\"changes\\":[\\"修改说明\\"]}`,
+            prompt: `阶段：${payload.stage || "screenplay"}\\n原文：\\n${text}\\n\\n有证据的问题：\\n${JSON.stringify(baseAudit.findings)}\\n\\n上游上下文：\\n${JSON.stringify(payload.context || project || {}).slice(0, 12000)}`,
+            signal: payload.signal,
+            maxTokens: 8192,
+            label: "生产逻辑约束 · 最小修复",
+          })
+          const repairedText = String(repair?.text || "")
+          if (repairedText && repairedText !== text) {
+            postflight = await auditProductionArtifact({
+              bridge,
+              stage: payload.stage || "screenplay",
+              text: repairedText,
+              context: { ...(project || {}), ...(payload.context || {}) },
+              selection: payload.model || payload.repairModel,
+              signal: payload.signal,
+            })
+            return { ...baseAudit, repair: { changed: true, changes: Array.isArray(repair.changes) ? repair.changes.slice(0, 20) : [], text: repairedText, postflight } }
+          }
+        }
+        return { ...baseAudit, repair: { changed: false, reason: "无可安全自动修复的问题，或未提供修复模型。", postflight } }
+      })()
+      : kind === "score"
+        ? scoreScreenplay(bridge, payload)
       : kind === "decompose"
         ? decomposeScreenplay(bridge, {
           ...payload,
@@ -1454,8 +1551,18 @@ export function createAiHandler({ connection, bridge, logger }) {
         send(res, 200, { ok: true, result: { document, coverage } })
         return
       }
-      if (!bridge) {
-        send(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
+      if (req.method === "GET" && path === "/audits") {
+        const projectId = url.searchParams.get("project_id") || ""
+        send(res, 200, { ok: true, result: { audits: auditStore?.list?.(projectId) || [] } })
+        return
+      }
+      if (req.method === "POST" && path === "/audit") {
+        const payload = await readJsonBody(req, 2 * 1024 * 1024)
+        if (typeof payload?.text !== "string" || !payload.text.trim()) {
+          send(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "text is required" } })
+          return
+        }
+        send(res, 202, { ok: true, result: startJob("audit", payload) })
         return
       }
       if (req.method === "GET" && path === "/models") {
@@ -1475,6 +1582,55 @@ export function createAiHandler({ connection, bridge, logger }) {
           return
         }
         send(res, 200, { ok: true, result: job })
+        return
+      }
+      if (req.method === "POST" && path.startsWith("/audits/") && path.endsWith("/decision")) {
+        const payload = await readJsonBody(req, 2 * 1024 * 1024)
+        const auditId = path.slice("/audits/".length, -"/decision".length)
+        try {
+          const result = await auditStore.decide({ projectId: payload.project_id || "", auditId, findingId: payload.finding_id || "", state: payload.state, note: payload.note || "" })
+          send(res, 200, { ok: true, result })
+        } catch (error) {
+          send(res, Number(error.status) || 400, { ok: false, error: { code: error.code || "BAD_REQUEST", message: String(error.message || error) } })
+        }
+        return
+      }
+      if (req.method === "GET" && path === "/audits") {
+        if (!auditStore?.list) {
+          send(res, 200, { ok: true, result: { audits: [] } })
+          return
+        }
+        const projectId = url.searchParams.get("project_id") || ""
+        const rows = auditStore.list(projectId).slice(0, 30)
+        send(res, 200, { ok: true, result: { audits: rows } })
+        return
+      }
+      if (req.method === "POST" && path === "/audit") {
+        const payload = await readJsonBody(req, 2 * 1024 * 1024)
+        if (!bridge) {
+          send(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
+          return
+        }
+        const sourceText = payload?.text ?? payload?.body
+        if (typeof sourceText !== "string" || !sourceText.trim()) {
+          send(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "text is required" } })
+          return
+        }
+        const audit = await auditProductionArtifact({
+          bridge,
+          stage: payload?.stage || "screenplay",
+          text: sourceText,
+          context: { ...(payload.project || {}), ...(payload.context || {}) },
+          selection: payload?.model || payload?.selection,
+        })
+        const record = auditStore?.save
+          ? await auditStore.save({ projectId: payload?.project_id || "", audit, fingerprint: ProductionAuditStore.fingerprint(audit.stage, sourceText), sourceType: "manual", sourceId: payload?.source_id || "" })
+          : audit
+        send(res, 200, { ok: true, result: record })
+        return
+      }
+      if (!bridge && !["/audits"].includes(path)) {
+        send(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
         return
       }
       if (req.method === "POST" && (path === "/score" || path === "/optimize" || path === "/writer")) {

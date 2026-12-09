@@ -44,6 +44,7 @@ function fakeStore() {
   return {
     lockedAssetLists: () => ({ characters: [], scenes: [], props: [] }),
     enabledLearned: () => [],
+    getProject: () => null,
     snapshot: () => ({ projects: {}, assets: { characters: [], scenes: [], props: [] }, learned: [] }),
     saveProject: async (input) => ({ ...input, id: input.id || "saved_project" }),
   }
@@ -57,7 +58,8 @@ function fakeBridge() {
     listProviders: () => [{ id: "p", name: "P" }],
     listModels: async () => [{ id: "m", name: "M" }],
     completeJson: async (request) => {
-      calls.push({ label: request.label, selection: request.selection })
+      calls.push({ label: request.label, selection: request.selection, prompt: request.prompt })
+      if (request.label.startsWith("生产约束检查")) return { summary: "逻辑检查完成", findings: [], generation_contract: "保持雨衣状态连续" }
       if (request.label === "视觉资产") {
         return {
           characters: [{ name: "人物1", anchors: ["短发", "黑色外套"], prompt: "四视图，写实" }],
@@ -91,7 +93,7 @@ test("generation uses a different model for the asset and shot stages", async ()
     selectionShots: { provider: "q", model: "shot-model" },
   })
   assert.equal(bridge.calls.length, 2)
-  assert.deepEqual(bridge.calls[0], { label: "视觉资产", selection: { provider: "p", model: "asset-model" } })
+  assert.deepEqual({ label: bridge.calls[0].label, selection: bridge.calls[0].selection }, { label: "视觉资产", selection: { provider: "p", model: "asset-model" } })
   assert.equal(bridge.calls[1].selection.model, "shot-model")
   assert.equal(result.assets.characters.length, 1)
   assert.equal(result.shots.length, 1)
@@ -150,7 +152,13 @@ function fakeReq({ method = "GET", url = "/film-studio/storyboard/bootstrap", bo
 
 test("the storyboard route serves rules and streams generation events", async () => {
   const bridge = fakeBridge()
+  const audits = []
   const handler = createStoryboardHandler({
+    audit: {
+      selection: () => bridge.current(),
+      save: async (record) => { audits.push(record); return record },
+      list: () => audits,
+    },
     bridge,
     connection: { requestRejection: () => undefined },
     rules,
@@ -181,6 +189,11 @@ test("the storyboard route serves rules and streams generation events", async ()
   assert.ok(events.some((event) => event.type === "assets"))
   assert.ok(events.some((event) => event.type === "shot"))
   assert.ok(events.some((event) => event.type === "done"))
+  assert.ok(events.some((event) => event.type === "constraint-preflight"))
+  assert.ok(events.some((event) => event.type === "constraint-audit"))
+  assert.equal(events.find((event) => event.type === "done").constraint_audit.model_checked, true)
+  assert.equal(events.find((event) => event.type === "done").constraint_audit.status, "passed")
+  assert.ok(audits.length >= 1)
   assert.equal(generateRes.ended, true)
 })
 
@@ -269,6 +282,38 @@ test("projects, locked assets and learned samples persist through the route", as
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("storyboard manual audit route validates, persists, and returns evidence-backed results", async () => {
+  const bridge = fakeBridge()
+  const saved = []
+  const handler = createStoryboardHandler({
+    bridge,
+    connection: { requestRejection: () => undefined },
+    rules,
+    store: fakeStore(),
+    ready: Promise.resolve(),
+    audit: {
+      selection: () => bridge.current(),
+      save: async ({ stage, text: sourceText, audit, projectId }) => {
+        const record = { ...audit, id: `audit_${saved.length + 1}`, stage, fingerprint: `${stage}:${sourceText}`, project_id: projectId || "" }
+        saved.push(record)
+        return record
+      },
+      list: () => saved,
+    },
+  })
+  const bad = fakeRes()
+  await handler(fakeReq({ method: "POST", url: "/film-studio/storyboard/audit", body: { stage: "continuity", text: "" } }), bad)
+  assert.equal(bad.statusCode, 500, bad.chunks.join(""))
+
+  const text = "第一场：林晚穿着那件洗得发白的雨衣走进会议室。"
+  const auditRes = fakeRes()
+  await handler(fakeReq({ method: "POST", url: "/film-studio/storyboard/audit", body: { stage: "continuity", text } }), auditRes)
+  assert.equal(auditRes.statusCode, 200, auditRes.chunks.join(""))
+  assert.ok(auditRes.json().result.findings.some((item) => item.category === "wardrobe_reference"))
+  assert.equal(auditRes.json().result.findings[0].evidence.includes("那件洗得发白的雨衣"), true)
+  assert.equal(saved.length, 1)
 })
 
 test("the storyboard route rejects unauthenticated requests", async () => {

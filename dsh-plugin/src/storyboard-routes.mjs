@@ -9,6 +9,7 @@ import { LlmBridgeError } from "./llm.mjs"
 import { normalizeSelection } from "./ai.mjs"
 import { readJsonBody } from "./proxy.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
+import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore } from "./production-constraints.mjs"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import {
   buildAssetPrompt,
@@ -142,6 +143,7 @@ export async function generateStoryboard({
   maxScriptChars = 24_000,
   maxShotsPerScene = 24,
   onEvent = () => {},
+  audit = null,
   signal,
 }) {
   const text = String(script ?? "").trim()
@@ -169,6 +171,18 @@ export async function generateStoryboard({
   const plan = planItems(planShots)
   const planMode = plan.length > 0
   const known = knownAssets ? normalizeKnownAssets(knownAssets) : null
+  const preflightFindings = detectDeterministicFindings({
+    stage: "storyboard_assets",
+    text,
+    context: { ...(known || {}), characters: known?.characters || [], costumes: meta.costumes || [], world_defaults: axes.worldDefaults },
+  })
+  if (planMode) {
+    for (const item of plan) {
+      const quote = String(item?.script_anchor || "")
+      if (quote.length >= 8 && !text.includes(quote)) preflightFindings.push({ id: `pc_anchor_${preflightFindings.length}`, stage: "storyboard_shots", category: "source_anchor", severity: "review", claim: "分镜 script_anchor 未能在源剧本中逐字定位；检查是否为简化表达还是错误引用。", evidence: String(item.action || item.dialogue || quote), suggestion: "确认镜头锚点与源剧本事实一致；不能通过改写锚点掩盖遗漏。", source: "rule", confidence: "candidate" })
+    }
+  }
+  onEvent({ type: "constraint-preflight", stage: "storyboard_assets", findings: preflightFindings })
   // The asset stage writes one prompt per entity. Give it every extracted
   // entity first; the retry below trims to headline entities if the answer is
   // still too large. A 4k answer budget used to truncate this JSON.
@@ -180,7 +194,8 @@ export async function generateStoryboard({
   const notices = []
   const draftId = meta.projectId || `proj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`
 
-  onEvent({ type: "start", projectId: draftId, scenes: startScenes, meta, lockedAssets: locked })
+  onEvent({ type: "start", projectId: draftId, scenes: startScenes, meta, lockedAssets: locked, constraintPreflight: preflightFindings })
+  if (preflightFindings.length) notices.push(`分镜生成前发现 ${preflightFindings.length} 条规则候选；已注入生成约束，交付后复核。`)
   if (useLocked && locked.characters.length + locked.scenes.length + locked.props.length > 0) {
     notices.push(`复用已锁定资产 ${locked.characters.length + locked.scenes.length + locked.props.length} 项`)
   }
@@ -201,7 +216,7 @@ export async function generateStoryboard({
     onEvent({ type: "progress", stage: "assets", done: batchIndex, total: assetBatches.length, message: detail })
     const request = buildAssetPrompt({
       rules,
-      meta,
+      meta: { ...meta, production_findings: preflightFindings },
       learned,
       existing: locked,
       known: batch,
@@ -282,7 +297,7 @@ export async function generateStoryboard({
         }
         const request = buildAssetPrompt({
           rules,
-          meta,
+          meta: { ...meta, production_findings: preflightFindings },
           learned,
           existing: locked,
           known: single,
@@ -466,10 +481,26 @@ export async function generateStoryboard({
     assets,
     shots,
   })
+  const continuityText = JSON.stringify({ script: text, assets, shots })
+  const constraintAudit = audit
+    ? await auditProductionArtifact({ bridge, stage: "continuity", text: continuityText, context: { planShots: plan, world_defaults: axes.worldDefaults }, selection: audit.selection, signal })
+    : {
+      version: 1,
+      stage: "continuity",
+      status: "pending",
+      summary: "分镜已生成，尚未进行语义后置审校。",
+      findings: detectDeterministicFindings({ stage: "continuity", text: continuityText, context: { planShots: plan, world_defaults: axes.worldDefaults } }),
+      counts: {},
+      model_checked: false,
+    }
+  if (audit?.save) await audit.save({ stage: "continuity", text: continuityText, audit: constraintAudit })
+  onEvent({ type: "constraint-audit", audit: constraintAudit })
   const result = {
     project,
     assets,
     shots,
+    constraint_preflight: preflightFindings,
+    constraint_audit: constraintAudit,
     notices: [...new Set(notices)],
     counts: { shots: shots.length, scenes: startScenes.length },
   }
@@ -559,7 +590,7 @@ export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, s
 }
 
 /** HTTP route `/film-studio/storyboard/*`. */
-export function createStoryboardHandler({ bridge, connection, rules, store, ready, config = {}, logger }) {
+export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger }) {
   const maxScriptChars = Number(config.maxScriptChars ?? 24_000)
   const maxShotsPerScene = Number(config.maxShotsPerScene ?? 24)
   return async function handle(req, res) {
@@ -572,7 +603,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       sendJson(res, rejection, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
       return
     }
-    if (!bridge) {
+    if (!bridge && !String(req.url || "").startsWith(`${PREFIX}/audit`)) {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
     }
@@ -594,12 +625,24 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           ok: true,
           rules: publicRules(rules),
           data: store.snapshot(),
-          selection: bridge.current() ?? null,
-          providers: bridge.listProviders(),
+          selection: bridge?.current?.() ?? null,
+          providers: bridge?.listProviders?.() || [],
         })
         return
       }
+      if (req.method === "GET" && path === "/audit/history") {
+        sendJson(res, 200, { ok: true, result: { audits: audit?.list ? audit.list(url.searchParams.get("project_id") || "") : [] } })
+        return
+      }
+      if (req.method !== "POST" && path === "/audit") {
+        sendJson(res, 405, { ok: false, error: { code: "METHOD_NOT_ALLOWED", message: "该接口只支持 POST" } })
+        return
+      }
       if (req.method === "GET" && path === "/models") {
+        if (!bridge) {
+          sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
+          return
+        }
         const provider = url.searchParams.get("provider") ?? ""
         sendJson(res, 200, { ok: true, provider, models: await bridge.listModels(provider) })
         return
@@ -614,11 +657,39 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         sendJson(res, 200, { ok: true, result: { project } })
         return
       }
+      if (req.method === "POST" && path.startsWith("/audit/") && path.endsWith("/decision")) {
+        const body = await readJsonBody(req, MAX_BODY_BYTES)
+        const auditId = path.slice("/audit/".length, -"/decision".length)
+        if (!audit?.decide) {
+          sendJson(res, 503, { ok: false, error: { code: "AUDIT_STORE_UNAVAILABLE", message: "逻辑审计历史暂不可用" } })
+          return
+        }
+        const record = await audit.decide({ projectId: body.project_id || "", auditId, findingId: body.finding_id || "", state: body.state, note: body.note || "" })
+        sendJson(res, 200, { ok: true, result: record })
+        return
+      }
       if (req.method !== "POST") {
         sendJson(res, 405, { ok: false, error: { code: "METHOD_NOT_ALLOWED", message: "该接口只支持 POST" } })
         return
       }
       const body = await readJsonBody(req, MAX_BODY_BYTES)
+      if (path === "/audit") {
+        if (!bridge && (body?.selection || body?.model)) {
+          sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service for the requested semantic model." } })
+          return
+        }
+        const auditResult = await auditProductionArtifact({
+          bridge,
+          stage: body?.stage || "continuity",
+          text: body?.text ?? body?.artifact,
+          context: body?.context || {},
+          selection: body?.selection || body?.model || audit?.selection?.(),
+          signal: controller.signal,
+        })
+        const saved = audit?.save ? await audit.save({ stage: auditResult.stage, text: body?.text ?? body?.artifact, audit: auditResult, projectId: body?.projectId || body?.project_id || "" }) : auditResult
+        sendJson(res, 200, { ok: true, result: saved })
+        return
+      }
       if (path === "/generate") {
         res.writeHead(200, {
           "content-type": "application/x-ndjson; charset=utf-8",
@@ -641,6 +712,15 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
             knownAssets: body?.knownAssets ?? null,
             planShots: Array.isArray(body?.planShots) ? body.planShots : [],
             crewBrief: typeof body?.crewBrief === "string" ? body.crewBrief.slice(0, 24_000) : "",
+            audit: audit ? {
+              selection: body?.meta?.constraintModel || audit.selection?.(),
+              save: async ({ stage, text, audit: result, projectId }) => audit.save({
+                stage,
+                audit: result,
+                projectId: projectId || body?.meta?.filmProjectId || body?.meta?.projectId || "",
+                fingerprint: ProductionAuditStore.fingerprint(stage, text),
+              }),
+            } : null,
             maxScriptChars,
             maxShotsPerScene,
             onEvent: send,

@@ -15,6 +15,7 @@ A standalone-by-default short-drama production workbench for DeepSeek Harness (D
 - Twelve virtual production roles, including character design (07), costume/prop design (09), image/video prompt roles, and continuity review.
 - Storyboard Studio generates reusable asset prompts and per-vendor shot prompts, accepts a fixed shot plan, supports one-shot redraws, asset locking, and prompt learning.
 - Model-facing tools are registered with the DSH Host; model selection uses DSH's configured provider/model routes.
+- Production constraints run preflight checks, inject cross-stage rules, perform postflight semantic audits, and allow evidence-backed human decisions (intentional/fixed/dismissed) in System and Storyboard views. Deterministic matches are candidates, not verdicts; semantic model failures report `partial`.
 
 ### Character identity: two separate axes
 
@@ -51,7 +52,7 @@ Project and screenplay data are stored under:
 $DSH_HOME/film-studio-data
 ```
 
-When `DSH_HOME` is unset, the usual location is `~/.dsh/film-studio-data` (Windows: `%USERPROFILE%\\.dsh\\film-studio-data`). The virtual crew and Storyboard Studio keep their own data under DSH's home directory. Back up user data before uninstalling or moving a DSH home.
+When `DSH_HOME` is unset, the usual location is `~/.dsh/film-studio-data` (Windows: `%USERPROFILE%\\.dsh\\film-studio-data`). The virtual crew and Storyboard Studio keep their own data under DSH's home directory. Production audit reports are stored at `$DSH_HOME/film-studio-audits/audits.json`; at most 30 reports per project are retained, including bounded evidence excerpts that may contain private screenplay content (the full audited artifact is not stored again). Treat this file as private project data. Back up user data before uninstalling or moving a DSH home.
 
 ## Optional legacy remote Gateway
 

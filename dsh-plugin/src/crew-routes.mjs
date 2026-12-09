@@ -18,7 +18,7 @@ function sendJson(res, status, payload) {
   res.end(text)
 }
 
-export function createCrewHandler({ connection, bridge, store, ready, logger }) {
+export function createCrewHandler({ connection, bridge, store, ready, auditStore = null, logger }) {
   const authorized = (req) => {
     if (!connection || typeof connection.requestRejection !== "function") return false
     return connection.requestRejection(req) === undefined
@@ -67,6 +67,7 @@ export function createCrewHandler({ connection, bridge, store, ready, logger }) 
           project: project || { project_id: projectId },
           model: body?.model,
           input: typeof body?.input === "string" ? body.input : "",
+          auditStore,
         })
         sendJson(res, 200, { ok: true, result })
         return

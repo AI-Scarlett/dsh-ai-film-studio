@@ -797,6 +797,37 @@ window.__ModuleLoader__.load({
       "overview.roleDuty": "职责",
       "overview.contractScreenplay": "剧本 11 模块",
       "overview.contractStoryboard": "分镜 15 字段",
+      "constraint.title": "全流程逻辑约束与复核",
+      "constraint.hint": "检查当前项目生产产物：生成前检查上游，生成时注入连续性约束，生成后自动复核；也可随时手动检查。每条问题须引用原文证据；有意设计由用户确认，系统不会擅自改稿。",
+      "constraint.run": "手动复核当前项目",
+      "constraint.model": "语义审校模型",
+      "constraint.running": "正在复核…",
+      "constraint.noArtifact": "当前没有可检查的剧本、拆解或分镜内容。",
+      "constraint.noProject": "请先选择或创建项目。",
+      "constraint.status.blocked": "发现明确冲突：需修正后再交付",
+      "constraint.status.needs_review": "有候选问题：请人工确认",
+      "constraint.status.passed_with_warnings": "通过，但有建议",
+      "constraint.status.passed": "规则检查未发现问题",
+      "constraint.status.partial": "语义检查未完成：请重试或人工检查",
+      "constraint.counts": "明确冲突 {blocker} · 待确认 {review} · 建议 {warning}",
+      "constraint.evidence": "原文证据",
+      "constraint.suggestion": "建议处理",
+      "constraint.source": "发现来源/置信度",
+      "constraint.decision": "处理决定",
+      "constraint.decisionSaved": "复核决定已保存",
+      "constraint.decisionNote": "本次复核备注（可选）",
+      "constraint.decisionNoteHint": "例如：导演确认这是角色故意穿旧衣；或注明已更新第 3 场后再次复核。",
+      "constraint.markIntentional": "标记为有意设计",
+      "constraint.markFixed": "已在新版本修复",
+      "constraint.markDismissed": "忽略此候选",
+      "constraint.preflight": "生成前候选",
+      "constraint.postflight": "生成后自动检查",
+      "constraint.manual": "手动复核结果",
+      "constraint.collapse": "收起详情",
+      "constraint.expand": "展开详情",
+      "constraint.history": "最近复核记录",
+      "constraint.noHistory": "暂无已保存的逻辑复核记录。",
+      "constraint.modelOnly": "没有语义模型证据；规则候选不能视作完整语义审核已通过。",
       "overview.contractData": "ID / 时长 / 门禁",
       "system.title": "系统与 GPU",
       "system.gateway": "影视网关",
@@ -1612,6 +1643,37 @@ window.__ModuleLoader__.load({
       "overview.roleDuty": "Duty",
       "overview.contractScreenplay": "Screenplay 11 modules",
       "overview.contractStoryboard": "Storyboard 15 fields",
+      "constraint.title": "Production logic constraints & review",
+      "constraint.hint": "Check the selected project's production artifacts: validate prior-stage context before generation, inject continuity constraints during generation, automatically review outputs, and rerun a manual audit any time. Every finding must quote source evidence. Intentional creative choices remain for you to confirm; the system never silently rewrites them.",
+      "constraint.run": "Review current project",
+      "constraint.model": "Semantic review model",
+      "constraint.running": "Reviewing…",
+      "constraint.noArtifact": "There is no screenplay, breakdown, or storyboard content to audit yet.",
+      "constraint.noProject": "Select or create a project first.",
+      "constraint.status.blocked": "Explicit conflict found: fix before delivery",
+      "constraint.status.needs_review": "Candidate issue found: human review required",
+      "constraint.status.passed_with_warnings": "Passed with suggestions",
+      "constraint.status.passed": "No rule issue found",
+      "constraint.status.partial": "Semantic review incomplete: retry or inspect manually",
+      "constraint.counts": "Conflicts {blocker} · Review {review} · Suggestions {warning}",
+      "constraint.evidence": "Source evidence",
+      "constraint.suggestion": "Suggested action",
+      "constraint.source": "Finding source / confidence",
+      "constraint.decision": "Decision",
+      "constraint.decisionSaved": "Review decision saved",
+      "constraint.decisionNote": "Review note (optional)",
+      "constraint.decisionNoteHint": "For example: director confirms this is intentional character styling, or note the fixed scene and recheck.",
+      "constraint.markIntentional": "Mark intentional",
+      "constraint.markFixed": "Mark fixed in a new version",
+      "constraint.markDismissed": "Dismiss candidate",
+      "constraint.preflight": "Pre-generation candidates",
+      "constraint.postflight": "Automatic post-generation review",
+      "constraint.manual": "Manual review result",
+      "constraint.collapse": "Hide details",
+      "constraint.expand": "Show details",
+      "constraint.history": "Recent review history",
+      "constraint.noHistory": "No saved logic review yet.",
+      "constraint.modelOnly": "No semantic-model evidence is available; deterministic rule candidates do not mean a full semantic review passed.",
       "overview.contractData": "IDs / duration / gates",
       "system.title": "System and GPU",
       "system.gateway": "Film gateway",
@@ -1910,6 +1972,37 @@ window.__ModuleLoader__.load({
       return envelope.result ?? envelope
     }
 
+    async function auditProductionArtifact(payload) {
+      const started = await startAiJob("audit", payload)
+      const startedAt = Date.now()
+      while (Date.now() - startedAt < 120000) {
+        const state = await getAiJob(started.job_id)
+        if (state.status === "done") return state.result
+        if (state.status === "error") throw new Error(state.error?.message || "Production audit failed")
+        await new Promise((resolve) => setTimeout(resolve, 800))
+      }
+      throw new Error("Production audit is still running; reopen System and retry the review.")
+    }
+
+    async function decideProductionAudit(payload) {
+      const response = await fetch(`/film-studio/ai/audits/${encodeURIComponent(payload.audit_id)}/decision`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ project_id: payload.project_id, finding_id: payload.finding_id, state: payload.state, note: payload.note || "" }),
+      })
+      const envelope = await readEnvelope(response)
+      if (!response.ok || !envelope || envelope.ok !== true) throw new Error(envelope?.error?.message || `audit decision failed (${response.status})`)
+      return envelope.result
+    }
+
+    async function loadProductionAudits(projectId) {
+      const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""
+      const response = await fetch(`/film-studio/ai/audits${query}`, { headers: { accept: "application/json" } })
+      const envelope = await readEnvelope(response)
+      if (!response.ok || !envelope || envelope.ok !== true) throw new Error(envelope?.error?.message || `audit history failed (${response.status})`)
+      return envelope.result?.audits || []
+    }
+
     async function getStoryboard(path) {
       const response = await fetch(`/film-studio/storyboard${path}`, { headers: { accept: "application/json" } })
       const envelope = await readEnvelope(response)
@@ -1972,7 +2065,7 @@ window.__ModuleLoader__.load({
     }
 
     function loadModelSettings() {
-      const empty = { score: [], optimize: null, writer: null, narrative: null, assets: null, shots: null, redraw: null, learn: null, decompose: null, crew: {} }
+      const empty = { score: [], optimize: null, writer: null, narrative: null, assets: null, shots: null, redraw: null, learn: null, decompose: null, constraint: null, crew: {} }
       try {
         const raw = localStorage.getItem(MODEL_STORAGE_KEY)
         if (!raw) return empty
@@ -1990,6 +2083,7 @@ window.__ModuleLoader__.load({
           redraw: valid(parsed.redraw) ? parsed.redraw : null,
           learn: valid(parsed.learn) ? parsed.learn : null,
           decompose: valid(parsed.decompose) ? parsed.decompose : null,
+          constraint: valid(parsed.constraint) ? parsed.constraint : null,
         }
       } catch {
         return empty
@@ -3676,6 +3770,7 @@ window.__ModuleLoader__.load({
             style: decompStyle || "",
             duration_budget: decompShotDuration || "auto",
             world_defaults: project?.world_defaults || undefined,
+            costumes: project?.costumes || [],
             model: decompModel,
             projectId,
             resume: true,
@@ -4357,6 +4452,11 @@ window.__ModuleLoader__.load({
       const [assets, setAssets] = useState(null)
       const [shots, setShots] = useState([])
       const [notices, setNotices] = useState([])
+      const [constraintPreflight, setConstraintPreflight] = useState([])
+      const [constraintPostflight, setConstraintPostflight] = useState(null)
+      const [constraintPreflightOpen, setConstraintPreflightOpen] = useState(false)
+      const [constraintManualBusy, setConstraintManualBusy] = useState(false)
+      const [constraintManualError, setConstraintManualError] = useState("")
       const [stage, setStage] = useState("")
       const [generating, setGenerating] = useState(false)
       const [error, setError] = useState("")
@@ -4435,6 +4535,8 @@ window.__ModuleLoader__.load({
               vendors: storedVendors.length ? storedVendors : (rules.vendors || []).slice(0, 1).map((vendor) => vendor.id),
               modalities: storedModalities.length ? storedModalities : ["t2v", "i2v"],
               world_defaults: stored.world_defaults || { ethnicity: "", cultural_style: "" },
+              production_findings: Array.isArray(project?.analysis_reports?.at(-1)?.constraint_preflight?.findings) ? project.analysis_reports.at(-1).constraint_preflight.findings : [],
+              constraintModel: modelSettings.constraint || modelSettings.decompose || modelSettings.shots || null,
             })
           })
           .catch((failure) => {
@@ -4869,6 +4971,10 @@ window.__ModuleLoader__.load({
         setStage("")
         setGenerationProgress(null)
         setBackfilled(false)
+        setConstraintPreflight([])
+        setConstraintPreflightOpen(false)
+        setConstraintPostflight(null)
+        setConstraintManualError("")
         const knownCount = knownAssets
           ? (knownAssets.characters || []).length + (knownAssets.scenes || []).length + (knownAssets.props || []).length
           : 0
@@ -4893,6 +4999,12 @@ window.__ModuleLoader__.load({
           }, (event) => {
             if (event.type === "start") {
               if (event.projectId) setProjectId(event.projectId)
+              if (Array.isArray(event.constraintPreflight)) {
+                setConstraintPreflight(event.constraintPreflight)
+                setConstraintPreflightOpen(true)
+              }
+            } else if (event.type === "constraint-audit") {
+              setConstraintPostflight(event.audit)
             } else if (event.type === "stage") setStage(event.detail || event.stage || "")
             else if (event.type === "progress") setGenerationProgress(event)
             else if (event.type === "assets") {
@@ -4928,6 +5040,34 @@ window.__ModuleLoader__.load({
         } finally {
           setGenerating(false)
           setStage("")
+        }
+      }
+
+      const reviewGeneratedContinuity = async () => {
+        const data = await apiStoryboardBootstrap().catch(() => null)
+        const saved = (data?.data?.projects || []).find((item) => item.id === projectId || item.filmProjectId === project?.project_id)
+        if (!saved) {
+          setConstraintManualError("找不到已保存的分镜项目，请先完成一次生成保存。")
+          return
+        }
+        const text = JSON.stringify({ script: saved.script, assets: saved.assets, shots: saved.shots }, null, 2)
+        setConstraintManualBusy(true)
+        setConstraintManualError("")
+        try {
+          const result = await postStoryboard("/audit", {
+            stage: "continuity",
+            text,
+            project_id: project?.project_id || "",
+            context: { script: saved.script, assets: saved.assets, shots: saved.shots, world_defaults: saved.meta?.world_defaults || {} },
+            selection: meta?.constraintModel || undefined,
+          })
+          const audit = result.result || result
+          setConstraintPostflight(audit)
+          notify("ok", `${t("constraint.manual")}: ${t(`constraint.status.${audit.status}`)}`)
+        } catch (failure) {
+          setConstraintManualError(failure.message || String(failure))
+        } finally {
+          setConstraintManualBusy(false)
         }
       }
 
@@ -5214,6 +5354,31 @@ window.__ModuleLoader__.load({
           h("input", { type: "checkbox", checked: useLocked, onChange: (event) => setUseLocked(event.target.checked) }),
           h("span", null, t("workbench.useLocked"))),
         h("p", { className: "fs-muted" }, t("workbench.generateHint"))))
+
+      if (constraintPreflight.length > 0 || constraintPostflight) {
+        const constraintReport = constraintPostflight || {
+          stage: "storyboard_assets",
+          status: "needs_review",
+          findings: constraintPreflight,
+          counts: { blocker: 0, review: constraintPreflight.length, warning: 0 },
+          model_checked: false,
+        }
+        const reportCard = h(Card, { title: t("constraint.title"), subtitle: t("constraint.hint"), actions: h("div", { className: "fs-row" },
+          h(Btn, { className: "sm", onClick: reviewGeneratedContinuity, disabled: constraintManualBusy }, constraintManualBusy ? t("constraint.running") : t("constraint.run")),
+          h(Btn, { className: "sm", onClick: () => setConstraintPreflightOpen((value) => !value) }, constraintPreflightOpen ? t("constraint.collapse") : t("constraint.expand"))) },
+          h("div", { className: "fs-row" },
+            h(Badge, { tone: constraintReport.status === "blocked" ? "error" : constraintReport.status === "passed" || constraintReport.status === "passed_with_warnings" ? "ok" : "warn" }, t(`constraint.status.${constraintReport.status}`)),
+            h("span", { className: "fs-muted" }, constraintPostflight ? t("constraint.postflight") : t("constraint.preflight"))),
+          constraintManualError ? h("p", { className: "fs-error" }, constraintManualError) : null,
+          constraintReport.summary ? h("p", { className: "fs-item-text" }, constraintReport.summary) : null,
+          constraintReport.model_checked ? null : h("p", { className: "fs-error" }, t("constraint.modelOnly")),
+          constraintPreflightOpen ? (constraintReport.findings || []).map((item) => h("article", { key: item.id, className: "fs-item" },
+            h("div", { className: "fs-row" }, h(Badge, { tone: item.severity === "blocker" ? "error" : item.severity === "review" ? "warn" : "neutral" }, item.severity), h("strong", null, item.category)),
+            h("p", { className: "fs-item-text" }, item.claim),
+            h("p", { className: "fs-mono" }, `${t("constraint.evidence")}: ${item.evidence}`),
+            h("p", { className: "fs-muted" }, `${t("constraint.suggestion")}: ${item.suggestion}`))) : null)
+        cards.push(reportCard)
+      }
 
       if (wbTab === "shots" && notices.length > 0) {
         cards.push(h(Card, { title: t("workbench.notices") },
@@ -6580,7 +6745,7 @@ window.__ModuleLoader__.load({
      * and data contracts that make the production line work.
      */
     function SystemSection({ studio }) {
-      const { t } = studio
+      const { t, project, constraintAudit, constraintAudits, constraintBusy, constraintError, constraintHistoryLoading, constraintDecisionNote, setConstraintDecisionNote, modelSettings, runProductionAudit, setConstraintAudits, setConstraintAudit, notify } = studio
       const [rules, setRules] = useState(null)
       const [defaultGenre, setDefaultGenre] = useState(() => loadDefaultSelection(DEFAULT_GENRE_KEY))
       const [defaultStyle, setDefaultStyle] = useState(() => loadDefaultSelection(DEFAULT_STYLE_KEY))
@@ -6600,6 +6765,78 @@ window.__ModuleLoader__.load({
         }).catch(() => { if (!cancelled) setRules(null) })
         return () => { cancelled = true }
       }, [])
+      const auditCurrentProject = async () => {
+        if (!project) return
+        const latestScript = latestScreenplay(project)
+        const latestBreakdown = latestBreakdownReport(project)
+        const linked = (storyboardProjects || []).find((item) => item.filmProjectId === project.project_id || item.meta?.filmProjectId === project.project_id)
+        const text = linked
+          ? JSON.stringify({ script: linked.script, assets: linked.assets, shots: linked.shots }, null, 2)
+          : latestBreakdown ? JSON.stringify(latestBreakdown, null, 2) : String(latestScript?.body || "")
+        if (!text.trim()) {
+          setConstraintError(t("constraint.noArtifact"))
+          return
+        }
+        const stage = linked ? "continuity" : latestBreakdown ? "breakdown" : "screenplay"
+        await runProductionAudit({
+          stage,
+          text,
+          projectId: project.project_id,
+          model: modelSettings.constraint || modelSettings.decompose || undefined,
+          context: { ...project, characters: project.characters || [], costumes: project.costumes || [], latest_screenplay: latestScript || null, latest_breakdown: latestBreakdown || null },
+        })
+      }
+      const recordFindingDecision = async (record, findingId, decision) => {
+        try {
+          const updated = await decideProductionAudit({
+            audit_id: record.id,
+            project_id: record.project_id,
+            finding_id: findingId,
+            state: decision,
+            note: constraintDecisionNote,
+          })
+          setConstraintAudits((current) => current.map((item) => item.id === updated.id ? updated : item))
+          setConstraintAudit((current) => current?.id === updated.id ? updated : current)
+          notify("ok", t("constraint.decisionSaved"))
+        } catch (failure) {
+          setConstraintError(failure.message || String(failure))
+        }
+      }
+      const findingRows = (audit) => (audit?.findings || []).map((finding) => {
+        const decision = audit.decisions?.[finding.id] || { state: "open", note: "" }
+        const button = (state, label) => h(Btn, { className: "sm", onClick: () => recordFindingDecision(audit, finding.id, state) }, label)
+        return h("article", { key: finding.id, className: "fs-item" },
+          h("div", { className: "fs-row" },
+            h(Badge, { tone: finding.severity === "blocker" ? "error" : finding.severity === "review" ? "warn" : "neutral" }, finding.severity),
+            h("strong", null, finding.category),
+            h(Badge, { tone: decision.state === "open" ? "neutral" : "ok" }, decision.state)),
+          h("p", { className: "fs-item-text" }, finding.claim),
+          h("p", { className: "fs-mono" }, `${t("constraint.evidence")}: ${finding.evidence}`),
+          h("p", { className: "fs-muted" }, `${t("constraint.suggestion")}: ${finding.suggestion}`),
+          h("p", { className: "fs-muted" }, `${t("constraint.source")}: ${finding.source} / ${finding.confidence}`),
+          decision.note ? h("p", { className: "fs-muted" }, `${t("constraint.decision")}: ${decision.note}`) : null,
+          audit.id ? h("div", { className: "fs-row" }, button("intentional", t("constraint.markIntentional")), button("fixed", t("constraint.markFixed")), button("dismissed", t("constraint.markDismissed"))) : null)
+      })
+      const constraintCard = h(Card, { title: t("constraint.title"), subtitle: t("constraint.hint"), actions: h(Btn, { variant: "primary", disabled: constraintBusy || !project, onClick: auditCurrentProject }, constraintBusy ? t("constraint.running") : t("constraint.run")) },
+        !project ? h("p", { className: "fs-muted" }, t("constraint.noProject")) : null,
+        constraintError ? h("p", { className: "fs-error" }, constraintError) : null,
+        constraintAudit ? h("div", { className: "fs-col" },
+          h(Badge, { tone: constraintAudit.status === "blocked" ? "error" : ["passed", "passed_with_warnings"].includes(constraintAudit.status) ? "ok" : "warn" }, t(`constraint.status.${constraintAudit.status}`)),
+          h("p", { className: "fs-item-text" }, constraintAudit.summary),
+          h("p", { className: "fs-muted" }, t("constraint.counts", constraintAudit.counts || {})),
+          constraintAudit.model_checked ? null : h("p", { className: "fs-error" }, t("constraint.modelOnly")),
+          findingRows(constraintAudit)) : h("p", { className: "fs-muted" }, t("constraint.noHistory")),
+        h(Field, { label: t("constraint.decisionNote") }, h("input", { className: "fs-input", value: constraintDecisionNote, placeholder: t("constraint.decisionNoteHint"), onChange: (event) => setConstraintDecisionNote(event.target.value) })),
+        constraintHistoryLoading ? h(Spinner, null) : null,
+        constraintAudits.length ? h("details", { className: "fs-details" }, h("summary", null, t("constraint.history")), h("div", { className: "fs-col" }, constraintAudits.slice(0, 10).map((audit) => h("article", { key: audit.id, className: "fs-item" }, h("span", null, `${audit.stage} · ${audit.status} · ${audit.checked_at || ""} · ${audit.source_type || "manual"}`), findingRows(audit))))) : null,
+        h(Field, { label: t("constraint.model") }, h("select", {
+          className: "fs-select",
+          value: modelSettings.constraint ? selectionKey(modelSettings.constraint) : "",
+          onChange: (event) => {
+            const option = allModelOptions(studio.modelCatalog).find((item) => item.key === event.target.value)
+            studio.updateModelSettings({ constraint: option?.selection || null })
+          },
+        }, allModelOptions(studio.modelCatalog).map((option) => h("option", { key: option.key, value: option.key }, option.label)))))
       const roles = [
         {
           id: "01", name: "首席编剧 / 故事策划", dept: "剧本创作部",
@@ -6751,6 +6988,10 @@ window.__ModuleLoader__.load({
         {
           id: "12", name: "连续性监制 / 质量审核", dept: "AI 视频制作部",
           title: "跨镜连续性审核，下发可执行的返工单。",
+          identityLayers: [
+            "检查剧本 → 拆解 → 资产 → 每镜提示词 → 成片回填的纵向来源链：script_anchor 对原文，人物/服装/道具引用上游 ID，场景时间天气和状态变化必须可追溯。",
+            "按 evidence 分类为明确冲突（阻止交付）、待人工确认（意图/上下文不足）或建议；不能将角色有意拿旧衣、雨天室内仍干燥等有解释的创作选择机械报错。",
+          ],
           soul: "上一镜的错，下一镜必须还。",
           belief: ["连续性不是挑刺，是让观众不出戏。", "返工必须指名道姓：谁、哪个字段、怎么改。", "能裁掉的废帧，不要盲目重生成。"],
           personality: "铁面、细节控、像片场 script supervisor；只认证据，不讲情面。",
@@ -7282,6 +7523,7 @@ window.__ModuleLoader__.load({
         h("p", { className: "fs-muted" }, "题材矩阵只给优先策略，不强制套模板；同一题材的子类型可以切换叙事方式。"))
 
       return h("div", { className: "fs-wrap" },
+        constraintCard,
         h(Card, { title: t("overview.title"), subtitle: t("overview.hint") },
           h("div", { className: "fs-system-hero" }, stageCaps.map((stage) => h("span", { key: stage.no, className: "fs-system-chip" }, `${stage.no} ${stage.title}`))),
           h("div", { className: "fs-stats" },
@@ -7616,18 +7858,18 @@ window.__ModuleLoader__.load({
       }
 
       const roles = [
-        { id: "01", name: "首席编剧 / 故事策划", dept: "剧本创作部", duty: "从故事或梗概生成单集剧本", needs: ["故事概要", "题材/集数/时长"], abilities: ["黄金前3秒", "30秒反转", "11模块结构", "可视觉化"], delivers: ["剧本正文", "项目信息/梗概/人物/大纲"], constraints: ["单集 600-800 字", "单句 ≤25 字", "不写镜头参数"], model: "强推理 + 长文本" },
-        { id: "02", name: "剧本医生 / 文学编辑", dept: "剧本创作部", duty: "独立挑错并给可替换修改片段", needs: ["剧本", "故事基线"], abilities: ["五维评分", "结构检查", "AI 可拍性", "A/B/C 分级"], delivers: ["评分/结构检查", "问题+建议", "医生稿"], constraints: ["只诊断不改核心", "丢场次/台词自动补齐"], model: "强推理 + 结构化" },
-        { id: "03", name: "人物关系设计师", dept: "剧本创作部", duty: "建立人物心理、关系、声纹、信息差", needs: ["锁定剧本", "审核结果"], abilities: ["心理档案", "关系图谱", "信息差", "VOICE_ID"], delivers: ["CHAR_ID", "REL_ID", "VOICE_ID"], constraints: ["不写五官/服装", "不改人物身份"], model: "强推理 + 数据库" },
+        { id: "01", name: "首席编剧 / 故事策划", dept: "剧本创作部", duty: "从故事或梗概生成单集剧本", needs: ["故事概要", "题材/集数/时长"], abilities: ["黄金前3秒", "30秒反转", "11模块结构", "可视觉化"], delivers: ["剧本正文", "项目信息/梗概/人物/大纲"], constraints: ["单集 600-800 字", "单句 ≤25 字", "不写镜头参数", "参考剧本审计候选，解释或修正上游明确矛盾，不要凭空补设定"], model: "强推理 + 长文本" },
+        { id: "02", name: "剧本医生 / 文学编辑", dept: "剧本创作部", duty: "独立挑错并给可替换修改片段", needs: ["剧本", "故事基线"], abilities: ["五维评分", "结构检查", "AI 可拍性", "A/B/C 分级"], delivers: ["评分/结构检查", "问题+建议", "医生稿"], constraints: ["只诊断不改核心", "丢场次/台词自动补齐", "检查场景/人物/服装/道具/天气等跨场次匹配并以原文证据列候选"], model: "强推理 + 结构化" },
+        { id: "03", name: "人物关系设计师", dept: "剧本创作部", duty: "建立人物心理、关系、声纹、信息差与明确人设基线", needs: ["锁定剧本", "审核结果"], abilities: ["心理档案", "关系图谱", "信息差", "VOICE_ID", "为人物明确可核验的衣着/道具先验或标未设定"], delivers: ["CHAR_ID", "REL_ID", "VOICE_ID", "character baseline / known wardrobe and prop references"], constraints: ["不写五官/分场具体款式", "不改人物身份", "不得将未给出的服饰和物品说成已建立设定"], model: "强推理 + 数据库" },
         { id: "04", name: "总导演 / 分镜导演", dept: "影视导演部", duty: "把剧本拆成 3-5 秒可执行分镜", needs: ["锁定剧本", "人物档案"], abilities: ["3-5s 单镜", "调度", "剪辑/声音", "15字段"], delivers: ["SHOT_ID", "分镜表", "叙事目的/转场"], constraints: ["不写焦段/布光", "不删场次/台词"], model: "影视专业 + 结构化" },
-        { id: "05", name: "摄影指导（DP）", dept: "影视导演部", duty: "把导演意图落成摄影参数和单一运镜", needs: ["04 分镜"], abilities: ["焦段/机位/构图", "布光/色温", "180°轴线", "AI 运镜"], delivers: ["摄影参数表", "轴线锁"], constraints: ["不改景别/时长/叙事", "同场主光方向一致"], model: "影视专业 + 结构化" },
+        { id: "05", name: "摄影指导（DP）", dept: "影视导演部", duty: "把导演意图落成摄影参数和单一运镜", needs: ["04 分镜"], abilities: ["焦段/机位/构图", "布光/色温", "180°轴线", "AI 运镜"], delivers: ["摄影参数表", "轴线锁"], constraints: ["不改景别/时长/叙事", "同场主光方向一致", "保留场次时间/天气/环境与服装湿污状态连续"], model: "影视专业 + 结构化" },
         { id: "06", name: "表演指导", dept: "影视导演部", duty: "把情绪拆成物理微表情和读秒", needs: ["04 分镜", "03 人物"], abilities: ["起止姿态", "微表情", "台词读秒", "微时间轴"], delivers: ["表演表", "台词时长校验"], constraints: ["单镜 1 情绪 + 1 动作", "台词不超时"], model: "影视专业 + 结构化" },
-        { id: "07", name: "角色造型设计师", dept: "影视美术部", duty: "锁定角色生物 DNA 与白底四视图，并明确分离族裔和基础服饰体系", needs: ["03 人物档案中的 ethnicity / cultural_style"], abilities: ["LOCKED 生物族裔视觉锚点", "肤色/骨相/眼型/发质锚点", "cultural_style 基础装束", "四视图", "表情基准"], delivers: ["visual_dna_locked.ethnicity / ethnicity_visual_anchors", "base_reference_sheet_spec.cultural_style / base_attire", "一致性锚点"], constraints: ["族裔只决定外貌，不自动决定服饰", "基础装束服从 cultural_style 与时代", "分场换装交由 09", "白底无背景"], model: "影视美术 + 结构化" },
+        { id: "07", name: "角色造型设计师", dept: "影视美术部", duty: "锁定角色生物 DNA 与白底四视图，并明确分离族裔和基础服饰体系", needs: ["03 人物档案中的 ethnicity / cultural_style"], abilities: ["LOCKED 生物族裔视觉锚点", "肤色/骨相/眼型/发质锚点", "cultural_style 基础装束", "四视图", "表情基准"], delivers: ["visual_dna_locked.ethnicity / ethnicity_visual_anchors", "base_reference_sheet_spec.cultural_style / base_attire", "一致性锚点"], constraints: ["族裔只决定外貌，不自动决定服饰", "基础装束服从 cultural_style 与时代", "分场换装交由 09", "白底无背景", "查看剧本/资产逻辑预检候选，锁定有依据的状态锚点"], model: "影视美术 + 结构化" },
         { id: "08", name: "场景美术设计师", dept: "影视美术部", duty: "锁定空间拓扑与无人物空镜", needs: ["剧本", "04 分镜"], abilities: ["空间拓扑", "空镜", "光照变体"], delivers: ["SCENE_ID", "场景资产"], constraints: ["无人物", "无文字/商标"], model: "影视美术 + 结构化" },
-        { id: "09", name: "道具与服装设计师", dept: "影视美术部", duty: "管理换装、道具尺寸与状态时间线", needs: ["03/04/07"], abilities: ["分场换装", "白底道具", "物理尺寸", "状态追踪"], delivers: ["COSTUME_ID", "PROP_ID", "状态时间线"], constraints: ["不改 07 DNA", "状态剧变须有剧本依据"], model: "影视美术 + 结构化" },
-        { id: "10", name: "AI 图像提示词工程师", dept: "AI 视频制作部", duty: "把上游资产翻成图像/首帧提示词", needs: ["04/05/07/08/09"], abilities: ["资产图", "I2V 首帧", "参考槽位", "负面词"], delivers: ["image prompt", "参考图槽位"], constraints: ["不捏造资产", "画面无文字/水印"], model: "多厂商 + 严格 JSON" },
-        { id: "11", name: "AI 视频提示词工程师", dept: "AI 视频制作部", duty: "把分镜/资产翻成视频模型提示词", needs: ["04/05/06/07/09"], abilities: ["I2V/R2V/首尾帧", "3-5s 微时间轴", "原生音频", "多厂商槽位"], delivers: ["每镜 prompts", "negative", "音频配置"], constraints: ["单镜单运镜", "不删台词", "无字幕/BGM"], model: "多厂商 + 严格 JSON" },
-        { id: "12", name: "连续性监制 / 质量审核", dept: "AI 视频制作部", duty: "跨镜连续性审核与定向返工", needs: ["资产", "生成结果"], abilities: ["轴线/服装/道具", "伪影/伪字幕", "A/B/C 分级", "REWORK_ID"], delivers: ["REVIEW", "REWORK_ID", "裁剪建议"], constraints: ["每条返工锁定责任岗位", "A 级清零才放行"], model: "多模态视觉理解" },
+        { id: "09", name: "道具与服装设计师", dept: "影视美术部", duty: "管理换装、道具尺寸与状态时间线", needs: ["03/04/07", "各场环境/天气/时间上下文"], abilities: ["分场换装", "白底道具", "物理尺寸", "状态追踪", "同角色衣物引用/状态变更审计"], delivers: ["COSTUME_ID", "PROP_ID", "状态时间线", "scene/block look 清单"], constraints: ["不改 07 DNA", "状态剧变须有剧本依据", "新衣物指代须可回溯；状态改变要延续到后镜"], model: "影视美术 + 结构化" },
+        { id: "10", name: "AI 图像提示词工程师", dept: "AI 视频制作部", duty: "把上游资产翻成图像/首帧提示词", needs: ["04/05/07/08/09"], abilities: ["资产图", "I2V 首帧", "参考槽位", "负面词"], delivers: ["image prompt", "参考图槽位"], constraints: ["不捏造资产", "画面无文字/水印", "提示词不得偏离锁定服装/道具状态和场景天气锚点"], model: "多厂商 + 严格 JSON" },
+        { id: "11", name: "AI 视频提示词工程师", dept: "AI 视频制作部", duty: "把分镜/资产翻成视频模型提示词", needs: ["04/05/06/07/09"], abilities: ["I2V/R2V/首尾帧", "3-5s 微时间轴", "原生音频", "多厂商槽位"], delivers: ["每镜 prompts", "negative", "音频配置"], constraints: ["单镜单运镜", "不删台词", "无字幕/BGM", "保持服装、道具和天气状态锚点连续"], model: "多厂商 + 严格 JSON" },
+        { id: "12", name: "连续性监制 / 质量审核", dept: "AI 视频制作部", duty: "跨镜连续性审核与定向返工", needs: ["资产", "生成结果"], abilities: ["轴线/服装/道具", "伪影/伪字幕", "A/B/C 分级", "REWORK_ID"], delivers: ["REVIEW", "REWORK_ID", "裁剪建议", "证据和人工确认状态"], constraints: ["每条返工锁定责任岗位", "A 级清零才放行", "区分明确冲突和创意意图候选"], model: "多模态视觉理解" },
       ]
       const roleCard = (role) => h("article", { key: role.id, className: "fs-role-card" },
         h("div", { className: "fs-crew-head" },
@@ -7670,6 +7912,7 @@ window.__ModuleLoader__.load({
             h("li", null, "台词时长 = 有效字数 ÷ 语速 + 停顿 + 动作缓冲"))))
 
       return h("div", { className: "fs-wrap" },
+        constraintCard,
         h(Card, { title: t("overview.title"), subtitle: t("overview.hint"), actions: project ? h(Badge, { tone: "neutral" }, project.name || project.project_id) : null },
           h("div", { className: "fs-system-hero" }, stages.map((stage) => h("button", {
             key: stage.no,
@@ -7695,6 +7938,11 @@ window.__ModuleLoader__.load({
       const [catalogLoading, setCatalogLoading] = useState(true)
       const [storyboardProjects, setStoryboardProjects] = useState([])
       const [tab, setTab] = useState("projects")
+      const [constraintAudit, setConstraintAudit] = useState(null)
+      const [constraintAudits, setConstraintAudits] = useState([])
+      const [constraintHistoryLoading, setConstraintHistoryLoading] = useState(false)
+      const [constraintBusy, setConstraintBusy] = useState(false)
+      const [constraintError, setConstraintError] = useState("")
       const [busy, setBusy] = useState("")
       const [updating, setUpdating] = useState(false)
       const [confirmModal, setConfirmModal] = useState(null)
@@ -7737,7 +7985,7 @@ window.__ModuleLoader__.load({
             const seed = catalog.default || (options[0] ? options[0].selection : null)
             if (!seed) return
             setModelSettings((current) => {
-              if (current.score.length > 0 && current.optimize && current.writer && current.assets && current.shots && current.redraw && current.learn && current.decompose) return current
+              if (current.score.length > 0 && current.optimize && current.writer && current.assets && current.shots && current.redraw && current.learn && current.decompose && current.constraint) return current
               const next = {
                 ...current,
                 score: current.score.length > 0 ? current.score : [seed],
@@ -7749,6 +7997,7 @@ window.__ModuleLoader__.load({
                 redraw: current.redraw || seed,
                 learn: current.learn || seed,
                 decompose: current.decompose || seed,
+                constraint: current.constraint || seed,
               }
               saveModelSettings(next)
               return next
@@ -7772,6 +8021,43 @@ window.__ModuleLoader__.load({
         // Selecting a project must not wait for the next polling tick.
         if (id && refreshRef.current) void refreshRef.current({ silent: true })
       }, [])
+
+      const runProductionAudit = useCallback(async ({ stage, text, context = {}, projectId = "", model = null }) => {
+        setConstraintBusy(true)
+        setConstraintError("")
+        try {
+          const result = await auditProductionArtifact({ stage, text, context, project_id: projectId, model })
+          setConstraintAudit(result)
+          const rows = await loadProductionAudits(projectId).catch(() => [])
+          setConstraintAudits(rows.length ? rows : [result])
+          return result
+        } catch (failure) {
+          setConstraintError(failure.message || String(failure))
+          return null
+        } finally {
+          setConstraintBusy(false)
+        }
+      }, [])
+
+      useEffect(() => {
+        if (!project?.project_id) {
+          setConstraintAudits([])
+          setConstraintAudit(null)
+          setConstraintError("")
+          return undefined
+        }
+        let cancelled = false
+        setConstraintHistoryLoading(true)
+        loadProductionAudits(project.project_id).then((rows) => {
+          if (!cancelled) {
+            setConstraintAudits(rows)
+            setConstraintAudit(rows[0] || null)
+          }
+        }).catch((failure) => {
+          if (!cancelled) setConstraintError(failure.message || String(failure))
+        }).finally(() => { if (!cancelled) setConstraintHistoryLoading(false) })
+        return () => { cancelled = true }
+      }, [project?.project_id])
 
       const refresh = useCallback(async (options) => {
         const silent = options === true || (options && options.silent === true)
@@ -7853,6 +8139,16 @@ window.__ModuleLoader__.load({
       const studio = useMemo(() => ({
         t,
         gateway,
+        modelSettings,
+        constraintAudit,
+        constraintAudits,
+        constraintBusy,
+        constraintError,
+        modelCatalog,
+        updateModelSettings,
+        constraintHistoryLoading,
+        modelCatalog,
+        updateModelSettings,
         projects,
         project,
         selectedId,
@@ -7872,7 +8168,7 @@ window.__ModuleLoader__.load({
         goTab: setTab,
         loading,
         updated,
-      }), [t, gateway, projects, project, selectedId, chooseProject, refresh, request, busy, notice, notify, dismissNotice, modelCatalog, modelSettings, catalogLoading, updateModelSettings, storyboardProjects, refreshStoryboardProjects, loading, updated])
+      }), [t, gateway, constraintAudit, constraintAudits, constraintBusy, constraintError, constraintHistoryLoading, projects, project, selectedId, chooseProject, refresh, request, busy, notice, notify, dismissNotice, modelCatalog, modelSettings, catalogLoading, updateModelSettings, storyboardProjects, refreshStoryboardProjects, loading, updated])
 
       const tabs = [
         ["projects", t("tab.projects")],

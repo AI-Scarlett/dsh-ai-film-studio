@@ -58,6 +58,12 @@ export class CrewStore {
     return project ? JSON.parse(JSON.stringify(project.roles ?? {})) : {}
   }
 
+  /** Return the exact saved role record. */
+  get(projectId, roleId) {
+    const value = this.state.projects?.[projectId]?.roles?.[roleId]
+    return value ? JSON.parse(JSON.stringify(value)) : null
+  }
+
   /** Save one role output and bump its version. */
   async save(projectId, roleId, output) {
     if (!this.state.projects[projectId]) this.state.projects[projectId] = { roles: {} }

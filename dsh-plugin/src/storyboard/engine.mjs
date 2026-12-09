@@ -11,6 +11,7 @@
 import { readFileSync } from 'node:fs'
 import { auditShotTiming, normalizeShotDuration, parseDurationInteger } from './timing.mjs'
 import { buildLanguageBrief, GENRE_STORIES, STYLE_GUIDES, resolveGenreProfile } from './language.mjs'
+import { PRODUCTION_CONSTRAINTS } from '../production-constraints.mjs'
 import {
   CULTURAL_STYLE_PRESETS,
   ETHNICITY_PRESETS,
@@ -470,7 +471,7 @@ export function ensureKnownAssets(assets, known, worldDefaults = null) {
 export function buildAssetSystem(rules, meta, learned) {
   const axes = resolveAxes(rules, meta)
   const worldBrief = formatWorldDefaultsBrief(axes.worldDefaults)
-  return `你是视觉资产设定师。你只做静态设定图提示词：角色四视图、场景概念图、道具多角度图。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。
+  return `你是视觉资产设定师。你只做静态设定图提示词：角色四视图、场景概念图、道具多角度图。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。${PRODUCTION_CONSTRAINTS}\n
 
 ━━━━ 视觉风格（只控服化道、环境陈设、光影质感）━━━━
 【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
@@ -483,6 +484,10 @@ ${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 每个角色必须
 
 ━━━━ 投喂学习基因（优先于基线偏好）━━━━
 ${learnedBlock(learned)}
+
+━━━━ 全流程生产约束（锁定上下文；生成时逐条执行）━━━━
+${PRODUCTION_CONSTRAINTS}
+${Array.isArray(meta.production_findings) && meta.production_findings.length ? `\n【前置检查候选，必须核对来源并保留待确认状态】\n${JSON.stringify(meta.production_findings).slice(0, 8000)}\n` : ""}
 
 ━━━━ 资产设定铁律 ━━━━
 1. 角色：白底无背景全身四视图（正面、侧面、背面、面部特写），至少 2 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
@@ -514,7 +519,11 @@ ${knownEntitiesBlock(normalizeKnownAssets(known), axes.worldDefaults)}
 `
   return {
     system: buildAssetSystem(rules, meta, learned),
-    prompt: `【任务】从下面的剧本片段中抽取本段需要的视觉资产，并写出可直接用于生图的设定提示词。
+    prompt: `【全流程生产硬约束（preflight findings 为用户资料/剧本中已发现的候选）】
+${PRODUCTION_CONSTRAINTS}
+${worldBrief ? `项目服装/外貌默认：${worldBrief}\n` : ""}资产必须匹配人物档案与场景天气；拿不准的服装/状态不要补造，应在备注里标待确认。
+【任务】从下面的剧本片段中抽取本段需要的视觉资产，并写出可直接用于生图的设定提示词。
+${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置检查候选】\n${JSON.stringify(meta.production_findings).slice(0, 8000)}\n不可静默删除候选中涉及的事实；证据不足则保留待确认，不要擅自编造修复。\n` : ""}
 
 【已锁定资产（跨集复用，不要重复生成）】
 ${existingBlock(existing, axes.worldDefaults)}
@@ -575,7 +584,7 @@ export function buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots
     : '本档位不切分内部时间轴'
   return {
     system: buildSystem(rules, meta, learned),
-    prompt: `【任务】把下面的剧本片段拆成分镜，并为每个分镜写出指定厂商 × 模态的视频提示词。
+    prompt: `【全流程生产约束】\n${PRODUCTION_CONSTRAINTS}\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 8000)}\n` : ""}【任务】把下面的剧本片段拆成分镜，并为每个分镜写出指定厂商 × 模态的视频提示词。
 
 【本段剧本 · ${scene.title}】
 ${scene.text}
@@ -709,7 +718,7 @@ export function buildPlannedShotsPrompt({ rules, meta, learned, assets, plan, cr
   const indexes = plan.map((_, index) => index + 1).join('、')
   return {
     system: buildSystem(rules, meta, learned, "executor"),
-    prompt: `【任务】下面的镜头清单已经由剧本拆解固定，不要增删镜头、不要改动顺序。你只负责按清单为每一镜写 refs 与指定厂商 × 模态的视频提示词。
+    prompt: `【全流程生产约束】\n${PRODUCTION_CONSTRAINTS}\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 8000)}\n` : ""}【任务】下面的镜头清单已经由剧本拆解固定，不要增删镜头、不要改动顺序。你只负责按清单为每一镜写 refs 与指定厂商 × 模态的视频提示词。
 
 【可用资产（refs 只能填这些 id）】
 ${assetBlock(assets, axes.worldDefaults)}
@@ -780,7 +789,7 @@ export function buildShotRedrawPrompt({ rules, meta, learned, assets, shot, prev
   }
   return {
     system: buildSystem(rules, meta, learned, "redraw"),
-    prompt: `【任务】局部重绘单个分镜：只重写这一镜，保持与前后镜的衔接。
+    prompt: `【全流程生产约束】\n${PRODUCTION_CONSTRAINTS}\n【任务】局部重绘单个分镜：只重写这一镜，保持与前后镜的衔接。
 
 【可用资产】
 ${assetBlock(assets, axes.worldDefaults)}

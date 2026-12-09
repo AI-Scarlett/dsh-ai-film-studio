@@ -17,7 +17,7 @@ Remote mode is opt-in. Non-local Gateway URLs are rejected unless `allowRemoteGa
 
 ## Data and scope
 
-- Project, screenplay, crew, and storyboard data are user-owned local files. Back them up before uninstalling or moving DSH data directories.
+- Project, screenplay, crew, storyboard, and logic audit data are user-owned local files. Audit history is stored in `$DSH_HOME/film-studio-audits/audits.json`, keeps at most 30 records per project, and stores bounded evidence excerpts (which may contain private screenplay text) but not full audited artifacts. Back up and protect it as private creative data; it is not automatically deleted on plugin uninstall.
 - Character `ethnicity` and `cultural_style` are explicit creative inputs. The plugin keeps them orthogonal and does not infer clothing, religion, personality, or background from ethnicity.
 - The current plugin does not offer video analysis, ComfyUI controls, GPU scheduling, or direct video rendering.
 - The plugin does not modify DSH core code or official DSH packages.

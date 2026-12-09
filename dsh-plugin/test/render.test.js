@@ -644,8 +644,13 @@ test("the workbench renders every tab against recorded gateway data", async () =
     }
   }
 
-  // The system tab (the loop leaves it selected) is the production manual now.
+  // The system tab exposes role contracts and project logic-audit controls.
   assert.match(collectText(tree).join(" "), /单镜重绘师/, "the system tab shows the role souls and auxiliary capabilities")
+  assert.match(collectText(tree).join(" "), /constraint\.title/, "the system tab shows end-to-end production constraint audit")
+  const auditSelect = findNodes(tree, (node) => node.tag === "select" && node.props.value === "p/m1")[0]
+  assert.ok(auditSelect, "the system tab offers a semantic audit model selector")
+  const auditButton = findNodes(tree, (node) => node.tag === "button" && collectText(node).join("") === "constraint.run")[0]
+  assert.ok(auditButton, "the system tab offers manual project review")
 
   // The AI tab seeds its scoring panel from the model catalog and renders results.
   const aiTab = tabs.find((node) => collectText(node).join("").startsWith("tab.ai"))

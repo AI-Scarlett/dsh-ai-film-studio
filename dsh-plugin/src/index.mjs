@@ -3,7 +3,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 import { callGateway, toolCatalog } from "./gateway-client.mjs"
-import { createProxyHandler, ROUTE_PREFIX } from "./proxy.mjs"
+import { createProxyHandler, ROUTE_PREFIX, readJsonBody } from "./proxy.mjs"
 import { createLocalBackend } from "./local-backend.mjs"
 import { LlmBridge } from "./llm.mjs"
 import { createAiHandler, decomposeScreenplay, optimizeScreenplay, scoreScreenplay, writeScreenplay } from "./ai.mjs"
@@ -14,12 +14,66 @@ import { CrewStore } from "./crew/store.mjs"
 import { publicRoles } from "./crew/roles.mjs"
 import { runCrewRole } from "./crew/runner.mjs"
 import { createCrewHandler } from "./crew-routes.mjs"
+import { ProductionAuditStore, auditProductionArtifact } from "./production-constraints.mjs"
 
 export const name = "dsh-ai-film-studio"
 export const inject = ["tools"]
 
 const DEFAULT_TOKEN_ENV = "FILM_STUDIO_API_TOKEN"
 const DEFAULT_TOKEN_FILE = join(homedir(), ".dsh", "film-studio.token")
+
+function createProductionConstraintsHandler({ bridge, connection, store, ready, logger }) {
+  const send = (res, status, payload) => {
+    const text = JSON.stringify(payload)
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
+    res.end(text)
+  }
+  const authorized = (req) => connection?.requestRejection?.(req) === undefined
+  return async function handle(req, res) {
+    if (!authorized(req)) {
+      send(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
+      return
+    }
+    try {
+      await ready
+      const url = new URL(String(req.url), "http://film-studio.invalid")
+      const path = url.pathname.replace(/^\/film-studio\/constraints/, "") || "/"
+      if (req.method === "GET" && path === "/audits") {
+        send(res, 200, { ok: true, result: { audits: store.list(url.searchParams.get("project_id") || "") } })
+        return
+      }
+      if (req.method !== "POST" || path !== "/audit") {
+        send(res, 404, { ok: false, error: { code: "NOT_FOUND", message: "Unknown production constraints route." } })
+        return
+      }
+      const payload = await readJsonBody(req, 2 * 1024 * 1024)
+      const text = payload?.text ?? payload?.artifact
+      const audit = await auditProductionArtifact({
+        bridge,
+        stage: payload?.stage,
+        text,
+        context: payload?.context || {},
+        selection: payload?.model || payload?.selection,
+      }).catch((error) => {
+        if (error?.code === "LLM_NO_MODEL" || error?.code === "LLM_UNAVAILABLE") {
+          return auditProductionArtifact({ stage: payload?.stage, text, context: payload?.context || {} })
+        }
+        throw error
+      })
+      const record = await store.save({
+        projectId: payload?.project_id || payload?.projectId || "",
+        audit,
+        fingerprint: ProductionAuditStore.fingerprint(audit.stage, text),
+      })
+      send(res, 200, { ok: true, result: record })
+    } catch (error) {
+      logger?.warn?.(`production constraints audit failed: ${String(error?.message ?? error)}`)
+      const code = error?.code || "AUDIT_FAILED"
+      const status = Number(error?.status) || (code === "LLM_NO_MODEL" ? 409 : ["BAD_REQUEST", "BAD_JSON", "BODY_TOO_LARGE"].includes(code) ? 400 : 502)
+      send(res, status, { ok: false, error: { code, message: String(error?.message ?? error) } })
+    }
+  }
+}
 
 // DSH 0.2 requires every tool to declare its canonical output; the gateway
 // returns JSON objects whose shape depends on the endpoint, so the schema stays
@@ -96,6 +150,11 @@ export function apply(ctx, config = {}) {
     crewReady.catch(() => { /* reported when a route or tool asks */ })
   }
   const tools = toolCatalog()
+  const productionAuditStore = new ProductionAuditStore({ dataDir: config.auditDataDir })
+  const productionAuditReady = productionAuditStore.open()
+  productionAuditReady.catch((error) => {
+    ctx.logger?.warn?.(`dsh-ai-film-studio: production audit store unavailable: ${String(error?.message ?? error)}`)
+  })
   if (ctx.tools && typeof ctx.tools.register === "function") {
     for (const tool of tools) {
       ctx.tools.register({
@@ -249,6 +308,7 @@ export function apply(ctx, config = {}) {
         project,
         model: args.model || args.selection,
         input: typeof args.input === "string" ? args.input : "",
+        auditStore: productionAuditStore,
       })
     },
   )
@@ -304,6 +364,22 @@ export function apply(ctx, config = {}) {
         instruction: args.instruction,
         selection: args.selection || args.model,
       })
+    },
+  )
+  registerAiTool(
+    "film_audit_production_constraints",
+    "Review one screenplay, breakdown, asset set, prompt set or continuity package against production logic rules. Returns evidence-backed findings; model-checked is false when only deterministic rules ran. Does not edit or write source artifacts; repair drafts require an explicit separate request with allowRepair=true.",
+    async (bridge, args = {}) => {
+      await productionAuditReady
+      const audit = await auditProductionArtifact({
+        bridge,
+        stage: args.stage,
+        text: args.text ?? args.artifact,
+        context: args.context || {},
+        selection: args.model || args.selection,
+      })
+      const fingerprint = ProductionAuditStore.fingerprint(audit.stage, args.text ?? args.artifact)
+      return productionAuditStore.save({ projectId: args.project_id || args.projectId || "", audit, fingerprint, sourceType: "manual", sourceId: args.source_id || "" })
     },
   )
   registerAiTool(
@@ -367,6 +443,7 @@ export function apply(ctx, config = {}) {
         handler: createAiHandler({
           connection: aiCtx.connection,
           bridge,
+          auditStore: productionAuditStore,
           logger: aiCtx.logger ?? ctx.logger,
         }),
       }),
@@ -382,6 +459,19 @@ export function apply(ctx, config = {}) {
           rules: storyboardRules,
           store: storyboardStore,
           ready: storyboardReady,
+          audit: {
+            selection: () => aiCtx.get("agentDefaultModel")?.currentSelection(),
+            save: async ({ stage, text, audit, projectId }) => {
+              const record = await productionAuditStore.save({
+                projectId,
+                audit,
+                fingerprint: ProductionAuditStore.fingerprint(stage, text),
+              })
+              return record
+            },
+            list: (projectId) => productionAuditStore.list(projectId),
+            decide: (args) => productionAuditStore.decide(args),
+          },
           config,
           logger: aiCtx.logger ?? ctx.logger,
         }),
@@ -397,12 +487,27 @@ export function apply(ctx, config = {}) {
           connection: aiCtx.connection,
           store: crewStore,
           ready: crewReady,
+          auditStore: productionAuditStore,
           logger: aiCtx.logger ?? ctx.logger,
         }),
       }),
       "dsh-ai-film-studio: virtual crew route",
     )
-    ctx.logger?.info?.("dsh-ai-film-studio: AI, storyboard and crew routes ready")
+    aiCtx.effect(
+      () => aiCtx.webServer.register({
+        kind: "prefix",
+        path: "/film-studio/constraints",
+        handler: createProductionConstraintsHandler({
+          bridge,
+          connection: aiCtx.connection,
+          store: productionAuditStore,
+          ready: productionAuditReady,
+          logger: aiCtx.logger ?? ctx.logger,
+        }),
+      }),
+      "dsh-ai-film-studio: production constraints route",
+    )
+    ctx.logger?.info?.("dsh-ai-film-studio: AI, storyboard, crew and production constraint routes ready")
   })
   ctx.logger?.info?.(
     `dsh-ai-film-studio ready; gateway ${baseUrl}${remote ? " (remote LAN mode)" : " (localhost)"}; token ${
