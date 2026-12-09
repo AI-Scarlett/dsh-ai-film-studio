@@ -11,6 +11,27 @@ test("the loose JSON reader strips fences and prose", () => {
   assert.throws(() => parseJsonLoose("no json here"), (error) => error.code === "LLM_BAD_JSON")
 })
 
+test("plain-text provider notices become actionable errors, not JSON errors", async () => {
+  const notice = "This version of Antigravity is no longer supported. Please download and install the latest version at https://antigravity.google/download to continue using the app."
+  assert.throws(() => parseJsonLoose(notice), (error) => {
+    assert.equal(error.code, "LLM_PROVIDER_OUTDATED")
+    assert.match(error.message, /更新到最新版/)
+    return true
+  })
+  assert.throws(() => parseJsonLoose("401 unauthorized: invalid api key"), (error) => error.code === "LLM_AUTH_FAILED")
+  assert.throws(() => parseJsonLoose("model not found: gemini-x"), (error) => error.code === "LLM_MODEL_UNAVAILABLE")
+
+  const llm = {
+    async *stream() {
+      yield { type: "text-delta", text: notice }
+      yield { type: "finish", reason: { kind: "stop" } }
+    },
+  }
+  const bridge = new LlmBridge({ llm, defaultSelection: () => ({ provider: "p", model: "m" }) })
+  await assert.rejects(() => bridge.complete({ prompt: "x" }), (error) => error.code === "LLM_PROVIDER_OUTDATED")
+  await assert.rejects(() => bridge.completeJson({ prompt: "x" }), (error) => error.code === "LLM_PROVIDER_OUTDATED")
+})
+
 test("the bridge prefers an explicit selection and falls back to the default", () => {
   const bridge = new LlmBridge({ llm: {}, defaultSelection: () => ({ provider: "p", model: "m" }) })
   assert.deepEqual(bridge.resolve({ provider: "q", model: "n" }), { provider: "q", model: "n" })

@@ -10,16 +10,49 @@
 /** Turn provider-specific failures into an actionable, non-raw message. */
 function classifyProviderFailure(failure) {
   const raw = `${failure?.message ?? ""} ${JSON.stringify(failure ?? {})}`
-  if (/insufficient_balance|insufficient balance|余额不足|"code"\s*:\s*"?1008/i.test(raw)) {
+  // Some clients (Antigravity, for example) return an HTML/plain-text upgrade
+  // notice instead of an API error. Do not mislabel that as "model returned
+  // non-JSON"; the actionable problem is the provider client itself.
+  if (/antigravity|no longer supported|download and install the latest|latest version|版本过旧|停止支持|请更新|请升级/i.test(raw)
+    && /antigravity|version|版本|update|upgrade|download|更新|升级|support|支持/i.test(raw)) {
+    return {
+      code: "LLM_PROVIDER_OUTDATED",
+      message: "当前模型提供方版本过旧或已停止支持（例如 Antigravity）；请更新到最新版，或改用其他模型",
+    }
+  }
+  if (/insufficient_balance|insufficient balance|余额不足|"code"\s*:\s*"?1008|quota exceeded|out of credit|billing/i.test(raw)) {
     return { code: "LLM_INSUFFICIENT_BALANCE", message: "模型账户余额不足，请充值或改用其他模型" }
   }
-  if (/401|unauthorized|invalid api key|鉴权失败|认证失败/i.test(raw)) {
+  if (/401|unauthorized|invalid api key|鉴权失败|认证失败|access denied|permission denied/i.test(raw)) {
     return { code: "LLM_AUTH_FAILED", message: "模型鉴权失败，请检查该提供商的 API Key" }
   }
   if (/429|rate limit|too many requests|请求过多|限流/i.test(raw)) {
     return { code: "LLM_RATE_LIMITED", message: "模型请求被限流，请稍后重试或改用其他模型" }
   }
+  if (/context length|context window|too many tokens|maximum context|超出上下文/i.test(raw)) {
+    return { code: "LLM_CONTEXT_LIMIT", message: "输入超出模型上下文长度，请缩短剧本/提示词或改用更大上下文的模型" }
+  }
+  if (/content policy|safety|blocked by|内容审核|违规内容/i.test(raw)) {
+    return { code: "LLM_CONTENT_BLOCKED", message: "内容被模型安全策略拦截，请调整提示词或改用其他模型" }
+  }
+  if (/model.*(not found|not available|unavailable|does not exist)|no such model|模型不存在|模型不可用/i.test(raw)) {
+    return { code: "LLM_MODEL_UNAVAILABLE", message: "所选模型不可用，请重新选择模型或更新提供商" }
+  }
   return { code: "LLM_CALL_FAILED", message: String(failure?.message ?? failure?.code ?? "模型调用失败") }
+}
+
+/**
+ * A provider can put an error message in the text channel with HTTP 200. Keep
+ * this list narrow so a real screenplay containing words like "quota" is not
+ * mistaken for a failure.
+ */
+function providerTextFailure(text) {
+  const value = String(text ?? "").trim()
+  if (!value || value.length > 1200) return null
+  if (!/antigravity|no longer supported|download and install the latest|version.*(not supported|outdated)|insufficient balance|余额不足|invalid api key|unauthorized|rate limit|too many requests|model.*(not found|not available|unavailable|does not exist)|no such model|context length|content policy|safety|blocked by/i.test(value)) {
+    return null
+  }
+  return classifyProviderFailure({ message: value })
 }
 
 /** Error raised for one failed model call, carrying a stable machine code. */
@@ -68,7 +101,11 @@ export function parseJsonLoose(raw) {
   const fenced = text.match(/```(?:json|JSON)?\s*([\s\S]*?)```/)
   const body = (fenced ? fenced[1] : text).trim()
   const start = body.search(/[[{]/)
-  if (start < 0) throw new LlmBridgeError(`模型返回不是 JSON：${body.slice(0, 160)}`, "LLM_BAD_JSON")
+  if (start < 0) {
+    const friendly = providerTextFailure(body)
+    if (friendly) throw new LlmBridgeError(friendly.message, friendly.code, { text: body.slice(0, 800) })
+    throw new LlmBridgeError(`模型返回不是 JSON：${body.slice(0, 160)}`, "LLM_BAD_JSON")
+  }
   const open = body[start]
   const close = open === "{" ? "}" : "]"
   const end = body.lastIndexOf(close)
@@ -190,6 +227,14 @@ export class LlmBridge {
     }
     if (!text.trim()) {
       throw new LlmBridgeError(`${request.label ?? "生成"} 没有返回文本`, "LLM_EMPTY")
+    }
+    const plainFailure = providerTextFailure(text)
+    if (plainFailure) {
+      throw new LlmBridgeError(
+        `${request.label ?? "生成"} 失败：${plainFailure.message}`,
+        plainFailure.code,
+        { text: text.slice(0, 800) },
+      )
     }
     return text
   }
