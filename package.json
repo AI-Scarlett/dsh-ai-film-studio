@@ -1,7 +1,7 @@
 {
   "name": "dsh-ai-film-studio",
   "version": "0.10.0",
-  "description": "DSH sidebar workbench for the Film Integration Gateway: AI screenwriter, gated 13-dimension review, screenplay breakdown, Storyboard Studio prompt workbench, versioned checkpoints, crew roles and GPU render operations.",
+  "description": "Standalone DSH short-drama workbench with an embedded project backend, AI screenplay review, breakdown, narrative design and Storyboard Studio prompt generation.",
   "license": "MIT",
   "private": false,
   "type": "module",
