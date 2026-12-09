@@ -8036,10 +8036,12 @@ window.__ModuleLoader__.load({
         setConstraintError("")
         try {
           const result = await auditProductionArtifact({ stage, text, context, project_id: projectId, model, source_id: sourceId })
-          setConstraintAudit(result)
           const rows = await loadProductionAudits(projectId).catch(() => [])
-          setConstraintAudits(rows.length ? rows : [result])
-          return result
+          const persisted = rows.find((item) => item.fingerprint === result.fingerprint) || result
+          setConstraintAudit(persisted)
+          const visibleRows = rows.length ? rows : [persisted]
+          setConstraintAudits(visibleRows)
+          return persisted
         } catch (failure) {
           setConstraintError(failure.message || String(failure))
           return null
