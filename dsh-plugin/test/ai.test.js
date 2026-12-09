@@ -309,9 +309,20 @@ test("the AI screenwriter expands a synopsis into a first episode", async () => 
     synopsis: "实习生顾言用三块钱买下旧琴箱，反杀看不起他的人。",
     genre: "都市逆袭",
     episodeCount: 1,
+    narrative: {
+      narrative_structure: "倒叙 + 单集卡点",
+      narrative_techniques: ["倒叙", "信息差"],
+      constraints: ["爽点必须由主角行动兑现"],
+    },
     model: { provider: "p", model: "m" },
   })
   assert.match(request.system, /AI 短剧编剧/)
+  assert.match(request.prompt, /叙事设计/)
+  assert.match(request.prompt, /项目信息里必须写明叙事方法/)
+  assert.match(request.prompt, /倒叙 \+ 单集卡点/)
+  assert.match(result.body, /项目信息/)
+  assert.match(result.body, /叙事结构/)
+  assert.match(result.body, /核心叙事手法/)
   assert.match(request.system, /项目信息/)
   assert.match(request.prompt, /黄金前3秒/)
   assert.match(request.prompt, /实习生顾言/)
@@ -324,7 +335,8 @@ test("the AI screenwriter expands a synopsis into a first episode", async () => 
   assert.match(request.prompt, /场次正文/)
   assert.equal(result.mode, "create")
   assert.match(result.body, /顾言/)
-  assert.ok(result.missing_modules.includes("项目信息"))
+  assert.ok(!result.missing_modules.includes("项目信息"))
+  assert.match(result.body, /叙事结构/)
   assert.ok(result.missing_modules.includes("故事梗概"))
 })
 

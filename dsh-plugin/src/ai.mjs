@@ -211,6 +211,31 @@ function stripFences(text) {
     .trim()
 }
 
+/**
+ * The screenplay's 项目信息 section is the contract the director and breakdown
+ * read first. If the model omitted the narrative method, put it back instead of
+ * trusting a prose instruction it may have skipped.
+ */
+function ensureNarrativeProjectInfo(body, narrative) {
+  if (!narrative || typeof narrative !== "object") return body
+  const text = String(body ?? "")
+  if (/叙事结构|叙事方法|叙事手法/.test(text)) return text
+  const techniques = Array.isArray(narrative.narrative_techniques) ? narrative.narrative_techniques.join("、") : ""
+  const information = Array.isArray(narrative.information_strategy) ? narrative.information_strategy.join("；") : ""
+  const emotion = Array.isArray(narrative.emotional_strategy) ? narrative.emotional_strategy.join("；") : ""
+  const block = [
+    `叙事结构：${narrative.narrative_structure || "按短剧单集节奏"}`,
+    `核心叙事手法：${techniques || "按叙事设计执行"}`,
+    `信息释放与情绪推进：${[information, emotion].filter(Boolean).join("；") || "按叙事设计的释放顺序与情绪曲线执行"}`,
+  ].join("\n")
+  const header = text.match(/^[ \t]*项目信息[^\n]*\n/m)
+  if (header) {
+    const at = header.index + header[0].length
+    return `${text.slice(0, at)}${block}\n${text.slice(at)}`
+  }
+  return `项目信息\n${block}\n\n${text}`
+}
+
 const DIMENSIONS = {
   commercial: ["commercial", "商业定位", "商业性", "题材吸引力"],
   structure: ["structure", "结构"],
@@ -487,7 +512,10 @@ ${body}`
   } catch {
     payload = null
   }
-  const nextBody = typeof payload?.body === "string" && payload.body.trim() ? payload.body.trim() : text
+  const nextBody = ensureNarrativeProjectInfo(
+    typeof payload?.body === "string" && payload.body.trim() ? payload.body.trim() : text,
+    request.narrative,
+  )
   const finalAudit = nextBody === text ? audit : auditRewritePreservation(body, nextBody)
   return {
     provider: request.model.provider,
@@ -740,6 +768,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
       }
     }
   }
+  text = ensureNarrativeProjectInfo(text, request.narrative)
   const structureCheck = auditScreenplayStructure(text)
   return {
     provider: selection.provider,
