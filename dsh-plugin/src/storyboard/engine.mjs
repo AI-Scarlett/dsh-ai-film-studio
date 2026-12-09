@@ -9,7 +9,7 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { auditShotTiming } from './timing.mjs'
+import { auditShotTiming, normalizeShotDuration, parseDurationInteger } from './timing.mjs'
 import { buildLanguageBrief, GENRE_STORIES, STYLE_GUIDES, resolveGenreProfile } from './language.mjs'
 
 /**
@@ -38,7 +38,7 @@ export const SHOT_FIELDS = [
 function fieldPresent(shot, field) {
   if (!shot || shot[field.key] === undefined || shot[field.key] === null) return false
   if (field.allowEmpty) return true
-  if (field.key === 'duration_sec') return Number(shot.duration_sec) > 0
+  if (field.key === 'duration_sec') return Number.isInteger(shot.duration_sec) && shot.duration_sec > 0
   return String(shot[field.key]).trim().length > 0
 }
 
@@ -255,7 +255,7 @@ ${genreText}
 
 ━━━━ 轴 C 单镜时长配额（${axes.budget.zh}）━━━━
 动作容量：最多 ${axes.budget.maxActions} 个；台词字数：最多 ${axes.budget.maxChars} 字；时间轴切片：${axes.budget.rule}
-超出容量时必须拆成多个连续短镜，不得在一镜内堆叠。
+时长约束：duration_sec 必须是秒的整数（如 2、3、4、5，禁止出现小数点）。超出容量时必须拆成多个连续短镜，不得在一镜内堆叠。
 
 ━━━━ 轴 D 画幅与音频 ━━━━
 画幅：${axes.aspect.zh} —— ${axes.aspect.rule}
@@ -275,7 +275,7 @@ ${learnedBlock(learned)}
 默认美学：写实电影、35mm 胶片质感、真实物理质感；按厂商语言表达，并始终保留厂商要求的纯净度尾句。
 
 ━━━━ 六大防崩坏红线（违反即作废，必须逐条自检）━━━━
-1. 时长不超载：动作数量与台词字数严格落入轴 C 配额；动作写多了就拆镜。
+1. 时长不超载：duration_sec 必须为秒的整数（禁止出现小数点），动作数量与台词字数严格落入轴 C 配额；动作写多了就拆镜。
 2. 双轴不冲突：题材只写运镜/节奏/微动作，风格只写服化道/环境/光影，两层不得互相污染。
 3. 一镜一运：T2V 与 I2V 每镜只允许一种主导运镜，禁止"推近同时横摇"这类冲突组合。
 4. 模态隔离：V2V 严禁写入新运镜或与原视频冲突的动作，只写替换变量（新角色外貌服饰、新环境材质光影）。
@@ -544,7 +544,7 @@ ${assetBlock(assets)}
 ${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
 ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
 【分镜要求】
-1. 时长：每镜 duration_sec 必须落在 ${axes.budget.min}~${axes.budget.max} 秒；动作上限 ${axes.budget.maxActions} 个；视频里可出声的台词上限 ${axes.budget.maxChars} 字（shots[].dialogue 字段仍必须保留台词/独白原文，可超出这个字数，供后期配音）。动作超载时拆成连续短镜，不要塞进一镜。
+1. 时长：每镜 duration_sec 必须是 ${axes.budget.min}~${axes.budget.max} 之间的整数秒（如 3、4、5，禁止出现小数点）；动作上限 ${axes.budget.maxActions} 个；视频里可出声的台词上限 ${axes.budget.maxChars} 字（shots[].dialogue 字段仍必须保留台词/独白原文，可超出这个字数，供后期配音）。动作超载时拆成连续短镜，不要塞进一镜。
 2. 镜头数：本段最多 ${maxShots} 镜，按叙事顺序，不要遗漏剧情转折。
 3. 每镜只写一种主导运镜（写在 camera 字段）。
 4. ${timelineNote}；需要切片的厂商，提示词里直接写成"0-2s：… 2-5s：…"的分段叙述。
@@ -557,7 +557,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
    - V2V：严禁写入新运镜或冲突动作，100% 只写替换变量（新角色外貌服饰 + 新环境材质光影）。
 8. 每条提示词都要以「${PURITY.zh}」或「${PURITY.en}」收尾，按厂商语言选择。
 9. 每条提示词必须写清导演台四要素：机位（方位+高度+距离）、站位（角色@九宫格位置+朝向+状态）、角度（类型+程度）、光照（主光方向+色温+环境光效+时段）；camera 字段只写主导运镜。默认写实电影、35mm 胶片质感。
-10. 台词时长按语速核算：正常约 4.2 字/秒，缓慢/低语约 3.2，急促约 5.2，爆发约 6；停顿按标点另计，动作再留 0.5 秒缓冲。duration_sec 必须 ≥ 台词时长 + 停顿 + 动作缓冲；超出就拆成多个连续短镜或精简台词，不能硬塞。
+10. 台词时长按语速核算：正常约 4.2 字/秒，缓慢/低语约 3.2，急促约 5.2，爆发约 6；停顿按标点另计，动作再留 0.5 秒缓冲。duration_sec 必须 ≥ 台词时长 + 停顿 + 动作缓冲，且向上取整为秒的整数（禁止出现小数点）；超出就拆成多个连续短镜或精简台词，不能硬塞。
 11. 输出 tone（平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白）和 speech_rate（slow/normal/fast/very_fast），供时长核算。
 12. 每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（引擎补）、duration_sec、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（AI 生成方式）。没有台词/音效就填空字符串，但字段不能省。
 13. 每镜还要写 emotion（本镜主导情绪）和 language_reason（为什么用这个景别/角度/运镜/构图/光影/转场）。情绪与题材基线冲突时，以剧情和人物为准，不要机械套题材模板。
@@ -572,7 +572,7 @@ ${slotNote}
     {
       "intent": "这一镜的叙事目的（≤30 字）",
       "scene_id": "SCENE_001 或场景名",
-      "duration_sec": ${axes.budget.min + 1},
+      "duration_sec": ${Math.min(axes.budget.max, axes.budget.min + 1)},
       "connect_prev": false,
       "refs": ["char_01", "scene_01"],
       "shot_size": "远景/全景/中景/近景/特写",
@@ -642,7 +642,11 @@ function planBlock(plan) {
         item?.editing_transition && `剪辑：${JSON.stringify(item.editing_transition)}`,
         item?.audio_mood && `声音：${JSON.stringify(item.audio_mood)}`,
       ].filter(Boolean).join('；')
-      return `#${index + 1}｜${planValue(item, 'time_range')}｜${planValue(item, 'duration_sec')}｜${planValue(item, 'camera')}｜${planValue(item, 'action')}｜${planValue(item, 'dialogue')}｜${planValue(item, 'scene')}｜${planConnectPrev(item) ? 'true' : 'false'}${director ? `｜${director}` : ''}`
+      const parsedPlanDuration = parseDurationInteger(item?.duration_sec ?? item?.duration_seconds)
+      const planDuration = Number.isFinite(parsedPlanDuration) && parsedPlanDuration > 0
+        ? String(parsedPlanDuration)
+        : planValue(item, 'duration_sec')
+      return `#${index + 1}｜${planValue(item, 'time_range')}｜${planDuration}｜${planValue(item, 'camera')}｜${planValue(item, 'action')}｜${planValue(item, 'dialogue')}｜${planValue(item, 'scene')}｜${planConnectPrev(item) ? 'true' : 'false'}${director ? `｜${director}` : ''}`
     })
     .join('\n')
 }
@@ -678,7 +682,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 2. camera、action、dialogue、duration_sec、time_range、connect_prev 已由拆解固定，原样保留，不要改写、不要补写；dialogue 即使静音模式也不得清空（它是后期配音台词，不是视频里必须出声的台词）。你只需要输出 index 对齐、refs、intent、prompts、negative_prompt。
 3. refs：填本镜真正需要的资产 id；画面不需要参考图就填空数组 []。
 4. 每镜只写一种主导运镜；camera 已固定，禁止改成其他运镜或叠加运镜。
-5. 时长以清单的 duration_sec 为准；动作与视频中可出声的台词仍须符合本档位配额（动作 ≤ ${axes.budget.maxActions}，可出声台词 ≤ ${axes.budget.maxChars} 字），超载时写得更精炼；dialogue 字段本身保留原文，不受字数上限影响。
+5. 时长以清单的 duration_sec 为准（秒的整数，禁止小数点）；动作与视频中可出声的台词仍须符合本档位配额（动作 ≤ ${axes.budget.maxActions}，可出声台词 ≤ ${axes.budget.maxChars} 字），超载时写得更精炼；dialogue 字段本身保留原文，不受字数上限影响。
 6. 台词：${axes.audio.zh}。${axes.audio.rule}。对白、独白、旁白都算台词；shots[].dialogue 必须保留清单原文。
 7. ${timelineNote}；需要切片的厂商，提示词里直接写成"0-2s：… 2-5s：…"的分段叙述。
 8. 三大模态写法的铁律：
@@ -747,13 +751,13 @@ ${neighbour('上一镜', previous)}
 ${neighbour('下一镜', next)}
 
 【当前这一镜（需要重绘）】
-第${shot.shot_id}镜｜意图：${shot.intent ?? ''}｜运镜：${shot.camera ?? ''}｜动作：${shot.action ?? ''}｜台词：${shot.dialogue ?? ''}｜时长：${shot.duration_sec}秒
+第${shot.shot_id}镜｜意图：${shot.intent ?? ''}｜运镜：${shot.camera ?? ''}｜动作：${shot.action ?? ''}｜台词：${shot.dialogue ?? ''}｜时长：${clampDuration(shot.duration_sec, axes.budget)}秒
 ${shot.prompts ? `现有提示词：${JSON.stringify(shot.prompts)}` : ''}
 
 ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
 
 【要求】
-1. 时长保持 ${axes.budget.min}~${axes.budget.max} 秒，动作不超过 ${axes.budget.maxActions} 个；视频中可出声台词不超过 ${axes.budget.maxChars} 字，dialogue 字段保留原文。
+1. 时长保持 ${axes.budget.min}~${axes.budget.max} 秒之间的整数（禁止出现小数点），动作不超过 ${axes.budget.maxActions} 个；视频中可出声台词不超过 ${axes.budget.maxChars} 字，dialogue 字段保留原文。
 2. 一镜一运；I2V 不重复参考图静态信息；V2V 不写新运镜。
 3. 每条提示词以「${PURITY.zh}」或「${PURITY.en}」收尾。
 4. 提示词写清导演台四要素：机位、站位、角度、光照；默认写实电影、35mm 胶片质感。
@@ -762,7 +766,7 @@ ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
 {
   "shot": {
     "intent": "叙事目的",
-    "duration_sec": ${shot.duration_sec ?? axes.budget.min + 1},
+    "duration_sec": ${clampDuration(shot.duration_sec, axes.budget)},
     "connect_prev": ${shot.connect_prev ? 'true' : 'false'},
     "refs": ${JSON.stringify(shot.refs ?? [])},
     "camera": "唯一主导运镜",
@@ -896,11 +900,9 @@ export function enforcePrompt(text, { vendor, modality, audioMode }) {
   return { text: value, notices }
 }
 
-/** Red line 1: clamp one duration to the picked budget. */
+/** Red line 1: clamp one duration to the picked integer-second budget. */
 function clampDuration(value, budget) {
-  const seconds = Math.round(Number(value))
-  if (!Number.isFinite(seconds) || seconds <= 0) return budget.min + 1
-  return Math.min(budget.max, Math.max(budget.min, seconds))
+  return normalizeShotDuration(value, { min: budget?.min, max: budget?.max })
 }
 
 /** `mm:ss` for one absolute second count. */
@@ -1118,7 +1120,16 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     }
     shots.push(shot)
     cursor += duration
-    if (duration !== Math.round(Number(raw?.duration_sec))) {
+    const rawNum = typeof raw?.duration_sec === 'number'
+      ? raw.duration_sec
+      : Number(String(raw?.duration_sec ?? '').trim().replace(/(秒|sec|seconds|s)$/i, '').trim())
+    if (Number.isFinite(rawNum) && rawNum !== duration) {
+      notices.push(
+        Number.isInteger(rawNum)
+          ? `第${shotId}镜时长已校正到 ${axes.budget.min}~${axes.budget.max} 秒区间`
+          : `第${shotId}镜时长已约束为整数秒（${duration}s）`
+      )
+    } else if (!Number.isFinite(rawNum)) {
       notices.push(`第${shotId}镜时长已校正到 ${axes.budget.min}~${axes.budget.max} 秒区间`)
     }
   }

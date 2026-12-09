@@ -270,7 +270,7 @@ window.__ModuleLoader__.load({
       "extract.approved": "剧本已通过审核，可以拆解",
       "extract.exists": "当前项目已有拆解结果：{shots} 个镜头。重新拆解会替换上一批拆解镜头，手动创建的镜头会保留。",
       "extract.shotDuration": "分镜时长区间",
-      "extract.shotDurationHint": "控制单镜时长；对白多会延长到上限，放不下再拆镜，不删台词。",
+      "extract.shotDurationHint": "控制单镜时长（必须为秒的整数，不出现小数点）；对白多会延长到上限，放不下再拆镜，不删台词。",
       "extract.selectionSummary": "本次拆解：单镜 {duration} · 题材 {genre} · 风格 {style}",
       "extract.genre": "叙事题材（视觉基线）",
       "extract.style": "画面风格（视觉基线）",
@@ -1058,7 +1058,7 @@ window.__ModuleLoader__.load({
       "extract.approved": "The screenplay is approved and ready to break down",
       "extract.exists": "This project already has a breakdown: {shots} shots. Running it again replaces those breakdown shots; manual shots stay.",
       "extract.shotDuration": "Shot duration range",
-      "extract.shotDurationHint": "Controls per-shot duration; longer dialogue extends to the upper bound, then split the shot instead of cutting lines.",
+      "extract.shotDurationHint": "Controls per-shot duration (integer seconds only, no decimals); longer dialogue extends to the upper bound, then split the shot instead of cutting lines.",
       "extract.selectionSummary": "This breakdown: per shot {duration} · genre {genre} · style {style}",
       "extract.genre": "Genre (visual baseline)",
       "extract.style": "Visual style (visual baseline)",
@@ -2095,14 +2095,25 @@ window.__ModuleLoader__.load({
       return parts.reduce((total, part) => total * 60 + Number(part), 0)
     }
 
+    function parseDurationInteger(value) {
+      if (typeof value === "number") return Number.isFinite(value) ? Math.round(value) : NaN
+      if (typeof value === "string") {
+        const cleaned = value.trim().replace(/(秒|sec|seconds|s)$/i, "").trim()
+        if (!cleaned) return NaN
+        const num = Number(cleaned)
+        return Number.isFinite(num) ? Math.round(num) : NaN
+      }
+      return NaN
+    }
+
     /** Project/report shot -> the plan shape the Storyboard lab engine consumes. */
     function planShotFrom(shot, index) {
       const attributes = (shot && shot.attributes) || {}
       const timeRange = String((shot && (shot.time_range || shot.timeRange)) || attributes["时间"] || "")
-      const explicitDuration = Number(shot && (shot.duration_sec ?? shot.duration_seconds))
+      const explicitDuration = parseDurationInteger(shot && (shot.duration_sec ?? shot.duration_seconds))
       const duration = Number.isFinite(explicitDuration) && explicitDuration > 0
         ? explicitDuration
-        : (secondsFromRange(timeRange) || 4)
+        : (Math.round(secondsFromRange(timeRange) || 0) || 4)
       return {
         id: String((shot && (shot.id || shot.shot_id)) || `plan_${index + 1}`),
         name: String((shot && shot.name) || `镜头 ${index + 1}`),
@@ -4235,7 +4246,7 @@ window.__ModuleLoader__.load({
               genres: [storedGenre || preferredRuleId(rules.genres, DEFAULT_GENRE_KEY)].filter(Boolean),
               style: storedStyle || preferredRuleId(rules.styles, DEFAULT_STYLE_KEY),
               duration_budget: stored.duration_budget || "auto",
-              duration_max: Number(stored.duration_max) || 20,
+              duration_max: Math.max(1, Math.min(20, Math.round(Number(stored.duration_max) || 20))),
               aspect_ratio: stored.aspect_ratio || "9:16",
               // Keep dialogue/monologue by default; silent_for_dubbing is an
               // explicit choice, not the default for a script with lines.
@@ -4560,7 +4571,7 @@ window.__ModuleLoader__.load({
             shot_id: target.shot_id || target.id,
             prompt,
             negative_prompt: shot.negative_prompt || "",
-            duration_seconds: shot.duration_sec,
+            duration_seconds: Math.max(1, Math.round(Number(shot.duration_sec) || 4)),
             parameters: {
               ...(target.parameters || {}),
               storyboard: {
@@ -4923,8 +4934,15 @@ window.__ModuleLoader__.load({
                 type: "number",
                 min: 1,
                 max: 20,
+                step: 1,
                 value: meta.duration_max ?? 20,
-                onChange: (event) => setMeta({ ...meta, duration_max: Number(event.target.value) || 20 }),
+                onChange: (event) => {
+                  const parsed = Math.round(Number(event.target.value))
+                  setMeta({
+                    ...meta,
+                    duration_max: Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.min(20, parsed)) : 20,
+                  })
+                },
               }))
             : null,
           h(Field, { label: t("workbench.aspect") },
@@ -5019,7 +5037,7 @@ window.__ModuleLoader__.load({
           h("strong", null, `#${shot.shot_id} · ${shot.time_range}`),
           h("div", { className: "fs-row" },
             shot.beat_type === "视觉补镜" ? h(Badge, { tone: "warn" }, t("workbench.visualFill")) : null,
-            h("span", { className: "fs-muted" }, `${shot.duration_sec}s${shot.connect_prev ? ` · ${t("workbench.connectPrev")}` : ""}`))),
+            h("span", { className: "fs-muted" }, `${Math.max(1, Math.round(Number(shot.duration_sec) || 1))}s${shot.connect_prev ? ` · ${t("workbench.connectPrev")}` : ""}`))),
         shot.camera ? h("p", { className: "fs-item-text" }, `${t("workbench.camera")}: ${shot.camera}`) : null,
         shot.action ? h("p", { className: "fs-item-text" }, `${t("workbench.action")}: ${shot.action}`) : null,
         shot.dialogue ? h("p", { className: "fs-item-text" }, `${t("workbench.dialogue")}: ${shot.dialogue}`) : null,

@@ -669,3 +669,24 @@ test("the AI route rejects unauthenticated calls and bad bodies", async () => {
   assert.equal(badRes.statusCode, 400)
   assert.equal(badRes.json().error.code, "BAD_REQUEST")
 })
+
+test("decomposition constrains fractional shot durations and timestamps to integer seconds", () => {
+  const document = normalizeDecomposition({
+    screenplay: { title: "整数时长", body: "第一场" },
+    shots: [
+      { duration_sec: 4.4, start_seconds: 0.4, end_seconds: 4.7, camera: "中景", action: "坐下" },
+      { duration_sec: "3.6s", camera: "特写", action: "抬头" },
+    ],
+  }, { title: "整数时长", body: "第一场", model: "p/m" })
+  assert.equal(document.shots[0].start_seconds, 0)
+  assert.equal(document.shots[0].end_seconds, 5)
+  assert.equal(document.shots[0].duration_sec, 5)
+  assert.equal(document.shots[1].start_seconds, 5)
+  assert.equal(document.shots[1].end_seconds, 9)
+  assert.equal(document.shots[1].duration_sec, 4)
+  for (const shot of document.shots) {
+    assert.equal(Number.isInteger(shot.duration_sec), true)
+    assert.equal(Number.isInteger(shot.start_seconds), true)
+    assert.equal(Number.isInteger(shot.end_seconds), true)
+  }
+})

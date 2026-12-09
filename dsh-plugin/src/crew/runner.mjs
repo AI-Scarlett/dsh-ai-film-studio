@@ -8,7 +8,26 @@
  */
 import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
 import { normalizeSelection } from "../ai.mjs"
+import { parseDurationInteger } from "../storyboard/timing.mjs"
 import { buildCrewPrompt, GLOBAL_RULES, ROLES } from "./roles.mjs"
+
+function normalizeCrewDurations(value) {
+  if (!value || typeof value !== "object") return value
+  if (Array.isArray(value)) {
+    for (const item of value) normalizeCrewDurations(item)
+    return value
+  }
+  for (const key of ["duration_sec", "duration_seconds"]) {
+    if (value[key] !== undefined && value[key] !== null && value[key] !== "") {
+      const parsed = parseDurationInteger(value[key])
+      if (Number.isFinite(parsed) && parsed > 0) value[key] = Math.max(1, parsed)
+    }
+  }
+  for (const child of Object.values(value)) {
+    if (child && typeof child === "object") normalizeCrewDurations(child)
+  }
+  return value
+}
 
 const VALID_STATUSES = new Set(["DRAFT", "REVIEW", "APPROVED", "LOCKED", "REVISION_REQUIRED", "ARCHIVED"])
 
@@ -89,6 +108,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       parseError = String(retryError?.message ?? retryError)
     }
   }
+  if (data && typeof data === "object") normalizeCrewDurations(data)
   const declaredStatus = typeof data?.status === "string" && VALID_STATUSES.has(data.status)
     ? data.status
     : null

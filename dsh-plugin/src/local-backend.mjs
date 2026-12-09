@@ -14,9 +14,34 @@ import { existsSync } from "node:fs"
 import { mkdir, readFile, readdir, unlink, writeFile, rename } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { parseDurationInteger } from "./storyboard/timing.mjs"
 
 const now = () => new Date().toISOString()
 const newId = (prefix) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 12)}`
+
+function normalizeImportedShotDurations(shot) {
+  if (!shot || typeof shot !== "object") return
+  for (const key of ["duration_sec", "duration_seconds"]) {
+    if (shot[key] !== undefined && shot[key] !== null && shot[key] !== "") {
+      const parsed = parseDurationInteger(shot[key])
+      if (Number.isFinite(parsed) && parsed > 0) shot[key] = Math.max(1, parsed)
+    }
+  }
+  for (const key of ["start_seconds", "end_seconds"]) {
+    if (shot[key] !== undefined && shot[key] !== null && shot[key] !== "") {
+      const num = Number(shot[key])
+      if (Number.isFinite(num)) shot[key] = Math.max(0, Math.round(num))
+    }
+  }
+}
+
+function parsePositiveIntegerSeconds(value) {
+  const num = typeof value === "number" ? value : Number(String(value ?? "").trim())
+  if (!Number.isFinite(num) || !Number.isInteger(num) || num <= 0) {
+    throw localError("invalid_payload", "duration_seconds must be a positive integer", 400)
+  }
+  return num
+}
 
 function localError(code, message, status = 400) {
   const error = new Error(message)
@@ -221,6 +246,9 @@ export function createLocalBackend(config = {}) {
       document.project_id = projectId
       document.analysis_version = Number(document.analysis_version || project.analysis_reports.length + 1)
       document.status = document.status || "draft"
+      if (Array.isArray(document.shots)) {
+        for (const shot of document.shots) normalizeImportedShotDurations(shot)
+      }
       project.analysis_reports.push(document)
       if (Array.isArray(document.characters)) project.characters = clone(document.characters)
       if (Array.isArray(document.scenes)) project.locations = clone(document.scenes)
@@ -228,6 +256,7 @@ export function createLocalBackend(config = {}) {
       if (Array.isArray(document.shots)) {
         for (const shot of document.shots) {
           const item = clone(shot)
+          normalizeImportedShotDurations(item)
           item.shot_id = item.shot_id || newId("decomp")
           item.source = "decomposition"
           item.screenplay_version = latest.version
@@ -291,12 +320,17 @@ export function createLocalBackend(config = {}) {
       const resolved = patches.map((patch) => {
         const shot = project.shots.find((item) => item.shot_id === patch.shot_id || item.id === patch.shot_id)
         if (!shot) throw localError("not_found", `shot ${patch.shot_id} not found`, 404)
+        if (patch.duration_seconds !== undefined && patch.duration_seconds !== null) {
+          parsePositiveIntegerSeconds(patch.duration_seconds)
+        }
         return [shot, patch]
       })
       for (const [shot, patch] of resolved) {
         for (const [key, value] of Object.entries(patch)) {
           if (key === "shot_id" || !editable.has(key)) continue
-          shot[key] = value
+          shot[key] = key === "duration_seconds" && value !== undefined && value !== null
+            ? parsePositiveIntegerSeconds(value)
+            : value
         }
         shot.updated_at = now()
       }
@@ -307,8 +341,16 @@ export function createLocalBackend(config = {}) {
     if (shotMatch && methodName === "PUT") {
       const shot = project.shots.find((item) => item.shot_id === decodeURIComponent(shotMatch[1]) || item.id === decodeURIComponent(shotMatch[1]))
       if (!shot) throw localError("not_found", "shot not found", 404)
+      if (body?.duration_seconds !== undefined && body?.duration_seconds !== null) {
+        parsePositiveIntegerSeconds(body.duration_seconds)
+      }
       const editable = new Set(["prompt", "negative_prompt", "reference_assets", "parameters", "duration_seconds", "seed", "scene_id"])
-      for (const [key, value] of Object.entries(body || {})) if (editable.has(key)) shot[key] = value
+      for (const [key, value] of Object.entries(body || {})) {
+        if (!editable.has(key)) continue
+        shot[key] = key === "duration_seconds" && value !== undefined && value !== null
+          ? parsePositiveIntegerSeconds(value)
+          : value
+      }
       shot.updated_at = now()
       await persist(project, "shot_updated")
       return shot

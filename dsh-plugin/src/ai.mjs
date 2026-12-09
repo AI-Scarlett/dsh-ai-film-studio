@@ -12,7 +12,7 @@ import { join } from "node:path"
 import { LlmBridgeError, parseJsonLoose } from "./llm.mjs"
 import { designNarrative, narrativeBrief } from "./narrative.mjs"
 import { readJsonBody } from "./proxy.mjs"
-import { estimateDialogueTiming } from "./storyboard/timing.mjs"
+import { estimateDialogueTiming, normalizeShotDuration } from "./storyboard/timing.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 
 /** Default review dimensions when the caller does not supply criteria. */
@@ -802,7 +802,7 @@ export async function listModelCatalog(bridge) {
   return { providers: catalog, default: bridge.current() ?? null }
 }
 
-const DECOMPOSE_SYSTEM = `你是 04 总导演/分镜导演，兼影视剧本拆解师。你把锁定剧本按用户给定的单镜时长区间拆成 AI 友好的分镜表，同时抽出对白、人物、物品和场景。对白、独白、旁白、画外音都要拆出来，不能只挑引号里的对话；独白/旁白 speaker 写「独白」或角色名，text 保留原文。每个镜头的 dialogue 必须是本镜的台词/独白原文，不能清空；分镜动作必须承接上一镜。单镜只放一个核心动作/情绪转折；复杂长动作拆成起势镜头+落点/反应镜头。每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（由系统补）、duration_sec、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（t2v/i2v/v2v/start_end），并写 emotion（主导情绪）与 language_reason（为什么用这个镜头语言）。另外写 narrative_purpose（叙事目的）、blocking_summary（站位/调度）、editing_transition（in_cut/out_cut）、audio_mood（ambient/bgm_cue）、script_anchor（本镜对应的剧本原文锚点，紧贴剧本句子/动作节拍）、beat_type（剧本节拍/视觉补镜）。每个场次必须写 opening_anchor（time 时间、location 地点、core_state 核心状态），该场第 1 镜或前 2 镜必须拍出这三要素，禁止擅自改时间、地点、天气、初始站位，禁止跳过环境交代。剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头的 script_anchor 认领，漏一条即拆解不合格。允许补空镜/细节特写/反应镜头，但必须把 beat_type 标成「视觉补镜」，且不得新增剧本没有的剧情事件、角色或台词。没有台词/音效填空字符串，字段不能省。开场硬约束：第 1 镜必须是剧本前 3 秒的强钩子，直接拍第一句冲突对白/第一个冲突动作/第一个强情绪，禁止用环境空镜、灯管、走廊、人物走路、铺垫闪回开场；如果剧本标了【0—3 秒｜强开场】或类似段落，第 1 镜必须逐字承接该段，不得提前跳到后面场景。只输出 JSON，不要 Markdown 代码块，不要解释。`
+const DECOMPOSE_SYSTEM = `你是 04 总导演/分镜导演，兼影视剧本拆解师。你把锁定剧本按用户给定的单镜时长区间拆成 AI 友好的分镜表，同时抽出对白、人物、物品和场景。对白、独白、旁白、画外音都要拆出来，不能只挑引号里的对话；独白/旁白 speaker 写「独白」或角色名，text 保留原文。每个镜头的 dialogue 必须是本镜的台词/独白原文，不能清空；分镜动作必须承接上一镜。单镜只放一个核心动作/情绪转折；复杂长动作拆成起势镜头+落点/反应镜头。每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（由系统补）、duration_sec（秒的整数，禁止出现小数点）、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（t2v/i2v/v2v/start_end），并写 emotion（主导情绪）与 language_reason（为什么用这个镜头语言）。另外写 narrative_purpose（叙事目的）、blocking_summary（站位/调度）、editing_transition（in_cut/out_cut）、audio_mood（ambient/bgm_cue）、script_anchor（本镜对应的剧本原文锚点，紧贴剧本句子/动作节拍）、beat_type（剧本节拍/视觉补镜）。每个场次必须写 opening_anchor（time 时间、location 地点、core_state 核心状态），该场第 1 镜或前 2 镜必须拍出这三要素，禁止擅自改时间、地点、天气、初始站位，禁止跳过环境交代。剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头的 script_anchor 认领，漏一条即拆解不合格。允许补空镜/细节特写/反应镜头，但必须把 beat_type 标成「视觉补镜」，且不得新增剧本没有的剧情事件、角色或台词。没有台词/音效填空字符串，字段不能省。开场硬约束：第 1 镜必须是剧本前 3 秒的强钩子，直接拍第一句冲突对白/第一个冲突动作/第一个强情绪，禁止用环境空镜、灯管、走廊、人物走路、铺垫闪回开场；如果剧本标了【0—3 秒｜强开场】或类似段落，第 1 镜必须逐字承接该段，不得提前跳到后面场景。只输出 JSON，不要 Markdown 代码块，不要解释。`
 
 function toArray(value) {
   return Array.isArray(value) ? value : []
@@ -820,9 +820,7 @@ function stamp(totalSeconds) {
 }
 
 function clampDuration(value) {
-  const number = Number(value)
-  if (!Number.isFinite(number)) return 4
-  return Math.max(1, Math.min(20, Math.round(number)))
+  return normalizeShotDuration(value, { min: 1, max: 20, fallback: 4 })
 }
 
 /** Normalize a model's decomposition into the analysis document shape. */
@@ -872,9 +870,12 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
     })
     const needed = timing.total_seconds > 0 ? timing.total_seconds + 0.6 : 0
     const duration = clampDuration(Math.max(rawDuration, Math.ceil(needed)))
-    const start = Number.isFinite(Number(item?.start_seconds)) ? Number(item.start_seconds) : cursor
-    const declaredEnd = Number.isFinite(Number(item?.end_seconds)) ? Number(item.end_seconds) : 0
+    const rawStart = Number(item?.start_seconds)
+    const start = Number.isFinite(rawStart) ? Math.max(0, Math.round(rawStart)) : cursor
+    const rawDeclaredEnd = Number(item?.end_seconds)
+    const declaredEnd = Number.isFinite(rawDeclaredEnd) ? Math.max(0, Math.round(rawDeclaredEnd)) : 0
     const end = Math.max(start + duration, declaredEnd)
+    const shotDuration = Math.max(1, Math.round(end - start))
     const timeRange = String(`${stamp(start)} - ${stamp(end)}`)
     cursor = end
     const scriptAnchor = String(item?.script_anchor || item?.source_text || item?.source_quote || item?.script_quote || "").trim()
@@ -885,7 +886,7 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
       time_range: timeRange,
       start_seconds: start,
       end_seconds: end,
-      duration_sec: Math.max(1, end - start),
+      duration_sec: shotDuration,
       camera,
       action,
       dialogue,
@@ -893,7 +894,7 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
       speech_rate: timing.rate,
       speech_tone: timing.tone,
       timing_needed_sec: Math.round(needed * 10) / 10,
-      timing_warning: needed > 20 || (needed > 0 && needed > end - start + 0.15),
+      timing_warning: needed > 20 || (needed > 0 && needed > shotDuration + 0.15),
       scene_id: String(item?.scene_id || item?.scene || ""),
       shot_size: String(item?.shot_size || item?.shot_size_intent || ""),
       angle: String(item?.angle || item?.camera_angle || ""),
@@ -1023,19 +1024,19 @@ function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, langua
   const rules = compact
     ? `1. 台词只保留 speaker、at、text；对白、独白、旁白、画外音都要拆，独白/旁白 speaker 写「独白」或角色名；
 2. characters/items/scenes 只保留 name，description 留空字符串；
-3. 每镜只保留 duration_sec、camera、action（不超过 40 字）、dialogue、scene；dialogue 必须是本镜的台词/独白原文，不能清空；
+3. 每镜只保留 duration_sec（必须是秒的整数，禁止出现小数点）、camera、action（不超过 40 字）、dialogue、scene；dialogue 必须是本镜的台词/独白原文，不能清空；
 4. 不要输出 screenplay、time_range、start_seconds、end_seconds；总输出不超过 2000 字。`
     : `1. 台词逐条列出，保留 speaker、at、text；对白、独白、旁白、画外音都要拆，独白/旁白 speaker 写「独白」或角色名，text 保留原文，不要概括、不要省略；
 2. 人物描述不超过 40 字，物品不超过 30 字，场景不超过 50 字；
 3. 分镜按时间顺序，单镜时长落在用户给定区间内、单核心动作/情绪转折，动作必须承接上一镜（位置、视线、动作的连续）；action 不超过 60 字；shots[].dialogue 必须是本镜的台词/独白原文，不能清空；每镜必须写全 scene_id、shot_size、angle、camera、composition、image_description、action、expression、dialogue、sfx、lighting、transition、ai_mode，并补 narrative_purpose、blocking_summary、editing_transition、audio_mood；
-4. 不要输出 screenplay、time_range、start_seconds、end_seconds；duration_sec 为 1-20 的整数；按台词语速/动作需要给足，不要硬套 3-5 秒；总输出不超过 4000 字；
+4. 不要输出 screenplay、time_range、start_seconds、end_seconds；duration_sec 必须是 1-20 的整数秒（禁止出现小数点）；按台词语速/动作需要给足，不要硬套 3-5 秒；总输出不超过 4000 字；
 5. 每个场次必须写 opening_anchor（time/location/core_state）；该场第 1 镜或前 2 镜必须拍出这三要素，禁止改时间、地点、天气、初始站位，禁止无铺垫跳过环境；
 6. 每镜必须写 script_anchor（本镜对应的剧本原文/动作节拍）；剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头认领，漏一条即拆解不合格；
 7. beat_type 只允许「剧本节拍」或「视觉补镜」。允许补空镜/细节特写/反应镜头，但必须标「视觉补镜」，且不得新增剧本没有的剧情事件、角色或台词。`
   return `这是剧本《${title || "未命名剧本"}》的第 ${index}/${total} 段。只拆解这一段，不要复述全文，不要编造其他段的情节。
 
 【单镜时长区间｜${DECOMPOSE_SHOT_RANGES[durationBudget] || DECOMPOSE_SHOT_RANGES.auto}】
-按这个区间拆镜头。台词/独白放不下时，优先延长到区间上限；仍放不下再拆镜，不要为了套时长删台词。
+按这个区间拆镜头（duration_sec 必须是秒的整数，禁止小数点）。台词/独白放不下时，优先延长到区间上限；仍放不下再拆镜，不要为了套时长删台词。
 ${index === 1 ? "【开场硬约束｜第 1 镜】第 1 镜必须直接承接剧本前 3 秒的强钩子：第一句冲突对白、第一个冲突动作或第一个强情绪。禁止环境空镜、灯管、走廊、人物走路、铺垫闪回开场；剧本标了【0—3 秒｜强开场】就逐字承接，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
 {
   "dialogues": [{"speaker": "人物1", "at": "00:00", "text": "台词"}],

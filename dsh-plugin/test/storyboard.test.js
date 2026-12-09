@@ -719,3 +719,40 @@ test("a truncated normal scene falls back to one shot instead of failing the who
   assert.ok(result.notices.some((notice) => notice.includes("单镜重试") || notice.includes("单镜降级")))
 })
 
+test("shot durations are constrained to integer seconds across prompts and normalization", () => {
+  const axes = resolveAxes(rules, meta())
+  const assets = { characters: [], scenes: [], props: [] }
+  const prompt = buildShotsPrompt({
+    rules,
+    meta: meta(),
+    learned: [],
+    scene: { title: "第一场", text: "顾言推门。" },
+    assets,
+    maxShots: 2,
+  })
+  assert.match(prompt.system, /整数/)
+  assert.match(prompt.prompt, /整数秒/)
+
+  const normalized = normalizeShots([
+    { duration_sec: 4.4, camera: "固定", action: "甲抬头", dialogue: "", connect_prev: false, refs: [], prompts: {} },
+    { duration_sec: "3.6s", camera: "推近", action: "乙转身", dialogue: "", connect_prev: true, refs: [], prompts: {} },
+  ], { axes, assets })
+  assert.equal(normalized.shots[0].duration_sec, 4)
+  assert.equal(normalized.shots[1].duration_sec, 4)
+  assert.equal(Number.isInteger(normalized.shots[0].duration_sec), true)
+  assert.equal(Number.isInteger(normalized.shots[1].duration_sec), true)
+  assert.equal(normalized.shots[0].time_range, "00:00 - 00:04")
+  assert.equal(normalized.shots[1].time_range, "00:04 - 00:08")
+  assert.ok(normalized.notices.some((notice) => notice.includes("整数秒")))
+
+  const planned = normalizePlannedShots([
+    { index: 1, refs: [], prompts: {} },
+  ], {
+    axes,
+    assets,
+    plan: [{ shot_id: 1, duration_sec: 4.5, camera: "固定", action: "甲抬头", dialogue: "", connect_prev: false }],
+  })
+  assert.equal(planned.shots[0].duration_sec, 5)
+  assert.equal(Number.isInteger(planned.shots[0].duration_sec), true)
+})
+

@@ -129,3 +129,28 @@ test("a malformed crew answer is kept as raw text with PARSE_ERROR", async () =>
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test("crew role outputs normalize fractional shot durations to integer seconds", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "film-crew-duration-"))
+  try {
+    const store = await new CrewStore({ dataDir: dir }).open()
+    const bridge = {
+      current: () => ({ provider: "p", model: "m" }),
+      complete: async () => JSON.stringify({
+        status: "DRAFT",
+        shots: [{ shot_id: "SHOT_001", duration_sec: 4.6 }],
+      }),
+    }
+    const result = await runCrewRole({
+      bridge,
+      store,
+      roleId: "04",
+      project: PROJECT,
+      model: { provider: "p", model: "m" },
+    })
+    assert.equal(result.output.data.shots[0].duration_sec, 5)
+    assert.equal(Number.isInteger(result.output.data.shots[0].duration_sec), true)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

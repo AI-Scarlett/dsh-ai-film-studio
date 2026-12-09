@@ -9,6 +9,7 @@ import { LlmBridgeError } from "./llm.mjs"
 import { normalizeSelection } from "./ai.mjs"
 import { readJsonBody } from "./proxy.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
+import { parseDurationInteger } from "./storyboard/timing.mjs"
 import {
   buildAssetPrompt,
   buildGoldenPrompt,
@@ -105,7 +106,13 @@ function planItems(planShots) {
   if (!Array.isArray(planShots)) return []
   return planShots
     .filter((item) => item != null)
-    .map((item) => (typeof item === "object" ? item : { action: String(item) }))
+    .map((item) => {
+      if (typeof item !== "object") return { action: String(item) }
+      const raw = item.duration_sec ?? item.duration_seconds
+      const parsed = parseDurationInteger(raw)
+      if (!Number.isFinite(parsed) || parsed <= 0) return item
+      return { ...item, duration_sec: Math.max(1, parsed) }
+    })
 }
 
 /** The scene labels a fixed shot list declares, without duplicates. */

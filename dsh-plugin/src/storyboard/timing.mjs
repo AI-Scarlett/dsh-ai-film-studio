@@ -60,6 +60,37 @@ export function countSpeechChars(text) {
 const round1 = (value) => Math.round(Number(value) * 10) / 10
 
 /**
+ * Parse a shot duration into an integer number of seconds (no decimals).
+ * Accepts numbers and strings like `"4.5"`, `"5s"`, `"5秒"`.
+ */
+export function parseDurationInteger(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.round(value) : NaN
+  if (typeof value === 'string') {
+    const cleaned = value.trim().replace(/(秒|sec|seconds|s)$/i, '').trim()
+    if (!cleaned) return NaN
+    const num = Number(cleaned)
+    return Number.isFinite(num) ? Math.round(num) : NaN
+  }
+  return NaN
+}
+
+/**
+ * Clamp and round a shot duration to a positive integer second count.
+ * @param {unknown} value
+ * @param {{min?: number, max?: number, fallback?: number}} [options]
+ */
+export function normalizeShotDuration(value, { min = 1, max = 20, fallback } = {}) {
+  const lower = Math.max(1, Math.round(Number(min) || 1))
+  const upper = Math.max(lower, Math.round(Number(max) || 20))
+  const parsed = parseDurationInteger(value)
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    const defaultValue = Number.isFinite(Number(fallback)) ? Math.round(Number(fallback)) : Math.min(upper, lower + 1)
+    return Math.min(upper, Math.max(lower, defaultValue))
+  }
+  return Math.min(upper, Math.max(lower, parsed))
+}
+
+/**
  * Estimate one line's spoken duration.
  * @param {string} text dialogue/monologue, optionally prefixed with "角色：".
  * @param {object} options `{ tone, speaker, isOS, rate: 'slow'|'normal'|'fast'|'very_fast'|number }`.
@@ -101,8 +132,8 @@ export function recommendShotDuration({ dialogue, action = '', tone, budget = {}
   const clauses = String(action ?? '').split(/[，。；,;]/).filter((piece) => piece.trim()).length
   const actionBuffer = Math.min(1.4, 0.45 + clauses * 0.15)
   const needed = timing.total_seconds > 0 ? timing.total_seconds + actionBuffer : 0
-  const lower = Number(budget.min) || 1
-  const upper = Number(budget.max) || 10
+  const lower = Math.max(1, Math.round(Number(budget.min) || 1))
+  const upper = Math.max(lower, Math.round(Number(budget.max) || 10))
   const recommended = needed > 0 ? Math.max(lower, Math.min(upper, Math.ceil(needed))) : lower
   return {
     timing,
@@ -118,9 +149,10 @@ export function recommendShotDuration({ dialogue, action = '', tone, budget = {}
  * @returns audit `{ timing, needed_seconds, recommended_seconds, over_budget, shortfall_seconds, warning }`.
  */
 export function auditShotTiming({ dialogue, action, duration_sec, tone, rate, budget } = {}) {
-  const normalizedBudget = budget ?? { min: 1, max: Math.max(10, Number(duration_sec) || 10) }
+  const parsedDuration = parseDurationInteger(duration_sec)
+  const duration = Number.isFinite(parsedDuration) && parsedDuration > 0 ? Math.max(1, parsedDuration) : 0
+  const normalizedBudget = budget ?? { min: 1, max: Math.max(10, duration || 10) }
   const recommendation = recommendShotDuration({ dialogue, action, tone, rate, budget: normalizedBudget })
-  const duration = Number(duration_sec) || 0
   const shortfall = recommendation.needed_seconds > duration
     ? round1(recommendation.needed_seconds - duration)
     : 0

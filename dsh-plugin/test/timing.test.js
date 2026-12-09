@@ -4,6 +4,8 @@ import {
   auditShotTiming,
   estimateDialogueTiming,
   inferTone,
+  normalizeShotDuration,
+  parseDurationInteger,
   recommendShotDuration,
 } from "../src/storyboard/timing.mjs"
 
@@ -40,4 +42,23 @@ test("a line longer than the duration budget is flagged", () => {
   })
   assert.equal(audit.warning, true)
   assert.ok(audit.shortfall_seconds > 0)
+})
+
+test("shot duration helpers constrain durations to integer seconds without decimals", () => {
+  assert.equal(parseDurationInteger(4.4), 4)
+  assert.equal(parseDurationInteger(4.6), 5)
+  assert.equal(parseDurationInteger("3.7s"), 4)
+  assert.equal(parseDurationInteger("5秒"), 5)
+  assert.equal(normalizeShotDuration(3.6, { min: 2, max: 5 }), 4)
+  assert.equal(normalizeShotDuration(9.8, { min: 3, max: 5 }), 5)
+  assert.equal(normalizeShotDuration(0.2, { min: 2, max: 5 }), 3)
+  const audit = auditShotTiming({
+    dialogue: "顾言：好。",
+    action: "顾言点头",
+    duration_sec: "4.5s",
+    budget: { min: 3, max: 5 },
+  })
+  assert.equal(audit.duration_seconds, 5)
+  assert.equal(Number.isInteger(audit.duration_seconds), true)
+  assert.equal(Number.isInteger(audit.recommended_seconds), true)
 })
