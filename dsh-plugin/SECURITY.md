@@ -1,27 +1,25 @@
 # Security
 
-This plugin is a thin client for Film Integration Gateway. The default is a
-localhost gateway; a reviewed LAN deployment can opt in explicitly.
+## Default local mode
 
-## Gateway credentials
+The normal workflow uses the Host-embedded project backend. Project data is written under `$DSH_HOME/film-studio-data` (usually `~/.dsh/film-studio-data` when `DSH_HOME` is unset). The Client does not hold model-provider credentials; AI work uses the model routes configured in DSH. The plugin does not start ComfyUI, FFmpeg, GPU workers, or a separate Gateway in local mode.
 
-- Default gateway address is `127.0.0.1`. Non-local gateway URLs are rejected unless the host config sets `allowRemoteGateway: true`, and `allowedGatewayHosts` can pin the exact host.
-- Remote gateways must still use a bearer token; plain HTTP is only acceptable on a trusted LAN or through an SSH tunnel.
-- The API token is read from the config, the environment variable named by `gatewayTokenEnv` (default `FILM_STUDIO_API_TOKEN`), or `~/.dsh/film-studio.token`. It is not written to logs, page state, or tool results.
+## Optional legacy remote Gateway
+
+Remote mode is opt-in. Non-local Gateway URLs are rejected unless `allowRemoteGateway: true` is set, and `allowedGatewayHosts` can constrain the exact target host. Deployments should use HTTPS or a trusted encrypted tunnel; plain HTTP should only be used on a protected network. The bearer token is read by the Host from plugin config, the environment variable named by `gatewayTokenEnv` (default `FILM_STUDIO_API_TOKEN`), or `~/.dsh/film-studio.token`. It is never placed in browser page state or returned in route responses.
 
 ## Browser bridge
 
-The workbench page runs in the same window as DSH, so it reaches the gateway
-through the Host route `/film-studio` instead of holding credentials:
+- Requests are admitted by the DSH Connection Host/Origin fence and browser-session authentication before business logic runs.
+- The `/film-studio` route only accepts catalogued API operations; it is not an open HTTP proxy.
+- JSON command bodies have a configured size bound; project IDs and upload names are validated.
+- The Client calls same-origin Host endpoints and never sends a Gateway token itself.
 
-- Every request is admitted by DSH Connection (`requestRejection`): Host/Origin fence plus browser-session authentication. An unauthenticated page receives 401/403 before any gateway call.
-- The route is a closed allowlist of catalogued operations (`/film-studio/api/call`); it is not an open HTTP proxy, and unknown operation names are refused.
-- JSON command bodies are capped at 4 MiB; project ids and upload file names are validated before use.
-- Uploads stream the browser body to the gateway ingest endpoint, and render previews stream gateway bytes back; neither writes files on the DSH machine.
-- `/film-studio/api/state` reports the gateway URL, remote/local mode, and whether a token is configured — never the token itself.
+## Data and scope
 
-## Behaviour
+- Project, screenplay, crew, and storyboard data are user-owned local files. Back them up before uninstalling or moving DSH data directories.
+- Character `ethnicity` and `cultural_style` are explicit creative inputs. The plugin keeps them orthogonal and does not infer clothing, religion, personality, or background from ethnicity.
+- The current plugin does not offer video analysis, ComfyUI controls, GPU scheduling, or direct video rendering.
+- The plugin does not modify DSH core code or official DSH packages.
 
-- The plugin does not start Qwen, ComfyUI, or FFmpeg itself.
-- Model or node updates are not exposed as tools or buttons.
-- Overwriting approved screenplays, deleting assets, and editing ComfyUI workflows require an explicit confirmation at the gateway; none of those confirmation-free paths are wired into the page.
+For vulnerability reports, use the repository's private security contact where available. Do not include bearer tokens, model keys, private screenplays, or complete user-data directories in public issues.

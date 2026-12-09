@@ -176,3 +176,49 @@ test("the embedded backend enforces integer-second shot durations", async () => 
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test("the embedded backend persists project world_defaults and character ethnicity/cultural_style", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "film-local-world-"))
+  try {
+    const backend = createLocalBackend({ localDataDir: dir })
+    const project = await backend.callGateway({
+      method: "POST",
+      path: "/api/projects",
+      body: {
+        name: "跨国商战",
+        world_defaults: { ethnicity: "东亚裔 / 黄种人", cultural_style: "现代都市商务" },
+      },
+    })
+    assert.deepEqual(project.world_defaults, {
+      ethnicity: "东亚裔 / 黄种人",
+      cultural_style: "现代都市商务",
+    })
+
+    const savedCast = await backend.callGateway({
+      method: "PUT",
+      path: "/api/projects/{project_id}/characters",
+      args: { project_id: project.project_id },
+      body: {
+        items: [
+          { name: "林晚", ethnicity: "东亚裔 / 黄种人", cultural_style: "现代都市商务" },
+          { name: "塔里克", ethnicity: " 中东 / 阿拉伯裔 ", cultural_style: " 现代街头休闲 " },
+        ],
+      },
+    })
+    assert.equal(savedCast.characters[1].ethnicity, "中东 / 阿拉伯裔")
+    assert.equal(savedCast.characters[1].cultural_style, "现代街头休闲")
+
+    const patched = await backend.callGateway({
+      method: "PUT",
+      path: "/api/projects/{project_id}",
+      args: { project_id: project.project_id },
+      body: { world_defaults: { cultural_style: "赛博朋克 / 未来机能风" } },
+    })
+    assert.deepEqual(patched.world_defaults, {
+      ethnicity: "东亚裔 / 黄种人",
+      cultural_style: "赛博朋克 / 未来机能风",
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

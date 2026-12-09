@@ -756,3 +756,50 @@ test("shot durations are constrained to integer seconds across prompts and norma
   assert.equal(Number.isInteger(planned.shots[0].duration_sec), true)
 })
 
+test("storyboard engine separates biological ethnicity and cultural attire across asset and shot stages", () => {
+  const worldMeta = {
+    ...meta(),
+    world_defaults: { ethnicity: "东亚裔 / 黄种人", cultural_style: "现代都市商务" },
+  }
+  const known = {
+    characters: [
+      { name: "林晚", description: "冷静干练" },
+      { name: "塔里克", ethnicity: "中东 / 阿拉伯裔", cultural_style: "现代都市商务", description: "商业投资人" },
+    ],
+    scenes: [],
+    props: [],
+  }
+  const assetReq = buildAssetPrompt({
+    rules,
+    meta: worldMeta,
+    learned: [],
+    scene: { title: "第一场", text: "林晚与塔里克在会议室会面。" },
+    existing: { characters: [], scenes: [], props: [] },
+    known,
+  })
+  assert.match(assetReq.system, /生物族裔与文化服饰分离规范/)
+  assert.match(assetReq.prompt, /项目默认族裔与文化服饰基调/)
+  assert.match(assetReq.prompt, /char｜林晚｜族裔=东亚裔 \/ 黄种人｜文化服饰=现代都市商务/)
+  assert.match(assetReq.prompt, /char｜塔里克｜族裔=中东 \/ 阿拉伯裔｜文化服饰=现代都市商务/)
+  assert.match(assetReq.prompt, /"ethnicity"/)
+  assert.match(assetReq.prompt, /"cultural_style"/)
+
+  const shotsReq = buildShotsPrompt({
+    rules,
+    meta: worldMeta,
+    learned: [],
+    scene: { title: "第一场", text: "塔里克推门进入。" },
+    assets: {
+      characters: [
+        { id: "char_01", name: "林晚", anchors: ["黑直发", "深灰西装"] },
+        { id: "char_02", name: "塔里克", ethnicity: "中东 / 阿拉伯裔", cultural_style: "现代都市商务", anchors: ["小麦色皮肤", "深色风衣"] },
+      ],
+      scenes: [],
+      props: [],
+    },
+    maxShots: 3,
+  })
+  assert.match(shotsReq.system, /生物族群与文化服饰防漂移准则/)
+  assert.match(shotsReq.prompt, /char_01｜角色｜林晚｜族裔=东亚裔 \/ 黄种人｜文化服饰=现代都市商务/)
+  assert.match(shotsReq.prompt, /char_02｜角色｜塔里克｜族裔=中东 \/ 阿拉伯裔｜文化服饰=现代都市商务/)
+})

@@ -126,16 +126,23 @@ test("both locales carry the same keys and the sidebar label resolves", () => {
   assert.equal(sidebar.options.label(), "t:filmStudio:panel")
 })
 
-test("the sidebar icon renders an svg at the requested size", () => {
+test("the sidebar renders the embedded image1.png icon at the requested size", () => {
   const { plugin } = loadPlugin()
   const { ctx, registered } = fakeContext()
   plugin.apply(ctx)
   const sidebar = registered.find((item) => item.options.name === "sidebar.panellist")
   const element = sidebar.component({ size: 22, active: true })
-  assert.equal(element.type, "svg")
+  assert.equal(element.type, "img")
   assert.equal(element.props.width, 22)
   assert.equal(element.props.height, 22)
+  assert.match(element.props.src, /^data:image\/png;base64,/)
   assert.equal(element.props["aria-hidden"], true)
+  const binary = Buffer.from(element.props.src.slice("data:image/png;base64,".length), "base64")
+  assert.deepEqual(Array.from(binary.subarray(0, 8)), [137, 80, 78, 71, 13, 10, 26, 10])
+  assert.match(SOURCE, /族裔与文化服饰双层设定/)
+  assert.match(SOURCE, /visual_dna_locked\.ethnicity/)
+  assert.match(SOURCE, /ethnicity_visual_anchors/)
+  assert.match(SOURCE, /costumes\[COSTUME_ID\/character_id\/cultural_style/)
 })
 
 test("the workbench registers every operation the gateway exposes", async () => {

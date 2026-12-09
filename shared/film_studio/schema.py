@@ -54,7 +54,7 @@ def evidence_item(raw, index):
 def entity(raw, kind, index):
     item = _require_mapping(raw, f"{kind}[{index}]")
     name = _string(item.get("name"), f"{kind}[{index}].name", required=True, allow_empty=False)
-    return {
+    normalized = {
         "id": item.get("id") or f"{kind}_{index + 1:03d}",
         "name": name,
         "description": _string(item.get("description"), f"{kind}[{index}].description") or "",
@@ -65,6 +65,11 @@ def entity(raw, kind, index):
         "user_edits": _list(item.get("user_edits"), f"{kind}[{index}].user_edits"),
         "confidence": _marker(item.get("confidence"), f"{kind}[{index}].confidence"),
     }
+    if item.get("ethnicity") is not None:
+        normalized["ethnicity"] = (_string(item.get("ethnicity"), f"{kind}[{index}].ethnicity") or "").strip()
+    if item.get("cultural_style") is not None:
+        normalized["cultural_style"] = (_string(item.get("cultural_style"), f"{kind}[{index}].cultural_style") or "").strip()
+    return normalized
 
 
 def shot(raw, index):

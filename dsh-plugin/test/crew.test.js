@@ -154,3 +154,23 @@ test("crew role outputs normalize fractional shot durations to integer seconds",
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test("crew roles 03, 07, 09, 10, 11 enforce orthogonal ethnicity and cultural_style", () => {
+  const byId = new Map(ROLES.map((role) => [role.id, role]))
+  assert.match(byId.get("03").system, /"ethnicity","cultural_style"/)
+  assert.match(byId.get("07").system, /"ethnicity","ethnicity_visual_anchors"/)
+  assert.match(byId.get("07").system, /"cultural_style"/)
+  assert.match(byId.get("09").system, /cultural_style/)
+  assert.match(byId.get("10").system, /ethnicity_visual_anchors/)
+  assert.match(byId.get("11").system, /身份锚点/)
+
+  const prompt = buildCrewPrompt(byId.get("07"), {
+    project: {
+      ...PROJECT,
+      world_defaults: { ethnicity: "中东 / 阿拉伯裔", cultural_style: "现代都市商务" },
+    },
+  })
+  assert.match(prompt, /项目默认族裔与文化服饰基调/)
+  assert.match(prompt, /中东 \/ 阿拉伯裔/)
+  assert.match(prompt, /现代都市商务/)
+})

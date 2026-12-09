@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "AI film studio workbench",
-    "description": "Adds a sidebar workbench for the Film Integration Gateway: projects, asset upload, video analysis, screenplay, storyboards, H3 renders, reviews and GPU status as visual operations.",
+    "title": "AI Film Studio",
+    "description": "A DSH sidebar short-drama workbench with an embedded project backend, AI screenwriting and review, screenplay breakdown, two-axis character visual profiles, a 12-role virtual crew, and storyboard prompt generation.",
     "detail": "docs/DETAIL.md"
   }
 }

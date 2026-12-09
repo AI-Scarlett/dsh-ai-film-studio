@@ -188,7 +188,7 @@ export async function generateStoryboard({
   const assetBatches = buildAssetBatches(knownForAssets)
   const extractedAll = { characters: [], scenes: [], props: [] }
   const collectAssets = (payload) => {
-    const normalized = normalizeAssets(payload, locked)
+    const normalized = normalizeAssets(payload, locked, { known, worldDefaults: axes.worldDefaults })
     notices.push(...normalized.notices)
     for (const kind of ["characters", "scenes", "props"]) extractedAll[kind].push(...(normalized[kind] ?? []))
   }
@@ -256,7 +256,7 @@ export async function generateStoryboard({
   }
   const extracted = extractedAll
   const merged = mergeAssets(locked, extracted)
-  const covered = known ? ensureKnownAssets(merged, known) : null
+  const covered = known ? ensureKnownAssets(merged, known, axes.worldDefaults) : null
   if (covered) notices.push(...covered.notices)
   if (covered) {
     // The batched asset calls may still skip a known entity. Fill those one by
@@ -270,7 +270,16 @@ export async function generateStoryboard({
     for (const { kind, item } of missing.slice(0, 12)) {
       if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
       try {
-        const single = { characters: [], scenes: [], props: [], [kind]: [{ name: item.name, description: item.description || "" }] }
+        const single = {
+          characters: [],
+          scenes: [],
+          props: [],
+          [kind]: [{
+            name: item.name,
+            description: item.description || "",
+            ...(kind === "characters" ? { ethnicity: item.ethnicity || "", cultural_style: item.cultural_style || "" } : {}),
+          }],
+        }
         const request = buildAssetPrompt({
           rules,
           meta,
@@ -292,11 +301,13 @@ export async function generateStoryboard({
           maxTokens: 4096,
           label: "补齐资产提示词",
         })
-        const normalized = normalizeAssets(payload, locked)
+        const normalized = normalizeAssets(payload, locked, { known: single, worldDefaults: axes.worldDefaults })
         const found = (normalized[kind] ?? []).find((entry) => entry.name === item.name)
         if (found) {
           item.prompt = found.prompt || item.prompt
           if (found.anchors && found.anchors.length) item.anchors = found.anchors
+          if (found.ethnicity) item.ethnicity = found.ethnicity
+          if (found.cultural_style) item.cultural_style = found.cultural_style
           if (found.lighting_tag) item.lighting_tag = found.lighting_tag
           if (item.prompt) notices.push(`补齐拆解实体「${item.name}」的资产提示词`)
         }

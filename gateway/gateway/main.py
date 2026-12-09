@@ -21,12 +21,14 @@ from .permissions import authorize
 class ProjectIn(BaseModel):
     name: str
     brief: str = ""
+    world_defaults: Optional[dict] = None
 
 
 class ProjectPatch(BaseModel):
     name: Optional[str] = None
     brief: Optional[str] = None
     narrative: Optional[dict] = None
+    world_defaults: Optional[dict] = None
 
 
 class ScreenplayIn(BaseModel):
@@ -109,7 +111,7 @@ def create_app(config=None, repository=None):
 
     @app.post("/api/projects")
     def create_project(body: ProjectIn):
-        return app.state.repo.create_project(body.name, brief=body.brief)
+        return app.state.repo.create_project(body.name, brief=body.brief, world_defaults=body.world_defaults)
 
     @app.get("/api/projects")
     def list_projects():
@@ -121,7 +123,13 @@ def create_app(config=None, repository=None):
 
     @app.put("/api/projects/{project_id}")
     def update_project(project_id: str, body: ProjectPatch):
-        return app.state.repo.update_project(project_id, name=body.name, brief=body.brief, narrative=body.narrative)
+        return app.state.repo.update_project(
+            project_id,
+            name=body.name,
+            brief=body.brief,
+            narrative=body.narrative,
+            world_defaults=body.world_defaults,
+        )
 
     @app.post("/api/projects/{project_id}/assets/upload")
     async def upload_asset(project_id: str, request: Request, kind: str = "image", filename: str = "upload.bin"):

@@ -17,6 +17,31 @@ window.__ModuleLoader__.load({
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
+    const DEFAULT_ETHNICITY_PRESETS = [
+      "东亚裔 / 黄种人",
+      "欧美高加索 / 白种人",
+      "中东 / 阿拉伯裔",
+      "非洲裔 / 黑种人",
+      "南亚裔",
+      "拉美混血",
+      "东南亚裔",
+      "人类（架空）",
+      "精灵",
+      "矮人",
+      "兽人",
+      "仿生人 / 机械改造人",
+    ]
+    const DEFAULT_CULTURAL_STYLE_PRESETS = [
+      "现代都市商务",
+      "现代街头休闲",
+      "中式古装（汉服/唐宋/仙侠）",
+      "民国复古 / 老上海",
+      "维多利亚 / 欧式古典礼服",
+      "中东传统服饰",
+      "赛博朋克 / 未来机能风",
+      "废土 / 末世生存风",
+      "西幻贵族 / 骑士铠甲",
+    ]
 
     // ---------------------------------------------------------------- copy ---
     const zh = {
@@ -697,6 +722,29 @@ window.__ModuleLoader__.load({
       "aiAssist.target.screenplay": "剧本",
       "aiAssist.target.cast": "人物与场景",
       "aiAssist.target.storyboard": "分镜与镜头",
+      "world.title": "项目默认世界观基调（族裔与文化服饰）",
+      "world.hint": "可选的项目级默认值：决定未单独覆写角色的默认生物族裔（LOCKED DNA）与地域文化/时代服饰体系（服化道），避免跨语言生图漂移或刻板印象。",
+      "world.ethnicity": "默认族裔 / 族群 / 物种",
+      "world.ethnicityPlaceholder": "例如：东亚裔 / 黄种人、中东 / 阿拉伯裔、精灵",
+      "world.culturalStyle": "默认文化 / 时代服饰体系",
+      "world.culturalStylePlaceholder": "例如：现代都市商务、中式古装、赛博机能风",
+      "world.save": "保存项目基调",
+      "world.saved": "项目默认基调已保存",
+      "world.inherited": "继承项目默认：{value}",
+      "world.unset": "未设置",
+      "cast.ethnicity": "生物族裔 / 物种",
+      "cast.culturalStyle": "文化 / 时代服饰",
+      "cast.role": "角色定位 / 身份",
+      "cast.description": "外貌与人物描述",
+      "cast.editProfile": "编辑人物卡片",
+      "cast.editJson": "编辑原始 JSON",
+      "cast.addCharacter": "新增人物",
+      "cast.removeCharacter": "移除",
+      "cast.namePlaceholder": "角色名称",
+      "cast.ethnicityPlaceholder": "留空则继承项目默认（如：欧美高加索 / 白种人）",
+      "cast.culturalStylePlaceholder": "留空则继承项目默认（如：现代都市商务）",
+      "cast.rolePlaceholder": "例如：主角 / 商业对手 / 投资人",
+      "cast.descriptionPlaceholder": "骨相、肤色、发质、性格或关键服装细节",
 
       "review.title": "审核",
       "review.screenplayTitle": "02 剧本医生 · 审核结论",
@@ -1489,6 +1537,29 @@ window.__ModuleLoader__.load({
       "aiAssist.target.screenplay": "screenplay",
       "aiAssist.target.cast": "cast and locations",
       "aiAssist.target.storyboard": "storyboard and shots",
+      "world.title": "Project world defaults (ethnicity & cultural style)",
+      "world.hint": "Optional project defaults: sets the fallback biological ethnicity (LOCKED DNA) and cultural/era attire system for characters without overrides, preventing cross-language drift and stereotypes.",
+      "world.ethnicity": "Default ethnicity / species",
+      "world.ethnicityPlaceholder": "e.g. East Asian, Middle Eastern / Arab, Elf",
+      "world.culturalStyle": "Default cultural / era attire",
+      "world.culturalStylePlaceholder": "e.g. Modern urban business, Traditional Chinese, Cyberpunk techwear",
+      "world.save": "Save world defaults",
+      "world.saved": "Project world defaults saved",
+      "world.inherited": "Inherited from project: {value}",
+      "world.unset": "Unset",
+      "cast.ethnicity": "Biological ethnicity / species",
+      "cast.culturalStyle": "Cultural / era attire",
+      "cast.role": "Role / identity",
+      "cast.description": "Appearance & bio",
+      "cast.editProfile": "Edit character cards",
+      "cast.editJson": "Edit raw JSON",
+      "cast.addCharacter": "Add character",
+      "cast.removeCharacter": "Remove",
+      "cast.namePlaceholder": "Character name",
+      "cast.ethnicityPlaceholder": "Blank inherits project default (e.g. Caucasian / White)",
+      "cast.culturalStylePlaceholder": "Blank inherits project default (e.g. Modern urban business)",
+      "cast.rolePlaceholder": "e.g. Lead / Rival / Investor",
+      "cast.descriptionPlaceholder": "Bone structure, skin tone, hair texture, key attire notes",
 
       "review.title": "Review",
       "review.screenplayTitle": "02 Script doctor · review decision",
@@ -2171,9 +2242,16 @@ window.__ModuleLoader__.load({
         })
       }
       const descriptionOf = (item) => String((item && (item.description || item.prompt || item.role)) || "").trim()
+      const worldDefaults = (project && project.world_defaults) || { ethnicity: "", cultural_style: "" }
+      const mapCharacter = (item) => ({
+        name: item.name,
+        description: descriptionOf(item),
+        ethnicity: String((item && item.ethnicity) || worldDefaults.ethnicity || "").trim(),
+        cultural_style: String((item && item.cultural_style) || worldDefaults.cultural_style || "").trim(),
+      })
       const characters = dedupe([
-        ...((project && project.characters) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
-        ...((report && report.characters) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
+        ...((project && project.characters) || []).map(mapCharacter),
+        ...((report && report.characters) || []).map(mapCharacter),
       ])
       const scenes = dedupe([
         ...((project && project.locations) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
@@ -2188,6 +2266,7 @@ window.__ModuleLoader__.load({
         script: String((screenplay && screenplay.body) || (report && report.screenplay && report.screenplay.body) || ""),
         knownAssets: { characters, scenes, props },
         planShots: shots,
+        world_defaults: worldDefaults,
         report,
       }
     }
@@ -2555,6 +2634,16 @@ window.__ModuleLoader__.load({
         optional.map((label) => h("span", { key: label, className: "fs-flowstep", "data-optional": true }, label)))
     }
 
+    function WorldPresetDatalists({ rules }) {
+      const ethList = (rules?.ethnicities || []).map((item) => item.zh).filter(Boolean)
+      const culList = (rules?.culturalStyles || []).map((item) => item.zh).filter(Boolean)
+      const ethnicities = ethList.length ? ethList : DEFAULT_ETHNICITY_PRESETS
+      const culturalStyles = culList.length ? culList : DEFAULT_CULTURAL_STYLE_PRESETS
+      return h(React.Fragment, null,
+        h("datalist", { id: "fs-ethnicity-presets" }, ethnicities.map((value) => h("option", { key: value, value }))),
+        h("datalist", { id: "fs-cultural-style-presets" }, culturalStyles.map((value) => h("option", { key: value, value }))))
+    }
+
     /**
      * The AI screenwriter's front door: a synopsis becomes an approvable first
      * episode. The job is persisted so switching tabs does not lose the draft.
@@ -2571,6 +2660,8 @@ window.__ModuleLoader__.load({
       const [rules, setRules] = useState(null)
       const [episodeCount, setEpisodeCount] = useState("1")
       const [duration, setDuration] = useState("90-120 秒")
+      const [defaultEthnicity, setDefaultEthnicity] = useState("")
+      const [defaultCulturalStyle, setDefaultCulturalStyle] = useState("")
       const [requirement, setRequirement] = useState("")
       const [generating, setGenerating] = useState(false)
       const [creating, setCreating] = useState(false)
@@ -2601,6 +2692,8 @@ window.__ModuleLoader__.load({
           setTitle("")
           setSynopsis("")
           setGenre(loadDefaultSelection(DEFAULT_GENRE_KEY))
+          setDefaultEthnicity("")
+          setDefaultCulturalStyle("")
           setRequirement("")
           setNarrative(null)
           return
@@ -2609,6 +2702,8 @@ window.__ModuleLoader__.load({
         loadedBriefFor.current = projectId
         setTitle("")
         setGenre(loadDefaultSelection(DEFAULT_GENRE_KEY))
+        setDefaultEthnicity(String(project?.world_defaults?.ethnicity || ""))
+        setDefaultCulturalStyle(String(project?.world_defaults?.cultural_style || ""))
         setRequirement("")
         setNarrative(project?.narrative_design || null)
         setSynopsis(projectStory(project))
@@ -2747,19 +2842,29 @@ window.__ModuleLoader__.load({
         setAutoSaved(false)
         autoSavedRef.current = ""
         try {
+          const worldDefaults = {
+            ethnicity: defaultEthnicity.trim(),
+            cultural_style: defaultCulturalStyle.trim(),
+          }
           let id = projectId
           if (!id) {
             const created = await apiCall("film_create_project", {}, {
               name: name.trim(),
               brief: synopsis.trim(),
+              world_defaults: worldDefaults,
             })
             id = created && created.project_id
             if (!id) throw new Error(t("projects.created"))
             chooseProject(id)
-          } else if (synopsis.trim() && synopsis.trim() !== (project?.brief || "")) {
-            // The story is the factual baseline for later revisions; make sure
-            // the text used for this generation is also saved on the project.
-            await apiCall("film_update_project", { project_id: id }, { brief: synopsis.trim() })
+          } else {
+            const prevEth = String(project?.world_defaults?.ethnicity || "")
+            const prevCul = String(project?.world_defaults?.cultural_style || "")
+            const patch = {}
+            if (synopsis.trim() && synopsis.trim() !== (project?.brief || "")) patch.brief = synopsis.trim()
+            if (worldDefaults.ethnicity !== prevEth || worldDefaults.cultural_style !== prevCul) patch.world_defaults = worldDefaults
+            if (Object.keys(patch).length > 0) {
+              await apiCall("film_update_project", { project_id: id }, patch)
+            }
           }
           if (narrative) {
             await apiCall("film_update_project", { project_id: id }, { narrative })
@@ -2773,6 +2878,7 @@ window.__ModuleLoader__.load({
             episodeCount: Number(episodeCount) || undefined,
             duration: duration.trim(),
             requirement: requirement.trim(),
+            world_defaults: worldDefaults,
             narrative: narrative || project?.narrative_design || null,
             model: writerSelection,
           })
@@ -2795,6 +2901,10 @@ window.__ModuleLoader__.load({
           const created = await apiCall("film_create_project", {}, {
             name: name.trim(),
             brief: synopsis.trim(),
+            world_defaults: {
+              ethnicity: defaultEthnicity.trim(),
+              cultural_style: defaultCulturalStyle.trim(),
+            },
           })
           const id = created && created.project_id
           if (!id) throw new Error(t("projects.created"))
@@ -2811,7 +2921,13 @@ window.__ModuleLoader__.load({
         if (!project) return
         setSavingStory(true)
         try {
-          await apiCall("film_update_project", { project_id: projectId }, { brief: synopsis })
+          await apiCall("film_update_project", { project_id: projectId }, {
+            brief: synopsis,
+            world_defaults: {
+              ethnicity: defaultEthnicity.trim(),
+              cultural_style: defaultCulturalStyle.trim(),
+            },
+          })
           await refresh({ silent: true })
           notify("ok", t("projects.storySaved"))
         } catch (failure) {
@@ -2906,6 +3022,24 @@ window.__ModuleLoader__.load({
               placeholder: "1",
               onChange: (event) => setEpisodeCount(event.target.value),
             }))),
+          h(WorldPresetDatalists, { rules }),
+          h("div", { className: "fs-form-grid" },
+            h(Field, { label: t("world.ethnicity") },
+              h("input", {
+                className: "fs-input",
+                list: "fs-ethnicity-presets",
+                value: defaultEthnicity,
+                placeholder: t("world.ethnicityPlaceholder"),
+                onChange: (event) => setDefaultEthnicity(event.target.value),
+              })),
+            h(Field, { label: t("world.culturalStyle") },
+              h("input", {
+                className: "fs-input",
+                list: "fs-cultural-style-presets",
+                value: defaultCulturalStyle,
+                placeholder: t("world.culturalStylePlaceholder"),
+                onChange: (event) => setDefaultCulturalStyle(event.target.value),
+              }))),
           h(Field, {
             label: t("ai.synopsis"),
             hint: project ? t("projects.storyHint") : t("ai.synopsisAllHint"),
@@ -3541,6 +3675,7 @@ window.__ModuleLoader__.load({
             genres: decompGenre ? [decompGenre] : [],
             style: decompStyle || "",
             duration_budget: decompShotDuration || "auto",
+            world_defaults: project?.world_defaults || undefined,
             model: decompModel,
             projectId,
             resume: true,
@@ -3646,6 +3781,11 @@ window.__ModuleLoader__.load({
             className: "fs-item",
           },
           h("strong", null, item.name || item.id || `${title} ${index + 1}`),
+          (item.ethnicity || item.cultural_style)
+            ? h("div", { className: "fs-row" },
+              item.ethnicity ? h(Badge, { tone: "neutral" }, `${t("cast.ethnicity")}: ${item.ethnicity}`) : null,
+              item.cultural_style ? h(Badge, { tone: "neutral" }, `${t("cast.culturalStyle")}: ${item.cultural_style}`) : null)
+            : null,
           item[descriptionKey] ? h("p", { className: "fs-item-text" }, item[descriptionKey]) : null))))
 
       return h(Card, {
@@ -4250,7 +4390,7 @@ window.__ModuleLoader__.load({
         apiCrewState(filmProjectId).then((payload) => {
           if (cancelled) return
           const outputs = payload && payload.outputs ? payload.outputs : {}
-          const brief = [["03", "人物关系"], ["04", "总导演"], ["05", "摄影指导"], ["06", "表演指导"], ["09", "道具与服装"]]
+          const brief = [["03", "人物关系"], ["04", "总导演"], ["05", "摄影指导"], ["06", "表演指导"], ["07", "角色造型"], ["09", "道具与服装"]]
             .map(([id, label]) => {
               const data = outputs[id] && outputs[id].data
               if (!data) return ""
@@ -4294,6 +4434,7 @@ window.__ModuleLoader__.load({
               audio_mode: stored.audio_mode || "native_sync",
               vendors: storedVendors.length ? storedVendors : (rules.vendors || []).slice(0, 1).map((vendor) => vendor.id),
               modalities: storedModalities.length ? storedModalities : ["t2v", "i2v"],
+              world_defaults: stored.world_defaults || { ethnicity: "", cultural_style: "" },
             })
           })
           .catch((failure) => {
@@ -4309,7 +4450,9 @@ window.__ModuleLoader__.load({
         if (!bootstrap || !project) return undefined
         const shotCount = decompositionShots(project).length
         const screenplayCount = Array.isArray(project.screenplays) ? project.screenplays.length : 0
-        const key = `${project.project_id}:${(bootstrap.data && bootstrap.data.projects ? bootstrap.data.projects.length : 0)}:${shotCount}:${screenplayCount}`
+        const worldEth = String(project.world_defaults?.ethnicity || "")
+        const worldCul = String(project.world_defaults?.cultural_style || "")
+        const key = `${project.project_id}:${(bootstrap.data && bootstrap.data.projects ? bootstrap.data.projects.length : 0)}:${shotCount}:${screenplayCount}:${worldEth}:${worldCul}`
         if (autoSyncRef.current === key) return undefined
         autoSyncRef.current = key
         const projects = (bootstrap.data && Array.isArray(bootstrap.data.projects)) ? bootstrap.data.projects : []
@@ -4320,18 +4463,26 @@ window.__ModuleLoader__.load({
             .then((result) => {
               if (cancelled) return
               const stored = result.project || {}
+              const seed = workbenchSeedFromProject(project)
               setProjectId(stored.id || "")
               setTitle(stored.title || "")
               setScript(stored.script || "")
-              if (stored.meta) {
-                setMeta((current) => ({ ...(current || {}), ...stored.meta }))
-                rememberDuration(stored.meta)
+              if (stored.meta || (seed.world_defaults && (seed.world_defaults.ethnicity || seed.world_defaults.cultural_style))) {
+                const storedWorld = stored.meta?.world_defaults
+                const effectiveWorld = (storedWorld && (storedWorld.ethnicity || storedWorld.cultural_style))
+                  ? storedWorld
+                  : seed.world_defaults
+                setMeta((current) => ({
+                  ...(current || {}),
+                  ...(stored.meta || {}),
+                  ...(effectiveWorld && (effectiveWorld.ethnicity || effectiveWorld.cultural_style) ? { world_defaults: effectiveWorld } : {}),
+                }))
+                if (stored.meta) rememberDuration(stored.meta)
               }
               setAssets(stored.assets || null)
               setShots(Array.isArray(stored.shots) ? stored.shots : [])
               setNotices([])
               setError("")
-              const seed = workbenchSeedFromProject(project)
               setKnownAssets(seed.knownAssets)
               setPlanShots(seed.planShots)
               setBackfilled(false)
@@ -4340,6 +4491,9 @@ window.__ModuleLoader__.load({
           return () => { cancelled = true }
         }
         const seed = workbenchSeedFromProject(project)
+        if (seed.world_defaults && (seed.world_defaults.ethnicity || seed.world_defaults.cultural_style)) {
+          setMeta((current) => ({ ...(current || {}), world_defaults: seed.world_defaults }))
+        }
         if (!seed.script && seed.planShots.length === 0) return undefined
         setTitle(seed.title)
         setScript(seed.script)
@@ -4411,6 +4565,9 @@ window.__ModuleLoader__.load({
         setScript(seed.script)
         setKnownAssets(seed.knownAssets)
         setPlanShots(seed.planShots)
+        if (seed.world_defaults && (seed.world_defaults.ethnicity || seed.world_defaults.cultural_style)) {
+          setMeta((current) => ({ ...(current || {}), world_defaults: seed.world_defaults }))
+        }
         setNotices([])
         setBackfilled(false)
         notify("ok", t("workbench.synced"))
@@ -4540,10 +4697,16 @@ window.__ModuleLoader__.load({
       }
       const saveAssetEdit = async () => {
         if (!assetEdit || !assets) return
-        const { kind, id, prompt } = assetEdit
+        const { kind, id, prompt, ethnicity, cultural_style } = assetEdit
         const nextAssets = {
           ...assets,
-          [kind]: (assets[kind] || []).map((item) => (item.id === id ? { ...item, prompt } : item)),
+          [kind]: (assets[kind] || []).map((item) => (item.id === id
+            ? {
+              ...item,
+              prompt,
+              ...(kind === "characters" ? { ethnicity: String(ethnicity ?? "").trim(), cultural_style: String(cultural_style ?? "").trim() } : {}),
+            }
+            : item)),
         }
         setAssets(nextAssets)
         const target = (nextAssets[kind] || []).find((item) => item.id === id)
@@ -4948,7 +5111,12 @@ window.__ModuleLoader__.load({
           },
           h("div", { className: "fs-row fs-row-between" },
             h("strong", null, asset.name),
-            h(Btn, { className: "sm", onClick: () => unlockAsset(kind, asset.name) }, t("workbench.unlock")))))))))
+            h(Btn, { className: "sm", onClick: () => unlockAsset(kind, asset.name) }, t("workbench.unlock"))),
+          kind === "characters" && (asset.ethnicity || asset.cultural_style)
+            ? h("div", { className: "fs-row" },
+              asset.ethnicity ? h(Badge, { tone: "neutral" }, `${t("cast.ethnicity")}: ${asset.ethnicity}`) : null,
+              asset.cultural_style ? h(Badge, { tone: "neutral" }, `${t("cast.culturalStyle")}: ${asset.cultural_style}`) : null)
+            : null))))))
 
 
       pushCard("setup", h(Card, { title: t("workbench.settings"), subtitle: t("workbench.settingsHint") },
@@ -4989,7 +5157,29 @@ window.__ModuleLoader__.load({
           h(Field, { label: t("workbench.aspect") },
             selectOptions(rules.aspects, meta.aspect_ratio, (value) => setMeta({ ...meta, aspect_ratio: value }))),
           h(Field, { label: t("workbench.audio") },
-            selectOptions(rules.audioModes, meta.audio_mode, (value) => setMeta({ ...meta, audio_mode: value })))),
+            selectOptions(rules.audioModes, meta.audio_mode, (value) => setMeta({ ...meta, audio_mode: value }))),
+          h(Field, { label: t("world.ethnicity") },
+            h("input", {
+              className: "fs-input",
+              list: "fs-ethnicity-presets",
+              value: meta.world_defaults?.ethnicity || "",
+              placeholder: t("world.ethnicityPlaceholder"),
+              onChange: (event) => setMeta({
+                ...meta,
+                world_defaults: { ...(meta.world_defaults || {}), ethnicity: event.target.value },
+              }),
+            })),
+          h(Field, { label: t("world.culturalStyle") },
+            h("input", {
+              className: "fs-input",
+              list: "fs-cultural-style-presets",
+              value: meta.world_defaults?.cultural_style || "",
+              placeholder: t("world.culturalStylePlaceholder"),
+              onChange: (event) => setMeta({
+                ...meta,
+                world_defaults: { ...(meta.world_defaults || {}), cultural_style: event.target.value },
+              }),
+            }))),
         h("details", { className: "fs-details" },
           h("summary", null, t("workbench.advanced")),
           h("span", { className: "fs-section-label" }, t("workbench.vendors")),
@@ -5050,16 +5240,47 @@ window.__ModuleLoader__.load({
                   h("div", { className: "fs-row" },
                     h(Btn, {
                       className: "sm",
-                      onClick: () => setAssetEdit({ kind: key, id: asset.id, name: asset.name, prompt: asset.prompt || "" }),
+                      onClick: () => setAssetEdit({
+                        kind: key,
+                        id: asset.id,
+                        name: asset.name,
+                        prompt: asset.prompt || "",
+                        ethnicity: asset.ethnicity || "",
+                        cultural_style: asset.cultural_style || "",
+                      }),
                     }, t("workbench.edit")),
                     asset.is_existing
                       ? h(Badge, { tone: "ok" }, t("workbench.locked"))
                       : h(Btn, { className: "sm", onClick: () => lockAsset(key, asset) }, t("workbench.lock")))),
+                key === "characters" && (asset.ethnicity || asset.cultural_style)
+                  ? h("div", { className: "fs-row" },
+                    asset.ethnicity ? h(Badge, { tone: "neutral" }, `${t("cast.ethnicity")}: ${asset.ethnicity}`) : null,
+                    asset.cultural_style ? h(Badge, { tone: "neutral" }, `${t("cast.culturalStyle")}: ${asset.cultural_style}`) : null)
+                  : null,
                 asset.anchors && asset.anchors.length
                   ? h("p", { className: "fs-muted" }, asset.anchors.join(" · "))
                   : null,
                 editing
                   ? h("div", { className: "fs-col" },
+                    key === "characters"
+                      ? h("div", { className: "fs-form-grid" },
+                        h(Field, { label: t("cast.ethnicity") },
+                          h("input", {
+                            className: "fs-input",
+                            list: "fs-ethnicity-presets",
+                            value: assetEdit.ethnicity || "",
+                            placeholder: t("cast.ethnicityPlaceholder"),
+                            onChange: (event) => setAssetEdit({ ...assetEdit, ethnicity: event.target.value }),
+                          })),
+                        h(Field, { label: t("cast.culturalStyle") },
+                          h("input", {
+                            className: "fs-input",
+                            list: "fs-cultural-style-presets",
+                            value: assetEdit.cultural_style || "",
+                            placeholder: t("cast.culturalStylePlaceholder"),
+                            onChange: (event) => setAssetEdit({ ...assetEdit, cultural_style: event.target.value }),
+                          })))
+                      : null,
                     h("textarea", {
                       className: "fs-textarea",
                       rows: 6,
@@ -5164,7 +5385,7 @@ window.__ModuleLoader__.load({
         }
       }
 
-      return h("div", { className: "fs-wrap" }, cards)
+      return h("div", { className: "fs-wrap" }, h(WorldPresetDatalists, { rules }), cards)
     }
 
     /**
@@ -5521,6 +5742,7 @@ window.__ModuleLoader__.load({
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
             narrative: project?.narrative_design || null,
+            world_defaults: project?.world_defaults || undefined,
             model: optimizeSelection,
             requirement: requirement.trim(),
             opinions,
@@ -5554,6 +5776,7 @@ window.__ModuleLoader__.load({
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
             narrative: project?.narrative_design || null,
+            world_defaults: project?.world_defaults || undefined,
             model: writerSelection,
             review: scores || undefined,
             doctor: optimized || undefined,
@@ -5931,8 +6154,189 @@ window.__ModuleLoader__.load({
       return h("div", { className: "fs-wrap" }, reviewCard, modelsCard, scoreCard, optimizeCard, writerCard, characterCard)
     }
 
+    function CharacterProfileEditor({ studio, characters, worldDefaults }) {
+      const { t, request, busy, project } = studio
+      const rows = Array.isArray(characters) ? characters : []
+      const [mode, setMode] = useState("view")
+      const [draft, setDraft] = useState([])
+      const [raw, setRaw] = useState("")
+      const [error, setError] = useState("")
+      const defaults = worldDefaults || { ethnicity: "", cultural_style: "" }
+
+      const startProfileEdit = () => {
+        setError("")
+        setDraft(rows.map((item) => ({
+          ...item,
+          name: String(item?.name || ""),
+          ethnicity: String(item?.ethnicity || ""),
+          cultural_style: String(item?.cultural_style || ""),
+          role: String(item?.role || ""),
+          description: String(item?.description || ""),
+        })))
+        setMode((current) => (current === "profile" ? "view" : "profile"))
+      }
+
+      const startJsonEdit = () => {
+        setError("")
+        setRaw(JSON.stringify(rows, null, 2))
+        setMode((current) => (current === "json" ? "view" : "json"))
+      }
+
+      const saveDraft = async () => {
+        const cleaned = draft
+          .map((item, index) => ({
+            ...item,
+            id: item.id || `character_${String(index + 1).padStart(3, "0")}`,
+            name: String(item.name || "").trim(),
+            ethnicity: String(item.ethnicity || "").trim(),
+            cultural_style: String(item.cultural_style || "").trim(),
+            role: String(item.role || "").trim(),
+            description: String(item.description || "").trim(),
+          }))
+          .filter((item) => item.name)
+        setError("")
+        const result = await request("save-cast-profile", "film_update_cast", { project_id: project.project_id }, { items: cleaned }, t("cast.charactersSaved"))
+        if (result.ok) {
+          setMode("view")
+          await studio.refresh({ silent: true })
+        }
+      }
+
+      const saveRaw = async () => {
+        let parsed
+        try {
+          parsed = JSON.parse(raw)
+        } catch (cause) {
+          setError(`${t("analysis.invalidJson")}: ${cause.message}`)
+          return
+        }
+        if (!Array.isArray(parsed)) {
+          setError(t("cast.listRequired"))
+          return
+        }
+        setError("")
+        const result = await request("save-cast-json", "film_update_cast", { project_id: project.project_id }, { items: parsed }, t("cast.charactersSaved"))
+        if (result.ok) {
+          setMode("view")
+          await studio.refresh({ silent: true })
+        }
+      }
+
+      return h("div", { className: "fs-col" },
+        rows.length === 0
+          ? h(Empty, null, t("cast.empty"))
+          : h("div", { className: "fs-grid" }, rows.map((item, index) => {
+            const ethLabel = item.ethnicity || (defaults.ethnicity ? t("world.inherited", { value: defaults.ethnicity }) : "")
+            const culLabel = item.cultural_style || (defaults.cultural_style ? t("world.inherited", { value: defaults.cultural_style }) : "")
+            return h("article", { key: item.id || index, className: "fs-item" },
+              h("div", { className: "fs-row fs-row-between" },
+                h("strong", null, item.name || item.id || `${t("cast.characters")} ${index + 1}`),
+                h("span", { className: "fs-mono" }, item.id || "")),
+              (ethLabel || culLabel)
+                ? h("div", { className: "fs-row" },
+                  ethLabel ? h(Badge, { tone: item.ethnicity ? "ok" : "neutral" }, `${t("cast.ethnicity")}: ${ethLabel}`) : null,
+                  culLabel ? h(Badge, { tone: item.cultural_style ? "ok" : "neutral" }, `${t("cast.culturalStyle")}: ${culLabel}`) : null)
+                : null,
+              item.role ? h("p", { className: "fs-item-text" }, clip(item.role, 120)) : null,
+              item.description ? h("p", { className: "fs-item-text" }, clip(item.description, 180)) : null)
+          })),
+        h("div", { className: "fs-row" },
+          h(Btn, { className: "fs-btn sm", onClick: startProfileEdit }, mode === "profile" ? t("cancel") : t("cast.editProfile")),
+          h(Btn, { className: "fs-btn sm", onClick: startJsonEdit }, mode === "json" ? t("cancel") : t("cast.editJson"))),
+        mode === "profile"
+          ? h("div", { className: "fs-col" },
+            draft.map((item, index) => h("div", { key: item.id || `draft-${index}`, className: "fs-item" },
+              h("div", { className: "fs-row fs-row-between" },
+                h("strong", null, item.name || `${t("cast.characters")} ${index + 1}`),
+                h(Btn, {
+                  className: "sm danger",
+                  onClick: () => setDraft((current) => current.filter((_, position) => position !== index)),
+                }, t("cast.removeCharacter"))),
+              h("div", { className: "fs-form-grid" },
+                h(Field, { label: t("name") },
+                  h("input", {
+                    className: "fs-input",
+                    value: item.name,
+                    placeholder: t("cast.namePlaceholder"),
+                    onChange: (event) => setDraft((current) => current.map((entry, position) => position === index ? { ...entry, name: event.target.value } : entry)),
+                  })),
+                h(Field, { label: t("cast.role") },
+                  h("input", {
+                    className: "fs-input",
+                    value: item.role,
+                    placeholder: t("cast.rolePlaceholder"),
+                    onChange: (event) => setDraft((current) => current.map((entry, position) => position === index ? { ...entry, role: event.target.value } : entry)),
+                  })),
+                h(Field, { label: t("cast.ethnicity") },
+                  h("input", {
+                    className: "fs-input",
+                    list: "fs-ethnicity-presets",
+                    value: item.ethnicity,
+                    placeholder: t("cast.ethnicityPlaceholder"),
+                    onChange: (event) => setDraft((current) => current.map((entry, position) => position === index ? { ...entry, ethnicity: event.target.value } : entry)),
+                  })),
+                h(Field, { label: t("cast.culturalStyle") },
+                  h("input", {
+                    className: "fs-input",
+                    list: "fs-cultural-style-presets",
+                    value: item.cultural_style,
+                    placeholder: t("cast.culturalStylePlaceholder"),
+                    onChange: (event) => setDraft((current) => current.map((entry, position) => position === index ? { ...entry, cultural_style: event.target.value } : entry)),
+                  }))),
+              h(Field, { label: t("cast.description") },
+                h("textarea", {
+                  className: "fs-textarea",
+                  rows: 2,
+                  value: item.description,
+                  placeholder: t("cast.descriptionPlaceholder"),
+                  onChange: (event) => setDraft((current) => current.map((entry, position) => position === index ? { ...entry, description: event.target.value } : entry)),
+                })))),
+            h("div", { className: "fs-row" },
+              h(Btn, {
+                onClick: () => setDraft((current) => [
+                  ...current,
+                  {
+                    id: `character_${String(current.length + 1).padStart(3, "0")}`,
+                    name: "",
+                    ethnicity: "",
+                    cultural_style: "",
+                    role: "",
+                    description: "",
+                  },
+                ]),
+              }, t("cast.addCharacter")),
+              h(Btn, {
+                variant: "primary",
+                disabled: busy === "save-cast-profile",
+                onClick: saveDraft,
+              }, busy === "save-cast-profile" ? t("saving") : t("cast.saveCharacters"))))
+          : null,
+        mode === "json"
+          ? h("div", { className: "fs-col" },
+            error ? h("p", { className: "fs-error" }, error) : null,
+            h("textarea", {
+              className: "fs-textarea fs-code",
+              value: raw,
+              spellCheck: false,
+              rows: 12,
+              onChange: (event) => setRaw(event.target.value),
+            }),
+            h("div", { className: "fs-row" },
+              h(Btn, { variant: "primary", disabled: busy === "save-cast-json", onClick: saveRaw },
+                busy === "save-cast-json" ? t("saving") : t("cast.saveCharacters"))))
+          : null)
+    }
+
     function CastSection({ studio }) {
-      const { t, project, request, busy } = studio
+      const { t, project, request, busy, refresh } = studio
+      const [worldEthnicity, setWorldEthnicity] = useState("")
+      const [worldCulturalStyle, setWorldCulturalStyle] = useState("")
+      const projectId = project ? project.project_id : ""
+      useEffect(() => {
+        setWorldEthnicity(String(project?.world_defaults?.ethnicity || ""))
+        setWorldCulturalStyle(String(project?.world_defaults?.cultural_style || ""))
+      }, [projectId, project?.world_defaults?.ethnicity, project?.world_defaults?.cultural_style])
+
       if (!project) return h(Empty, null, t("selectProjectFirst"))
       const characters = project.characters || []
       const locations = project.locations || []
@@ -5940,8 +6344,45 @@ window.__ModuleLoader__.load({
       const latestReport = latestBreakdownReport(project) || (reports.length ? reports[reports.length - 1] : null)
       const items = latestReport && Array.isArray(latestReport.items) ? latestReport.items : []
       const peopleItemsText = latestReport && typeof latestReport.people_items_text === "string" ? latestReport.people_items_text : ""
+      const saveWorldDefaults = async () => {
+        const result = await request(
+          "save-world-defaults",
+          "film_update_project",
+          { project_id: project.project_id },
+          { world_defaults: { ethnicity: worldEthnicity.trim(), cultural_style: worldCulturalStyle.trim() } },
+          t("world.saved"),
+        )
+        if (result.ok) await refresh({ silent: true })
+      }
       return h("div", { className: "fs-wrap" },
+        h(WorldPresetDatalists, { rules: null }),
         h(AssistBox, { studio, scope: "cast" }),
+        h(Card, {
+          title: t("world.title"),
+          subtitle: t("world.hint"),
+          actions: h(Btn, {
+            variant: "primary",
+            disabled: busy === "save-world-defaults",
+            onClick: saveWorldDefaults,
+          }, busy === "save-world-defaults" ? t("saving") : t("world.save")),
+        },
+        h("div", { className: "fs-form-grid" },
+          h(Field, { label: t("world.ethnicity") },
+            h("input", {
+              className: "fs-input",
+              list: "fs-ethnicity-presets",
+              value: worldEthnicity,
+              placeholder: t("world.ethnicityPlaceholder"),
+              onChange: (event) => setWorldEthnicity(event.target.value),
+            })),
+          h(Field, { label: t("world.culturalStyle") },
+            h("input", {
+              className: "fs-input",
+              list: "fs-cultural-style-presets",
+              value: worldCulturalStyle,
+              placeholder: t("world.culturalStylePlaceholder"),
+              onChange: (event) => setWorldCulturalStyle(event.target.value),
+            })))),
         h(Card, {
           title: `${t("cast.characters")} · ${t("cast.count", { count: characters.length })}`,
           actions: h(Btn, {
@@ -5953,13 +6394,10 @@ window.__ModuleLoader__.load({
             },
           }, busy === "save-cast" ? t("saving") : t("cast.saveCharacters")),
         },
-        h(CollectionEditor, {
+        h(CharacterProfileEditor, {
           studio,
-          label: t("cast.characters"),
-          items: characters,
-          onSave: { tool: "film_update_cast" },
-          busyKey: "save-cast-json",
-          savedText: t("cast.saveCharacters"),
+          characters,
+          worldDefaults: { ethnicity: worldEthnicity.trim(), cultural_style: worldCulturalStyle.trim() },
         })),
 
         h(Card, {
@@ -6197,7 +6635,11 @@ window.__ModuleLoader__.load({
           must: ["每个角色唯一 CHAR_ID / VOICE_ID。", "关系用 REL_ID，标表面关系与真实关系。", "逐集信息差矩阵，防跨集穿帮。", "主要人物必须有欲望、恐惧、秘密、弱点。"],
           forbid: ["写五官骨相、发型体型（07）。", "写分场服装款式（09）。", "改剧本已确认的人物身份。", "给纯工具人或万能好人。"],
           selfCheck: ["每个角色都有欲望和恐惧吗？", "关系是双向的吗？", "谁知道什么、谁不知道什么？", "声纹能区分两个角色吗？"],
-          contract: "characters[CHAR_ID/psychology/voice_profile] + relations[REL_ID] + episode_info_matrix。",
+          identityLayers: [
+            "人物档案增加 ethnicity（生物族裔/族群/物种）与 cultural_style（文化/时代服饰体系）；人物未填写时继承项目默认，两个维度可以分别覆盖。",
+            "族裔仅是外貌 DNA 的基线，不自动决定服饰；服装由 cultural_style、剧本时代与场景决定，避免把族裔和服饰刻板绑定。",
+          ],
+          contract: "characters[CHAR_ID/ethnicity/cultural_style/psychology/voice_profile] + relations[REL_ID] + episode_info_matrix。",
         },
         {
           id: "04", name: "总导演 / 分镜导演", dept: "影视导演部",
@@ -6245,7 +6687,13 @@ window.__ModuleLoader__.load({
           must: ["视觉 DNA 锁定，不可随剧情改。", "纯白底、无影棚拍平光、无背景。", "每个角色至少 2 个识别锚点。", "四视图与一致性锚点词成套。"],
           forbid: ["把分场换装写进角色 DNA（09）。", "复杂场景背景、多人同框。", "不同集数改骨相/年龄感。", "四视图出现文字水印。"],
           selfCheck: ["两张图还是同一个人吗？", "识别锚点在吗？", "背景和光干净吗？", "换装后 DNA 还锁得住吗？"],
-          contract: "character_visual_assets[visual_dna_locked + 四视图规范 + consistency_anchor_prompt]。",
+          identityLayers: [
+            "07 角色造型环节在此把 ethnicity 锁进 visual_dna_locked：明确生物族裔/物种并写成肤色、骨相、眼型、瞳色、天然发色与发质等可见锚点。",
+            "基础服装另由 cultural_style 与剧本时代决定；族裔不自动映射服饰。现代都市角色即使是阿拉伯裔，也可穿西装/风衣，而非默认传统长袍。",
+            "输出结构增加 visual_dna_locked.ethnicity、ethnicity_visual_anchors，以及 base_reference_sheet_spec.cultural_style；09 服装设计环节只在其基础上设计分场换装。",
+            "可执行检查清单：先从 03/项目档案解析 ethnicity（角色值优先，否则项目默认），再补具象的皮肤、骨相、眼型/瞳色、发色/发质锚点并锁入 visual_dna_locked；独立解析 cultural_style（角色值优先，否则项目默认），据此输出 base_attire 与一致性提示；任何服装改变都不能回写或推断 ethnicity。",
+          ],
+          contract: "character_visual_assets[visual_dna_locked.ethnicity/ethnicity_visual_anchors + base_reference_sheet_spec.cultural_style/base_attire + consistency_anchor_prompt]。",
         },
         {
           id: "08", name: "场景美术设计师", dept: "影视美术部",
@@ -6267,9 +6715,14 @@ window.__ModuleLoader__.load({
           personality: "管家型、记性极好、像场记+道具师合体；不放过左右手和磨损。",
           instincts: ["先列每场每个人的换装。", "再定关键道具真实尺寸。", "再记持有人、左右手、空间落点。", "最后做完好/损坏/沾血等状态时间线。"],
           must: ["COSTUME_ID / PROP_ID 唯一。", "关键道具标真实物理尺寸。", "纯白底多角度参考规范。", "跨镜状态变化有剧本依据。"],
-          forbid: ["改 07 的面部与基础体型 DNA。", "无依据换装、损坏、消失。", "小物件不标尺寸。", "道具参考图出现文字商标。"],
-          selfCheck: ["上一镜在左手还是右手？", "衣服状态接得上吗？", "尺寸比例对吗？", "变化有剧本依据吗？"],
-          contract: "costumes[COSTUME_ID] + props[PROP_ID/real_world_scale/state_timeline]。",
+          forbid: ["改 07 的面部、族裔骨相与基础体型 DNA。", "因族裔自动套用刻板服饰；无依据换装、损坏、消失。", "小物件不标尺寸。", "道具参考图出现文字商标。"],
+          selfCheck: ["上一镜在左手还是右手？", "衣服状态接得上吗？", "文化服饰体系是否符合角色档案与时代？", "尺寸比例对吗？变化有剧本依据吗？"],
+          identityLayers: [
+            "09 道具与服装环节依据角色 cultural_style 与剧本时代设计服装剪裁、面料、纹样和配饰；族裔字段只用来维持人物外貌 DNA，不作为服装推断依据。",
+            "输出 costumes[].cultural_style，逐场记录款式和状态；如剧本明确要求跨文化服装，记录为角色/场次级设计，不覆盖角色生物族裔设定。",
+            "可执行检查清单：读取 CHAR_ID 的 ethnicity（含 07 外貌锚点）和 cultural_style；按 scene/block + era 划分 costume look 并分配 COSTUME_ID；记录款式、面料、纹样、配饰与状态；只有剧本/场次变化才建立新 look，且不得改写 LOCKED 族裔 DNA。",
+          ],
+          contract: "costumes[COSTUME_ID/character_id/cultural_style/applicable_blocks/description/accessories/condition] + props[PROP_ID/real_world_scale/state_timeline]。",
         },
         {
           id: "10", name: "AI 图像提示词工程师", dept: "AI 视频制作部",
@@ -6374,10 +6827,10 @@ window.__ModuleLoader__.load({
         {
           no: "03", title: "人物关系",
           caps: ["心理档案", "关系图谱", "VOICE_ID 声纹", "信息差矩阵"],
-          logic: ["读取锁定剧本和审核结果", "提取每个人物的外在目标/内在需求/恐惧/秘密/弱点", "建立双向关系、表面关系/真实关系、关系裂变触发器", "分配 CHAR_ID / REL_ID / VOICE_ID", "逐集记录谁知道什么、不知道什么"],
-          requirements: ["主要人物必须有欲望、恐惧、秘密、弱点", "关系必须双向，标清利益纠葛和裂变触发器", "声纹包含音色、语速、口头禅、情绪发声习惯", "信息差矩阵逐集维护，防跨集穿帮"],
-          delivers: ["characters[CHAR_ID/psychology/voice_profile]", "relations[REL_ID]", "episode_info_matrix"],
-          gate: "不写五官骨相（07）、不写分场服装（09）、不改人物身份",
+          logic: ["读取锁定剧本和审核结果", "提取每个人物的外在目标/内在需求/恐惧/秘密/弱点", "新增 ethnicity（生物族裔/族群/物种）与 cultural_style（文化/时代服饰体系），作为彼此独立的人物字段", "人物字段优先于项目默认；未填写时分别继承项目默认，项目默认也可留空", "建立双向关系、表面关系/真实关系、关系裂变触发器", "分配 CHAR_ID / REL_ID / VOICE_ID", "逐集记录谁知道什么、不知道什么"],
+          requirements: ["主要人物必须有欲望、恐惧、秘密、弱点", "族裔是外貌 DNA 基线，服饰由 cultural_style + 剧本时代决定，不得从族裔刻板推导服装", "关系必须双向，标清利益纠葛和裂变触发器", "声纹包含音色、语速、口头禅、情绪发声习惯", "信息差矩阵逐集维护，防跨集穿帮"],
+          delivers: ["characters[CHAR_ID/ethnicity/cultural_style/psychology/voice_profile]", "relations[REL_ID]", "episode_info_matrix"],
+          gate: "建立人物级生物族裔和文化服饰字段；不写具体五官骨相（07）、不写分场服装（09）、不改人物身份",
         },
         {
           no: "04", title: "导演拆解 / 分镜",
@@ -6400,8 +6853,13 @@ window.__ModuleLoader__.load({
           caps: ["角色 DNA / 四视图", "场景拓扑 / 空镜", "白底道具 / 尺寸", "图像提示词 / 参考槽位"],
           logic: ["07 角色造型读 03 人物档案，锁生物 DNA 与识别锚点", "08 场景美术读剧本/04 分镜，锁四面墙/门窗/大件与光照变体", "09 服化道读 03/04/07，出白底道具/服装规范与状态时间线", "10 图像提示词把资产翻成资产图或 I2V 首帧，标明参考槽位/权重/负面词", "资产可锁定复用，供后续镜头引用"],
           requirements: ["角色四视图：正面/侧面/背面/面部特写，纯白底无影平光", "场景参考图无人物、无文字商标，空间拓扑绝对锁定", "关键道具标真实物理尺寸、白底多角度、状态时间线", "区分 Asset Mode 与 Keyframe Mode；不同模型用各自语法", "负面词覆盖文字、字幕、水印、多指、畸形"],
-          delivers: ["角色/场景/道具资产", "image prompt + reference_slots", "锁定资产"],
-          gate: "白底、无人物、无文字水印；不捏造上游未定义资产",
+          delivers: ["角色/场景/道具资产", "角色 ethnicity / ethnicity_visual_anchors（外貌 DNA）", "角色 cultural_style / base_attire（基础服饰）", "image prompt + reference_slots", "锁定资产"],
+          identityLayers: [
+            "资产提示词必须携带已锁定的族裔外貌锚点和独立的文化/时代服饰字段；画面写出具体视觉特征，不仅是抽象族群标签。",
+            "同框或跨语言厂商时，为每个角色保留简短身份锚点；不得将一种族裔自动映射为某种服饰。",
+          ],
+          requirements: ["人物资产 must include 生物族裔/物种与文化服饰两字段", "四视图完整体现可复现的族裔外貌锚点，并遵循角色文化/时代服饰", "不同族裔不自动套用刻板服装；角色已有设定或项目默认应优先继承", "场景参考图无人物、无文字商标，空间拓扑绝对锁定", "关键道具标真实物理尺寸、白底多角度、状态时间线", "区分 Asset Mode 与 Keyframe Mode；不同模型用各自语法", "负面词覆盖文字、字幕、水印、多指、畸形"],
+          gate: "角色资产分离锁定 ethnicity 与 cultural_style；白底、无文字水印；不捏造上游未定义资产",
         },
         {
           no: "07", title: "视频提示词",
@@ -6436,6 +6894,7 @@ window.__ModuleLoader__.load({
         soulSection("信念", role.belief),
         soulSection("性格与语气", role.personality),
         soulSection("专业本能", role.instincts),
+        role.identityLayers ? soulSection("族裔与文化服饰双层设定", role.identityLayers) : null,
         h("div", { className: "fs-soul-two" }, soulSection("必须", role.must), soulSection("禁止", role.forbid)),
         soulSection("自检", role.selfCheck),
         h("div", { className: "fs-soul-contract" },
@@ -7163,7 +7622,7 @@ window.__ModuleLoader__.load({
         { id: "04", name: "总导演 / 分镜导演", dept: "影视导演部", duty: "把剧本拆成 3-5 秒可执行分镜", needs: ["锁定剧本", "人物档案"], abilities: ["3-5s 单镜", "调度", "剪辑/声音", "15字段"], delivers: ["SHOT_ID", "分镜表", "叙事目的/转场"], constraints: ["不写焦段/布光", "不删场次/台词"], model: "影视专业 + 结构化" },
         { id: "05", name: "摄影指导（DP）", dept: "影视导演部", duty: "把导演意图落成摄影参数和单一运镜", needs: ["04 分镜"], abilities: ["焦段/机位/构图", "布光/色温", "180°轴线", "AI 运镜"], delivers: ["摄影参数表", "轴线锁"], constraints: ["不改景别/时长/叙事", "同场主光方向一致"], model: "影视专业 + 结构化" },
         { id: "06", name: "表演指导", dept: "影视导演部", duty: "把情绪拆成物理微表情和读秒", needs: ["04 分镜", "03 人物"], abilities: ["起止姿态", "微表情", "台词读秒", "微时间轴"], delivers: ["表演表", "台词时长校验"], constraints: ["单镜 1 情绪 + 1 动作", "台词不超时"], model: "影视专业 + 结构化" },
-        { id: "07", name: "角色造型设计师", dept: "影视美术部", duty: "锁定角色生物 DNA 与白底四视图", needs: ["03 人物档案"], abilities: ["视觉 DNA", "四视图", "表情基准"], delivers: ["角色视觉资产", "一致性锚点"], constraints: ["不换装", "白底无背景"], model: "影视美术 + 结构化" },
+        { id: "07", name: "角色造型设计师", dept: "影视美术部", duty: "锁定角色生物 DNA 与白底四视图，并明确分离族裔和基础服饰体系", needs: ["03 人物档案中的 ethnicity / cultural_style"], abilities: ["LOCKED 生物族裔视觉锚点", "肤色/骨相/眼型/发质锚点", "cultural_style 基础装束", "四视图", "表情基准"], delivers: ["visual_dna_locked.ethnicity / ethnicity_visual_anchors", "base_reference_sheet_spec.cultural_style / base_attire", "一致性锚点"], constraints: ["族裔只决定外貌，不自动决定服饰", "基础装束服从 cultural_style 与时代", "分场换装交由 09", "白底无背景"], model: "影视美术 + 结构化" },
         { id: "08", name: "场景美术设计师", dept: "影视美术部", duty: "锁定空间拓扑与无人物空镜", needs: ["剧本", "04 分镜"], abilities: ["空间拓扑", "空镜", "光照变体"], delivers: ["SCENE_ID", "场景资产"], constraints: ["无人物", "无文字/商标"], model: "影视美术 + 结构化" },
         { id: "09", name: "道具与服装设计师", dept: "影视美术部", duty: "管理换装、道具尺寸与状态时间线", needs: ["03/04/07"], abilities: ["分场换装", "白底道具", "物理尺寸", "状态追踪"], delivers: ["COSTUME_ID", "PROP_ID", "状态时间线"], constraints: ["不改 07 DNA", "状态剧变须有剧本依据"], model: "影视美术 + 结构化" },
         { id: "10", name: "AI 图像提示词工程师", dept: "AI 视频制作部", duty: "把上游资产翻成图像/首帧提示词", needs: ["04/05/07/08/09"], abilities: ["资产图", "I2V 首帧", "参考槽位", "负面词"], delivers: ["image prompt", "参考图槽位"], constraints: ["不捏造资产", "画面无文字/水印"], model: "多厂商 + 严格 JSON" },
@@ -7621,20 +8080,18 @@ window.__ModuleLoader__.load({
     }
 
     // --------------------------------------------------------------- icon -----
-    function StudioIcon(props) {
-      const size = props && typeof props.size === "number" ? props.size : 18
-      return h("svg", {
+    // Embedded 96px derivative of the user's Downloads/image1.png so the
+    // sidebar icon stays local and is independent of browser file access.
+    const STUDIO_ICON = "data:image/png;base64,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"
+    function StudioIcon({ size = 18 }) {
+      return h("img", {
+        src: STUDIO_ICON,
         width: size,
         height: size,
-        viewBox: "0 0 24 24",
-        fill: "none",
+        alt: "",
         "aria-hidden": true,
-        style: { display: "block" },
-      },
-      h("rect", { x: 2.6, y: 4.6, width: 18.8, height: 14.8, rx: 3, stroke: "currentColor", strokeWidth: 1.6 }),
-      h("path", { d: "M2.6 9.6h18.8", stroke: "currentColor", strokeWidth: 1.6 }),
-      h("path", { d: "M7 4.6l2.4 5M11.8 4.6l2.4 5M16.6 4.6l2.4 5", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round" }),
-      h("path", { d: "m10.4 13.1 4 2.35-4 2.35z", fill: "currentColor" }))
+        style: { display: "block", width: size, height: size, objectFit: "contain", borderRadius: "4px" },
+      })
     }
 
     // ----------------------------------------------------------------- CSS ----
@@ -7847,4 +8304,3 @@ img.fs-media-item{object-fit:cover;aspect-ratio:16/9}
     return { inject: ["slots", "locale"], apply }
   },
 })
-

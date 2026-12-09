@@ -11,6 +11,14 @@
 import { readFileSync } from 'node:fs'
 import { auditShotTiming, normalizeShotDuration, parseDurationInteger } from './timing.mjs'
 import { buildLanguageBrief, GENRE_STORIES, STYLE_GUIDES, resolveGenreProfile } from './language.mjs'
+import {
+  CULTURAL_STYLE_PRESETS,
+  ETHNICITY_PRESETS,
+  formatCharacterProfileLine,
+  formatWorldDefaultsBrief,
+  normalizeWorldDefaults,
+  resolveCharacterProfile,
+} from '../character-profile.mjs'
 
 /**
  * The 15 fields every AI short-drama storyboard shot should carry. `scene_id`
@@ -191,6 +199,8 @@ export function publicRules(rules) {
     })),
     aspects: Object.entries(ASPECTS).map(([id, aspect]) => ({ id, zh: aspect.zh, rule: aspect.rule })),
     audioModes: Object.entries(AUDIO_MODES).map(([id, mode]) => ({ id, zh: mode.zh, rule: mode.rule })),
+    ethnicities: ETHNICITY_PRESETS,
+    culturalStyles: CULTURAL_STYLE_PRESETS,
   }
 }
 
@@ -212,7 +222,8 @@ export function resolveAxes(rules, meta = {}) {
     .filter(Boolean)
   const modalities = (Array.isArray(meta.modalities) ? meta.modalities : ['t2v', 'i2v'])
     .filter((id) => ['t2v', 'i2v', 'v2v'].includes(id))
-  return { genres, style, budget, aspect, audio, vendors, modalities }
+  const worldDefaults = normalizeWorldDefaults(meta?.world_defaults ?? meta)
+  return { genres, style, budget, aspect, audio, vendors, modalities, worldDefaults }
 }
 
 /** Enabled learned genes, already compressed per category by the store. */
@@ -244,6 +255,7 @@ export function buildSystem(rules, meta, learned, persona = "director") {
   const vendorText = axes.vendors.length > 0
     ? axes.vendors.map((v) => `【${v.id}｜${v.zh}】语言=${v.lang === 'en' ? 'English' : '简体中文'}；语序：${v.order}；时间轴=${v.timeline}；字数软上限 T2V=${v.limits.t2v}/I2V=${v.limits.i2v}/V2V=${v.limits.v2v}；负面词字段=${v.negativeField ? '独立字段' : '无（只能用正向表述）'}`).join('\n')
     : '（未选择厂商，不产出视频提示词）'
+  const worldBrief = formatWorldDefaultsBrief(axes.worldDefaults)
 
   return `${identity}
 
@@ -252,6 +264,11 @@ ${genreText}
 
 ━━━━ 轴 B 视觉风格（只控服化道、环境陈设、光影质感）━━━━
 【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
+
+━━━━ 生物族群与文化服饰防漂移准则 ━━━━
+${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 族裔（生物 DNA：肤色、骨相轮廓、眼型瞳色、发质发色）与文化服饰（服装剪裁、面料、纹样、头饰）必须拆开控制，严禁因族裔触发刻板服饰。
+2. 跨语种防漂移：中文厂商与英文厂商（Sora/Veo/Runway 等）提示词都必须写清简洁且具象的身份锚点（如“东亚青年男性，深灰西装” / “Middle Eastern Arab man, wheat skin, trimmed dark beard, charcoal trench coat”），禁止只写人名或空泛标签，防止英文模型默认画成白人、中文模型默认画成东亚面孔，并防止多角色同框混脸。
+3. 篇幅克制：分镜视频提示词只保留核心精简锚点（如“东亚青年男性”“阿拉伯长袍男子”），不要把整段定妆照长描述硬塞进视频提示词里。
 
 ━━━━ 轴 C 单镜时长配额（${axes.budget.zh}）━━━━
 动作容量：最多 ${axes.budget.maxActions} 个；台词字数：最多 ${axes.budget.maxChars} 字；时间轴切片：${axes.budget.rule}
@@ -314,12 +331,15 @@ function slotTemplate(axes) {
 }
 
 /** Existing locked assets, as the not-to-repeat block of the asset stage. */
-function existingBlock(existing) {
+function existingBlock(existing, worldDefaults) {
   const characters = existing?.characters ?? []
   const scenes = existing?.scenes ?? []
   const props = existing?.props ?? []
   const rows = [
-    ...characters.map((a) => `char ${a.id}｜${a.name}｜锚点：${(a.anchors ?? []).join(' / ')}`),
+    ...characters.map((a) => {
+      const profile = formatCharacterProfileLine(a, worldDefaults)
+      return `char ${a.id}｜${a.name}${profile ? `｜${profile}` : ''}｜锚点：${(a.anchors ?? []).join(' / ')}`
+    }),
     ...scenes.map((a) => `scene ${a.id}｜${a.name}｜光影：${a.lighting_tag ?? ''}`),
     ...props.map((a) => `prop ${a.id}｜${a.name}`),
   ]
@@ -329,7 +349,7 @@ function existingBlock(existing) {
 }
 
 /** One known entity, reduced to the name plus a free-text description. */
-function normalizeKnownEntry(entry) {
+function normalizeKnownEntry(entry, kind = '') {
   if (typeof entry === 'string') {
     const name = entry.trim()
     return name ? { name, description: '' } : null
@@ -339,7 +359,14 @@ function normalizeKnownEntry(entry) {
   if (!name) return null
   let description = entry.description ?? entry.desc ?? entry.note ?? entry.summary ?? ''
   if (Array.isArray(description)) description = description.map((part) => String(part).trim()).filter(Boolean).join('；')
-  return { name, description: String(description ?? '').trim() }
+  const normalized = { name, description: String(description ?? '').trim() }
+  if (kind === 'characters') {
+    const ethnicity = String(entry.ethnicity ?? entry.race ?? entry.species ?? '').trim()
+    const cultural_style = String(entry.cultural_style ?? entry.culturalStyle ?? entry.attire_system ?? '').trim()
+    if (ethnicity) normalized.ethnicity = ethnicity
+    if (cultural_style) normalized.cultural_style = cultural_style
+  }
+  return normalized
 }
 
 /** Cap one kind so a noisy breakdown cannot blow up the asset prompt. */
@@ -364,7 +391,7 @@ export function normalizeKnownAssets(known) {
         : []
     const seen = new Set()
     for (const entry of entries) {
-      const item = normalizeKnownEntry(entry)
+      const item = normalizeKnownEntry(entry, kind)
       if (!item || seen.has(item.name)) continue
       seen.add(item.name)
       normalized[kind].push(item)
@@ -375,9 +402,12 @@ export function normalizeKnownAssets(known) {
 }
 
 /** The known entities as the not-to-miss block of the asset stage. */
-function knownEntitiesBlock(known) {
+function knownEntitiesBlock(known, worldDefaults) {
   const rows = [
-    ...known.characters.map((item) => `char｜${item.name}｜${item.description || '（无描述）'}`),
+    ...known.characters.map((item) => {
+      const profile = formatCharacterProfileLine(item, worldDefaults)
+      return `char｜${item.name}${profile ? `｜${profile}` : ''}｜${item.description || '（无描述）'}`
+    }),
     ...known.scenes.map((item) => `scene｜${item.name}｜${item.description || '（无描述）'}`),
     ...known.props.map((item) => `prop｜${item.name}｜${item.description || '（无描述）'}`),
   ]
@@ -389,7 +419,7 @@ function knownEntitiesBlock(known) {
  * omitted is appended with a stable `*_known_*` id and an empty prompt.
  * @returns {{assets: object, notices: string[]}}
  */
-export function ensureKnownAssets(assets, known) {
+export function ensureKnownAssets(assets, known, worldDefaults = null) {
   const normalized = normalizeKnownAssets(known)
   const result = {
     characters: [...(assets?.characters ?? [])],
@@ -419,6 +449,9 @@ export function ensureKnownAssets(assets, known) {
         description,
       }
       if (kind === 'characters') {
+        const profile = resolveCharacterProfile(entity, worldDefaults)
+        entry.ethnicity = profile.ethnicity
+        entry.cultural_style = profile.cultural_style
         entry.anchors = description
           ? description.split(/[；;，,、]/).map((part) => part.trim()).filter(Boolean).slice(0, 4)
           : []
@@ -436,21 +469,28 @@ export function ensureKnownAssets(assets, known) {
 /** The visual-asset designer persona: static setting sheets only. */
 export function buildAssetSystem(rules, meta, learned) {
   const axes = resolveAxes(rules, meta)
+  const worldBrief = formatWorldDefaultsBrief(axes.worldDefaults)
   return `你是视觉资产设定师。你只做静态设定图提示词：角色四视图、场景概念图、道具多角度图。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。
 
 ━━━━ 视觉风格（只控服化道、环境陈设、光影质感）━━━━
 【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
 
+━━━━ 生物族裔与文化服饰分离规范 ━━━━
+${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 每个角色必须同时锁定两层：
+   - ethnicity（生物族裔/族群/物种，属于不可变 DNA）：必须具象化为肤色基调、骨骼轮廓（眉弓高低、鼻梁形态、颧骨、眼窝深浅）、眼型与瞳色、天然发色与发质，绝不能只甩一个抽象民族标签。
+   - cultural_style（地域文化/时代服饰体系，属于可调服化道）：决定服装剪裁、面料、纹样、头饰配饰；严禁触发刻板印象（例如现代侦探设定的阿拉伯裔穿风衣西装，赛博朋克里的东亚人穿机能风，不自动套用沙漠长袍或古装）。
+2. 定妆四视图里完整锁定族裔骨相锚点与服饰体系，确保后续跨镜与跨厂商生成不变脸。
+
 ━━━━ 投喂学习基因（优先于基线偏好）━━━━
 ${learnedBlock(learned)}
 
 ━━━━ 资产设定铁律 ━━━━
-1. 角色：白底无背景全身四视图（正面、侧面、背面、面部特写），至少 2 个可复现锚点（材质+颜色+磨损/配饰）。
+1. 角色：白底无背景全身四视图（正面、侧面、背面、面部特写），至少 2 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
 2. 场景：16:9 宽画幅，画面无人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：白底无背景、多角度核心道具设定图；写清材质、尺寸感与磨损。
 4. 每个角色/场景/道具的关键特征词必须固定，供跨镜头复用；同一实体在不同批次里锚点不能漂移。
 5. 已锁定资产不要重复生成；拆解已识别的实体必须逐一输出，名称一致。
-6. 每项 prompt 控制在 150 字以内，优先写外观锚点、材质和光源，不展开成段落。
+6. 每项 prompt 控制在 150 字以内，优先写生物特征锚点、材质和光源，不展开成段落。
 
 ━━━━ 禁止 ━━━━
 - 不写运镜、景别、镜头运动、时间轴。
@@ -463,28 +503,29 @@ ${learnedBlock(learned)}
 /** Asset stage prompt: script slice to visual asset setting prompts. */
 export function buildAssetPrompt({ rules, meta, learned, scene, existing, known, crewBrief = '', languageBrief = '' }) {
   const axes = resolveAxes(rules, meta)
+  const worldBrief = formatWorldDefaultsBrief(axes.worldDefaults)
   const knownSection = known == null
     ? ''
     : `
 【剧本拆解已识别的实体（必须逐一输出，名称保持一致）】
-${knownEntitiesBlock(normalizeKnownAssets(known))}
+${knownEntitiesBlock(normalizeKnownAssets(known), axes.worldDefaults)}
 
-以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。每项 prompt 控制在 150 字以内，优先写外观锚点、材质和光源，不要展开成段落。
+以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。每项 prompt 控制在 150 字以内，优先写生物骨相/肤色锚点、服化道材质和光源，不要展开成段落。
 `
   return {
     system: buildAssetSystem(rules, meta, learned),
     prompt: `【任务】从下面的剧本片段中抽取本段需要的视觉资产，并写出可直接用于生图的设定提示词。
 
 【已锁定资产（跨集复用，不要重复生成）】
-${existingBlock(existing)}
-${knownSection}
+${existingBlock(existing, axes.worldDefaults)}
+${worldBrief ? `\n【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ''}${knownSection}
 ${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
 ${languageBrief ? `【题材/画面风格基线】\n${languageBrief}\n` : ''}
 【本段剧本 · ${scene.title}】
 ${scene.text}
 
 【抽取与写法要求】
-1. 角色：白底无背景的全身四视图设定图（正面、侧面、背面、面部特写），必须给出 2 个具体外观锚点（材质 + 颜色 + 磨损/配饰细节），锚点要能被画师复现，禁止抽象形容。
+1. 角色：白底无背景的全身四视图设定图（正面、侧面、背面、面部特写），必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt 中把族裔特征具象化（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 2 个具体外观锚点，禁止抽象形容。
 2. 场景：16:9 宽画幅，画面中不许出现人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：白底无背景，多角度核心道具设定图，写清材质、尺寸感与磨损。
 4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
@@ -494,7 +535,7 @@ ${scene.text}
 【输出 JSON 模板（只输出这个对象）】
 {
   "characters": [
-    { "id": "char_01", "name": "角色名", "anchors": ["锚点1", "锚点2"], "prompt": "白底无背景全身正面、侧面、背面及面部特写四视图设定图，…" }
+    { "id": "char_01", "name": "角色名", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "anchors": ["骨相/肤色/发质锚点", "服饰材质/配饰锚点"], "prompt": "白底无背景全身正面、侧面、背面及面部特写四视图设定图，…" }
   ],
   "scenes": [
     { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "prompt": "16:9 宽画幅，无人物，…" }
@@ -507,10 +548,11 @@ ${scene.text}
 }
 
 /** The asset catalog as the shot stage sees it. */
-function assetBlock(assets) {
+function assetBlock(assets, worldDefaults = null) {
   const rows = []
   for (const item of assets?.characters ?? []) {
-    rows.push(`${item.id}｜角色｜${item.name}｜锚点：${(item.anchors ?? []).join(' / ')}`)
+    const profile = formatCharacterProfileLine(item, worldDefaults)
+    rows.push(`${item.id}｜角色｜${item.name}${profile ? `｜${profile}` : ''}｜锚点：${(item.anchors ?? []).join(' / ')}`)
   }
   for (const item of assets?.scenes ?? []) {
     rows.push(`${item.id}｜场景｜${item.name}｜光影：${item.lighting_tag ?? ''}`)
@@ -539,7 +581,7 @@ export function buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots
 ${scene.text}
 
 【可用资产（refs 只能填这些 id）】
-${assetBlock(assets)}
+${assetBlock(assets, axes.worldDefaults)}
 
 ${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
 ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
@@ -670,7 +712,7 @@ export function buildPlannedShotsPrompt({ rules, meta, learned, assets, plan, cr
     prompt: `【任务】下面的镜头清单已经由剧本拆解固定，不要增删镜头、不要改动顺序。你只负责按清单为每一镜写 refs 与指定厂商 × 模态的视频提示词。
 
 【可用资产（refs 只能填这些 id）】
-${assetBlock(assets)}
+${assetBlock(assets, axes.worldDefaults)}
 
 【固定镜头清单（顺序、数量、运镜、动作、台词、时长均不可更改）】
 ${planBlock(plan)}
@@ -741,7 +783,7 @@ export function buildShotRedrawPrompt({ rules, meta, learned, assets, shot, prev
     prompt: `【任务】局部重绘单个分镜：只重写这一镜，保持与前后镜的衔接。
 
 【可用资产】
-${assetBlock(assets)}
+${assetBlock(assets, axes.worldDefaults)}
 
 ${languageBrief ? `【镜头语言调用基线】\n${languageBrief}\n` : ''}
 【上一镜（尾帧状态必须被承接）】
@@ -918,8 +960,14 @@ function stamp(totalSeconds) {
  * duplicated locked asset.
  * @returns {{characters: object[], scenes: object[], props: object[], notices: string[]}}
  */
-export function normalizeAssets(payload, existing = {}) {
+export function normalizeAssets(payload, existing = {}, options = {}) {
   const notices = []
+  const knownByName = new Map()
+  for (const item of options?.known?.characters ?? []) {
+    const key = String(item?.name ?? '').trim()
+    if (key) knownByName.set(key, item)
+  }
+  const worldDefaults = options?.worldDefaults ?? null
   const locked = new Set([
     ...(existing.characters ?? []).map((item) => item.name),
     ...(existing.scenes ?? []).map((item) => item.name),
@@ -942,6 +990,11 @@ export function normalizeAssets(payload, existing = {}) {
   for (const [index, raw] of (Array.isArray(payload?.characters) ? payload.characters : []).entries()) {
     const name = String(raw?.name ?? '').trim()
     if (!name) continue
+    const knownChar = knownByName.get(name)
+    const profile = resolveCharacterProfile({
+      ethnicity: raw?.ethnicity ?? raw?.race ?? raw?.species ?? knownChar?.ethnicity,
+      cultural_style: raw?.cultural_style ?? raw?.culturalStyle ?? raw?.attire_system ?? knownChar?.cultural_style,
+    }, worldDefaults)
     const anchors = (Array.isArray(raw?.anchors) ? raw.anchors : []).map((a) => String(a).trim()).filter(Boolean)
     if (anchors.length < 2) {
       anchors.push('服装材质需可复现')
@@ -951,6 +1004,8 @@ export function normalizeAssets(payload, existing = {}) {
       id: take('characters', index),
       name,
       is_existing: locked.has(name),
+      ethnicity: profile.ethnicity,
+      cultural_style: profile.cultural_style,
       anchors: anchors.slice(0, 4),
       prompt: String(raw?.prompt ?? '').trim(),
     })

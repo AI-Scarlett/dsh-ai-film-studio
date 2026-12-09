@@ -1,76 +1,113 @@
 # DSH AI Film Studio
 
-AI 短剧工作台：DSH 侧边栏插件 + 内置项目后端。
+[![GitHub](https://img.shields.io/badge/GitHub-AI--Scarlett%2Fdsh--ai--film--studio-181717?logo=github)](https://github.com/AI-Scarlett/dsh-ai-film-studio) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-当前只覆盖：
+**AI 短剧生产工作台**：作为 DSH 侧边栏插件，为从故事构思、剧本创作到分镜提示词提供连贯的可视化制作流程。默认在 DSH Host 内运行项目后端，不要求另起网关服务。
 
-```text
-项目 → 剧本 → AI 审核 → 拆解 → 分镜资产 → 分镜提示词 → 回填项目镜头
-```
+> 仓库名是 `dsh-ai-film-studio`（不是 `app-ai-film-studio`）。本仓库根目录是可安装的 DSH Bundle；插件实现位于 [`dsh-plugin/`](dsh-plugin/)。
 
-**视频解析、ComfyUI、GPU 调度和渲染已经从插件与后端移除。**
-
-## 独立运行
-
-插件默认就是独立模式：
-
-- 不需要另外启动 FastAPI Gateway
-- 不需要网关令牌
-- 不需要配置 `127.0.0.1:8780`
-- 项目、剧本、版本、拆解、分镜数据保存在：
+## 功能一览
 
 ```text
-$DSH_HOME/film-studio-data
+项目/故事 → AI 编剧 → 剧本审核与重写 → 审核门禁 → 剧本拆解
+                                                ↓
+系统角色契约 / 12 岗位 ← 角色与场景资料 ← 分镜资产和提示词
+                                                ↓
+                                     镜头提示词 → 回填项目镜头
 ```
 
-Windows 默认是：
+- **项目与剧本版本**：管理项目、故事基线、剧本正文、历史版本与恢复记录。
+- **AI 编剧**：从梗概扩写短剧剧本，支持后续按评审意见重写；按步骤选择 DSH 中已配置的模型。
+- **剧本医生与审核**：评分、结构检查、问题分级、可替换修改建议；审核通过后才允许进入拆解，可保存为新版本。
+- **剧本拆解**：把通过审核的剧本拆为对白、人物、物品、场景和按时间顺序衔接的镜头；检查台词覆盖和场景锚点，并支持长剧本分段处理。
+- **双层角色视觉设定**：分别记录 `ethnicity`（生物族裔/族群/物种，外貌 DNA）与 `cultural_style`（地域文化/时代服饰体系）。项目可设默认值，人物可独立覆盖；族裔不自动决定穿着。
+- **12 岗位虚拟剧组**：含人物关系、角色造型、道具服装、图像/视频提示词与连续性等职责说明和结构化交付约定。
+- **Storyboard Studio**：从已拆解实体生成角色、场景、道具资产提示词，按固定镜头清单生成多厂商提示词，支持逐镜重绘、锁定资产和提示词学习。
+- **工具调用**：向 DSH Agent 暴露项目、AI 编剧、审核、拆解、分镜和虚拟剧组等操作。
 
-```text
-C:\Users\<用户>\.dsh\film-studio-data
+### 角色字段的边界
+
+| 字段 | 用途 | 例子 | 由什么决定 |
+|---|---|---|---|
+| `ethnicity` | 稳定的生物特征 / 外貌 DNA 标签；07 角色造型环节将其具体化为肤色、骨相、眼型、发色和发质锚点 | `中东 / 阿拉伯裔`、`精灵` | 人物覆盖优先，否则继承项目默认 |
+| `cultural_style` | 基础服装所遵循的文化、年代和服饰体系 | `现代都市商务`、`中式古装`、`赛博朋克 / 未来机能风` | 人物覆盖优先，否则继承项目默认；分场造型再由 09 设计 |
+
+用户可以在「人物物品」页编辑项目默认和每个人物的两个字段；拆解、角色资产和提示词环节会继续携带这些锚点。人物值和项目默认值均可留空；不根据现实族裔自动推断服装、宗教、性格或背景。四视图的视觉提示词应把族裔标签落到可复现的可见特征，镜头提示词只带必要的简短身份锚点，避免模型换脸和冗长提示词。
+
+## 数据、隐私与运行边界
+
+- **默认本地模式**：无需单独部署 FastAPI Gateway、网关令牌或 `127.0.0.1:8780`。项目、剧本、版本、拆解数据默认保存在 `$DSH_HOME/film-studio-data`；未设置 `DSH_HOME` 时通常是 `~/.dsh/film-studio-data`（Windows：`%USERPROFILE%\\.dsh\\film-studio-data`）。
+- **模型调用**：经 DSH Host 的 LLM 路由执行，插件 UI 不保存供应商 API Key；须先在 DSH 配置至少一个可用模型。
+- **默认远程访问关闭**：远程 Gateway 只有在用户明确切到 `mode: remote`、启用 `allowRemoteGateway` 并配置主机允许列表后才可使用。远程模式需自行保护传输并在两端配置同一个令牌。
+- **当前范围**：视频解析、ComfyUI、GPU 调度与渲染不属于本插件当前功能；Storyboard Studio 负责生成供外部工具使用的提示词，不声称直接生成视频。
+- 插件是添加式 DSH Bundle，不修改 DSH 核心或官方插件。
+
+## 安装
+
+### 从 DSH 插件管理器安装（推荐）
+
+1. 确认你已安装支持 DSH Bundle 插件的 DSH 版本，并在 DSH 中配置至少一个可用模型（用于 AI 功能）。
+2. 打开 DSH 的插件管理入口，选择从 GitHub 添加/安装插件。
+3. 输入：
+
+   ```text
+   github:AI-Scarlett/dsh-ai-film-studio
+   ```
+
+4. 完成安装后按 DSH 提示重载插件/重启宿主（Host 端代码更新需要宿主重新加载）。
+5. 打开侧边栏「AI 影视工作室」，创建项目开始使用。
+
+> 如果你通过某个安装器只接受 GitHub URL，也可使用 <https://github.com/AI-Scarlett/dsh-ai-film-studio>。请从官方 DSH 插件管理器完成实际安装；不要把本仓库目录复制覆盖 DSH 安装文件。
+
+### 从源码开发 / 本地测试
+
+需要 Node.js（支持 ES modules）以及 Python 测试依赖。克隆并运行：
+
+```bash
+git clone https://github.com/AI-Scarlett/dsh-ai-film-studio.git
+cd dsh-ai-film-studio
+npm test
+python3 -m pytest -q
 ```
 
-## 作为 DSH 插件安装
+本仓库没有 `prepare`/构建脚本；安装包内包含 Host 与 Client 的运行源码。开发测试通过不等于在真实 DSH Profile 中安装或 UI 验收通过。
 
-仓库根目录本身就是可安装的 DSH 插件包：
+## 可选：旧版远程 Gateway
 
-```text
-github:AI-Scarlett/dsh-ai-film-studio
-```
-
-或：
-
-```text
-https://github.com/AI-Scarlett/dsh-ai-film-studio
-```
-
-正确仓库名是 `dsh-ai-film-studio`，不是 `app-ai-film-studio`。
-
-根目录的 `package.json` / `cordis.patch.yml` / `src/` 只做入口转发，真正的插件源码在 `dsh-plugin/`。
-
-安装完成后打开「影视工作室」，直接创建项目即可。
-
-## 可选：连接远程 Gateway
-
-如果确实要连另一台机器上的旧版 Gateway，在插件配置中显式设置：
+通常不需要此设置。只有要连接另一台机器上兼容的旧版 Gateway 时，才在插件行配置中显式设置：
 
 ```yaml
 mode: remote
-gatewayBaseUrl: http://<gateway-host>:8780
+gatewayBaseUrl: https://<gateway-host>:8780
 allowRemoteGateway: true
 allowedGatewayHosts:
   - <gateway-host>
+requestTimeoutMs: 30000
 ```
 
-远程模式才需要网关令牌：
+远程模式须自行部署并维护 Gateway、配置安全的 HTTPS 或可信隧道，并将相同令牌分别配置到 DSH 和 Gateway。插件可从 `gatewayToken`、`FILM_STUDIO_API_TOKEN` 或 `~/.dsh/film-studio.token` 读取令牌；本地默认模式不需要令牌。不要把令牌提交进仓库或粘贴到公开 Issue。
 
-```text
-~/.dsh/film-studio.token
+## 数据备份与卸载
+
+- 插件升级/卸载前，建议备份 `$DSH_HOME/film-studio-data`、`film-studio-crew` 和 `storyboard-studio` 目录。
+- 在 DSH 插件管理器中禁用/卸载插件。卸载插件本身不会自动清除上述用户数据；如要手动删除数据，请先自行确认备份和目标路径。
+
+## 源码布局
+
+- 根目录 `package.json`、`cordis.patch.yml`、`src/`：可安装包元数据及入口转发。
+- `dsh-plugin/src/`：DSH Host 服务、嵌入式项目后端、AI 提示词与客户端工作台。
+- `dsh-plugin/src/character-profile.mjs`：双层人物视觉设定、项目默认和人物覆盖规则。
+- `dsh-plugin/src/crew/`：12 个岗位定义、提示词和版本化交付。
+- `dsh-plugin/src/storyboard/`：规则、资产、提示词、存储与连续性逻辑。
+- `shared/`、`gateway/`：兼容 Gateway 的数据契约和可选旧版服务实现；默认本地模式不要求部署它们。
+- `dsh-plugin/docs/DETAIL.md`：功能和内部接口细节；`SECURITY.md`：信任边界与安全说明。
+
+## 开发者与许可
+
+```bash
+npm test
+python3 -m pytest -q
+npm pack --dry-run
 ```
 
-或：
-
-```text
-FILM_STUDIO_API_TOKEN
-```
-
-默认本地模式不需要令牌。
+许可：MIT，见 [`LICENSE`](LICENSE)。问题与功能建议请提交到 [GitHub Issues](https://github.com/AI-Scarlett/dsh-ai-film-studio/issues)；报告安全问题时请勿附带令牌、项目私密剧本或完整用户数据。

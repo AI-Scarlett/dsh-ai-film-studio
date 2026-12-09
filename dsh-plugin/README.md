@@ -1,47 +1,100 @@
-# dsh-ai-film-studio
+# AI 影视工作室（dsh-ai-film-studio）
 
-DSH sidebar workbench for the AI short-drama pipeline.
+A standalone-by-default short-drama production workbench for DeepSeek Harness (DSH). It combines a visual sidebar, an embedded project backend, DSH-routed AI assistance, 12 virtual production roles, and a storyboard prompt workshop.
 
-The plugin is **standalone by default**: the Host embeds the project backend, so
-there is no separate FastAPI gateway and no token to configure. Projects live
-under `$DSH_HOME/film-studio-data` (Windows: `%USERPROFILE%\.dsh\film-studio-data`).
+- Repository: <https://github.com/AI-Scarlett/dsh-ai-film-studio>
+- Install spec: `github:AI-Scarlett/dsh-ai-film-studio`
+- License: MIT
 
-## Install
+## Features
+
+- Project and screenplay version management with story briefs and restore history.
+- AI screenwriting, review scoring, structural checks, doctor edits, and review-guided rewrites.
+- Review gate before screenplay breakdown; breakdown extracts dialogue, characters, props, scenes, and connected shots, with coverage checks and long-script chunking.
+- Character profile fields `ethnicity` and `cultural_style` are separate. Project defaults may be inherited, while each character can override each field independently.
+- Twelve virtual production roles, including character design (07), costume/prop design (09), image/video prompt roles, and continuity review.
+- Storyboard Studio generates reusable asset prompts and per-vendor shot prompts, accepts a fixed shot plan, supports one-shot redraws, asset locking, and prompt learning.
+- Model-facing tools are registered with the DSH Host; model selection uses DSH's configured provider/model routes.
+
+### Character identity: two separate axes
+
+| Field | Meaning | Examples |
+|---|---|---|
+| `ethnicity` | Biological ethnicity, people group, or species; used as an appearance-DNA anchor | `East Asian`, `Middle Eastern / Arab`, `Elf`, `Cyborg / Android` |
+| `cultural_style` | Cultural and era-specific attire system; guides garments, fabrics, patterns, and accessories | `Modern urban business`, `Traditional Chinese historical attire`, `Cyberpunk techwear` |
+
+The effective value for a field is character override first, then project default. If both are blank, the model may infer from the script, but must not infer clothing, religion, personality, or background from ethnicity alone. Role 07 turns the ethnicity label into concrete visual anchors (skin tone, facial structure, eyes, and hair) and keeps the base attire consistent with `cultural_style` and the script's era. Role 09 designs scene/block-specific costume looks without altering locked appearance DNA. The system page documents these duties; the project UI allows users to edit defaults and character overrides.
+
+## Install in DSH
+
+Use DSH's plugin manager / GitHub bundle installation flow and install this repository:
 
 ```text
 github:AI-Scarlett/dsh-ai-film-studio
 ```
 
-Open **影视工作室** and create a project. No gateway process is needed.
-
-## Current scope
+If the installer accepts a URL, use:
 
 ```text
-project → screenplay → AI review → breakdown → shot assets → shot prompts → write back
+https://github.com/AI-Scarlett/dsh-ai-film-studio
 ```
 
-Video analysis, ComfyUI and GPU rendering have been removed.
+Then reload the plugin (or restart DSH if requested), open **AI 影视工作室** in the sidebar, and create a project. Configure at least one DSH model route for AI writing/review/breakdown/generation features. A DSH restart may be needed to load changed Host-side code after an update.
 
-## Architecture
+## Default local mode
 
-- Host: `src/index.mjs` (tools + same-origin bridge), `src/local-backend.mjs`
-  (embedded project/screenplay/version backend), `src/proxy.mjs`
-- AI: `src/llm.mjs` (DSH `ctx.llm` bridge), `src/ai.mjs` (score, doctor,
-  decompose, writer), `src/narrative.mjs` (narrative design + genre matrix)
-- Storyboard Studio (merged): `src/storyboard/`, `src/storyboard-routes.mjs`
-- Client: `src/client.js` (sidebar + workbench page)
+The Host embeds the project backend. No separate FastAPI Gateway, gateway token, ComfyUI, GPU worker, or port `8780` is needed for the current default workflow.
 
-## Optional remote gateway
+Project and screenplay data are stored under:
 
-Only if you deliberately point at an older external gateway:
+```text
+$DSH_HOME/film-studio-data
+```
+
+When `DSH_HOME` is unset, the usual location is `~/.dsh/film-studio-data` (Windows: `%USERPROFILE%\\.dsh\\film-studio-data`). The virtual crew and Storyboard Studio keep their own data under DSH's home directory. Back up user data before uninstalling or moving a DSH home.
+
+## Optional legacy remote Gateway
+
+Only use this when deliberately connecting to a separately operated compatible legacy Gateway. Configure the plugin row, for example:
 
 ```yaml
 mode: remote
-gatewayBaseUrl: http://your-gateway:8780
+gatewayBaseUrl: https://<gateway-host>:8780
 allowRemoteGateway: true
 allowedGatewayHosts:
-  - your-gateway
+  - <gateway-host>
+requestTimeoutMs: 30000
 ```
 
-Remote mode also needs the same token file on both sides. Default local mode
-does not read a token.
+Remote mode requires the Gateway to be deployed separately and the same bearer token on both ends. DSH can read `gatewayToken` from plugin config, the environment variable named by `gatewayTokenEnv` (default `FILM_STUDIO_API_TOKEN`), or `~/.dsh/film-studio.token`. Keep tokens out of source control and logs. Remote mode is opt-in; non-local destinations are rejected unless explicitly enabled and allowlisted.
+
+## Scope and limitations
+
+The current plugin scope is:
+
+```text
+project/story → screenplay → review → breakdown → visual assets → shot prompts → project shot backfill
+```
+
+Video analysis, direct video rendering, ComfyUI operation, and GPU scheduling are not part of the current plugin workflow. Storyboard Studio creates prompts for use with external generation products; it does not claim to render finished video itself.
+
+## Development and tests
+
+Requirements: a supported Node.js runtime for the installed DSH environment; Python 3 for the optional Gateway/shared contract tests.
+
+```bash
+npm test
+python3 -m pytest -q
+npm pack --dry-run
+```
+
+The repository root is the installable package; implementation is under `dsh-plugin/`. The package contains runtime source and does not require a generated build or install-time `prepare` script. Passing local tests is not the same as verifying installation or UI rendering in a real DSH Profile.
+
+## Security and data handling
+
+- The browser Client sends requests to same-origin DSH Host routes; it does not store model-provider keys or Gateway bearer tokens.
+- Local mode writes project-owned data under DSH home; it does not contact an external Gateway.
+- Optional remote mode uses a bounded API allowlist, Host/Origin and browser-session checks, host allowlisting, and request size limits. See [`SECURITY.md`](SECURITY.md).
+- No DSH core code or official DSH package is modified or shadowed.
+
+See [`docs/DETAIL.md`](docs/DETAIL.md) for the full workflow and [`SECURITY.md`](SECURITY.md) for the security boundary.

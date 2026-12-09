@@ -14,6 +14,7 @@ import { designNarrative, narrativeBrief } from "./narrative.mjs"
 import { readJsonBody } from "./proxy.mjs"
 import { estimateDialogueTiming, normalizeShotDuration } from "./storyboard/timing.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
+import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-profile.mjs"
 
 /** Default review dimensions when the caller does not supply criteria. */
 export const DEFAULT_CRITERIA = "商业定位、故事结构、开篇钩子、单集节奏、戏剧冲突、人物动机、情绪设计、反转悬念、对白、可拍摄性、逻辑连续性、合规原创、AI 可生成性"
@@ -463,11 +464,12 @@ export async function optimizeScreenplay(bridge, request = {}) {
   const opinions = Array.isArray(request.opinions)
     ? request.opinions.map((item) => typeof item === "string" ? item : JSON.stringify(item)).join("\n")
     : String(request.opinions ?? "")
+  const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
   const prompt = `请根据以下故事概要、修改要求与评审意见，重写剧本。
 
 【故事概要（全剧事实基线，不能改）】
 ${request.synopsis || request.story || "（未提供，按当前剧本理解）"}
-
+${worldBrief ? `\n【世界观默认族裔与文化服饰基调（人物设定须保持正交一致）】\n${worldBrief}\n` : ""}
 ${request.narrative ? `【叙事设计（重写必须保持的讲述方式）】
 ${narrativeBrief(request.narrative)}
 ` : ""}
@@ -636,6 +638,7 @@ export async function writeScreenplay(bridge, request = {}) {
   const selection = normalizeSelection(request.model) || bridge.current()
   if (!selection) throw new LlmBridgeError("没有可用的 AI 编剧模型", "LLM_NO_MODEL")
   const title = String(request.title || "未命名剧本").trim() || "未命名剧本"
+  const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
   let prompt
   if (mode === "create") {
     const synopsis = String(request.synopsis ?? "").trim()
@@ -649,6 +652,7 @@ ${SCREENPLAY_STRUCTURE}
 
 【故事概要】
 ${synopsis}
+${worldBrief ? `\n【世界观默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}
 
 【覆盖规则】
 ${singleEpisode
@@ -684,7 +688,7 @@ ${request.requirement || "无"}
 1. 按标准结构输出完整剧本，顺序固定：
    一、项目信息（剧名、题材、集数、单集时长）
    二、故事梗概（整个故事核心内容）
-   三、人物设定（身份、性格、外貌、关系）
+   三、人物设定（身份、生物族裔/物种、文化/时代服饰风格、性格、外貌、关系；族裔与服饰分开写，避免刻板绑定）
    四、故事大纲（第 1 集剧情发展；可附全剧一句话走向）
    五、场次正文（每场写清：场次号、场景、时间、内外景；场景描述；人物动作；人物对白）
 2. 场次正文按故事概要的实际内容完整展开，不设固定字数上限；概要里的每个事件、人物、地点、关键对白和结尾都必须进入场次，不得只写前半段、不得摘要式省略、不得停在中途。单集模式只写第 1 集，一集内完整讲完；多集模式本次只写第 1 集，不写多集大纲。
@@ -705,7 +709,7 @@ ${SCREENPLAY_STRUCTURE}
 
 【故事概要（全剧事实基线，不能改）】
 ${request.synopsis || request.story || "（未提供，按当前剧本理解）"}
-
+${worldBrief ? `\n【世界观默认族裔与文化服饰基调（人物设定须保持正交一致）】\n${worldBrief}\n` : ""}
 ${request.narrative ? `【叙事设计（重写必须保持的讲述方式）】
 ${narrativeBrief(request.narrative)}
 ` : ""}
@@ -838,6 +842,8 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
   const characters = toArray(source.characters).map((item, index) => ({
     id: String(item?.id || `character_${String(index + 1).padStart(3, "0")}`),
     name: String(item?.name || `人物${index + 1}`),
+    ethnicity: String(item?.ethnicity ?? item?.race ?? item?.species ?? "").trim(),
+    cultural_style: String(item?.cultural_style ?? item?.culturalStyle ?? item?.attire_system ?? "").trim(),
     description: String(item?.description || item?.prompt || ""),
     attributes: {},
   })).filter((item) => item.name)
@@ -1020,14 +1026,14 @@ const DECOMPOSE_SHOT_RANGES = {
   "8-10s+": "8-10 秒+：长台词/情绪释放/复杂动作",
 }
 
-function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, languageBrief = "", durationBudget = "auto" }) {
+function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, languageBrief = "", durationBudget = "auto", worldBrief = "" }) {
   const rules = compact
     ? `1. 台词只保留 speaker、at、text；对白、独白、旁白、画外音都要拆，独白/旁白 speaker 写「独白」或角色名；
-2. characters/items/scenes 只保留 name，description 留空字符串；
+2. characters/items/scenes 只保留 name（characters 可选填简短 ethnicity 与 cultural_style），description 留空字符串；
 3. 每镜只保留 duration_sec（必须是秒的整数，禁止出现小数点）、camera、action（不超过 40 字）、dialogue、scene；dialogue 必须是本镜的台词/独白原文，不能清空；
 4. 不要输出 screenplay、time_range、start_seconds、end_seconds；总输出不超过 2000 字。`
     : `1. 台词逐条列出，保留 speaker、at、text；对白、独白、旁白、画外音都要拆，独白/旁白 speaker 写「独白」或角色名，text 保留原文，不要概括、不要省略；
-2. 人物描述不超过 40 字，物品不超过 30 字，场景不超过 50 字；
+2. 人物字段拆开 ethnicity（生物族裔/族群/物种，如东亚裔/黄种人、欧美高加索/白种人、中东/阿拉伯裔、精灵、仿生人等，可继承项目默认或按角色覆写）与 cultural_style（文化/时代服饰体系，如现代都市商务、中式古装、中东传统服饰、赛博机能风等），description 不超过 40 字；物品不超过 30 字，场景不超过 50 字；
 3. 分镜按时间顺序，单镜时长落在用户给定区间内、单核心动作/情绪转折，动作必须承接上一镜（位置、视线、动作的连续）；action 不超过 60 字；shots[].dialogue 必须是本镜的台词/独白原文，不能清空；每镜必须写全 scene_id、shot_size、angle、camera、composition、image_description、action、expression、dialogue、sfx、lighting、transition、ai_mode，并补 narrative_purpose、blocking_summary、editing_transition、audio_mood；
 4. 不要输出 screenplay、time_range、start_seconds、end_seconds；duration_sec 必须是 1-20 的整数秒（禁止出现小数点）；按台词语速/动作需要给足，不要硬套 3-5 秒；总输出不超过 4000 字；
 5. 每个场次必须写 opening_anchor（time/location/core_state）；该场第 1 镜或前 2 镜必须拍出这三要素，禁止改时间、地点、天气、初始站位，禁止无铺垫跳过环境；
@@ -1037,10 +1043,10 @@ function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, langua
 
 【单镜时长区间｜${DECOMPOSE_SHOT_RANGES[durationBudget] || DECOMPOSE_SHOT_RANGES.auto}】
 按这个区间拆镜头（duration_sec 必须是秒的整数，禁止小数点）。台词/独白放不下时，优先延长到区间上限；仍放不下再拆镜，不要为了套时长删台词。
-${index === 1 ? "【开场硬约束｜第 1 镜】第 1 镜必须直接承接剧本前 3 秒的强钩子：第一句冲突对白、第一个冲突动作或第一个强情绪。禁止环境空镜、灯管、走廊、人物走路、铺垫闪回开场；剧本标了【0—3 秒｜强开场】就逐字承接，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
+${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}${index === 1 ? "【开场硬约束｜第 1 镜】第 1 镜必须直接承接剧本前 3 秒的强钩子：第一句冲突对白、第一个冲突动作或第一个强情绪。禁止环境空镜、灯管、走廊、人物走路、铺垫闪回开场；剧本标了【0—3 秒｜强开场】就逐字承接，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
 {
   "dialogues": [{"speaker": "人物1", "at": "00:00", "text": "台词"}],
-  "characters": [{"name": "人物1", "description": "外貌/性格/服装"}],
+  "characters": [{"name": "人物1", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "description": "外貌/性格/服装"}],
   "items": [{"name": "物品名", "description": "外观与用途"}],
   "scenes": [{"name": "场景名", "description": "时间/地点/光线", "opening_anchor": {"time": "傍晚", "location": "老旧小区楼下", "core_state": "母亲提着旧保温桶在路灯下等女儿"}}],
   "shots": [{"scene_id": "SCENE_001", "duration_sec": 5, "shot_size": "中景", "angle": "平视", "camera": "固定", "composition": "三分法", "image_description": "画面主体、环境、人物位置", "action": "这一镜的连贯动作", "expression": "人物表情", "dialogue": "这一镜的台词", "sfx": "环境音/动作音", "lighting": "光源方向+明暗+色调", "transition": "硬切", "ai_mode": "i2v", "emotion": "本镜主导情绪", "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场", "script_anchor": "本镜对应的剧本原文/动作节拍", "beat_type": "剧本节拍", "scene": "场景名", "connect_prev": false, "narrative_purpose": "这一镜的叙事目的", "blocking_summary": "站位/调度", "shot_size_intent": "近景", "editing_transition": {"in_cut": "硬切", "out_cut": "动作顺接"}, "audio_mood": {"ambient": "环境声", "bgm_cue": "BGM 提示"}}]
@@ -1060,8 +1066,13 @@ function dedupeByName(items) {
     const name = String(item?.name ?? "").trim()
     if (!name) continue
     const current = map.get(name)
-    if (!current) map.set(name, { ...item, name })
-    else if (!current.description && item?.description) current.description = String(item.description)
+    if (!current) {
+      map.set(name, { ...item, name })
+    } else {
+      if (!current.description && item?.description) current.description = String(item.description)
+      if (!current.ethnicity && item?.ethnicity) current.ethnicity = String(item.ethnicity).trim()
+      if (!current.cultural_style && item?.cultural_style) current.cultural_style = String(item.cultural_style).trim()
+    }
   }
   return [...map.values()]
 }
@@ -1183,6 +1194,7 @@ function decomposeCheckpointPath(request, body) {
     genres: request.genres || [],
     style: request.style || "",
     duration: request.duration_budget || "auto",
+    world_defaults: normalizeWorldDefaults(request.world_defaults ?? request),
   })
   const key = createHash("sha1").update(seed).digest("hex").slice(0, 24)
   return join(root, `${projectId.replace(/[^a-zA-Z0-9_-]/g, "_")}-${key}.json`)
@@ -1219,6 +1231,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
   if (!selection) throw new LlmBridgeError("没有可用的拆解模型", "LLM_NO_MODEL")
   const title = String(request.title || "未命名剧本")
   const durationBudget = DECOMPOSE_SHOT_RANGES[request.duration_budget] ? request.duration_budget : "auto"
+  const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
   const languageBrief = buildLanguageBrief({
     genreIds: Array.isArray(request.genres) ? request.genres : [],
     genreNames: Array.isArray(request.genreNames) ? request.genreNames : [],
@@ -1287,7 +1300,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
     const call = (compact) => bridge.completeJson({
       selection,
       system: DECOMPOSE_SYSTEM,
-      prompt: buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget }),
+      prompt: buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, worldBrief }),
       signal: request.signal,
       maxTokens: compact ? 8192 : 16384,
       label,

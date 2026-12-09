@@ -21,15 +21,20 @@ class ProjectRepository:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
 
-    def create_project(self, name, *, brief="", owner=None):
+    def create_project(self, name, *, brief="", owner=None, world_defaults=None):
         if not isinstance(name, str) or not name.strip():
             raise FilmError("invalid_payload", "project name is required", status_code=400)
+        defaults = world_defaults if isinstance(world_defaults, dict) else {}
         project_id = new_id("project")
         project = {
             "project_id": project_id,
             "name": name.strip(),
             "brief": brief or "",
             "narrative_design": None,
+            "world_defaults": {
+                "ethnicity": str(defaults.get("ethnicity") or "").strip(),
+                "cultural_style": str(defaults.get("cultural_style") or "").strip(),
+            },
             "owner": owner,
             "status": "draft",
             "stage": "created",
@@ -57,8 +62,8 @@ class ProjectRepository:
         require_id(project_id, "project_id")
         return self._read(project_id)
 
-    def update_project(self, project_id, *, name=None, brief=None, narrative=None):
-        """Update the project's own name, story brief or narrative design."""
+    def update_project(self, project_id, *, name=None, brief=None, narrative=None, world_defaults=None):
+        """Update the project's own name, story brief, narrative design or world defaults."""
         project = self.get(project_id)
         changed = []
         if name is not None:
@@ -76,6 +81,15 @@ class ProjectRepository:
                 raise FilmError("invalid_payload", "project narrative must be an object", status_code=400)
             project["narrative_design"] = narrative
             changed.append("narrative_design")
+        if world_defaults is not None:
+            if not isinstance(world_defaults, dict):
+                raise FilmError("invalid_payload", "project world_defaults must be an object", status_code=400)
+            current = project.get("world_defaults") if isinstance(project.get("world_defaults"), dict) else {}
+            project["world_defaults"] = {
+                "ethnicity": str(world_defaults.get("ethnicity", current.get("ethnicity", "")) or "").strip(),
+                "cultural_style": str(world_defaults.get("cultural_style", current.get("cultural_style", "")) or "").strip(),
+            }
+            changed.append("world_defaults")
         if changed:
             project["updated_at"] = utc_now()
             self._write(project, "project_updated", {"fields": changed})

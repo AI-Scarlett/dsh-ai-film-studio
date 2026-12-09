@@ -15,6 +15,7 @@ import { mkdir, readFile, readdir, unlink, writeFile, rename } from "node:fs/pro
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
+import { normalizeWorldDefaults } from "./character-profile.mjs"
 
 const now = () => new Date().toISOString()
 const newId = (prefix) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 12)}`
@@ -63,6 +64,20 @@ function projectCounts(project) {
   }
 }
 
+function normalizeCharacterItems(items) {
+  if (!Array.isArray(items)) return []
+  return items.map((raw) => {
+    const item = clone(raw && typeof raw === "object" ? raw : { name: String(raw ?? "") })
+    if (item.ethnicity !== undefined && item.ethnicity !== null) {
+      item.ethnicity = String(item.ethnicity).trim()
+    }
+    if (item.cultural_style !== undefined && item.cultural_style !== null) {
+      item.cultural_style = String(item.cultural_style).trim()
+    }
+    return item
+  })
+}
+
 function summary(project) {
   return {
     project_id: project.project_id,
@@ -74,6 +89,7 @@ function summary(project) {
     created_at: project.created_at,
     counts: projectCounts(project),
     narrative_design: project.narrative_design || null,
+    world_defaults: project.world_defaults || { ethnicity: "", cultural_style: "" },
   }
 }
 
@@ -187,6 +203,7 @@ export function createLocalBackend(config = {}) {
         name,
         brief: String(body?.brief ?? ""),
         narrative_design: null,
+        world_defaults: normalizeWorldDefaults(body?.world_defaults ?? body),
         owner: null,
         status: "draft",
         stage: "created",
@@ -227,6 +244,17 @@ export function createLocalBackend(config = {}) {
         if (!body.narrative || typeof body.narrative !== "object") throw localError("invalid_payload", "narrative must be an object", 400)
         project.narrative_design = body.narrative
       }
+      if (body?.world_defaults !== undefined || body?.default_ethnicity !== undefined || body?.default_cultural_style !== undefined) {
+        if (body?.world_defaults !== undefined && (!body.world_defaults || typeof body.world_defaults !== "object")) {
+          throw localError("invalid_payload", "world_defaults must be an object", 400)
+        }
+        project.world_defaults = normalizeWorldDefaults({
+          ...(project.world_defaults || {}),
+          ...(body?.world_defaults || {}),
+          ...(body?.default_ethnicity !== undefined ? { ethnicity: body.default_ethnicity } : {}),
+          ...(body?.default_cultural_style !== undefined ? { cultural_style: body.default_cultural_style } : {}),
+        })
+      }
       await persist(project, "project_updated")
       return project
     }
@@ -250,7 +278,7 @@ export function createLocalBackend(config = {}) {
         for (const shot of document.shots) normalizeImportedShotDurations(shot)
       }
       project.analysis_reports.push(document)
-      if (Array.isArray(document.characters)) project.characters = clone(document.characters)
+      if (Array.isArray(document.characters)) project.characters = normalizeCharacterItems(document.characters)
       if (Array.isArray(document.scenes)) project.locations = clone(document.scenes)
       project.shots = (project.shots || []).filter((shot) => shot.source !== "decomposition" && !String(shot.shot_id || shot.id || "").startsWith("decomp_"))
       if (Array.isArray(document.shots)) {
@@ -292,7 +320,7 @@ export function createLocalBackend(config = {}) {
     }
 
     if (url.pathname === `/api/projects/${projectId}/characters` && methodName === "PUT") {
-      project.characters = Array.isArray(body?.items) ? clone(body.items) : []
+      project.characters = normalizeCharacterItems(body?.items)
       await persist(project, "characters_saved")
       return { characters: project.characters }
     }

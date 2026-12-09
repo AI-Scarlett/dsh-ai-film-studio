@@ -31,3 +31,18 @@ def test_approved_content_can_lock():
     assert transition("draft", "pending_review") == "pending_review"
     assert transition("pending_review", "approved") == "approved"
     assert transition("approved", "locked") == "locked"
+
+
+def test_character_entity_preserves_ethnicity_and_cultural_style():
+    document = analysis_document({
+        "project_id": "project_001",
+        "source": {"kind": "screenplay"},
+        "analysis": {"summary": "test"},
+        "characters": [{
+            "name": "塔里克",
+            "ethnicity": " 中东 / 阿拉伯裔 ",
+            "cultural_style": " 现代都市商务 ",
+        }],
+    })
+    assert document["characters"][0]["ethnicity"] == "中东 / 阿拉伯裔"
+    assert document["characters"][0]["cultural_style"] == "现代都市商务"

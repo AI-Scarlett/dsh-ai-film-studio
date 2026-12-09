@@ -1,7 +1,8 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.10.6",
-  "description": "DSH sidebar workbench for the Film Integration Gateway: AI screenwriter from a synopsis, gated AI script review with script-doctor and AI-writer rewrites, screenplay breakdown, merged Storyboard Studio prompt workbench with per-step model routing, render backfill, reviews and GPU status as visual operations.",
+  "version": "0.10.7",
+  "description": "Standalone DSH sidebar workbench with an embedded project backend: AI screenwriter from a synopsis, gated AI script review with script-doctor and AI-writer rewrites, screenplay breakdown, 12-role virtual crew, two-layer character ethnicity & cultural attire modeling, and Storyboard Studio prompt generation.",
+  "icon": "./icon.png",
   "license": "MIT",
   "type": "module",
   "main": "./src/index.mjs",
@@ -10,6 +11,7 @@
     "locale",
     "docs",
     "cordis.patch.yml",
+    "icon.png",
     "icon.svg",
     "README.md",
     "SECURITY.md",
@@ -26,8 +28,7 @@
     "compatibility": {
       "dsh": ">=0.1.0 <0.3.0-0",
       "profiles": [
-        "web",
-        "desktop"
+        "web"
       ],
       "desktopEvidence": "not-run"
     }
@@ -35,7 +36,7 @@
   "exports": {
     ".": "./src/index.mjs",
     "./client": "./src/client.js",
-    "./icon": "./icon.svg",
+    "./icon": "./icon.png",
     "./locale/*.json": "./locale/*.json"
   },
   "scripts": {

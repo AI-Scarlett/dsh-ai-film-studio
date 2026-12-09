@@ -734,3 +734,36 @@ test("decomposition constrains fractional shot durations and timestamps to integ
     assert.equal(Number.isInteger(shot.end_seconds), true)
   }
 })
+
+test("screenplay writer and decomposition preserve orthogonal ethnicity and cultural_style", async () => {
+  const prompts = []
+  const bridge = {
+    current: () => selection(),
+    complete: async (request) => {
+      prompts.push(request.prompt)
+      return "一、项目信息\n剧名：跨国谈判\n二、故事梗概\n商战。\n三、人物设定\n塔里克\n四、故事大纲\n第一集。\n五、场次正文\n第一场\n塔里克推门。"
+    },
+    completeJson: async (request) => {
+      prompts.push(request.prompt)
+      return {
+        dialogues: [{ speaker: "塔里克", at: "00:00", text: "签字吧。" }],
+        characters: [{ name: "塔里克", ethnicity: "中东 / 阿拉伯裔", cultural_style: "现代都市商务", description: "小麦色皮肤，炭灰风衣" }],
+        items: [],
+        scenes: [{ name: "会议室", description: "现代玻璃幕墙", opening_anchor: { time: "上午", location: "会议室", core_state: "谈判开始" } }],
+        shots: [{ scene_id: "SCENE_001", duration_sec: 4, camera: "中景", action: "塔里克递出合同", dialogue: "签字吧。", script_anchor: "签字吧。", scene: "会议室" }],
+      }
+    },
+  }
+  const world_defaults = { ethnicity: "东亚裔 / 黄种人", cultural_style: "现代都市商务" }
+  await writeScreenplay(bridge, { mode: "create", title: "跨国谈判", synopsis: "商战", world_defaults })
+  assert.match(prompts[0], /世界观默认族裔与文化服饰基调/)
+  assert.match(prompts[0], /生物族裔\/物种、文化\/时代服饰风格/)
+
+  await writeScreenplay(bridge, { mode: "revise", title: "跨国谈判", body: "第一场\n塔里克推门。", world_defaults })
+  assert.match(prompts[1], /世界观默认族裔与文化服饰基调/)
+
+  const decomp = await decomposeScreenplay(bridge, { title: "跨国谈判", body: "第一场\n塔里克：签字吧。", world_defaults })
+  assert.match(prompts[2], /项目默认族裔与文化服饰基调/)
+  assert.equal(decomp.characters[0].ethnicity, "中东 / 阿拉伯裔")
+  assert.equal(decomp.characters[0].cultural_style, "现代都市商务")
+})

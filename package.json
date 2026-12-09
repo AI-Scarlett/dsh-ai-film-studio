@@ -1,7 +1,8 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.10.6",
+  "version": "0.10.7",
   "description": "Standalone DSH short-drama workbench with an embedded project backend, AI screenplay review, breakdown, narrative design and Storyboard Studio prompt generation.",
+  "icon": "./dsh-plugin/icon.png",
   "license": "MIT",
   "private": false,
   "type": "module",
@@ -11,6 +12,7 @@
     "dsh-plugin/src",
     "dsh-plugin/locale",
     "dsh-plugin/docs",
+    "dsh-plugin/icon.png",
     "dsh-plugin/icon.svg",
     "dsh-plugin/README.md",
     "dsh-plugin/SECURITY.md",
@@ -29,8 +31,7 @@
     "compatibility": {
       "dsh": ">=0.1.0 <0.3.0-0",
       "profiles": [
-        "web",
-        "desktop"
+        "web"
       ],
       "desktopEvidence": "not-run"
     }
@@ -38,7 +39,7 @@
   "exports": {
     ".": "./src/index.mjs",
     "./client": "./dsh-plugin/src/client.js",
-    "./icon": "./dsh-plugin/icon.svg",
+    "./icon": "./dsh-plugin/icon.png",
     "./locale/*.json": "./dsh-plugin/locale/*.json"
   },
   "scripts": {

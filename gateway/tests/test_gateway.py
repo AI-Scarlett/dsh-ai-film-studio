@@ -304,3 +304,32 @@ def test_apply_shot_prompts_updates_two_shots_in_one_revision(client):
     assert empty.status_code == 400
     assert empty.json()["error"]["code"] == "invalid_payload"
 
+
+def test_project_world_defaults_and_character_profile_roundtrip(client):
+    headers = {"authorization": "Bearer test-token"}
+    created = client.post("/api/projects", headers=headers, json={
+        "name": "双层人设",
+        "world_defaults": {"ethnicity": "东亚裔 / 黄种人", "cultural_style": "现代都市商务"},
+    })
+    assert created.status_code == 200
+    project_id = created.json()["project_id"]
+    assert created.json()["world_defaults"] == {
+        "ethnicity": "东亚裔 / 黄种人",
+        "cultural_style": "现代都市商务",
+    }
+
+    updated = client.put(f"/api/projects/{project_id}", headers=headers, json={
+        "world_defaults": {"cultural_style": "赛博朋克 / 未来机能风"},
+    })
+    assert updated.status_code == 200
+    assert updated.json()["world_defaults"] == {
+        "ethnicity": "东亚裔 / 黄种人",
+        "cultural_style": "赛博朋克 / 未来机能风",
+    }
+
+    cast = client.put(f"/api/projects/{project_id}/characters", headers=headers, json={
+        "items": [{"name": "塔里克", "ethnicity": "中东 / 阿拉伯裔", "cultural_style": "现代街头休闲"}],
+    })
+    assert cast.status_code == 200
+    assert cast.json()["characters"][0]["ethnicity"] == "中东 / 阿拉伯裔"
+    assert cast.json()["characters"][0]["cultural_style"] == "现代街头休闲"
