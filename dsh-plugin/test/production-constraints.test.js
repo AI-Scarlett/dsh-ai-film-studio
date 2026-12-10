@@ -36,6 +36,15 @@ test("defense one blocks illegal material and environment combinations without f
   assert.equal(legal.some((item) => item.category === "material_state"), false)
 })
 
+test("defense one flags literary and overlong dialogue lines", () => {
+  const text = "林晚：[对白] 你竟然把这件事说得宛如不可理喻，我实在不禁要问你究竟想怎样。"
+  const findings = detectDeterministicFindings({ stage: "screenplay", text, context: { characters: [] } })
+  assert.ok(findings.some((item) => item.category === "dialogue_diction" && item.severity === "blocker"))
+  assert.ok(findings.some((item) => item.category === "dialogue_length"))
+  const spoken = detectDeterministicFindings({ stage: "screenplay", text: "林晚：[对白] 欠条在这。", context: { characters: [] } })
+  assert.equal(spoken.some((item) => item.category === "dialogue_diction" || item.category === "dialogue_length"), false)
+})
+
 test("known wardrobe evidence suppresses only the unresolved-reference candidate", () => {
   const findings = detectDeterministicFindings({
     stage: "screenplay",

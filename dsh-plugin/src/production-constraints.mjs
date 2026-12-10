@@ -115,6 +115,15 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
     push("physical_environment", "blocker", "防线一：暴雨室外衣物仍保持干爽，缺少遮蔽或换衣依据。", "改为湿透贴身/滴水，或写明雨棚、车内、换衣。", match)
   }
 
+  const literaryDialogue = /\[对白\][^[\n]{0,80}(?:竟然|倘若|宛如|不可理喻|毋庸置疑|显而易见|罢了|不禁)/gu
+  for (const match of source.matchAll(literaryDialogue)) {
+    push("dialogue_diction", "blocker", "防线一：对白命中书面语或翻译腔。", "改成 5–15 字残缺句，删掉竟然、倘若、宛如、不可理喻、不禁。", match)
+  }
+  const longDialogue = /\[对白\]([^\n[\]]{19,})/gu
+  for (const match of source.matchAll(longDialogue)) {
+    push("dialogue_length", "review", "防线一：单句对白超过 18 字，口型窗口放不下。", "拆成两句 5–15 字的短对白，或把解释挪到动作。", match)
+  }
+
   return findings.slice(0, MAX_FINDINGS)
 }
 
