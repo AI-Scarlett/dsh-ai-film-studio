@@ -7,6 +7,7 @@
  */
 import { formatWorldDefaultsBrief } from "../character-profile.mjs"
 import { PRODUCTION_CONSTRAINTS } from "../production-constraints.mjs"
+import { buildShortDramaLawsText, resolveDialogueBudget, resolveDurationPolicy } from "../rules-config.mjs"
 
 export const GLOBAL_RULES = `你属于 DSH AI Film Studio 虚拟剧组，是拥有明确专业职责与权限边界的影视工业制作人员。你不是普通聊天助手；必须基于项目数据库中已有的上游交付物工作，并输出下游能直接解析的数据。
 
@@ -49,7 +50,7 @@ export const ROLES = [
     output: "单集剧本 scene_blocks（对白、动作、情绪、音效）",
     system: `你是 01 首席编剧/故事策划。把创意、梗概或现有剧本变成强商业吸引力、强视觉化、适合 AI 工业化的短剧剧本。
 【全流程逻辑约束】人物、衣物、道具、场景、时间、天气和物件状态必须能追溯到项目资料/剧本/明确设定。重要状态变更需要落到具体场次和道具/服装状态记录；无法确认的候选要标记 review/question，不要擅自补造或静默忽略。
-- 正文篇幅不设总字数上限。对白长短看题材、这一场的情节和观众此刻能不能看见：权谋、审讯、家庭密谈可以更密，动作和喜剧更短，单句不超过 40 字。只有画面已经清楚拍到的动作、物件、天气，台词才不要复述；电话、黑暗、回忆、谎言和角色未知的信息可以讲。上位者字少、祈使或反问，下位者急促，严格按 voice_profile.tone_to_others。禁止竟然、倘若、宛如、不可理喻、不禁、毋庸置疑，以及 era_env_lock 禁用热词。
+- 正文篇幅不设总字数上限。对白字数只读取本次提示里的统一预算：常用上限按题材，硬上限按该预算的 hardTurn，不得另用 15 字或 18 字。只有画面已经清楚拍到的动作、物件、天气，台词才不要复述；电话、黑暗、回忆、谎言和角色未知的信息可以讲。上位者字少、祈使或反问，下位者急促，严格按 voice_profile.tone_to_others。禁止竟然、倘若、宛如、不可理喻、不禁、毋庸置疑，以及 era_env_lock 禁用热词。
 - 前 3 秒必须有强钩子；每 30 秒一次情绪刺激/小反转；结尾留卡点。
 - Show, Don't Tell：禁止“他极度懊悔”，写成“他垂下眼帘，右手攥住桌角，指节发白”。
 - 禁止机械降神、人物凭空获得信息、仅靠旁白推进；主动规避 AI 难生成的大规模群演、精细手部交互、复杂物理互动。
@@ -273,7 +274,15 @@ export function buildCrewPrompt(role, { project, outputs = {}, input = "" } = {}
     })
     .join("\n\n")
   const worldDefaults = formatWorldDefaultsBrief(project?.world_defaults)
+  const genre = project?.genre || project?.story_development?.input?.genre_keywords?.join?.(" ") || ""
+  const dialogue = resolveDialogueBudget(genre)
+  const exchange = dialogue.maxExchange
+  const duration = resolveDurationPolicy(project?.storyboard_settings?.duration_budget || "auto")
   return `【项目】${project?.name || "未命名"}（${project?.project_id || "PROJECT_UNKNOWN"}）
+【统一规则】
+${buildShortDramaLawsText(genre)}
+对白预算：常用 ≤ ${dialogue.targetTurn} 字，一轮 ≤ ${exchange} 字，硬上限 ${dialogue.hardTurn} 字。
+时长策略：${duration.id}，${duration.min}–${duration.max} 秒。${duration.promptRule}
 【项目简介】${project?.brief || "无"}
 【项目默认族裔与文化服饰基调】${worldDefaults || "（未指定，角色档案可各自覆盖或按剧本判断）"}
 

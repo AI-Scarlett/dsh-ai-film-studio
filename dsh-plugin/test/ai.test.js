@@ -108,8 +108,8 @@ test("scoring runs every selected model and averages the successful ones", async
     models: [{ provider: "p", model: "m" }, { provider: "p", model: "bad" }, { provider: "q", model: "n" }],
   })
   assert.equal(calls.length, 3)
-  assert.match(calls[0].system, /黄金前3秒/)
-  assert.match(calls[0].system, /钩子结尾/)
+  assert.match(calls[0].system, /题材叙事策略/)
+  assert.match(calls[0].system, /结尾留未完成抉择/)
   assert.match(calls[0].system, /项目信息/)
   assert.match(calls[0].system, /故事梗概/)
   assert.match(calls[0].system, /structure_check/)
@@ -150,7 +150,7 @@ test("optimization parses a JSON rewrite and keeps the raw answer as fallback", 
   assert.equal(result.body, "新正文")
   assert.deepEqual(result.changes, ["加了钩子"])
   assert.match(system, /剧本医生/)
-  assert.match(system, /短剧六铁律/)
+  assert.match(system, /题材叙事策略/)
 
   const rawBridge = {
     current: () => ({ provider: "p", model: "m" }),
@@ -351,7 +351,7 @@ test("the AI screenwriter expands a synopsis into a first episode", async () => 
   assert.match(result.body, /叙事结构/)
   assert.match(result.body, /核心叙事手法/)
   assert.match(request.system, /项目信息/)
-  assert.match(request.prompt, /黄金前3秒/)
+  assert.match(request.prompt, /题材叙事策略/)
   assert.match(request.prompt, /实习生顾言/)
   assert.match(request.prompt, /单集短剧/)
   assert.match(request.prompt, /不得只写前半段/)

@@ -1,3 +1,5 @@
+import { resolveDialogueBudget } from "./rules-config.mjs"
+
 const SCENE_BOUNDARY = /第\s*\d+\s*场|内景|外景|特写|全景|运镜|推镜头/u
 const VAGUE_ERA = /现代|古代|当代|某年/
 const ACT_KEYS = ["act_1_setup", "act_2_escalation", "act_3_twist", "act_4_climax", "act_5_resolution"]
@@ -48,22 +50,15 @@ export const STORY_TIME = {
   hardTurnChars: 40,
 }
 
-const DIALOGUE_ROOM = [
-  { pattern: /权谋|宫斗|古装|刑侦|警匪|悬疑|谍战|商战|法庭|谈判/, turn: 28, exchange: 56 },
-  { pattern: /家庭|伦理|亲情|温情|现实|生活/, turn: 24, exchange: 48 },
-  { pattern: /喜剧|搞笑|沙雕|青春|校园/, turn: 12, exchange: 24 },
-  { pattern: /动作|打斗|热血|战争|末日/, turn: 12, exchange: 24 },
-]
-
 /** Genre changes how long a turn may be. Plot and what the audience can see decide the rest. */
 export function dialogueRoom(input = {}) {
-  const genre = String(input.genre || input.genre_keywords || "").trim()
-  const matched = DIALOGUE_ROOM.find((item) => item.pattern.test(genre))
+  const genre = Array.isArray(input.genre_keywords) ? input.genre_keywords.join(" ") : (input.genre || "")
+  const budget = resolveDialogueBudget(genre)
   return {
-    genre: genre || "未指定",
-    turn: matched?.turn || STORY_TIME.maxTurnChars,
-    exchange: matched?.exchange || STORY_TIME.maxExchangeChars,
-    hardTurn: STORY_TIME.hardTurnChars,
+    genre: budget.genre,
+    turn: budget.targetTurn,
+    exchange: budget.maxExchange,
+    hardTurn: budget.hardTurn,
   }
 }
 

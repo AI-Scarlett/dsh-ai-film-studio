@@ -30,7 +30,7 @@ test("the crew exposes the 12 fixed V2 roles", () => {
   assert.equal(roles[0].name, "首席编剧 / 故事策划")
   assert.equal(roles[11].name, "连续性监制 / 质量审核")
   assert.equal("system" in roles[0], false, "system prompts stay on the Host")
-  assert.match(ROLES[0].system, /单句不超过 40 字/)
+  assert.match(ROLES[0].system, /统一预算/)
   assert.match(ROLES[11].system, /REWORK_ID/)
 })
 

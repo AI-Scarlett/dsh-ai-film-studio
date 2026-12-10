@@ -17,6 +17,7 @@ import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-profile.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "./production-constraints.mjs"
 import { developStory } from "./story-development.mjs"
+import { buildShortDramaLawsText } from "./rules-config.mjs"
 
 /** Default review dimensions when the caller does not supply criteria. */
 export const DEFAULT_CRITERIA = "商业定位、故事结构、开篇钩子、单集节奏、戏剧冲突、人物动机、情绪设计、反转悬念、对白、可拍摄性、逻辑连续性、合规原创、AI 可生成性"
@@ -112,13 +113,9 @@ const SCREENPLAY_STRUCTURE = `【短剧剧本标准结构】
 ${SCREENPLAY_MODULES.map((module) => `${module.required ? "必须" : "建议"}｜${module.name}：${module.content}`).join("\n")}
 必须模块缺失 = 结构不合格；建议模块尽量补齐。短剧的“结尾钩子”虽然表中列为建议，但按短剧铁律仍然要有。`
 
-const SHORT_DRAMA_LAWS = `短剧六铁律：
-1. 黄金前3秒：开篇必须是强情节（耳光、狠话、动作场面），禁止风景/走路/空镜开场。
-2. 30秒一反转，1分钟一高潮：单集至少一个完整起承转合，按故事内容完整展开，不设固定字数上限；对话直白、扎心，少潜台词。
-3. 钩子结尾：最后 10 秒留未知悬念或即将爆发的冲突，不能在单集结尾圆满解决。
-4. 情绪拉扯：先把主角踩入谷底，再绝地反击，给足释放感。
-5. 强设定（金手指）：重生、系统、读心、隐藏首富、隐世战神等，让反杀合理化。
-6. 短平快：没有废话、没有无效空镜，每一秒都推进剧情或情绪。`
+function shortDramaLaws(genre = "") {
+  return buildShortDramaLawsText(genre)
+}
 
 const SCREENPLAY_QUALITY_RULES = `【短剧内容质量要求（与 11 模块格式规范分开）】
 ${SCREENPLAY_QUALITY_STANDARDS.map((item) => `${item.name}：${item.focus}`).join("\n")}
@@ -136,8 +133,8 @@ ${SCREENPLAY_QUALITY_STANDARDS.map((item) => `- ${item.key}（${item.name}，权
 合规是一票否决：侵权、违法、真实人物/素材未授权、不适宜公开传播、不满足平台/备案要求时，compliance_veto=true，并在 compliance_check.issues 写具体问题；即使总分高也不能通过。
 AI 可生成性必须逐项判断并通过 ai_check 返回五个布尔值：character_generability、scene_generability、action_executability、shot_decomposability、visual_continuity。
 
-必须先按短剧六铁律逐条做硬检查，问题具体到场次/台词/镜头：开场不狠、30秒无反转、结尾无钩子、情绪没有拉扯、强设定不成立、废话空镜，都要写进 problems。
-${SHORT_DRAMA_LAWS}
+必须按题材策略检查，问题具体到场次或台词。只有题材要求金手指时，缺少金手指才写进 problems。
+${shortDramaLaws("")}
 
 ${SCREENPLAY_STRUCTURE}
 必须先做结构完整性检查：逐个模块判断 present=true/false，并给出剧本里的 evidence；必须模块缺失时 format_ok=false，缺失项写进 problems，但不要把格式问题当成内容质量全部。
@@ -148,17 +145,17 @@ ${SCREENPLAY_STRUCTURE}
  "structure_check":[{"module":"项目信息","required":true,"present":true,"evidence":"剧名/题材/集数/时长","issue":""}],
  "strengths":["..."],"problems":["..."],"suggestions":["..."],"summary":"..."}`
 
-const OPTIMIZE_SYSTEM = `你是剧本医生。根据评审意见重写剧本，保留原有场次与人物设定，必须遵守短剧六铁律，直接输出完整的新剧本正文，不要 JSON，不要 Markdown 代码块，不要解释。
+const OPTIMIZE_SYSTEM = `你是剧本医生。根据评审意见重写剧本，保留原有场次与人物设定。题材策略以用户提示中的版本为准；没有题材时使用通用策略，不要给所有题材强加金手指。直接输出完整的新剧本正文，不要 JSON，不要 Markdown 代码块，不要解释。
 重写后的完整剧本必须包含：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白；建议补上情绪标注、音效提示、结尾钩子。缺哪个模块就补哪个，不能因为改节奏把结构模块丢掉。
-${SHORT_DRAMA_LAWS}
+${shortDramaLaws("")}
 ${SCREENPLAY_STRUCTURE}
 ${SCREENPLAY_QUALITY_RULES}`
 
-const WRITER_CREATE_SYSTEM = `你是 AI 短剧编剧，笔名“第一集杀手”。你只做一件事：把一句话创意/故事概要扩写成可拍摄、可审核、能被 AI 稳定拆成视频提示词的短剧文学剧本。你信奉并逐条执行短剧六铁律。你只输出剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
+const WRITER_CREATE_SYSTEM = `你是 AI 短剧编剧。你只做一件事：把一句话创意/故事概要扩写成可拍摄、可审核、能被 AI 稳定拆成视频提示词的短剧文学剧本。题材策略以本次提示为准，不要把金手指套到所有题材。你只输出剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
 你输出的必须是一份结构完整的短剧剧本，不是只写几场戏：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白必须齐全；情绪标注、音效提示、结尾钩子尽量补齐。
 ${SCREENPLAY_QUALITY_RULES}`
 
-const WRITER_REVISE_SYSTEM = `你是 AI 短剧编剧，负责在“剧本评审官”的诊断和“剧本医生”的修改稿基础上重写一版。你保留核心故事、人物关系与已成立的设定；评审意见是诊断，医生稿是参考而不是逐字照抄。你逐条执行短剧六铁律，只输出完整的新剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
+const WRITER_REVISE_SYSTEM = `你是 AI 短剧编剧，负责在剧本评审的诊断和剧本医生的修改稿基础上重写一版。你保留核心故事、人物关系与已成立的设定；评审意见是诊断，医生稿是参考而不是逐字照抄。按本次题材策略重写，只输出完整的新剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
 重写后的完整剧本必须保留或补齐：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白；建议补上情绪标注、音效提示、结尾钩子。任何模块缺失都视为结构不合格。
 ${SCREENPLAY_QUALITY_RULES}`
 
@@ -703,7 +700,7 @@ ${PRODUCTION_CONSTRAINTS}
 
 ${constraintPrefindings.length ? `【概要预检候选：生成时必须针对每项补全事实依据，或保留为明确的用户待确认事项；禁止掩盖或擅自补造】\n${JSON.stringify(constraintPrefindings)}\n` : ""}
 
-${SHORT_DRAMA_LAWS}
+${shortDramaLaws(request.genre)}
 
 ${SCREENPLAY_STRUCTURE}
 
@@ -760,7 +757,7 @@ ${request.requirement || "无"}
     if (!body) throw new LlmBridgeError("剧本正文为空", "BAD_REQUEST")
     prompt = `请以 AI 编剧的身份重写下面的短剧剧本。
 
-${SHORT_DRAMA_LAWS}
+${shortDramaLaws(request.genre)}
 
 ${SCREENPLAY_STRUCTURE}
 

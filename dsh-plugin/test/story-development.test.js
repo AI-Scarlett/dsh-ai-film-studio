@@ -76,7 +76,9 @@ test("story time adds silent action, dialogue and monologue instead of counting 
   const allowed = validateStoryBible(phone, { episode_count: 1, duration: "60-90 秒", genre: "悬疑" })
   assert.equal(allowed.errors.some((item) => item.code === "VISUAL_SPEECH"), false)
   assert.equal(dialogueRoom({ genre: "古装权谋" }).turn, 28)
+  assert.equal(dialogueRoom({ genre: "古装权谋" }).hardTurn, 40)
   assert.equal(dialogueRoom({ genre: "热血打斗" }).turn, 12)
+  assert.equal(dialogueRoom({ genre: "家庭伦理" }).turn, 24)
   void sample
 })
 
