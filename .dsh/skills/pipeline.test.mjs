@@ -26,7 +26,7 @@ function bible(overrides = {}) {
 }
 
 test("story bible within locks passes", () => {
-  const result = precheckStoryBible(bible())
+  const result = precheckStoryBible(bible(), { durationSec: 70, episodeCount: 1 })
   assert.equal(result.ok, true, JSON.stringify(result.failures))
 })
 
@@ -42,11 +42,11 @@ test("vague era, shot vocabulary, slang and extra cast fail", () => {
   }
 })
 
-test("short serial narrative fails the word band", () => {
+test("a ninety-second episode accepts the sample and a three-minute episode does not", () => {
   const source = bible()
-  source.project_setup.format_type = "serial"
-  const result = precheckStoryBible(source)
-  assert.ok(result.failures.some((item) => item.rule === "WORD_COUNT"))
+  assert.equal(precheckStoryBible(source, { durationSec: 70, episodeCount: 1 }).ok, true)
+  const longForm = precheckStoryBible(source, { durationSec: 180, episodeCount: 1 })
+  assert.ok(longForm.failures.some((item) => item.rule === "WORD_COUNT"))
 })
 
 test("script dialogue length, diction and blacklist fail closed", () => {

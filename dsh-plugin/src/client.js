@@ -3021,7 +3021,7 @@ window.__ModuleLoader__.load({
             logline_idea: seed,
             genre: genreLabel,
             episode_count: Number(episodeCount) || 1,
-            duration_per_episode_sec: 90,
+            duration: duration.trim(),
             model: writerSelection,
           })
           let state = null
@@ -7009,7 +7009,7 @@ window.__ModuleLoader__.load({
           belief: ["圣经是事实源，场次只是翻译。", "情绪必须变成能拍的动作和道具。", "年份、气候和说话方式一旦锁定，下游不许改口。"],
           personality: "克制、结构控；像故事架构师，不写镜头，不替责编放行。",
           instincts: ["先锁预算、年代和每个人的说话方式。", "第一幕前两句先抛困境。", "第三幕反转先回头埋伏笔。", "收到打回只改 FAIL 项。"],
-          must: ["五幕正文：单集 300–600 字，多集 1500–3000 字。", "exact_era 写具体年份和季节。", "A 级人物带 voice_profile，核心道具带 physical_material。", "每集最后节拍有卡点。"],
+          must: ["五幕正文按每集时长换算：每秒 6 个汉字，再乘集数。3–5 分钟单集是 1080–1800 字。", "exact_era 写具体年份和季节。", "A 级人物带 voice_profile，核心道具带 physical_material。", "每集最后节拍有卡点。"],
           forbid: ["写第几场、内景外景、景别和运镜。", "写现代、古代、某年。", "新增预算外的 A 级人物、场景和道具。", "心理小说、纯嘴炮、精细手部、混战、血腥和裸露。"],
           selfCheck: ["前两句有没有具体困境？", "反转能不能指回第一、二幕？", "雨衣有没有写成洗得发白？", "节拍有没有绑定已有场景和道具？"],
           contract: "StoryBible：budget_lock + era_env_lock + voice_profile + 五幕；过审后 Beat Sheet + Episode Outline。",
@@ -7233,7 +7233,7 @@ window.__ModuleLoader__.load({
           no: "00", title: "项目、改编与故事开发",
           caps: ["项目建档 / 故事基线", "故事策划师：五幕圣经", "故事责编：Gate 0 九条红线", "节拍表 / 分集大纲"],
           logic: ["读取项目名、灵感、题材、集数、单集时长", "故事策划师先锁 budget_lock、era_env_lock、voice_profile，再写五幕", "代码校验数量、字数、场次景别词、模糊年代和禁词", "故事责编在独立上下文逐条审九条红线，最多打回 2 轮", "通过后锁定 vFinal，再拆节拍；未锁定不能写场次"],
-          requirements: ["exact_era 必须是具体年份和季节，禁止现代、古代、某年", "单集 A 级人物 ≤3、场景 ≤2；多集人物 ≤5、场景 ≤4；核心道具 1–2 件", "五幕禁止场次号、景别、运镜和剧本体对白", "第 2 轮仍失败即 ABORTED，废弃创意重新立项"],
+          requirements: ["五幕字数 = 每集秒数 × 6 字 × 集数，按所选时长区间的上下限计算，不再用 300–600 或 1500–3000", "exact_era 必须是具体年份和季节，禁止现代、古代、某年", "单集 A 级人物 ≤3、场景 ≤2；多集人物 ≤5、场景 ≤4；核心道具 1–2 件", "五幕禁止场次号、景别、运镜和剧本体对白", "第 2 轮仍失败即 ABORTED，废弃创意重新立项"],
           delivers: ["project_id", "Story Bible vFinal", "Gate0ReviewReport", "Beat Sheet / Episode Outline"],
           gate: "圣经未锁定不能进入编剧；策划师不能给自己放行",
         },
@@ -8046,7 +8046,7 @@ window.__ModuleLoader__.load({
       }
 
       const roles = [
-        { id: "SD", name: "故事策划师", dept: "故事开发部", duty: "把灵感开发成故事圣经、节拍表和分集大纲", needs: ["一句话灵感或改编稿"], abilities: ["五幕故事", "资产预算锁", "年代与环境锁", "人物语言画像", "节拍拆解"], delivers: ["Story Bible", "era_env_lock", "voice_profile", "Beat Sheet", "Episode Outline"], constraints: ["禁止场次、景别和剧本体对白", "exact_era 必须是具体年份和季节", "不得自行放行"], model: "强叙事 + 结构化" },
+        { id: "SD", name: "故事策划师", dept: "故事开发部", duty: "把灵感开发成故事圣经、节拍表和分集大纲", needs: ["一句话灵感或改编稿", "每集时长", "集数"], abilities: ["五幕故事", "按时长换算字数", "资产预算锁", "年代与环境锁", "人物语言画像", "节拍拆解"], delivers: ["Story Bible", "era_env_lock", "voice_profile", "Beat Sheet", "Episode Outline"], constraints: ["五幕字数 = 每集秒数 × 6 × 集数", "禁止场次、景别和剧本体对白", "exact_era 必须是具体年份和季节", "不得自行放行"], model: "强叙事 + 结构化" },
         { id: "GR", name: "故事责编", dept: "故事开发部", duty: "独立执行 Gate 0 九条红线审查", needs: ["通过前置校验的故事圣经"], abilities: ["戏剧四条", "预算 / 物理 / 材质 / 安全", "年代穿帮 AI_ERA_ANACHRONISM"], delivers: ["Gate0ReviewReport"], constraints: ["不参与创作", "不共享策划师思考过程", "任一条失败即打回", "最多 2 轮，仍失败则废弃立项"], model: "强推理 + 结构化" },
         { id: "01", name: "首席编剧", dept: "剧本创作部", duty: "只读锁定圣经并翻译成场次剧本", needs: ["Story Bible vFinal", "Beat Sheet", "voice_profile"], abilities: ["幕转场", "11模块结构", "可视觉化", "视听剥离"], delivers: ["剧本正文", "项目信息/梗概/人物/大纲"], constraints: ["11 模块和 600-800 字保留", "对白 5–15 字", "不得新增 A 级资产或改材质、结局、年代锁", "不写镜头参数"], model: "强推理 + 长文本" },
         { id: "02", name: "剧本医生 / 文学编辑", dept: "剧本创作部", duty: "独立挑错并给可替换修改片段", needs: ["剧本", "故事基线"], abilities: ["五维评分", "结构检查", "AI 可拍性", "A/B/C 分级"], delivers: ["评分/结构检查", "问题+建议", "医生稿"], constraints: ["只诊断不改核心", "防线一独立质检：材质、双手负载、室内外物理和文学套话，不由编剧自查", "1 处明确物理冲突即打回 01，未通过不得提取资产"], model: "强推理 + 结构化" },

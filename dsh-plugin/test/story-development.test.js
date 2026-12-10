@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { developStory, validateStoryBible } from "../src/story-development.mjs"
+import { developStory, narrativeLengthBand, validateStoryBible } from "../src/story-development.mjs"
 
 const bible = {
   project_setup: { logline: "林夏必须在雨停前找到钥匙。", budget_lock: { max_a_tier_characters: 3, max_core_scenes: 2, max_core_props: 2 } },
@@ -27,10 +27,10 @@ const bible = {
 }
 
 test("story bible precheck blocks screenplay language and illegal budgets", () => {
-  assert.equal(validateStoryBible(bible, { episode_count: 1 }).ok, true)
+  assert.equal(validateStoryBible(bible, { episode_count: 1, duration: "60-90 秒" }).ok, true)
   const illegal = structuredClone(bible)
   illegal.five_act_narrative.act_1_setup = "第1场 内景。特写推镜头。"
-  assert.equal(validateStoryBible(illegal, { episode_count: 1 }).ok, false)
+  assert.equal(validateStoryBible(illegal, { episode_count: 1, duration: "60-90 秒" }).ok, false)
 })
 
 test("story development keeps developer and reviewer calls independent and locks the bible", async () => {
@@ -46,7 +46,7 @@ test("story development keeps developer and reviewer calls independent and locks
     return structuredClone(bible)
   } }
   const stages = []
-  const result = await developStory(bridge, { logline_idea: "雨夜钥匙", episode_count: 1 }, { onProgress: (progress) => stages.push(progress.stage) })
+  const result = await developStory(bridge, { logline_idea: "雨夜钥匙", episode_count: 1, duration: "60-90 秒" }, { onProgress: (progress) => stages.push(progress.stage) })
   assert.equal(result.status, "COMPLETED")
   assert.equal(result.bible.is_locked, true)
   assert.deepEqual(stages, ["INIT", "DRAFTING_BIBLE", "PRE_CHECK", "GATE0_REVIEW", "STRUCTURING", "COMPLETED"])
@@ -54,11 +54,23 @@ test("story development keeps developer and reviewer calls independent and locks
   assert.ok(calls.some((label) => label.startsWith("故事责编")))
 })
 
+test("five-act length follows the selected episode duration", () => {
+  const threeToFive = narrativeLengthBand({ episode_count: 1, duration: "3-5 分钟" })
+  assert.equal(threeToFive.targetMin, 1080)
+  assert.equal(threeToFive.targetMax, 1800)
+  assert.equal(validateStoryBible(bible, { episode_count: 1, duration: "3-5 分钟" }).ok, false)
+  const ninety = narrativeLengthBand({ episode_count: 3, duration_per_episode_sec: 90 })
+  assert.equal(ninety.targetMin, 1620)
+  assert.equal(ninety.targetMax, 1620)
+  const short = validateStoryBible(bible, { episode_count: 1, duration: "60-90 秒" })
+  assert.equal(short.ok, true)
+})
+
 test("story bible rejects a vague era and locked slang", () => {
   const illegal = structuredClone(bible)
   illegal.era_env_lock.exact_era = "现代"
   illegal.five_act_narrative.act_5_resolution = `${illegal.five_act_narrative.act_5_resolution} 弹幕都在刷 yyds。`
-  const result = validateStoryBible(illegal, { episode_count: 1 })
+  const result = validateStoryBible(illegal, { episode_count: 1, duration: "60-90 秒" })
   assert.equal(result.ok, false)
   assert.ok(result.errors.some((item) => item.code === "VAGUE_ERA"))
   assert.ok(result.errors.some((item) => item.code === "ERA_LEXICON"))
@@ -73,7 +85,7 @@ test("gate 0 aborts after two failed reviews", async () => {
     }
     return structuredClone(bible)
   } }
-  const result = await developStory(bridge, { logline_idea: "雨夜钥匙", episode_count: 1 })
+  const result = await developStory(bridge, { logline_idea: "雨夜钥匙", episode_count: 1, duration: "60-90 秒" })
   assert.equal(result.status, "ABORTED")
   assert.equal(result.reason, "GATE0")
   assert.equal(reviews, 2)

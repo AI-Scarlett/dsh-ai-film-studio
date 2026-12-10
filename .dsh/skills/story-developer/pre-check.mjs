@@ -20,8 +20,18 @@ export function budgetCaps(formatType) {
     : { characters: 3, scenes: 2, props: 2 }
 }
 
-export function wordBand(formatType) {
-  return formatType === "serial" ? { min: 1500, max: 3000 } : { min: 300, max: 600 }
+export const NARRATIVE_CHARS_PER_SECOND = 6
+
+export function wordBand(input = {}) {
+  const episodes = Math.max(1, Number(input.episodeCount ?? input.episode_count) || 1)
+  const seconds = Number(input.durationSec ?? input.duration_per_episode_sec)
+  const perEpisode = Number.isFinite(seconds) && seconds > 0 ? seconds : (input.formatType === "serial" ? 90 : 90)
+  const target = perEpisode * NARRATIVE_CHARS_PER_SECOND * episodes
+  return {
+    min: Math.floor(target * 0.85),
+    max: Math.ceil(target * 1.15),
+    target,
+  }
 }
 
 function listOf(value) {
@@ -71,9 +81,9 @@ export function precheckStoryBible(bible, options = {}) {
 
   const text = narrativeText(bible)
   const words = countHanAndWords(text)
-  const band = wordBand(formatType)
-  const low = Math.floor(band.min * 0.85)
-  const high = Math.ceil(band.max * 1.15)
+  const band = wordBand({ ...options, formatType, episodeCount: options.episodeCount ?? options.episode_count, durationSec: options.durationSec ?? options.duration_per_episode_sec })
+  const low = band.min
+  const high = band.max
   if (words < low || words > high) {
     failures.push({ rule: "WORD_COUNT", detail: `${words} 字，允许 ${low}–${high}` })
   }
