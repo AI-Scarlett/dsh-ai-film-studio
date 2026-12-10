@@ -20,18 +20,10 @@ export function budgetCaps(formatType) {
     : { characters: 3, scenes: 2, props: 2 }
 }
 
-export const NARRATIVE_CHARS_PER_SECOND = 6
-
-export function wordBand(input = {}) {
-  const episodes = Math.max(1, Number(input.episodeCount ?? input.episode_count) || 1)
-  const seconds = Number(input.durationSec ?? input.duration_per_episode_sec)
-  const perEpisode = Number.isFinite(seconds) && seconds > 0 ? seconds : (input.formatType === "serial" ? 90 : 90)
-  const target = perEpisode * NARRATIVE_CHARS_PER_SECOND * episodes
-  return {
-    min: Math.floor(target * 0.85),
-    max: Math.ceil(target * 1.15),
-    target,
-  }
+export const STORY_TIME = {
+  actionCharsPerSecond: 12,
+  dialogueCharsPerSecond: 4.2,
+  monologueCharsPerSecond: 3.6,
 }
 
 function listOf(value) {
@@ -80,12 +72,19 @@ export function precheckStoryBible(bible, options = {}) {
   }
 
   const text = narrativeText(bible)
-  const words = countHanAndWords(text)
-  const band = wordBand({ ...options, formatType, episodeCount: options.episodeCount ?? options.episode_count, durationSec: options.durationSec ?? options.duration_per_episode_sec })
-  const low = band.min
-  const high = band.max
-  if (words < low || words > high) {
-    failures.push({ rule: "WORD_COUNT", detail: `${words} 字，允许 ${low}–${high}` })
+  const dialogue = [...text.matchAll(/「([^」]*)」/g)].map((item) => item[1]).join("").replace(/\s/g, "").length
+  const monologue = [...text.matchAll(/『([^』]*)』/g)].map((item) => item[1]).join("").replace(/\s/g, "").length
+  const action = text.replace(/「[^」]*」/g, "").replace(/『[^』]*』/g, "").replace(/\s/g, "").length
+  const seconds = action / STORY_TIME.actionCharsPerSecond
+    + dialogue / STORY_TIME.dialogueCharsPerSecond
+    + monologue / STORY_TIME.monologueCharsPerSecond
+  const perEpisode = Number(options.durationSec ?? options.duration_per_episode_sec)
+  const episodes = Math.max(1, Number(options.episodeCount ?? options.episode_count) || 1)
+  if ((Number.isFinite(perEpisode) && perEpisode > 0) || options.checkDuration) {
+    const target = (Number.isFinite(perEpisode) && perEpisode > 0 ? perEpisode : 90) * episodes
+    if (seconds < target * 0.85 || seconds > target * 1.15) {
+      failures.push({ rule: "WORD_COUNT", detail: `估算 ${Math.round(seconds)} 秒，目标 ${Math.round(target * 0.85)}–${Math.round(target * 1.15)} 秒` })
+    }
   }
 
   if (SHOT_LEAK.test(text)) {
@@ -98,13 +97,13 @@ export function precheckStoryBible(bible, options = {}) {
   }
 
   const tech = bible?.era_env_lock?.era_tech_rules ?? {}
-  const dialogue = bible?.era_env_lock?.era_dialogue_rules ?? {}
+  const dialogueRules = bible?.era_env_lock?.era_dialogue_rules ?? {}
   const blacklist = listOf(tech.anachronism_blacklist)
-  const slang = listOf(dialogue.forbidden_modern_slang)
+  const slang = listOf(dialogueRules.forbidden_modern_slang)
   const hit = [...blacklist, ...slang].filter((word) => word && text.includes(word))
   if (hit.length) {
     failures.push({ rule: "ERA_LEXICON", detail: `命中 ${hit.join("、")}` })
   }
 
-  return { ok: failures.length === 0, failures, words, counts }
+  return { ok: failures.length === 0, failures, counts }
 }

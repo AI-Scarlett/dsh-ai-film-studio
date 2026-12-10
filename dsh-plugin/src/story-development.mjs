@@ -32,8 +32,40 @@ function positive(value, fallback) {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback
 }
 
-/** Five-act prose density, aligned with a shootable Chinese short-drama page. */
-export const NARRATIVE_CHARS_PER_SECOND = 6
+/**
+ * Story time is not one character rate.
+ * Silent action occupies screen time without speech.
+ * Dialogue is spoken at normal pace; monologue is slower.
+ */
+export const STORY_TIME = {
+  actionCharsPerSecond: 12,
+  dialogueCharsPerSecond: 4.2,
+  monologueCharsPerSecond: 3.6,
+  dialogueShare: [0.25, 0.55],
+  monologueShare: [0, 0.2],
+  maxTurnChars: 15,
+  maxExchangeChars: 30,
+  hardTurnChars: 40,
+}
+
+const DIALOGUE_ROOM = [
+  { pattern: /权谋|宫斗|古装|刑侦|警匪|悬疑|谍战|商战|法庭|谈判/, turn: 28, exchange: 56 },
+  { pattern: /家庭|伦理|亲情|温情|现实|生活/, turn: 24, exchange: 48 },
+  { pattern: /喜剧|搞笑|沙雕|青春|校园/, turn: 12, exchange: 24 },
+  { pattern: /动作|打斗|热血|战争|末日/, turn: 12, exchange: 24 },
+]
+
+/** Genre changes how long a turn may be. Plot and what the audience can see decide the rest. */
+export function dialogueRoom(input = {}) {
+  const genre = String(input.genre || input.genre_keywords || "").trim()
+  const matched = DIALOGUE_ROOM.find((item) => item.pattern.test(genre))
+  return {
+    genre: genre || "未指定",
+    turn: matched?.turn || STORY_TIME.maxTurnChars,
+    exchange: matched?.exchange || STORY_TIME.maxExchangeChars,
+    hardTurn: STORY_TIME.hardTurnChars,
+  }
+}
 
 /** "3-5 分钟" / "90-120 秒" / "4分钟" → seconds. Defaults to one 90-second episode. */
 export function parseDurationRange(value, fallbackSec = 90) {
@@ -46,8 +78,7 @@ export function parseDurationRange(value, fallbackSec = 90) {
   return { minSec, maxSec, label: text }
 }
 
-/** Per-episode duration × episode count. A range uses its lower and upper ends. */
-export function narrativeLengthBand(input = {}) {
+function durationBounds(input = {}) {
   const episodes = Math.max(1, Number(input.episode_count) || 1)
   const range = input.duration || input.duration_label
     ? parseDurationRange(input.duration || input.duration_label)
@@ -55,18 +86,113 @@ export function narrativeLengthBand(input = {}) {
   const point = Number(input.duration_per_episode_sec)
   const minSec = range?.minSec || (Number.isFinite(point) && point > 0 ? Math.round(point) : 90)
   const maxSec = range?.maxSec || minSec
-  const targetMin = minSec * NARRATIVE_CHARS_PER_SECOND * episodes
-  const targetMax = maxSec * NARRATIVE_CHARS_PER_SECOND * episodes
   return {
-    min: Math.floor(targetMin * 0.85),
-    max: Math.ceil(targetMax * 1.15),
-    targetMin,
-    targetMax,
+    episodes,
     minSec,
     maxSec,
-    episodes,
-    charsPerSecond: NARRATIVE_CHARS_PER_SECOND,
+    minTotal: minSec * episodes,
+    maxTotal: maxSec * episodes,
     label: range?.label || `${minSec} 秒`,
+  }
+}
+
+function shareBudget(totalSeconds, [low, high], charsPerSecond) {
+  return {
+    min: Math.round(totalSeconds * low * charsPerSecond),
+    max: Math.round(totalSeconds * high * charsPerSecond),
+  }
+}
+
+/** Planning budget before the model writes. Speech shares are planning bounds, not a fixed template. */
+export function narrativeLengthBand(input = {}) {
+  const duration = durationBounds(input)
+  const dialogue = {
+    min: shareBudget(duration.minTotal, STORY_TIME.dialogueShare, STORY_TIME.dialogueCharsPerSecond).min,
+    max: shareBudget(duration.maxTotal, STORY_TIME.dialogueShare, STORY_TIME.dialogueCharsPerSecond).max,
+  }
+  const monologue = {
+    min: shareBudget(duration.minTotal, STORY_TIME.monologueShare, STORY_TIME.monologueCharsPerSecond).min,
+    max: shareBudget(duration.maxTotal, STORY_TIME.monologueShare, STORY_TIME.monologueCharsPerSecond).max,
+  }
+  const silentFloor = duration.minTotal * (1 - STORY_TIME.dialogueShare[1] - STORY_TIME.monologueShare[1])
+  const silentCeiling = duration.maxTotal
+  return {
+    ...duration,
+    dialogue,
+    monologue,
+    action: {
+      min: Math.round(silentFloor * STORY_TIME.actionCharsPerSecond),
+      max: Math.round(silentCeiling * STORY_TIME.actionCharsPerSecond),
+    },
+    min: dialogue.min,
+    max: dialogue.max + monologue.max + Math.round(silentCeiling * STORY_TIME.actionCharsPerSecond),
+    rates: STORY_TIME,
+  }
+}
+
+function quoteBodies(text, pattern) {
+  return [...String(text || "").matchAll(pattern)].map((item) => item[1] || "")
+}
+
+const REDUNDANT_SIGHT = /(?:我看见|我看到|你看|看见你|看着你).{0,12}(?:手里|拿着|站着|坐着|脸色|衣服|门|窗|雨|灯)/
+
+function compactSpeech(value) {
+  return String(value || "").replace(/\s/g, "")
+}
+
+/** Split finished prose into action, spoken dialogue and monologue. */
+export function classifyStoryTime(text) {
+  const source = String(text || "")
+  const turns = quoteBodies(source, /「([^」]*)」/g).map(compactSpeech).filter(Boolean)
+  const monologueTurns = quoteBodies(source, /『([^』]*)』/g).map(compactSpeech).filter(Boolean)
+  const marked = source
+    .replace(/「[^」]*」/g, "")
+    .replace(/『[^』]*』/g, "")
+  return {
+    action: marked.replace(/\s/g, "").length,
+    dialogue: turns.join("").length,
+    monologue: monologueTurns.join("").length,
+    turns,
+    monologueTurns,
+  }
+}
+
+/**
+ * Length is genre-relative. Only a line that retells what the audience can already see is redundant.
+ * Phone calls, hidden objects, past events and lies may mention things the audience cannot see.
+ */
+export function inspectDialogueTurns(turns, input = {}) {
+  const room = dialogueRoom(input)
+  const lines = Array.isArray(turns) ? turns.map(compactSpeech).filter(Boolean) : []
+  const longTurns = lines.filter((line) => line.length > room.turn && line.length <= room.hardTurn)
+  const hardTurns = lines.filter((line) => line.length > room.hardTurn)
+  const longExchanges = []
+  for (let index = 0; index < lines.length - 1; index += 1) {
+    const chars = lines[index].length + lines[index + 1].length
+    if (chars > room.exchange) longExchanges.push({ index, chars, text: `${lines[index]} / ${lines[index + 1]}` })
+  }
+  const redundantSight = lines.filter((line) => REDUNDANT_SIGHT.test(line))
+  return { room, longTurns, hardTurns, longExchanges, redundantSight }
+}
+
+/** Reverse the three clocks. Action, dialogue and monologue each consume screen seconds. */
+export function estimateStorySeconds(parts) {
+  const action = Math.max(0, Number(parts?.action) || 0)
+  const dialogue = Math.max(0, Number(parts?.dialogue) || 0)
+  const monologue = Math.max(0, Number(parts?.monologue) || 0)
+  const actionSeconds = action / STORY_TIME.actionCharsPerSecond
+  const dialogueSeconds = dialogue / STORY_TIME.dialogueCharsPerSecond
+  const monologueSeconds = monologue / STORY_TIME.monologueCharsPerSecond
+  return {
+    action,
+    dialogue,
+    monologue,
+    actionSeconds,
+    dialogueSeconds,
+    monologueSeconds,
+    totalSeconds: actionSeconds + dialogueSeconds + monologueSeconds,
+    turns: parts?.turns || [],
+    monologueTurns: parts?.monologueTurns || [],
   }
 }
 
@@ -98,8 +224,30 @@ export function validateStoryBible(bible, input = {}) {
   const body = narrativeText(acts)
   const count = textLength(body)
   const band = narrativeLengthBand(input)
-  if (count < band.min || count > band.max) {
-    errors.push({ code: "LENGTH", message: `正文字数 ${count} 不在 ${band.min}-${band.max}。本次 ${band.episodes} 集 × 每集 ${band.minSec}-${band.maxSec} 秒 × ${band.charsPerSecond} 字/秒` })
+  const timing = estimateStorySeconds(classifyStoryTime(body))
+  const unmarkedSpeech = /[“"][^“”"]+[”"]/.test(body)
+  if (unmarkedSpeech) errors.push({ code: "SPEECH_MARKUP", message: "对白必须用「」，独白必须用『』。弯引号和英文引号无法区分语速。" })
+  if (!timing.action || (!timing.dialogue && !timing.monologue)) {
+    errors.push({ code: "SPEECH_MARKUP", message: "五幕必须同时有动作正文，以及用「」或『』标出的对白或独白。" })
+  }
+  if (timing.totalSeconds < band.minTotal * 0.85 || timing.totalSeconds > band.maxTotal * 1.15) {
+    errors.push({
+      code: "LENGTH",
+      message: `估算成片 ${Math.round(timing.totalSeconds)} 秒，不在 ${band.minTotal}-${band.maxTotal} 秒的 85%-115%。动作 ${timing.action} 字/${Math.round(timing.actionSeconds)} 秒，对白 ${timing.dialogue} 字/${Math.round(timing.dialogueSeconds)} 秒，独白 ${timing.monologue} 字/${Math.round(timing.monologueSeconds)} 秒。`,
+    })
+  }
+  if (timing.dialogue > band.dialogue.max) {
+    errors.push({ code: "DIALOGUE_LENGTH", message: `对白 ${timing.dialogue} 字，超过本次上限 ${band.dialogue.max} 字。对白可以少，但不能靠说话把成片撑满。` })
+  }
+  if (timing.monologue > band.monologue.max) {
+    errors.push({ code: "MONOLOGUE_LENGTH", message: `独白 ${timing.monologue} 字，超过 ${band.monologue.max} 字。` })
+  }
+  const speech = inspectDialogueTurns([...(timing.turns || []), ...(timing.monologueTurns || [])], input)
+  if (speech.hardTurns.length) {
+    errors.push({ code: "TURN_TOO_LONG", message: `单句超过任何题材的 ${speech.room.hardTurn} 字上限：${speech.hardTurns.slice(0, 2).join("；")}` })
+  }
+  if (speech.redundantSight.length) {
+    errors.push({ code: "VISUAL_SPEECH", message: `这句在复述观众此刻已经看见的动作或物件：${speech.redundantSight.slice(0, 2).join("；")}。电话、画外、过去和角色不知道的事可以提画面。` })
   }
   if (SCENE_BOUNDARY.test(body)) errors.push({ code: "BOUNDARY", message: "正文含场次或镜头词" })
   const era = bible?.era_env_lock || {}
@@ -110,7 +258,7 @@ export function validateStoryBible(bible, input = {}) {
   if (hits.length) errors.push({ code: "ERA_LEXICON", message: `正文命中年代或台词禁词：${hits.join("、")}` })
   const voices = characters.map((item) => item?.voice_profile).filter(Boolean)
   if (characters.length && voices.length !== characters.length) errors.push({ code: "SCHEMA", message: "每个 A 级人物都要有 voice_profile" })
-  return { ok: errors.length === 0, errors, char_count: count }
+  return { ok: errors.length === 0, errors, char_count: count, timing }
 }
 
 export function validateStoryStructure(structure, bible) {
@@ -173,7 +321,8 @@ function normalizeBible(raw, input) {
 
 function bibleSystem(input) {
   const band = narrativeLengthBand(input)
-  return `你是独立的故事策划师，只输出故事圣经 JSON。禁止场次号、景别、运镜和剧本体对白。情绪必须变成行为和道具事件。遵守 budget_lock。五幕正文按成片时长写：每秒 ${band.charsPerSecond} 个汉字。本次 ${band.episodes} 集，每集 ${band.label}（${band.minSec}-${band.maxSec} 秒），正文合计 ${band.targetMin}-${band.targetMax} 字，允许 ${band.min}-${band.max}。禁止使用固定的 300-600 或 1500-3000。第一幕前两句抛出困境，反转必须先埋伏笔。道具写明物理材质且外观符合材质。禁止精细手部、混战、高频换装和直接血腥。角色用 CHAR_ID 且 tier=A，场景 LOC_ID，道具 PROP_ID。必须输出 era_env_lock：exact_era 写具体年份和季节，禁止现代、古代、当代、某年；包含 region_and_climate、social_class_env、visual_tone、era_tech_rules.allowed_tech_and_props、era_tech_rules.anachronism_blacklist、era_dialogue_rules.forbidden_modern_slang。每个 A 级人物必须有 voice_profile：education_and_vocab、sentence_habit、tone_to_others、forbidden_words。收到打回报告时只改 FAIL 项，不改已通过的设定和结局。`
+  const room = dialogueRoom(input)
+  return `你是独立的故事策划师，只输出故事圣经 JSON。禁止场次号、景别和运镜。情绪必须变成行为和道具事件。遵守 budget_lock。动作和场景用普通句子写，不限总字数，但要能拍。对白只用「」，独白只用『』，禁止“”和英文引号。对白长短由题材、这一拍的情节和当下环境决定，不使用固定 15 字。本次题材「${room.genre}」的常用上限是一句 ${room.turn} 字、一轮 ${room.exchange} 字；争吵、审讯、密谈可以更密，动作和喜剧更短。任何题材单句不超过 ${room.hardTurn} 字。只有观众此刻已经看得见的动作、物件或天气，台词才不要再说一遍。电话、画外、黑暗、回忆、谎言和角色还没看见的信息，允许说出来。对白不超过 ${band.dialogue.max} 字，可以更少；独白不超过 ${band.monologue.max} 字。计时只供自检：动作 ${STORY_TIME.actionCharsPerSecond} 字/秒，对白 ${STORY_TIME.dialogueCharsPerSecond} 字/秒，独白 ${STORY_TIME.monologueCharsPerSecond} 字/秒，合计对上 ${band.minTotal}-${band.maxTotal} 秒。第一幕前两句抛出困境，反转必须先埋伏笔。道具写明物理材质且外观符合材质。禁止精细手部、混战、高频换装和直接血腥。角色用 CHAR_ID 且 tier=A，场景 LOC_ID，道具 PROP_ID。必须输出 era_env_lock：exact_era 写具体年份和季节，禁止现代、古代、当代、某年；包含 region_and_climate、social_class_env、visual_tone、era_tech_rules.allowed_tech_and_props、era_tech_rules.anachronism_blacklist、era_dialogue_rules.forbidden_modern_slang。每个 A 级人物必须有 voice_profile：education_and_vocab、sentence_habit、tone_to_others、forbidden_words。收到打回报告时只改 FAIL 项，不改已通过的设定和结局。`
 }
 const REVIEW_SYSTEM = "你是独立故事责编，不能看到策划师的思考过程，只审查结果。9 条红线任一 FAIL 则 passed=false：DRAMA_SLOW_OPENING、DRAMA_TALK_ONLY、DRAMA_NO_FORESHADOW、DRAMA_FLAT_ENDING、AI_BUDGET_EXCEEDED、AI_PHYSICS_PITFALL、AI_MATERIAL_LOGIC_ERR、AI_SAFETY_VIOLATION、AI_ERA_ANACHRONISM。AI_ERA_ANACHRONISM 检查解法、物品、称呼、气候是否违背 era_env_lock 的具体年份、地域和阶层。FAIL 必须摘录 evidence 并给可直接替换的 fix_instruction，禁止加强冲突、优化节奏这类空话。输出全部 9 项 checks。"
 const STRUCTURE_SYSTEM = "你是故事策划师，当前只做结构化拆解。不得新增锁定圣经之外的人物、场景、道具，不得改材质、voice_profile、era_env_lock 和结局。每个节拍必须改变处境，并绑定已有 LOC_ID 与 PROP_ID。每集最后节拍必须有 cliffhanger。禁止场次号和景别。"

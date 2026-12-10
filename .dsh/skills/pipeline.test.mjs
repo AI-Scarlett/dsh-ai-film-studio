@@ -26,7 +26,7 @@ function bible(overrides = {}) {
 }
 
 test("story bible within locks passes", () => {
-  const result = precheckStoryBible(bible(), { durationSec: 70, episodeCount: 1 })
+  const result = precheckStoryBible(bible())
   assert.equal(result.ok, true, JSON.stringify(result.failures))
 })
 
@@ -42,11 +42,13 @@ test("vague era, shot vocabulary, slang and extra cast fail", () => {
   }
 })
 
-test("a ninety-second episode accepts the sample and a three-minute episode does not", () => {
+test("silent action and marked speech are timed separately", () => {
   const source = bible()
-  assert.equal(precheckStoryBible(source, { durationSec: 70, episodeCount: 1 }).ok, true)
-  const longForm = precheckStoryBible(source, { durationSec: 180, episodeCount: 1 })
-  assert.ok(longForm.failures.some((item) => item.rule === "WORD_COUNT"))
+  source.five_act_narrative.body = `${"雨夜债主堵门，林晚把尼龙雨衣扣到领口。".repeat(8)}林晚：「欠条在这。」林晚：『不能认。』`
+  const fitted = precheckStoryBible(source, { durationSec: 16, episodeCount: 1 })
+  assert.equal(fitted.ok, true, JSON.stringify(fitted.failures))
+  const tooShort = precheckStoryBible(source, { durationSec: 180, episodeCount: 1 })
+  assert.ok(tooShort.failures.some((item) => item.rule === "WORD_COUNT"))
 })
 
 test("script dialogue length, diction and blacklist fail closed", () => {

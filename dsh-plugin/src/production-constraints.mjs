@@ -115,6 +115,10 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
     push("physical_environment", "blocker", "防线一：暴雨室外衣物仍保持干爽，缺少遮蔽或换衣依据。", "改为湿透贴身/滴水，或写明雨棚、车内、换衣。", match)
   }
 
+  const visualDialogue = /\[对白\][^[\n]{0,40}(?:我看见|我看到|你看).{0,12}(?:手里|拿着|站着|坐着|脸色|衣服|这扇门|这盏灯|下着雨)/gu
+  for (const match of source.matchAll(visualDialogue)) {
+    push("dialogue_visual", "review", "防线一：这句可能在复述观众此刻已经看见的动作或物件。电话、黑暗、回忆和角色未知信息不算复述。", "先看这一场观众能不能看见。能看见就删掉复述；不能看见就保留并注明环境。", match)
+  }
   const literaryDialogue = /\[对白\][^[\n]{0,80}(?:竟然|倘若|宛如|不可理喻|毋庸置疑|显而易见|罢了|不禁)/gu
   for (const match of source.matchAll(literaryDialogue)) {
     push("dialogue_diction", "blocker", "防线一：对白命中书面语或翻译腔。", "改成 5–15 字残缺句，删掉竟然、倘若、宛如、不可理喻、不禁。", match)

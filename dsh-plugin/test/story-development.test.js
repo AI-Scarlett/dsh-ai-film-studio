@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { developStory, narrativeLengthBand, validateStoryBible } from "../src/story-development.mjs"
+import { developStory, dialogueRoom, estimateStorySeconds, narrativeLengthBand, validateStoryBible } from "../src/story-development.mjs"
 
 const bible = {
   project_setup: { logline: "林夏必须在雨停前找到钥匙。", budget_lock: { max_a_tier_characters: 3, max_core_scenes: 2, max_core_props: 2 } },
@@ -18,11 +18,11 @@ const bible = {
     era_dialogue_rules: { forbidden_modern_slang: ["yyds"] },
   },
   five_act_narrative: {
-    act_1_setup: "雨夜的地铁站空无一人。林夏发现一把没有主人的黄铜钥匙，检票闸门却在她面前反复打开。".repeat(2),
-    act_2_escalation: "她每次用钥匙都会看见三年前被删除的监控。站长拦住出口，把钥匙换成一把不能打开任何门的仿制品。".repeat(2),
-    act_3_twist: "仿制品边缘的裂纹暴露它只是黄铜外壳。真正的钥匙一直挂在林夏自己的工牌上，第一幕的工牌就是伏笔。".repeat(2),
-    act_4_climax: "林夏用自己的工牌打开检修门，把被调包的监控交还给站长。两人在关闭的闸门前停下。".repeat(2),
-    act_5_resolution: "雨停时闸门终于关闭。最后画面停在工牌反光里的另一双眼睛，留下谁还在看的悬念。".repeat(2),
+    act_1_setup: `${"雨夜的地铁站空无一人。林夏发现一把没有主人的黄铜钥匙，检票闸门却在她面前反复打开。".repeat(4)}林夏：「谁的。」`,
+    act_2_escalation: `${"她每次用钥匙都会看见三年前被删除的监控。站长拦住出口，把钥匙换成一把不能打开任何门的仿制品。".repeat(3)}站长：「放下。」`,
+    act_3_twist: `${"仿制品边缘的裂纹暴露它只是黄铜外壳。真正的钥匙一直挂在林夏自己的工牌上，第一幕的工牌就是伏笔。".repeat(3)}林夏：『工牌一直在我身上。』`,
+    act_4_climax: `${"林夏用自己的工牌打开检修门，把被调包的监控交还给站长。两人在关闭的闸门前停下。".repeat(3)}站长：「你早知道。」`,
+    act_5_resolution: `${"雨停时闸门终于关闭。最后画面停在工牌反光里的另一双眼睛，留下谁还在看的悬念。".repeat(3)}林夏：「还有人。」`,
   },
 }
 
@@ -54,16 +54,30 @@ test("story development keeps developer and reviewer calls independent and locks
   assert.ok(calls.some((label) => label.startsWith("故事责编")))
 })
 
-test("five-act length follows the selected episode duration", () => {
-  const threeToFive = narrativeLengthBand({ episode_count: 1, duration: "3-5 分钟" })
-  assert.equal(threeToFive.targetMin, 1080)
-  assert.equal(threeToFive.targetMax, 1800)
-  assert.equal(validateStoryBible(bible, { episode_count: 1, duration: "3-5 分钟" }).ok, false)
-  const ninety = narrativeLengthBand({ episode_count: 3, duration_per_episode_sec: 90 })
-  assert.equal(ninety.targetMin, 1620)
-  assert.equal(ninety.targetMax, 1620)
-  const short = validateStoryBible(bible, { episode_count: 1, duration: "60-90 秒" })
-  assert.equal(short.ok, true)
+test("story time adds silent action, dialogue and monologue instead of counting every character", () => {
+  const band = narrativeLengthBand({ episode_count: 1, duration: "3-5 分钟" })
+  assert.equal(band.dialogue.min, 189)
+  assert.equal(band.dialogue.max, 693)
+  assert.equal(band.monologue.max, 216)
+  const sample = "林夏推开门。「是你。」站长：「不是。」"
+  const timing = estimateStorySeconds({ action: 22, dialogue: 5, monologue: 5 })
+  assert.ok(Math.abs(timing.totalSeconds - (22 / 12 + 5 / 4.2 + 5 / 3.6)) < 0.01)
+  const fitted = validateStoryBible(bible, { episode_count: 1, duration: "60-90 秒" })
+  assert.equal(fitted.ok, true, JSON.stringify(fitted.errors))
+  const tooLong = validateStoryBible(bible, { episode_count: 1, duration: "20-30 秒" })
+  assert.equal(tooLong.ok, false)
+  assert.ok(tooLong.errors.some((item) => item.code === "LENGTH" || item.code === "DIALOGUE_LENGTH"))
+  const talky = structuredClone(bible)
+  talky.five_act_narrative.act_1_setup += "林夏：「我看见你手里拿着那把钥匙。」"
+  const visual = validateStoryBible(talky, { episode_count: 1, duration: "60-90 秒", genre: "家庭伦理" })
+  assert.ok(visual.errors.some((item) => item.code === "VISUAL_SPEECH"))
+  const phone = structuredClone(bible)
+  phone.five_act_narrative.act_1_setup += "林夏对着听筒：「车站有人。」"
+  const allowed = validateStoryBible(phone, { episode_count: 1, duration: "60-90 秒", genre: "悬疑" })
+  assert.equal(allowed.errors.some((item) => item.code === "VISUAL_SPEECH"), false)
+  assert.equal(dialogueRoom({ genre: "古装权谋" }).turn, 28)
+  assert.equal(dialogueRoom({ genre: "热血打斗" }).turn, 12)
+  void sample
 })
 
 test("story bible rejects a vague era and locked slang", () => {
