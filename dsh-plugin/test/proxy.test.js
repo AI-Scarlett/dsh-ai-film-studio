@@ -300,7 +300,7 @@ test("state reports running and disk plugin versions and update-plugin invokes t
   await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), updateRes)
   await settle(updateRes)
   assert.equal(updateRes.status, 200)
-  assert.deepEqual(seen, [{ repoSpec: "github:AI-Scarlett/dsh-ai-film-studio" }])
+  assert.deepEqual(seen, [{ repoSpec: "" }])
   assert.equal(updateRes.json().ok, true)
   assert.equal(updateRes.json().result.results[0].updatedVersion, "0.10.2")
 

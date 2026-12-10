@@ -18,6 +18,7 @@ const outputDir = resolve(process.argv[2] || join(root, "release", version, "art
 const archivePath = join(outputDir, archiveName)
 const shaPath = join(outputDir, shaName)
 const mode = process.argv[3] || "build"
+if (process.argv[2] && !resolve(process.argv[2]).startsWith(join(root, "release", version, "artifacts"))) throw new Error("release artifacts must stay under the versioned release directory")
 
 function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex") }
 function dosDateTime(date = new Date("2026-01-01T00:00:00Z")) {
@@ -127,6 +128,8 @@ async function verify() {
   if (manifest.artifact.bytes !== archiveBytes.length || manifest.artifact.sha256 !== digest) errors.push("manifest size/hash mismatch")
   if (manifest.license.spdxId !== "MIT") errors.push("license mismatch")
   if (manifest.artifact.downloadUrl !== `https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/${tag}/${archiveName}`) errors.push("download URL mismatch")
+  if (manifest.release.manifestUrl !== `https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/${tag}/release/${version}/manifest.json`) errors.push("manifest URL mismatch")
+  if (manifest.source.installSpec !== `github:AI-Scarlett/dsh-ai-film-studio#${tag}`) errors.push("fixed install spec mismatch")
   const releaseCopy = JSON.parse(await readFile(join(outputDir, "manifest.json"), "utf8"))
   if (JSON.stringify(releaseCopy) !== JSON.stringify(manifest)) errors.push("release manifest copy mismatch")
   if (errors.length) throw new Error(errors.join("; "))

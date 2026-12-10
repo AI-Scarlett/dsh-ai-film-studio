@@ -903,11 +903,11 @@ window.__ModuleLoader__.load({
       "update.button": "🔄 自动更新",
       "update.updating": "⏳ 正在通过 DSH 更新...",
       "update.confirmTitle": "一键自动更新插件",
-      "update.confirmPrompt": "是否立即自动更新插件至最新版本？\n\n插件将通过 DSH 内置包管理器直接从 GitHub (AI-Scarlett/dsh-ai-film-studio) 拉取并安装最新代码。整个过程全自动，无需手动复制地址或重装。更新后请重启 DSH（Cmd+R 仅刷新前端，宿主 AI 修复需重启生效）。",
+      "update.confirmPrompt": "是否自动更新插件？\n\n更新器会先查询 GitHub 最新的正式 Release，然后通过 DSH 内置包管理器按固定版本标签安装。不会使用浮动的 main/latest 代码；更新后请完全退出并重启 DSH。",
       "update.confirmAction": "开始自动更新",
-      "update.inProgress": "正在通过 DSH 内置包管理器连接 GitHub 下载并安装最新版本，请稍候约 10-15 秒...",
+      "update.inProgress": "正在查询 GitHub 正式 Release 并安装固定版本标签，请稍候...",
       "update.success": "🎉 插件已成功通过 DSH 更新{ver}{commit}！请完全退出并重启 DSH 激活宿主端最新修复（仅按 Cmd+R 不会重载宿主端 AI 代码）。",
-      "update.failed": "自动更新失败：{message}。如遇网络波动，可手动在 DSH 插件管理中安装【github:AI-Scarlett/dsh-ai-film-studio】。",
+      "update.failed": "自动更新失败：{message}。你可打开 release页面： https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.19 。",
       "update.reloadNow": "立即刷新网页",
     }
 
@@ -1770,11 +1770,11 @@ window.__ModuleLoader__.load({
       "update.button": "🔄 Auto Update",
       "update.updating": "⏳ Updating via DSH...",
       "update.confirmTitle": "One-Click Plugin Update",
-      "update.confirmPrompt": "Update this plugin to the latest version now?\n\nDSH's built-in package manager will pull and install the latest code from GitHub (AI-Scarlett/dsh-ai-film-studio) automatically. Restart DSH completely after updating to activate host-side AI fixes.",
+      "update.confirmPrompt": "Update this plugin now?\n\nThe updater first resolves GitHub's latest stable Release, then installs its fixed version tag through DSH's package manager. It never installs floating main/latest code. Restart DSH completely after updating.",
       "update.confirmAction": "Start Update",
-      "update.inProgress": "Downloading and installing the latest version from GitHub via DSH package manager, please wait ~10-15 seconds...",
+      "update.inProgress": "Resolving the latest stable GitHub Release and installing its pinned tag...",
       "update.success": "🎉 Plugin updated via DSH{ver}{commit}! Restart DSH completely to activate host-side fixes (Cmd+R only reloads the UI).",
-      "update.failed": "Auto update failed: {message}. If the network is unstable, install [github:AI-Scarlett/dsh-ai-film-studio] manually in DSH Plugin Manager.",
+      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install a pinned tag such as github:AI-Scarlett/dsh-ai-film-studio#v0.10.19 in DSH Plugin Manager.",
       "update.reloadNow": "Reload Now",
     }
 

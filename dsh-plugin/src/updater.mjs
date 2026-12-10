@@ -5,8 +5,33 @@ import { join } from "node:path"
 
 export const PACKAGE_NAME = "dsh-ai-film-studio"
 export const DEFAULT_UPDATE_REPO = "github:AI-Scarlett/dsh-ai-film-studio"
+export const DEFAULT_UPDATE_API = "https://api.github.com/repos/AI-Scarlett/dsh-ai-film-studio/releases/latest"
 
 const REPO_SPEC_PATTERN = /^[A-Za-z0-9._:/@#-]{3,220}$/
+
+export function resolvePinnedUpdateSpec({ release, currentVersion = readPluginVersion(), repo = DEFAULT_UPDATE_REPO } = {}) {
+  const tag = typeof release?.tag_name === "string" ? release.tag_name.trim() : ""
+  const version = typeof release?.version === "string" ? release.version.trim() : tag.replace(/^v/, "")
+  const draft = Boolean(release?.draft)
+  const prerelease = Boolean(release?.prerelease)
+  const normalizedTag = tag.startsWith("v") ? tag.slice(1) : tag
+  if (!/^v?\d+\.\d+\.\d+$/.test(tag) || !/^\d+\.\d+\.\d+$/.test(version) || normalizedTag !== version || draft || prerelease) {
+    const error = new Error("GitHub latest release metadata is invalid, draft, or prerelease.")
+    error.code = "INVALID_RELEASE_METADATA"
+    throw error
+  }
+  const pinnedTag = tag.startsWith("v") ? tag : `v${version}`
+  return { upToDate: version === currentVersion, version, tag: pinnedTag, spec: `${repo}#${pinnedTag}` }
+}
+
+export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, apiUrl = DEFAULT_UPDATE_API, currentVersion = readPluginVersion(), repo = DEFAULT_UPDATE_REPO } = {}) {
+  if (typeof fetchImpl !== "function") throw Object.assign(new Error("Fetch is unavailable for release lookup."), { code: "RELEASE_LOOKUP_UNAVAILABLE" })
+  const response = await fetchImpl(apiUrl, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
+  if (!response?.ok) throw Object.assign(new Error(`GitHub latest release lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
+  const release = await response.json()
+  const pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
+  return { ...pinned, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
+}
 
 export function readPluginVersion(packageUrl = new URL("../../package.json", import.meta.url)) {
   try {
@@ -101,7 +126,7 @@ export function resolveDshProfiles({
 }
 
 export async function executePluginUpdate({
-  repoSpec = DEFAULT_UPDATE_REPO,
+  repoSpec = "",
   dshHome,
   execFileImpl = execFile,
   exists = existsSync,
@@ -111,8 +136,35 @@ export async function executePluginUpdate({
   execPath = process.execPath,
   platform = process.platform,
   timeoutMs = 90000,
+  fetchImpl = globalThis.fetch,
+  currentVersion = readPluginVersion(),
 } = {}) {
-  const targetSpec = typeof repoSpec === "string" ? repoSpec.trim() : ""
+  const activeDshHome = dshHome || resolveDshHome(env)
+  const profiles = resolveDshProfiles({ dshHome: activeDshHome, exists, readFile })
+  if (profiles.length === 0) {
+    const error = new Error("未检测到 DSH 本地 Profile 目录（~/.dsh/profiles/desktop 或 web）")
+    error.code = "DSH_PROFILE_MISSING"
+    throw error
+  }
+  let targetSpec = typeof repoSpec === "string" ? repoSpec.trim() : ""
+  let resolvedRelease = null
+  if (!targetSpec) {
+    resolvedRelease = await resolveLatestUpdate({ fetchImpl, currentVersion })
+    if (resolvedRelease.upToDate) {
+      const pinnedSpec = `${DEFAULT_UPDATE_REPO}#${resolvedRelease.tag}`
+      const alreadyPinned = profiles.every((profile) => {
+        try {
+          const profilePackage = JSON.parse(readFile(join(profile.dir, "package.json"), "utf8"))
+          const currentSpec = profilePackage?.dependencies?.[PACKAGE_NAME] || profilePackage?.devDependencies?.[PACKAGE_NAME] || ""
+          return currentSpec === pinnedSpec
+        } catch { return false }
+      })
+      if (alreadyPinned) return { success: true, upToDate: true, targetSpec: pinnedSpec, release: resolvedRelease, results: [], note: `所有检测到的Profile均已锁定最新版本 ${currentVersion}。` }
+    }
+    targetSpec = resolvedRelease.spec
+  }
+  const targetTag = targetSpec.match(/#(v?\d+\.\d+\.\d+)$/)?.[1] || ""
+  const expectedVersion = targetTag.replace(/^v/, "")
   if (!/#(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)$/.test(targetSpec)) {
     const error = new Error("更新源必须锁定 commit 或版本标签，不能安装浮动的最新代码。")
     error.code = "UNPINNED_REPO_SPEC"
@@ -121,13 +173,6 @@ export async function executePluginUpdate({
   if (!REPO_SPEC_PATTERN.test(targetSpec)) {
     const error = new Error("Invalid plugin repository specification.")
     error.code = "INVALID_REPO_SPEC"
-    throw error
-  }
-  const activeDshHome = dshHome || resolveDshHome(env)
-  const profiles = resolveDshProfiles({ dshHome: activeDshHome, exists, readFile })
-  if (profiles.length === 0) {
-    const error = new Error("未检测到 DSH 本地 Profile 目录（~/.dsh/profiles/desktop 或 web）")
-    error.code = "DSH_PROFILE_MISSING"
     throw error
   }
   const pnpmPath = resolveDshPnpm({ dshHome: activeDshHome, env, resourcesPath, exists })
@@ -174,10 +219,18 @@ export async function executePluginUpdate({
       stdout: String(output.stdout || "").slice(-300),
     })
   }
+  const enforcedVersion = resolvedRelease?.version || expectedVersion
+  const inconsistent = enforcedVersion && results.some((item) => item.updatedVersion && item.updatedVersion !== enforcedVersion)
+  if (inconsistent) {
+    const error = new Error(`Pinned release ${enforcedVersion} installed inconsistent package versions: ${results.map((item) => item.updatedVersion).join(", ")}`)
+    error.code = "INSTALLED_VERSION_MISMATCH"
+    throw error
+  }
   return {
     success: true,
     results,
     targetSpec,
-    note: "已通过 DSH 内置包管理器成功更新至 GitHub 最新版本！请完全退出并重启 DSH（Cmd+R 仅刷新前端页面，宿主 AI/后端代码需重启 DSH 才会生效）。",
+    release: resolvedRelease,
+    note: `已通过 DSH 内置包管理器安装固定版本 ${enforcedVersion || results[0]?.updatedVersion || "unknown"}。请完全退出并重启 DSH 后生效。`,
   }
 }

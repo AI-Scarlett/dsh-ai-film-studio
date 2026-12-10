@@ -6,6 +6,8 @@ import { join } from "node:path"
 
 import {
   DEFAULT_UPDATE_REPO,
+  resolvePinnedUpdateSpec,
+  resolveLatestUpdate,
   executePluginUpdate,
   readPluginVersion,
   resolveDshPnpm,
@@ -69,7 +71,18 @@ test("resolveDshPnpm locates the bundled pnpm script under DSH_HOME", () => {
   }
 })
 
-test("executePluginUpdate installs from github:AI-Scarlett/dsh-ai-film-studio and reads updated metadata", async () => {
+test("release resolver pins the latest stable tag and treats malformed metadata as blocked", async () => {
+  const pinned = resolvePinnedUpdateSpec({ release: { tag_name: "v0.10.19", draft: false, prerelease: false }, currentVersion: "0.10.18" })
+  assert.deepEqual(pinned, { upToDate: false, version: "0.10.19", tag: "v0.10.19", spec: `${DEFAULT_UPDATE_REPO}#v0.10.19` })
+  const current = resolvePinnedUpdateSpec({ release: { tag_name: "v0.10.19", draft: false, prerelease: false }, currentVersion: "0.10.19" })
+  assert.equal(current.upToDate, true)
+  assert.throws(() => resolvePinnedUpdateSpec({ release: { tag_name: "main", draft: false } }), /invalid|prerelease/i)
+  await assert.rejects(() => resolveLatestUpdate({ fetchImpl: async () => ({ ok: false, status: 503 }) }), /lookup failed/)
+  const latest = await resolveLatestUpdate({ currentVersion: "0.10.18", fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.19", draft: false, prerelease: false, html_url: "https://github.com/example/release" }) }) })
+  assert.equal(latest.spec, `${DEFAULT_UPDATE_REPO}#v0.10.19`)
+})
+
+test("executePluginUpdate pins and installs the latest stable release", async () => {
   const dir = mkdtempSync(join(tmpdir(), "film-studio-update-"))
   try {
     const desktop = join(dir, "profiles", "desktop")
@@ -82,19 +95,20 @@ test("executePluginUpdate installs from github:AI-Scarlett/dsh-ai-film-studio an
     writeFileSync(pnpmBin, "")
     writeFileSync(nodeBin, "")
     writeFileSync(join(desktop, "package.json"), JSON.stringify({
-      dependencies: { "dsh-ai-film-studio": DEFAULT_UPDATE_REPO },
+      dependencies: { "dsh-ai-film-studio": `${DEFAULT_UPDATE_REPO}#v0.10.17` },
     }))
 
     const calls = []
     const result = await executePluginUpdate({
-      repoSpec: `${DEFAULT_UPDATE_REPO}#v0.10.17`,
+      currentVersion: "0.10.18",
+      fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.19", draft: false, prerelease: false }) }),
       dshHome: dir,
       env: {},
       resourcesPath: "",
       platform: "darwin",
       execFileImpl: (command, args, opts, cb) => {
         calls.push({ command, args, opts })
-        writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.10.99" }))
+        writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.10.19" }))
         writeFileSync(
           join(desktop, "pnpm-lock.yaml"),
           "dsh-ai-film-studio@https://codeload.github.com/AI-Scarlett/dsh-ai-film-studio/tar.gz/deadbeef1234567890abcdef:\n",
@@ -105,15 +119,48 @@ test("executePluginUpdate installs from github:AI-Scarlett/dsh-ai-film-studio an
 
     assert.equal(calls.length, 1)
     assert.equal(calls[0].command, nodeBin)
-    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.17`])
+    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.19`])
     assert.equal(result.success, true)
-    assert.equal(result.targetSpec, `${DEFAULT_UPDATE_REPO}#v0.10.17`)
+    assert.equal(result.targetSpec, `${DEFAULT_UPDATE_REPO}#v0.10.19`)
+    assert.equal(result.release.version, "0.10.19")
     assert.equal(result.results[0].profile, "desktop")
-    assert.equal(result.results[0].updatedVersion, "0.10.99")
+    assert.equal(result.results[0].updatedVersion, "0.10.19")
     assert.equal(result.results[0].commit, "deadbeef1234567890abcdef")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("default auto-update repairs a floating legacy Profile spec even when the release package version is already current", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-legacy-update-"))
+  try {
+    const desktop = join(dir, "profiles", "desktop")
+    const packageDir = join(desktop, "node_modules", "dsh-ai-film-studio")
+    const pnpmBin = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin", "pnpm.mjs")
+    const nodeBin = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "node", "bin", "node")
+    mkdirSync(packageDir, { recursive: true })
+    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin"), { recursive: true })
+    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "node", "bin"), { recursive: true })
+    writeFileSync(pnpmBin, "")
+    writeFileSync(nodeBin, "")
+    writeFileSync(join(desktop, "package.json"), JSON.stringify({ dependencies: { ["dsh-ai-film-studio"]: DEFAULT_UPDATE_REPO } }))
+    const calls = []
+    const result = await executePluginUpdate({
+      dshHome: dir,
+      currentVersion: "0.10.19",
+      env: {},
+      resourcesPath: "",
+      execFileImpl: (command, args, _opts, callback) => {
+        calls.push({ command, args })
+        writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version: "0.10.19" }))
+        callback(null, "Done", "")
+      },
+    })
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.19`])
+    assert.equal(result.success, true)
+    assert.equal(result.release.version, "0.10.19")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test("executePluginUpdate rejects invalid repo specs and missing profiles", async () => {

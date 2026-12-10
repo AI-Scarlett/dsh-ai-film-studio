@@ -11,7 +11,7 @@
  */
 
 import { callGateway, callGatewayRaw, findTool, toolCatalog } from "./gateway-client.mjs"
-import { DEFAULT_UPDATE_REPO, executePluginUpdate, readPluginVersion } from "./updater.mjs"
+import { DEFAULT_UPDATE_REPO, executePluginUpdate, readPluginVersion, resolveLatestUpdate } from "./updater.mjs"
 
 // Version of the code actually running in Host memory. Re-reading package.json
 // for diskVersion lets the panel spot an updated disk copy awaiting reload.
@@ -228,9 +228,9 @@ export function createProxyHandler({
   }
 
   async function handleUpdatePlugin(res) {
-    const repoSpec = config.updateRepo || DEFAULT_UPDATE_REPO
     try {
-      const result = await updatePlugin({ repoSpec })
+      const repoSpec = config.updateRepo || DEFAULT_UPDATE_REPO
+      const result = await updatePlugin({ repoSpec: config.updateRepo ? repoSpec : "" })
       json(res, 200, { ok: true, result })
     } catch (error) {
       logger?.warn?.(`film-studio proxy: plugin update failed: ${error?.message || error}`)
@@ -258,6 +258,8 @@ export function createProxyHandler({
               pluginVersion: loadedVersion,
               diskVersion: readVersion(),
               updateRepo: config.updateRepo || DEFAULT_UPDATE_REPO,
+              updateTargetPolicy: config.updateRepo ? "configured-pinned-source-required" : "resolve-github-latest-release-tag-on-click",
+              ...(config.updateRepo ? {} : { latestRelease: await resolveLatestUpdate().catch((error) => ({ available: false, error: error.code || "RELEASE_LOOKUP_FAILED" })) }),
             },
           })
           return
