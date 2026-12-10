@@ -128,20 +128,54 @@ export function createLocalBackend(config = {}) {
     }
   }
 
-  async function persist(project, event) {
-    await open()
-    const revision = Number(project.revision || 0) + 1
-    project.revision = revision
-    project.updated_at = now()
-    await mkdir(projectDir(project.project_id), { recursive: true })
-    const target = projectFile(project.project_id)
-    const temporary = `${target}.${process.pid}.tmp`
-    await writeFile(temporary, JSON.stringify(project, null, 2), "utf8")
+  const writeQueues = new Map()
+  const MAX_REVISIONS = 50
+  async function withProjectWrite(projectId, task) {
+    const key = String(projectId || "_global")
+    const previous = writeQueues.get(key) || Promise.resolve()
+    const current = previous.catch(() => {}).then(task)
+    writeQueues.set(key, current)
+    try {
+      return await current
+    } finally {
+      if (writeQueues.get(key) === current) writeQueues.delete(key)
+    }
+  }
+
+  async function atomicWrite(target, content) {
+    const temporary = `${target}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+    await writeFile(temporary, content, typeof content === "string" ? "utf8" : undefined)
     await rename(temporary, target)
-    await mkdir(revisionsDir(project.project_id), { recursive: true })
-    const snapshot = { revision, event, at: project.updated_at, counts: projectCounts(project), project: clone(project) }
-    await writeFile(join(revisionsDir(project.project_id), `${revision}.json`), JSON.stringify(snapshot, null, 2), "utf8")
-    return project
+  }
+
+  async function pruneRevisions(projectId) {
+    const directory = revisionsDir(projectId)
+    let names = []
+    try {
+      names = (await readdir(directory)).filter((name) => /^\d+\.json$/.test(name))
+    } catch {
+      return
+    }
+    const ordered = names.sort((left, right) => Number.parseInt(left, 10) - Number.parseInt(right, 10))
+    for (const stale of ordered.slice(0, Math.max(0, ordered.length - MAX_REVISIONS))) {
+      await unlink(join(directory, stale)).catch(() => {})
+    }
+  }
+
+  async function persist(project, event) {
+    return withProjectWrite(project.project_id, async () => {
+      await open()
+      const revision = Number(project.revision || 0) + 1
+      project.revision = revision
+      project.updated_at = now()
+      await mkdir(projectDir(project.project_id), { recursive: true })
+      await atomicWrite(projectFile(project.project_id), JSON.stringify(project, null, 2))
+      await mkdir(revisionsDir(project.project_id), { recursive: true })
+      const snapshot = { revision, event, at: project.updated_at, counts: projectCounts(project), project: clone(project) }
+      await atomicWrite(join(revisionsDir(project.project_id), `${revision}.json`), JSON.stringify(snapshot, null, 2))
+      await pruneRevisions(project.project_id)
+      return project
+    })
   }
 
   async function listProjects() {

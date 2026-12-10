@@ -1083,6 +1083,10 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     if (!preserveDuration && timing.warning) {
       duration = clampDuration(Math.max(rawDuration, timing.recommended_seconds), axes.budget)
     }
+    const actions = action.split(/[；;。\n]+/).map((part) => part.trim()).filter(Boolean)
+    if (actions.length > 3) {
+      notices.push(`第${shotOffset + index + 1}镜写了 ${actions.length} 个动作，建议拆成每镜不超过 3 个`)
+    }
     const shotId = shotOffset + index + 1
     if (timing.over_budget) {
       notices.push(`第${shotId}镜台词约需 ${timing.needed_seconds}s，超过 ${axes.budget.zh} 上限；建议拆镜、延长档位或精简台词`)
@@ -1153,6 +1157,8 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       composition: String(raw?.composition ?? '').trim(),
       image_description: String(raw?.image_description ?? '').trim(),
       action,
+      actions,
+      beat_id: String(raw?.beat_id ?? '').trim(),
       expression: String(raw?.expression ?? '').trim(),
       emotion: String(raw?.emotion ?? '').trim(),
       language_reason: String(raw?.language_reason ?? '').trim(),

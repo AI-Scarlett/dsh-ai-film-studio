@@ -937,6 +937,27 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
     },
   })).filter((item) => item.name)
 
+  const beats = []
+  for (const scene of scenes) {
+    const sceneBeats = toArray(source.beats).filter((item) => String(item?.scene_id || item?.scene || "") === scene.id)
+    const fallback = sceneBeats.length ? sceneBeats : [{ summary: scene.description, emotion_to: "" }]
+    fallback.forEach((item, index) => {
+      beats.push({
+        beat_id: String(item?.beat_id || `${scene.id}_BEAT_${String(index + 1).padStart(2, "0")}`),
+        scene_id: scene.id,
+        order: beats.length + 1,
+        script_anchor: String(item?.script_anchor || "").trim(),
+        summary: String(item?.summary || item?.action || scene.description || "").trim(),
+        emotion_from: String(item?.emotion_from || "").trim(),
+        emotion_to: String(item?.emotion_to || item?.emotion || "").trim(),
+        dialogues: toArray(item?.dialogues).map((line) => ({
+          speaker: String(line?.speaker || "未标注"),
+          line: String(line?.line || line?.text || "").trim(),
+        })).filter((line) => line.line),
+      })
+    })
+  }
+
   const shotPrefix = `decomp_${Date.now()}`
   let cursor = 0
   const shots = toArray(source.shots).map((item, index) => {
@@ -996,6 +1017,7 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
       language_reason: String(item?.language_reason || ""),
       script_anchor: scriptAnchor,
       source_text: scriptAnchor,
+      beat_id: String(item?.beat_id || ""),
       beat_type: beatType,
       narrative_purpose: String(item?.narrative_purpose || item?.purpose || ""),
       blocking_summary: String(item?.blocking_summary || ""),
@@ -1019,13 +1041,14 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
     analysis: {
       model: model || "",
       status: "completed",
-      summary: `剧本拆解：${dialogues.length} 句台词、${characters.length} 个人物、${items.length} 件物品、${scenes.length} 个场景、${shots.length} 个镜头`,
+      summary: `剧本拆解：${dialogues.length} 句台词、${characters.length} 个人物、${items.length} 件物品、${scenes.length} 个场景、${beats.length} 个节拍、${shots.length} 个镜头`,
     },
     screenplay,
     dialogues,
     characters,
     items,
     scenes,
+    beats,
     shots,
     decomposition: {
       screenplay: { title: screenplay.title, body_chars: screenplay.body.length },
