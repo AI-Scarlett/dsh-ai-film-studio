@@ -16,6 +16,7 @@ import { estimateDialogueTiming, normalizeShotDuration } from "./storyboard/timi
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-profile.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "./production-constraints.mjs"
+import { developStory } from "./story-development.mjs"
 
 /** Default review dimensions when the caller does not supply criteria. */
 export const DEFAULT_CRITERIA = "商业定位、故事结构、开篇钩子、单集节奏、戏剧冲突、人物动机、情绪设计、反转悬念、对白、可拍摄性、逻辑连续性、合规原创、AI 可生成性"
@@ -649,7 +650,7 @@ export async function writeStorySynopsis(bridge, request = {}) {
   const mode = request.mode === "rewrite" ? "rewrite" : "change"
   const instruction = mode === "rewrite"
     ? "只借用题材或情绪灵感，人物、事件、结局和钩子都要换成一个全新的短剧故事。不要复述原故事。"
-    : "保留题材、核心人物关系和情绪类型，但必须换成新的事件、冲突和结局。不要把原文直接扩写。"
+    : "这是改编：保留题材、核心人物关系和情绪类型，但必须改编成新的事件、冲突和结局。不要把原文直接扩写。"
   const raw = await bridge.complete({
     selection,
     system: "你是短剧故事策划。只输出 JSON，不要解释。故事概要必须能独立拍摄，包含人物、冲突、关键事件和结尾钩子。",
@@ -664,7 +665,7 @@ ${seed}
 输出 JSON：{"title":"不超过 20 字","synopsis":"200 到 500 字的新故事概要"}`,
     signal: request.signal,
     maxTokens: 2048,
-    label: mode === "rewrite" ? "AI故事 · 重写" : "AI故事 · 改变",
+    label: mode === "rewrite" ? "AI故事 · 重写" : "AI故事 · 改编",
   })
   let parsed = null
   try { parsed = JSON.parse(String(raw).replace(/^```(?:json)?\s*|```$/g, "").trim()) } catch { parsed = null }
@@ -1505,7 +1506,7 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
     }
   }
   const startJob = (kind, payload) => {
-    if (!["score", "optimize", "decompose", "writer", "narrative", "synopsis", "audit"].includes(kind)) {
+    if (!["score", "optimize", "decompose", "writer", "narrative", "synopsis", "story_development", "audit"].includes(kind)) {
       throw Object.assign(new Error("未知 AI 任务类型"), { code: "BAD_REQUEST" })
     }
     pruneJobs()
@@ -1551,6 +1552,8 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
       })()
       : kind === "synopsis"
         ? writeStorySynopsis(bridge, payload)
+      : kind === "story_development"
+        ? developStory(bridge, payload, { onProgress: (progress) => { job.progress = { ...progress, at: Date.now() } } })
       : kind === "score"
         ? scoreScreenplay(bridge, payload)
       : kind === "decompose"

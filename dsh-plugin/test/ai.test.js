@@ -307,7 +307,7 @@ test("story remix can change or rewrite the seed instead of using it directly", 
     },
   }
   const changed = await writeStorySynopsis(bridge, { mode: "change", seed: "雨夜旧案", genre: "悬疑" })
-  assert.match(request.label, /改变/)
+  assert.match(request.label, /改编/)
   assert.match(request.prompt, /雨夜旧案/)
   assert.equal(changed.title, "新的雨夜")
   assert.match(changed.synopsis, /没有主人的钥匙/)

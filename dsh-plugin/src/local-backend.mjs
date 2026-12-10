@@ -89,6 +89,7 @@ function summary(project) {
     created_at: project.created_at,
     counts: projectCounts(project),
     narrative_design: project.narrative_design || null,
+    story_development: project.story_development || null,
     world_defaults: project.world_defaults || { ethnicity: "", cultural_style: "" },
   }
 }
@@ -203,6 +204,7 @@ export function createLocalBackend(config = {}) {
         name,
         brief: String(body?.brief ?? ""),
         narrative_design: null,
+        story_development: null,
         world_defaults: normalizeWorldDefaults(body?.world_defaults ?? body),
         owner: null,
         status: "draft",
@@ -240,6 +242,10 @@ export function createLocalBackend(config = {}) {
         project.name = String(body.name).trim()
       }
       if (body?.brief !== undefined) project.brief = String(body.brief)
+      if (body?.story_development !== undefined) {
+        if (!body.story_development || typeof body.story_development !== "object") throw localError("invalid_payload", "story_development must be an object", 400)
+        project.story_development = body.story_development
+      }
       if (body?.narrative !== undefined) {
         if (!body.narrative || typeof body.narrative !== "object") throw localError("invalid_payload", "narrative must be an object", 400)
         project.narrative_design = body.narrative

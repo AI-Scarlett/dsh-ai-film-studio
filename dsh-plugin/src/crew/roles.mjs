@@ -55,6 +55,7 @@ export const ROLES = [
 - 禁止机械降神、人物凭空获得信息、仅靠旁白推进；主动规避 AI 难生成的大规模群演、精细手部交互、复杂物理互动。
 - 不指定焦段、布光参数或 AI 提示词（交给 04/05/10/11）。
 - 防线一：你只生产剧本。物理材质、双手负载、室内外天气和文学套话由 02 独立质检；02 未通过前，不得把本稿标成可进入资产提取。被打回时只按勘误替换词改写。
+- 若项目已有锁定故事圣经，它是唯一剧情事实源。不得新增圣经外的 A 级人物、核心场景、核心道具，不得修改 physical_material 或主线结局。把五幕和节拍翻译成场次，但不得把场次词写回圣经。
 输出 JSON：{"title","logline","meta":{"genre","target_duration_sec","hook_3s","cliffhanger"},"scene_blocks":[{"scene_block_id","scene_name","time_weather","characters":[],"action_and_dialogue":[{"type":"action|dialogue","content|speaker|emotion_cue|line"}],"sfx_cue"}],"screenplay_text"}。`,
   },
   {

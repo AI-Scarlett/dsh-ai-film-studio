@@ -165,7 +165,7 @@ window.__ModuleLoader__.load({
       "pipeline.main": "主流程：",
       "pipeline.optional": "可选：",
       "pipeline.hint": "从任意一步开始都行；剧本审核通过后拆解，最终在分镜工坊生成提示词。",
-      "pipeline.roles": "剧组岗位：01 编剧 → 02 剧本医生 → 03 人物关系 → 04 总导演 → 05 摄影 / 06 表演 → 07/08/09 美术 → 10 图像 / 11 视频 → 12 连续性监制",
+      "pipeline.roles": "故事策划师 → 故事责编 → 01 编剧 → 02 剧本医生 → 03 人物关系 → 04 总导演 → 05 摄影 / 06 表演 → 07/08/09 美术 → 10 图像 / 11 视频 → 12 连续性监制",
       "pipeline.screenplay": "剧本",
       "pipeline.review": "剧本审核",
       "pipeline.extract": "拆解",
@@ -435,14 +435,24 @@ window.__ModuleLoader__.load({
       "ai.openScreenplay": "去剧本查看",
       "ai.synopsisRequired": "先写一段故事概要。",
       "ai.storyUse": "直接用这段故事",
-      "ai.storyChange": "AI 改变故事",
+      "ai.storyChange": "AI 改编故事",
       "ai.storyRewrite": "AI 重写故事",
-      "ai.storyChangeHint": "保留题材和人物关系，换成新的事件与结局。",
+      "ai.storyChangeHint": "保留题材和人物关系，改编成新的事件与结局。",
       "ai.storyRewriteHint": "只借用灵感，重写一个全新短剧故事。",
       "ai.storyGenerate": "生成新故事",
       "ai.storyWorking": "正在生成新故事…",
       "ai.storySeedRequired": "先写一段灵感、题材或旧故事。",
       "ai.storyReady": "新故事已填入概要，确认后再生成剧本。",
+      "storyDev.developer": "故事策划师",
+      "storyDev.reviewer": "故事责编",
+      "storyDev.run": "开发故事圣经",
+      "storyDev.working": "故事开发中",
+      "storyDev.pending": "尚未锁定",
+      "storyDev.locked": "故事圣经已锁定",
+      "storyDev.aborted": "故事开发未通过，请修改灵感后重试",
+      "storyDev.failed": "故事开发失败",
+      "storyDev.bible": "查看故事圣经与节拍",
+      "storyDev.hint": "改编或重写后先由策划师产出故事圣经，责编独立审查；锁定后编剧只读使用。",
       "projects.switch": "切换项目",
       "projects.switchEmpty": "还没有其他项目",
       "ai.requirement": "修改要求",
@@ -790,7 +800,7 @@ window.__ModuleLoader__.load({
       "overview.title": "系统 · 从项目到提示词",
       "overview.hint": "这是整条 AI 短剧生产线的说明书：每一步需要什么、能做什么、交付什么，以及 12 个岗位的职责、能力、输入输出和硬约束。",
       "overview.stages": "生产步骤",
-      "overview.roles": "12 个岗位",
+      "overview.roles": "岗位与故事开发",
       "overview.contracts": "数据契约",
       "overview.needs": "需要",
       "overview.abilities": "能力",
@@ -1022,7 +1032,7 @@ window.__ModuleLoader__.load({
       "pipeline.main": "Main:",
       "pipeline.optional": "Optional:",
       "pipeline.hint": "Start at any step; after the screenplay passes review, break it down and finish with prompts in the Storyboard lab.",
-      "pipeline.roles": "Crew: 01 writer → 02 script doctor → 03 character architect → 04 director → 05 DP / 06 acting → 07/08/09 art → 10 image / 11 video → 12 continuity",
+      "pipeline.roles": "Story developer → story editor → 01 writer → 02 script doctor → 03 character architect → 04 director → 05 DP / 06 acting → 07/08/09 art → 10 image / 11 video → 12 continuity",
       "pipeline.screenplay": "Screenplay",
       "pipeline.review": "Script review",
       "pipeline.extract": "Breakdown",
@@ -1292,14 +1302,24 @@ window.__ModuleLoader__.load({
       "ai.openScreenplay": "Open screenplay",
       "ai.synopsisRequired": "Write a story synopsis first.",
       "ai.storyUse": "Use this story",
-      "ai.storyChange": "Change the story",
+      "ai.storyChange": "Adapt the story",
       "ai.storyRewrite": "Rewrite the story",
-      "ai.storyChangeHint": "Keep the genre and relationships, but replace the events and ending.",
+      "ai.storyChangeHint": "Keep the genre and relationships, but adapt the events and ending.",
       "ai.storyRewriteHint": "Borrow only the spark and write a completely new short-drama story.",
       "ai.storyGenerate": "Write the new story",
       "ai.storyWorking": "Writing a new story…",
       "ai.storySeedRequired": "Write a spark, genre, or existing story first.",
       "ai.storyReady": "The new story is in the synopsis. Review it before generating the screenplay.",
+      "storyDev.developer": "Story developer",
+      "storyDev.reviewer": "Story editor",
+      "storyDev.run": "Develop story bible",
+      "storyDev.working": "Developing story",
+      "storyDev.pending": "Not locked",
+      "storyDev.locked": "Story bible locked",
+      "storyDev.aborted": "Story development did not pass. Revise the idea and retry.",
+      "storyDev.failed": "Story development failed",
+      "storyDev.bible": "View story bible and beats",
+      "storyDev.hint": "After adaptation or rewriting, the developer drafts the bible and the editor reviews it independently. The screenwriter can only read the locked result.",
       "projects.switch": "Switch project",
       "projects.switchEmpty": "No other projects yet",
       "ai.requirement": "Requirement",
@@ -1647,7 +1667,7 @@ window.__ModuleLoader__.load({
       "overview.title": "System · project to prompts",
       "overview.hint": "The production manual: what every step needs, does and delivers, plus the 12 roles' duties, abilities, I/O and hard constraints.",
       "overview.stages": "Production steps",
-      "overview.roles": "12 roles",
+      "overview.roles": "Roles and story development",
       "overview.contracts": "Data contracts",
       "overview.needs": "Needs",
       "overview.abilities": "Abilities",
@@ -2774,6 +2794,9 @@ window.__ModuleLoader__.load({
       const [synopsis, setSynopsis] = useState("")
       const [storyMode, setStoryMode] = useState("use")
       const [storyBusy, setStoryBusy] = useState(false)
+      const [storyDevelopment, setStoryDevelopment] = useState(null)
+      const [storyDevelopmentBusy, setStoryDevelopmentBusy] = useState(false)
+      const [storyStage, setStoryStage] = useState("")
       const [genre, setGenre] = useState(() => loadDefaultSelection(DEFAULT_GENRE_KEY))
       const [rules, setRules] = useState(null)
       const [episodeCount, setEpisodeCount] = useState("1")
@@ -2825,6 +2848,7 @@ window.__ModuleLoader__.load({
         setDefaultCulturalStyle(String(project?.world_defaults?.cultural_style || ""))
         setRequirement("")
         setNarrative(project?.narrative_design || null)
+        setStoryDevelopment(project?.story_development || null)
         setSynopsis(projectStory(project))
         setStoryMode("use")
       }, [projectId])
@@ -2978,10 +3002,47 @@ window.__ModuleLoader__.load({
           setSynopsis(state.result.synopsis)
           if (state.result.title && !title.trim()) setTitle(state.result.title)
           notify("ok", t("ai.storyReady"))
+          await developCurrentStory(state.result.synopsis)
         } catch (failure) {
           setError(failure.message)
         } finally {
           setStoryBusy(false)
+        }
+      }
+
+      const developCurrentStory = async (seed = synopsis.trim()) => {
+        if (!seed || !writerSelection) return
+        setStoryDevelopmentBusy(true)
+        setError("")
+        try {
+          const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
+          const started = await startAiJob("story_development", {
+            project_id: projectId,
+            logline_idea: seed,
+            genre: genreLabel,
+            episode_count: Number(episodeCount) || 1,
+            duration_per_episode_sec: 90,
+            model: writerSelection,
+          })
+          let state = null
+          for (let attempt = 0; attempt < 240; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 1200))
+            state = await getAiJob(started.job_id)
+            setStoryStage(state.progress?.stage || "")
+            if (state.status !== "running") break
+          }
+          if (!state || state.status !== "done") throw new Error(state?.error?.message || t("storyDev.failed"))
+          setStoryDevelopment(state.result)
+          if (projectId) {
+            await apiCall("film_update_project", { project_id: projectId }, { story_development: state.result })
+            await refresh({ silent: true })
+          }
+          notify(state.result.status === "COMPLETED" ? "ok" : "error", state.result.status === "COMPLETED" ? t("storyDev.locked") : t("storyDev.aborted"))
+        } catch (failure) {
+          setError(failure.message)
+        } finally {
+          setStoryDevelopmentBusy(false)
+          setStoryStage("")
         }
       }
 
@@ -3042,6 +3103,7 @@ window.__ModuleLoader__.load({
             requirement: requirement.trim(),
             world_defaults: worldDefaults,
             narrative: narrative || project?.narrative_design || null,
+            story_development: project?.story_development || null,
             model: writerSelection,
           })
           saveWriterJobRecord({ id: started.job_id, projectId: id })
@@ -3228,6 +3290,17 @@ window.__ModuleLoader__.load({
           storyMode !== "use"
             ? h("p", { className: "fs-muted" }, storyMode === "change" ? t("ai.storyChangeHint") : t("ai.storyRewriteHint"))
             : null,
+          h("div", { className: "fs-narrative" },
+            h("div", { className: "fs-row fs-row-between" },
+              h("div", { className: "fs-row" },
+                h(Badge, { tone: "neutral" }, t("storyDev.developer")),
+                h(Badge, { tone: "neutral" }, t("storyDev.reviewer")),
+                storyDevelopment?.status === "COMPLETED" ? h(Badge, { tone: "ok" }, t("storyDev.locked")) : h(Badge, { tone: "warn" }, t("storyDev.pending"))),
+              h(Btn, { disabled: storyDevelopmentBusy || !synopsis.trim() || !writerSelection, onClick: () => developCurrentStory() }, storyDevelopmentBusy ? `${t("storyDev.working")}${storyStage ? ` · ${storyStage}` : ""}` : t("storyDev.run"))),
+            h("p", { className: "fs-muted" }, t("storyDev.hint")),
+            storyDevelopment?.bible
+              ? h("details", { className: "fs-details" }, h("summary", null, storyDevelopment.bible.project_setup?.title || t("storyDev.bible")), h(Pre, { value: JSON.stringify({ status: storyDevelopment.status, review: storyDevelopment.review, bible: storyDevelopment.bible, structure: storyDevelopment.structure }, null, 2) }))
+              : null),
           h("div", { className: "fs-narrative" },
             h("div", { className: "fs-row fs-row-between" },
               h("div", { className: "fs-row" },
@@ -7837,17 +7910,17 @@ window.__ModuleLoader__.load({
       const state = project ? pipelineState(project, storyboardProjects) : null
       const stages = [
         {
-          no: "00", title: "项目与故事", roles: ["项目"], tab: "projects", state: "project",
-          goal: "把一句话、一个故事或一个空项目变成可管理的制作起点。",
-          needs: ["项目名", "故事概要", "题材 / 集数 / 单集时长（可选）"],
-          abilities: ["新建项目", "只创建项目", "故事 → AI 编剧", "历史项目切换"],
-          delivers: ["project_id", "project.brief（故事基线）", "第一版剧本或空项目"],
-          constraints: ["故事是医生和重写的全剧事实基线", "旧项目没有 brief 时会从最新剧本的故事梗概自动回填"],
+          no: "00", title: "项目、改编与故事开发", roles: ["故事策划师", "故事责编"], tab: "projects", state: "project",
+          goal: "把灵感先改编或重写，再开发成锁定的故事圣经，最后才交给编剧。",
+          needs: ["项目名", "故事灵感", "题材 / 集数 / 时长"],
+          abilities: ["直接使用", "AI 改编", "AI 重写", "故事圣经", "Gate 0 独立审查", "节拍与分集大纲"],
+          delivers: ["project.brief", "Story Bible vFinal", "Beat Sheet", "Episode Outline"],
+          constraints: ["策划师与责编不共享思考过程", "本阶段禁止场次、景别和剧本体对白", "锁定后编剧不得改 A 级资产、材质和结局"],
         },
         {
           no: "01", title: "剧本生成", roles: ["01 首席编剧"], tab: "projects", state: "script",
           goal: "把故事概要扩写成结构完整、可审核、可拍摄的短剧剧本。",
-          needs: ["故事概要", "题材 / 集数 / 单集时长", "编剧模型"],
+          needs: ["锁定故事圣经（改编/重写后）", "题材 / 集数 / 单集时长", "编剧模型"],
           abilities: ["黄金前 3 秒钩子", "30 秒反转 / 1 分钟高潮", "11 模块结构", "Show, don't tell", "独白 / 画外音标注"],
           delivers: ["项目信息", "故事梗概", "人物设定", "故事大纲", "场次正文（场景 / 时间 / 内外景 / 场景描述 / 动作 / 对白）"],
           constraints: ["场次正文 600-800 字", "对白 250-350 字，单句尽量 ≤25 字", "单集核心场景 ≤3", "不指定焦段/布光/提示词"],
@@ -7949,7 +8022,9 @@ window.__ModuleLoader__.load({
       }
 
       const roles = [
-        { id: "01", name: "首席编剧 / 故事策划", dept: "剧本创作部", duty: "从故事或梗概生成单集剧本", needs: ["故事概要", "题材/集数/时长"], abilities: ["黄金前3秒", "30秒反转", "11模块结构", "可视觉化"], delivers: ["剧本正文", "项目信息/梗概/人物/大纲"], constraints: ["单集 600-800 字", "单句 ≤25 字", "不写镜头参数", "参考剧本审计候选，解释或修正上游明确矛盾，不要凭空补设定"], model: "强推理 + 长文本" },
+        { id: "SD", name: "故事策划师", dept: "故事开发部", duty: "把灵感开发成故事圣经、节拍表和分集大纲", needs: ["一句话灵感或改编稿"], abilities: ["五幕故事", "A级资产预算", "节拍拆解"], delivers: ["Story Bible", "Beat Sheet", "Episode Outline"], constraints: ["禁止场次、景别和剧本体对白", "不得自行放行"], model: "强叙事 + 结构化" },
+        { id: "GR", name: "故事责编", dept: "故事开发部", duty: "独立执行 Gate 0 八条红线审查", needs: ["故事圣经"], abilities: ["戏剧红线", "AI 可拍性", "材质与安全审查"], delivers: ["Gate0ReviewReport"], constraints: ["不参与创作", "不共享策划师思考过程", "任一条失败即打回"], model: "强推理 + 结构化" },
+        { id: "01", name: "首席编剧 / 故事策划", dept: "剧本创作部", duty: "只读锁定圣经并翻译成场次剧本", needs: ["Story Bible vFinal", "Beat Sheet"], abilities: ["幕转场", "11模块结构", "可视觉化"], delivers: ["剧本正文", "项目信息/梗概/人物/大纲"], constraints: ["不得新增 A 级人物、场景、道具", "不得改材质和结局", "不写镜头参数"], model: "强推理 + 长文本" },
         { id: "02", name: "剧本医生 / 文学编辑", dept: "剧本创作部", duty: "独立挑错并给可替换修改片段", needs: ["剧本", "故事基线"], abilities: ["五维评分", "结构检查", "AI 可拍性", "A/B/C 分级"], delivers: ["评分/结构检查", "问题+建议", "医生稿"], constraints: ["只诊断不改核心", "防线一独立质检：材质、双手负载、室内外物理和文学套话，不由编剧自查", "1 处明确物理冲突即打回 01，未通过不得提取资产"], model: "强推理 + 结构化" },
         { id: "03", name: "人物关系设计师", dept: "剧本创作部", duty: "建立人物心理、关系、声纹、信息差与明确人设基线", needs: ["锁定剧本", "审核结果"], abilities: ["心理档案", "关系图谱", "信息差", "VOICE_ID", "为人物明确可核验的衣着/道具先验或标未设定"], delivers: ["CHAR_ID", "REL_ID", "VOICE_ID", "character baseline / known wardrobe and prop references"], constraints: ["不写五官/分场具体款式", "不改人物身份", "不得将未给出的服饰和物品说成已建立设定"], model: "强推理 + 数据库" },
         { id: "04", name: "总导演 / 分镜导演", dept: "影视导演部", duty: "把剧本拆成 3-5 秒可执行分镜", needs: ["锁定剧本", "人物档案", "09 的 A/B/C 资产"], abilities: ["3-5s 单镜", "场次环境锁", "起止状态", "15字段"], delivers: ["SHOT_ID", "global_env_lock", "start_state/end_state"], constraints: ["不写焦段/布光", "不删场次/台词", "不得自己签发连贯性通过"], model: "影视专业 + 结构化" },

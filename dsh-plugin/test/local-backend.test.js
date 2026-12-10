@@ -27,6 +27,13 @@ test("the embedded backend runs the project -> screenplay -> breakdown flow with
       body: { narrative: { genre: "家庭伦理", narrative_structure: "先抑后扬" } },
     })
     assert.equal(updated.narrative_design.genre, "家庭伦理")
+    const developed = await backend.callGateway({
+      method: "PUT",
+      path: "/api/projects/{project_id}",
+      args: { project_id: project.project_id },
+      body: { story_development: { status: "COMPLETED", bible: { is_locked: true } } },
+    })
+    assert.equal(developed.story_development.bible.is_locked, true)
 
     const screenplay = await backend.callGateway({
       method: "PUT",
