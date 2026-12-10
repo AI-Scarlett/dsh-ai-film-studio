@@ -637,6 +637,48 @@ ${previous}
  * @param bridge - LlmBridge instance.
  * @param request - `{mode:"create"|"revise", title, synopsis, body, review, doctor, requirement, genre, episodeCount, model, signal}`.
  */
+/**
+ * Turn a seed into a new short-drama synopsis. `change` keeps the genre and
+ * relationships; `rewrite` borrows only the spark.
+ */
+export async function writeStorySynopsis(bridge, request = {}) {
+  const selection = normalizeSelection(request.model) || bridge.current()
+  if (!selection) throw new LlmBridgeError("没有可用的故事模型", "LLM_NO_MODEL")
+  const seed = String(request.seed ?? request.synopsis ?? "").trim()
+  if (!seed) throw new LlmBridgeError("故事灵感为空", "BAD_REQUEST")
+  const mode = request.mode === "rewrite" ? "rewrite" : "change"
+  const instruction = mode === "rewrite"
+    ? "只借用题材或情绪灵感，人物、事件、结局和钩子都要换成一个全新的短剧故事。不要复述原故事。"
+    : "保留题材、核心人物关系和情绪类型，但必须换成新的事件、冲突和结局。不要把原文直接扩写。"
+  const raw = await bridge.complete({
+    selection,
+    system: "你是短剧故事策划。只输出 JSON，不要解释。故事概要必须能独立拍摄，包含人物、冲突、关键事件和结尾钩子。",
+    prompt: `${instruction}
+题材：${request.genre || "按灵感判断"}
+集数：${request.episodeCount || 1}
+单集时长：${request.duration || "90-120 秒"}
+额外要求：${request.requirement || "无"}
+灵感或旧故事：
+${seed}
+
+输出 JSON：{"title":"不超过 20 字","synopsis":"200 到 500 字的新故事概要"}`,
+    signal: request.signal,
+    maxTokens: 2048,
+    label: mode === "rewrite" ? "AI故事 · 重写" : "AI故事 · 改变",
+  })
+  let parsed = null
+  try { parsed = JSON.parse(String(raw).replace(/^```(?:json)?\s*|```$/g, "").trim()) } catch { parsed = null }
+  const synopsis = String(parsed?.synopsis || raw || "").replace(/^```(?:json)?\s*|```$/g, "").trim()
+  if (synopsis.length < 40) throw new LlmBridgeError("没有生成可用的新故事", "LLM_EMPTY")
+  return {
+    provider: selection.provider,
+    model: selection.model,
+    mode,
+    title: String(parsed?.title || "").trim().slice(0, 40),
+    synopsis: synopsis.slice(0, 4000),
+  }
+}
+
 export async function writeScreenplay(bridge, request = {}) {
   const mode = request.mode === "revise" ? "revise" : "create"
   const selection = normalizeSelection(request.model) || bridge.current()
@@ -1463,7 +1505,7 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
     }
   }
   const startJob = (kind, payload) => {
-    if (!["score", "optimize", "decompose", "writer", "narrative", "audit"].includes(kind)) {
+    if (!["score", "optimize", "decompose", "writer", "narrative", "synopsis", "audit"].includes(kind)) {
       throw Object.assign(new Error("未知 AI 任务类型"), { code: "BAD_REQUEST" })
     }
     pruneJobs()
@@ -1507,6 +1549,8 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
         const record = auditStore?.save ? await auditStore.save({ projectId: payload?.project_id || payload?.projectId || "", audit: baseAudit, fingerprint: ProductionAuditStore.fingerprint(baseAudit.stage, text), sourceType: auditedSource, sourceId: payload?.source_id || "" }) : null
         return { ...baseAudit, audit_record: record, repair: { changed: false, reason: "无可安全自动修复的问题，或未提供修复模型。", postflight } }
       })()
+      : kind === "synopsis"
+        ? writeStorySynopsis(bridge, payload)
       : kind === "score"
         ? scoreScreenplay(bridge, payload)
       : kind === "decompose"

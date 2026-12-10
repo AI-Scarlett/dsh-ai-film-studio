@@ -434,6 +434,17 @@ window.__ModuleLoader__.load({
       "ai.autoSaved": "已自动保存到剧本",
       "ai.openScreenplay": "去剧本查看",
       "ai.synopsisRequired": "先写一段故事概要。",
+      "ai.storyUse": "直接用这段故事",
+      "ai.storyChange": "AI 改变故事",
+      "ai.storyRewrite": "AI 重写故事",
+      "ai.storyChangeHint": "保留题材和人物关系，换成新的事件与结局。",
+      "ai.storyRewriteHint": "只借用灵感，重写一个全新短剧故事。",
+      "ai.storyGenerate": "生成新故事",
+      "ai.storyWorking": "正在生成新故事…",
+      "ai.storySeedRequired": "先写一段灵感、题材或旧故事。",
+      "ai.storyReady": "新故事已填入概要，确认后再生成剧本。",
+      "projects.switch": "切换项目",
+      "projects.switchEmpty": "还没有其他项目",
       "ai.requirement": "修改要求",
       "ai.requirementPlaceholder": "例如：加强前三秒钩子，减少旁白，结尾留反转",
       "ai.runOptimize": "生成优化稿",
@@ -1280,6 +1291,17 @@ window.__ModuleLoader__.load({
       "ai.autoSaved": "Auto-saved to screenplay",
       "ai.openScreenplay": "Open screenplay",
       "ai.synopsisRequired": "Write a story synopsis first.",
+      "ai.storyUse": "Use this story",
+      "ai.storyChange": "Change the story",
+      "ai.storyRewrite": "Rewrite the story",
+      "ai.storyChangeHint": "Keep the genre and relationships, but replace the events and ending.",
+      "ai.storyRewriteHint": "Borrow only the spark and write a completely new short-drama story.",
+      "ai.storyGenerate": "Write the new story",
+      "ai.storyWorking": "Writing a new story…",
+      "ai.storySeedRequired": "Write a spark, genre, or existing story first.",
+      "ai.storyReady": "The new story is in the synopsis. Review it before generating the screenplay.",
+      "projects.switch": "Switch project",
+      "projects.switchEmpty": "No other projects yet",
       "ai.requirement": "Requirement",
       "ai.requirementPlaceholder": "e.g. stronger first-three-second hook, less voice-over, an ending twist",
       "ai.runOptimize": "Generate rewrite",
@@ -2750,6 +2772,8 @@ window.__ModuleLoader__.load({
       const [name, setName] = useState("")
       const [title, setTitle] = useState("")
       const [synopsis, setSynopsis] = useState("")
+      const [storyMode, setStoryMode] = useState("use")
+      const [storyBusy, setStoryBusy] = useState(false)
       const [genre, setGenre] = useState(() => loadDefaultSelection(DEFAULT_GENRE_KEY))
       const [rules, setRules] = useState(null)
       const [episodeCount, setEpisodeCount] = useState("1")
@@ -2785,6 +2809,7 @@ window.__ModuleLoader__.load({
           setName("")
           setTitle("")
           setSynopsis("")
+          setStoryMode("use")
           setGenre(loadDefaultSelection(DEFAULT_GENRE_KEY))
           setDefaultEthnicity("")
           setDefaultCulturalStyle("")
@@ -2801,6 +2826,7 @@ window.__ModuleLoader__.load({
         setRequirement("")
         setNarrative(project?.narrative_design || null)
         setSynopsis(projectStory(project))
+        setStoryMode("use")
       }, [projectId])
 
       useEffect(() => {
@@ -2914,6 +2940,48 @@ window.__ModuleLoader__.load({
           setNarrativeError(failure.message)
         } finally {
           setNarrativeBusy(false)
+        }
+      }
+
+      const remixStory = async () => {
+        const seed = synopsis.trim()
+        if (!seed) {
+          notify("error", t("ai.storySeedRequired"))
+          return
+        }
+        if (!writerSelection) {
+          notify("error", t("ai.writerNoModel"))
+          return
+        }
+        setStoryBusy(true)
+        setError("")
+        try {
+          const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
+          const started = await startAiJob("synopsis", {
+            mode: storyMode,
+            seed,
+            genre: genreLabel,
+            episodeCount: Number(episodeCount) || undefined,
+            duration: duration.trim(),
+            requirement: requirement.trim(),
+            model: writerSelection,
+          })
+          let state = null
+          for (let attempt = 0; attempt < 240; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 1200))
+            state = await getAiJob(started.job_id)
+            if (state.status !== "running") break
+          }
+          if (!state || state.status !== "done" || !state.result?.synopsis) {
+            throw new Error(state?.error?.message || t("ai.failed"))
+          }
+          setSynopsis(state.result.synopsis)
+          if (state.result.title && !title.trim()) setTitle(state.result.title)
+          notify("ok", t("ai.storyReady"))
+        } catch (failure) {
+          setError(failure.message)
+        } finally {
+          setStoryBusy(false)
         }
       }
 
@@ -3145,6 +3213,21 @@ window.__ModuleLoader__.load({
             placeholder: project ? t("projects.storyPlaceholder") : t("ai.synopsisPlaceholder"),
             onChange: (event) => setSynopsis(event.target.value),
           })),
+          h("div", { className: "fs-row" },
+            ["use", "change", "rewrite"].map((mode) => h("button", {
+              key: mode,
+              type: "button",
+              className: "fs-choice",
+              "data-active": storyMode === mode,
+              "aria-pressed": storyMode === mode,
+              onClick: () => setStoryMode(mode),
+            }, t(mode === "use" ? "ai.storyUse" : mode === "change" ? "ai.storyChange" : "ai.storyRewrite"))),
+            storyMode !== "use"
+              ? h(Btn, { disabled: storyBusy || !synopsis.trim() || !writerSelection, onClick: remixStory }, storyBusy ? t("ai.storyWorking") : t("ai.storyGenerate"))
+              : null),
+          storyMode !== "use"
+            ? h("p", { className: "fs-muted" }, storyMode === "change" ? t("ai.storyChangeHint") : t("ai.storyRewriteHint"))
+            : null,
           h("div", { className: "fs-narrative" },
             h("div", { className: "fs-row fs-row-between" },
               h("div", { className: "fs-row" },
@@ -8300,7 +8383,14 @@ window.__ModuleLoader__.load({
               h("h1", { className: "fs-title" }, t("title")),
               h("p", { className: "fs-sub" }, t("subtitle"))),
             h("div", { className: "fs-head-actions", "data-window-drag-exclude": DESKTOP ? "" : undefined },
-              project ? h("span", { className: "fs-project-chip", title: project.project_id }, project.name) : null,
+              h("select", {
+                className: "fs-select fs-project-switch",
+                "aria-label": t("projects.switch"),
+                value: project ? project.project_id : "",
+                onChange: (event) => chooseProject(event.target.value || null),
+              },
+              h("option", { value: "" }, projects.length ? t("projects.new") : t("projects.switchEmpty")),
+              projects.map((item) => h("option", { key: item.project_id, value: item.project_id }, item.name || item.project_id))),
               gateway && !gateway.tokenConfigured
                 ? h(Badge, { tone: "error" }, t("gatewayMissing"))
                 : null,
@@ -8421,7 +8511,9 @@ window.__ModuleLoader__.load({
 .fs-modal-title{margin:0 0 10px;font-size:16px;font-weight:500;color:var(--dsw-alias-label-primary)}
 .fs-modal-prompt{margin:0 0 20px;font-size:13px;line-height:1.6;color:var(--dsw-alias-label-secondary);white-space:pre-wrap}
 .fs-modal-actions{display:flex;gap:10px;justify-content:flex-end}
-.fs-project-chip{display:inline-flex;align-items:center;max-width:240px;height:22px;padding:0 10px;border-radius:11px;background:var(--dsw-alias-interactive-bg-hover);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fs-project-switch{max-width:240px}
+.fs-choice{height:32px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:16px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer}
+.fs-choice[data-active="true"]{border-color:var(--dsw-alias-state-business-primary);color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
 .fs-tabbar{display:flex;align-items:center;gap:6px;margin:14px 0 0;padding-bottom:10px;min-width:0}
 .fs-tabs{flex:1;min-width:0;display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--dsw-alias-border-l3) transparent;margin:0;padding:0 0 4px}
 .fs-tabs::-webkit-scrollbar{display:block;height:6px}

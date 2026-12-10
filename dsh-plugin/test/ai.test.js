@@ -19,6 +19,7 @@ import {
   repairDialogueCoverage,
   splitDecompositionChunks,
   writeScreenplay,
+  writeStorySynopsis,
 } from "../src/ai.mjs"
 import { LlmBridgeError } from "../src/llm.mjs"
 import { ProductionAuditStore } from "../src/production-constraints.mjs"
@@ -294,6 +295,25 @@ test("a rewrite that drops a scene or key lines is flagged", () => {
   assert.ok(audit.lost_dialogue_count >= 2)
   assert.equal(audit.damage, true)
   assert.equal(audit.ok, false)
+})
+
+test("story remix can change or rewrite the seed instead of using it directly", async () => {
+  let request = null
+  const bridge = {
+    current: () => ({ provider: "p", model: "m" }),
+    complete: async (input) => {
+      request = input
+      return "```json\n{\"title\":\"新的雨夜\",\"synopsis\":\"林夏在停运的地铁站发现一把没有主人的钥匙，钥匙打开的不是门，而是她三年前亲手删掉的那段监控。\"}\n```"
+    },
+  }
+  const changed = await writeStorySynopsis(bridge, { mode: "change", seed: "雨夜旧案", genre: "悬疑" })
+  assert.match(request.label, /改变/)
+  assert.match(request.prompt, /雨夜旧案/)
+  assert.equal(changed.title, "新的雨夜")
+  assert.match(changed.synopsis, /没有主人的钥匙/)
+  const rewritten = await writeStorySynopsis(bridge, { mode: "rewrite", seed: "雨夜旧案" })
+  assert.match(request.label, /重写/)
+  assert.equal(rewritten.mode, "rewrite")
 })
 
 test("the AI screenwriter expands a synopsis into a first episode", async () => {
