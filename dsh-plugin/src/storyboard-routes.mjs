@@ -424,6 +424,7 @@ export async function generateStoryboard({
     for (const [index, scene] of scenes.entries()) {
       if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
       const request = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: maxShotsPerScene, crewBrief, languageBrief })
+      const stageStartedAt = Date.now()
       let payload
       try {
         payload = await bridge.completeJson({
@@ -460,6 +461,9 @@ export async function generateStoryboard({
         startAt: cursor,
         shotOffset: shots.length,
       })
+      if (typeof store.recordMetric === "function") {
+        store.recordMetric({ project_id: draftId, stage: "shots", status: normalized.shots.length ? "completed" : "empty", vendor: axes.vendors.map((item) => item.id).join(","), genre: axes.genres.map((item) => item.id).join(","), modality: axes.modalities.join(","), input_chars: request.prompt.length, output_chars: JSON.stringify(payload).length, elapsed_ms: Date.now() - stageStartedAt, retries: 0 })
+      }
       cursor = normalized.endAt
       notices.push(...normalized.notices)
       for (const shot of normalized.shots) {
@@ -550,7 +554,7 @@ export async function redrawStoryboardShot({
 }
 
 /** Distil one prompt sample into reusable genes, shared by route and tool. */
-export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, selection, signal }) {
+export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, selection, signal, outcome = null }) {
   const text = String(sample ?? "").trim()
   if (text.length < 20) throw httpError("样本太短，至少 20 字")
   const request = buildLearnPrompt({
@@ -572,6 +576,11 @@ export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, s
     skeleton: String(payload?.skeleton ?? ""),
     tags: payload?.tags ?? [],
   })
+  if (outcome && store.recordOutcome) {
+    const allowed = new Set(["success", "face_drift", "artifacts", "stiff_motion", "discarded", "failed"])
+    if (!allowed.has(String(outcome.outcome || ""))) throw httpError("outcome must be a recognized production result")
+    store.recordOutcome({ ...taxonomy, ...outcome, prompt_id: outcome.prompt_id || added.sampleId })
+  }
   let golden = null
   if (added.count >= store.goldenThreshold) {
     const genes = store.categoryGenes(added.key)
@@ -749,7 +758,19 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           selection: body?.selection,
           signal: controller.signal,
         })
-        sendJson(res, 200, { ok: true, shot })
+        const previousVersions = Array.isArray(body?.shot?.versions) ? body.shot.versions : []
+        const versioned = {
+          ...shot,
+          versions: [...previousVersions, {
+            version: previousVersions.length + 1,
+            prompts: body?.shot?.prompts,
+            action: body?.shot?.action,
+            start_state: body?.shot?.start_state,
+            end_state: body?.shot?.end_state,
+            updatedAt: new Date().toISOString(),
+          }].slice(-20),
+        }
+        sendJson(res, 200, { ok: true, shot: versioned })
         return
       }
       if (path === "/project") {
@@ -789,10 +810,30 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           store,
           taxonomy: body?.taxonomy ?? {},
           sample: body?.sample,
+          outcome: body?.outcome || null,
           selection: body?.selection,
           signal: controller.signal,
         })
         sendJson(res, 200, { ok: true, result: { ...result, categories: store.learnedCategories() } })
+        return
+      }
+      if (path === "/outcome") {
+        const allowed = new Set(["success", "face_drift", "artifacts", "stiff_motion", "discarded", "failed"])
+        if (!allowed.has(String(body?.outcome || ""))) throw httpError("outcome must be a recognized production result")
+        const feedbackId = store.recordOutcome({
+          project_id: body?.project_id || body?.projectId || "",
+          prompt_id: body?.prompt_id || body?.shot_id || "",
+          vendor: body?.vendor || "",
+          genre: body?.genre || "",
+          modality: body?.modality || "",
+          outcome: body.outcome,
+          reason: String(body?.reason || "").slice(0, 1000),
+        })
+        sendJson(res, 200, { ok: true, result: { feedback_id: feedbackId, rates: store.outcomeRates({ vendor: body?.vendor || "", genre: body?.genre || "", modality: body?.modality || "" }) } })
+        return
+      }
+      if (path === "/metrics") {
+        sendJson(res, 200, { ok: true, result: { metrics: store.summarizeMetrics({ projectId: body?.project_id || "", vendor: body?.vendor || "", genre: body?.genre || "", modality: body?.modality || "" }), rates: store.outcomeRates({ vendor: body?.vendor || "", genre: body?.genre || "", modality: body?.modality || "" }) } })
         return
       }
       if (path === "/learned") {

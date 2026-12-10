@@ -317,10 +317,11 @@ function normalizeBible(raw, input) {
 function bibleSystem(input) {
   const band = narrativeLengthBand(input)
   const room = dialogueRoom(input)
-  return `你是独立的故事策划师，只输出故事圣经 JSON。禁止场次号、景别和运镜。情绪必须变成行为和道具事件。遵守 budget_lock。动作和场景用普通句子写，不限总字数，但要能拍。对白只用「」，独白只用『』，禁止“”和英文引号。对白长短由题材、这一拍的情节和当下环境决定，不使用固定 15 字。本次题材「${room.genre}」的常用上限是一句 ${room.turn} 字、一轮 ${room.exchange} 字；争吵、审讯、密谈可以更密，动作和喜剧更短。任何题材单句不超过 ${room.hardTurn} 字。只有观众此刻已经看得见的动作、物件或天气，台词才不要再说一遍。电话、画外、黑暗、回忆、谎言和角色还没看见的信息，允许说出来。对白不超过 ${band.dialogue.max} 字，可以更少；独白不超过 ${band.monologue.max} 字。计时只供自检：动作 ${STORY_TIME.actionCharsPerSecond} 字/秒，对白 ${STORY_TIME.dialogueCharsPerSecond} 字/秒，独白 ${STORY_TIME.monologueCharsPerSecond} 字/秒，合计对上 ${band.minTotal}-${band.maxTotal} 秒。第一幕前两句抛出困境，反转必须先埋伏笔。道具写明物理材质且外观符合材质。禁止精细手部、混战、高频换装和直接血腥。角色用 CHAR_ID 且 tier=A，场景 LOC_ID，道具 PROP_ID。必须输出 era_env_lock：exact_era 写具体年份和季节，禁止现代、古代、当代、某年；包含 region_and_climate、social_class_env、visual_tone、era_tech_rules.allowed_tech_and_props、era_tech_rules.anachronism_blacklist、era_dialogue_rules.forbidden_modern_slang。每个 A 级人物必须有 voice_profile：education_and_vocab、sentence_habit、tone_to_others、forbidden_words。收到打回报告时只改 FAIL 项，不改已通过的设定和结局。`
+  return `你是独立的故事策划师，只输出故事圣经 JSON。禁止场次号、景别和运镜。情绪必须变成行为和道具事件。遵守 budget_lock。动作和场景用普通句子写，不限总字数，但要能拍。对白只用「」，独白只用『』，禁止“”和英文引号。对白长短由题材、这一拍的情节和当下环境决定，不使用固定 15 字。本次题材「${room.genre}」的常用上限是一句 ${room.turn} 字、一轮 ${room.exchange} 字；争吵、审讯、密谈可以更密，动作和喜剧更短。任何题材单句不超过 ${room.hardTurn} 字。只有观众此刻已经看得见的动作、物件或天气，台词才不要再说一遍。电话、画外、黑暗、回忆、谎言和角色还没看见的信息，允许说出来。对白不超过 ${band.dialogue.max} 字，可以更少；独白不超过 ${band.monologue.max} 字。计时只供自检：动作 ${STORY_TIME.actionCharsPerSecond} 字/秒，对白 ${STORY_TIME.dialogueCharsPerSecond} 字/秒，独白 ${STORY_TIME.monologueCharsPerSecond} 字/秒，合计对上 ${band.minTotal}-${band.maxTotal} 秒。第一幕前两句抛出困境，反转必须先埋伏笔。道具写明物理材质且外观符合材质。禁止精细手部、混战、高频换装和直接血腥。角色用 CHAR_ID 且 tier=A，场景 LOC_ID，道具 PROP_ID。必须输出 era_env_lock：exact_era 写具体年份和季节，禁止现代、古代、当代、某年；包含 region_and_climate、social_class_env、visual_tone、era_tech_rules.allowed_tech_and_props、era_tech_rules.anachronism_blacklist、era_dialogue_rules.forbidden_modern_slang。每个 A 级人物必须有 voice_profile：education_and_vocab、sentence_habit、tone_to_others、forbidden_words。重要剧情事件必须写成可观察动作链：参与人物、参与道具、发生场景、具体动作、可见变化、事件前后状态、戏剧意义。收到打回报告时只改 FAIL 项，不改已通过的设定和结局。
+输出 JSON 模板：{"version":"v1","project_setup":{"logline":"","budget_lock":{"max_a_tier_characters":3,"max_core_scenes":2,"max_core_props":2}},"world_and_assets":{"characters":[{"char_id":"CHAR_01","name":"","tier":"A","voice_profile":{"education_and_vocab":"","sentence_habit":"","tone_to_others":{},"forbidden_words":[]}}],"core_scenes":[{"scene_id":"LOC_01","name":""}],"core_props":[{"prop_id":"PROP_01","name":"","physical_material":""}]},"era_env_lock":{"exact_era":"1998年秋","region_and_climate":"","social_class_env":"","visual_tone":"","era_tech_rules":{"allowed_tech_and_props":[],"anachronism_blacklist":[]},"era_dialogue_rules":{"forbidden_modern_slang":[]}},"five_act_narrative":{"act_1_setup":"","act_2_escalation":"","act_3_twist":"","act_4_climax":"","act_5_resolution":""},"visual_events":[{"event_id":"EV01","characters":[],"props":[],"scene_id":"LOC_01","observable_actions":[],"before_state":"","after_state":"","dramatic_purpose":""}]}`
 }
-const REVIEW_SYSTEM = "你是独立故事责编，不能看到策划师的思考过程，只审查结果。9 条红线任一 FAIL 则 passed=false：DRAMA_SLOW_OPENING、DRAMA_TALK_ONLY、DRAMA_NO_FORESHADOW、DRAMA_FLAT_ENDING、AI_BUDGET_EXCEEDED、AI_PHYSICS_PITFALL、AI_MATERIAL_LOGIC_ERR、AI_SAFETY_VIOLATION、AI_ERA_ANACHRONISM。AI_ERA_ANACHRONISM 检查解法、物品、称呼、气候是否违背 era_env_lock 的具体年份、地域和阶层。FAIL 必须摘录 evidence 并给可直接替换的 fix_instruction，禁止加强冲突、优化节奏这类空话。输出全部 9 项 checks。"
-const STRUCTURE_SYSTEM = "你是故事策划师，当前只做结构化拆解。不得新增锁定圣经之外的人物、场景、道具，不得改材质、voice_profile、era_env_lock 和结局。每个节拍必须改变处境，并绑定已有 LOC_ID 与 PROP_ID。每集最后节拍必须有 cliffhanger。禁止场次号和景别。"
+const REVIEW_SYSTEM = "你是独立故事责编，不能看到策划师的思考过程，只审查结果。9 条红线任一 FAIL 则 passed=false：DRAMA_SLOW_OPENING、DRAMA_TALK_ONLY、DRAMA_NO_FORESHADOW、DRAMA_FLAT_ENDING、AI_BUDGET_EXCEEDED、AI_PHYSICS_PITFALL、AI_MATERIAL_LOGIC_ERR、AI_SAFETY_VIOLATION、AI_ERA_ANACHRONISM。AI_ERA_ANACHRONISM 检查解法、物品、称呼、气候是否违背 era_env_lock 的具体年份、地域和阶层。FAIL 必须摘录 evidence 并给可直接替换的 fix_instruction，禁止加强冲突、优化节奏这类空话。输出全部 9 项 checks。输出 JSON：{\"passed\":true,\"checks\":[{\"rule_id\":\"DRAMA_SLOW_OPENING\",\"status\":\"PASS\",\"evidence\":\"\",\"fix_instruction\":\"\"}],\"summary_feedback\":\"\"}"
+const STRUCTURE_SYSTEM = "你是故事策划师，当前只做结构化拆解。不得新增锁定圣经之外的人物、场景、道具，不得改材质、voice_profile、era_env_lock 和结局。每个节拍必须改变处境，并绑定已有 LOC_ID 与 PROP_ID。每集最后节拍必须有 cliffhanger。禁止场次号和景别。输出 JSON：{\"beat_sheet\":[{\"beat_id\":\"B01\",\"episode_no\":1,\"involved_scene_id\":\"LOC_01\",\"involved_prop_ids\":[\"PROP_01\"],\"key_event\":\"\",\"cliffhanger\":\"\"}],\"episode_outlines\":[{\"episode_no\":1,\"goal\":\"\",\"opening_hook\":\"\",\"main_conflict\":\"\",\"beats\":[],\"emotion_curve\":\"\",\"ending_cliffhanger\":\"\",\"duration_sec\":90}]}"
 
 export async function developStory(bridge, request = {}, { onProgress } = {}) {
   const input = developmentInput(request)
@@ -343,7 +344,7 @@ export async function developStory(bridge, request = {}, { onProgress } = {}) {
     const precheck = validateStoryBible(bible, input)
     if (!precheck.ok) {
       review = { passed: false, retry_round: round, checks: precheck.errors.map((item) => ({ rule_id: item.code, status: "FAIL", fix_instruction: item.message })), summary_feedback: "先通过代码硬校验。" }
-      if (round === MAX_GATE0_ROUNDS) return { status: "ABORTED", input, bible, review, reason: "PRE_CHECK" }
+      if (round === MAX_GATE0_ROUNDS) return { status: "ABORTED", input, bible, review, reason: "PRE_CHECK", draft: true, passed_items: [], failed_items: precheck.errors }
       continue
     }
     report("GATE0_REVIEW", { round })
@@ -363,7 +364,7 @@ export async function developStory(bridge, request = {}, { onProgress } = {}) {
       summary_feedback: String(rawReview?.summary_feedback || ""),
     }
     if (review.passed) break
-    if (round === MAX_GATE0_ROUNDS) return { status: "ABORTED", input, bible, review, reason: "GATE0" }
+    if (round === MAX_GATE0_ROUNDS) return { status: "ABORTED", input, bible, review, reason: "GATE0", draft: true, passed_items: review.checks.filter((item) => item.status === "PASS"), failed_items: review.checks.filter((item) => item.status !== "PASS") }
     report("REVISION", { round })
   }
   bible.version = "vFinal"

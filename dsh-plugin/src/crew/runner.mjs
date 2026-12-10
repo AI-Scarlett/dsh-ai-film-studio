@@ -74,7 +74,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (!projectId) throw new LlmBridgeError("项目缺少 project_id", "BAD_REQUEST")
   const outputs = store.snapshot(projectId)
   const prompt = buildCrewPrompt(role, { project, outputs, input })
-  const system = `${GLOBAL_RULES}\n\n${PRODUCTION_CONSTRAINTS}\n\n【你的岗位】${role.id} ${role.name}（${role.dept}）\n${role.system}`
+  const system = `${GLOBAL_RULES}\n\n【你的岗位】${role.id} ${role.name}（${role.dept}）\n${role.system}`
   const upstreamText = JSON.stringify({ project, outputs })
   const preflightFindings = detectDeterministicFindings({ stage: "continuity", text: upstreamText, context: { ...project, costumes: project.costumes || [], characters: project.characters || [] } })
   const generationPrompt = `${prompt}\n\n【本次上游生产约束候选】\n${preflightFindings.length ? JSON.stringify(preflightFindings).slice(0, 8000) : "没有本地规则候选；仍请按生成约束核对上游证据。"}\n任何候选必须结合证据/意图决定，不得无依据改写。`
@@ -84,6 +84,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     prompt: generationPrompt,
     signal,
     maxTokens: 16384,
+    temperature: 0.15,
     label: `虚拟剧组 ${role.id} ${role.name}`,
   })
   let data = null

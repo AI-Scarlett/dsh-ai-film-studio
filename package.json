@@ -9,6 +9,8 @@
   "main": "./src/index.mjs",
   "files": [
     "src",
+    "test",
+    "dsh-plugin/test",
     "dsh-plugin/src",
     "dsh-plugin/locale",
     "dsh-plugin/docs",

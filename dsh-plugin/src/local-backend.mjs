@@ -513,8 +513,8 @@ export function createLocalBackend(config = {}) {
     if (url.pathname === `/api/projects/${projectId}/export` && methodName === "POST") {
       return mutateProject(projectId, "project_exported", async (project) => {
       const destination = join(dataDir, "exports", projectId)
-      const written = await writeProductionPack(project, destination, body?.vendor || "hailuo")
-      const record = { export_id: newId("export"), path: written.files.json, files: written.files, status: "completed", created_at: now() }
+      const written = await writeProductionPack(project, destination, body?.vendor || "hailuo", { modality: body?.modality || "t2v" })
+      const record = { export_id: newId("export"), path: written.files.json, files: written.files, status: written.gate?.pack_kind === "formal" ? "completed" : "draft_preview", gate: written.gate, created_at: now() }
       project.exports.push(record)
       project.stage = "exported"
       return record

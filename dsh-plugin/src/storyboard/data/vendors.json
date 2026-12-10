@@ -4,8 +4,12 @@
   "role": "厂商语法适配器：决定语言、语序、字数软上限、时间轴切片写法与负面词字段。",
   "modalities": [
     { "id": "t2v", "zh": "文生视频", "en": "Text to video" },
-    { "id": "i2v", "zh": "参考图生视频", "en": "Image to video" },
-    { "id": "v2v", "zh": "参考视频生视频", "en": "Video to video" }
+    { "id": "i2v", "zh": "图生视频", "en": "Image to video" },
+    { "id": "v2v", "zh": "视频生视频", "en": "Video to video" },
+    { "id": "ref_video", "zh": "参考视频", "en": "Reference video" },
+    { "id": "start_end", "zh": "首尾帧", "en": "First and last frame" },
+    { "id": "multi_ref", "zh": "多参考", "en": "Multi-reference" },
+    { "id": "multi_shot", "zh": "多镜头", "en": "Multi-shot" }
   ],
   "items": [
     {
@@ -17,7 +21,7 @@
       "timeline": "none",
       "limits": { "t2v": 800, "i2v": 600, "v2v": 400 },
       "negativeField": true,
-      "modes": ["t2v", "i2v"],
+      "modes": ["t2v", "i2v", "ref_video", "start_end"],
       "negative": "模糊, 变形, 五官扭曲, 多余手指, 字幕, 水印, 镜头剧烈晃动, 画面闪烁",
       "notes": "对连续大位移敏感，单镜内动作超过 2 个易崩坏。"
     },
@@ -30,7 +34,7 @@
       "timeline": "optional",
       "limits": { "t2v": 1000, "i2v": 700, "v2v": 500 },
       "negativeField": true,
-      "modes": ["t2v", "i2v", "v2v"],
+      "modes": ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref"],
       "negative": "塑料感, 变形, 面部崩坏, 文字, 水印, 过曝, 拖影",
       "notes": "5 秒档位最稳；超过 5 秒建议给出时间轴分段描述。"
     },
@@ -43,7 +47,7 @@
       "timeline": "required",
       "limits": { "t2v": 1200, "i2v": 900, "v2v": 700 },
       "negativeField": true,
-      "modes": ["t2v", "i2v", "v2v"],
+      "modes": ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref"],
       "negative": "模糊, 抖动, 面部崩坏, 手指畸形, 字幕, 花屏, 画面撕裂",
       "notes": "原生音画同步可带短台词，必须写在引号内并对齐时长。"
     },
@@ -56,7 +60,7 @@
       "timeline": "optional",
       "limits": { "t2v": 900, "i2v": 700, "v2v": 500 },
       "negativeField": true,
-      "modes": ["t2v", "i2v"],
+      "modes": ["t2v", "i2v", "ref_video", "start_end"],
       "negative": "低清, 变形, 畸形手, 文字, 台标, 噪点, 画面发灰",
       "notes": "对材质词敏感，金属/织物/雾气写清楚收益高。"
     },
@@ -69,7 +73,7 @@
       "timeline": "optional",
       "limits": { "t2v": 1500, "i2v": 1000, "v2v": 800 },
       "negativeField": false,
-      "modes": ["t2v", "i2v"],
+      "modes": ["t2v", "i2v", "start_end", "multi_shot"],
       "negative": "blurry, warped anatomy, extra fingers, subtitles, watermark, flicker, text overlay",
       "notes": "偏好自然语言长句；否定词写在正向描述里会被弱化，改用正向表述。"
     },
@@ -82,7 +86,7 @@
       "timeline": "required",
       "limits": { "t2v": 1200, "i2v": 900, "v2v": 700 },
       "negativeField": true,
-      "modes": ["t2v", "i2v"],
+      "modes": ["t2v", "i2v", "ref_video", "start_end"],
       "negative": "distorted face, extra limbs, text, subtitles, logo, motion blur artifacts, overexposed",
       "notes": "原生音频支持环境音；台词必须极短且用引号包裹。"
     },
@@ -95,7 +99,7 @@
       "timeline": "none",
       "limits": { "t2v": 1000, "i2v": 800, "v2v": 600 },
       "negativeField": false,
-      "modes": ["t2v", "i2v", "v2v"],
+      "modes": ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref"],
       "negative": "warped hands, morphing face, subtitles, watermark, jitter, oversaturated",
       "notes": "V2V 只写替换变量（新外貌、新材质、新光影），不要写新运镜。"
     },
@@ -108,7 +112,7 @@
       "timeline": "none",
       "limits": { "t2v": 800, "i2v": 600, "v2v": 400 },
       "negativeField": false,
-      "modes": ["t2v", "i2v", "v2v"],
+      "modes": ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref"],
       "negative": "blurry, distorted features, text, captions, watermark, unstable framing",
       "notes": "对超长提示词敏感，超过 200 词收益递减。"
     }

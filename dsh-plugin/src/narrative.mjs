@@ -329,7 +329,7 @@ export function resolveGenre(value) {
   for (const [alias, genre] of Object.entries(ALIASES)) {
     if (text.includes(alias)) return { genre, entry: GENRE_MATRIX[genre], matched: true }
   }
-  return { genre: "爽文逆袭", entry: GENRE_MATRIX["爽文逆袭"], matched: false }
+  return { genre: text, entry: { strategy: ["通用短剧结构"], techniques: ["冲突推进", "情绪曲线"], subgenres: {} }, matched: false, unmatched: true }
 }
 
 export function narrativeKnowledge(genre) {
@@ -416,6 +416,11 @@ export function normalizeNarrative(payload, fallback = {}) {
   const genre = knowledge.genre
   return {
     genre,
+    genre_source: knowledge.matched ? "matched" : (knowledge.genre ? "unmatched_generic" : "missing"),
+    field_sources: {
+      narrative_strategy: asList(source.narrative_strategy).length ? "model" : "matrix_default",
+      narrative_techniques: asList(source.narrative_techniques).length ? "model" : "matrix_default",
+    },
     sub_genre: String(source.sub_genre || knowledge.genre).trim(),
     narrative_structure: String(source.narrative_structure || "顺叙 + 单集卡点 + 结尾留钩").trim(),
     narrative_strategy: asList(source.narrative_strategy).length ? asList(source.narrative_strategy) : knowledge.strategy,

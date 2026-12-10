@@ -8,6 +8,7 @@
   "main": "./src/index.mjs",
   "files": [
     "src",
+    "test",
     "locale",
     "docs",
     "cordis.patch.yml",

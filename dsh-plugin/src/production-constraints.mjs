@@ -192,7 +192,6 @@ function normalizeModelFindings(raw, stage, text, deterministic, { model = null,
 
 function auditPrompt({ stage, text, context, deterministic }) {
   const compactContext = {
-    production_rules: PRODUCTION_CONSTRAINTS,
     world_defaults: context?.world_defaults || {},
     synopsis: String(context?.synopsis || context?.brief || "").slice(0, 4000),
     characters: (context?.characters || []).slice(0, 80),
@@ -228,7 +227,7 @@ export async function auditProductionArtifact({ bridge, stage, text, context = {
   try {
     raw = await bridge.completeJson({
       selection: chosen,
-      system: `你是影视制作流程的连续性与逻辑审校员。${PRODUCTION_CONSTRAINTS}\n只审核，不改写。所有 finding.evidence 必须是当前产物的逐字连续引用。没有证据的不输出。`,
+      system: `你是影视制作流程的连续性与逻辑审校员。只审核，不改写。生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。所有 finding.evidence 必须是当前产物的逐字连续引用。没有证据的不输出。重点：服装状态、道具交接、环境锁、相邻镜起止状态。`,
       prompt: `${context?.world_defaults ? `【世界观默认族裔与文化服饰基调】${formatWorldDefaultsBrief(context.world_defaults)}\n` : ""}${auditPrompt({ stage: validStage, text: content, context, deterministic })}`,
       signal,
       maxTokens: 4096,

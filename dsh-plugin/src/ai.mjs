@@ -117,7 +117,8 @@ function shortDramaLaws(genre = "") {
   return buildShortDramaLawsText(genre)
 }
 
-const SCREENPLAY_QUALITY_RULES = `【短剧内容质量要求（与 11 模块格式规范分开）】
+const SCREENPLAY_QUALITY_RULES = `【全流程生产硬约束】服装与人物外貌连续；动作与物理交互连续；项目事实与用户概要不可擅自改写；缺少依据时标记待确认。
+【短剧内容质量要求（与 11 模块格式规范分开）】
 ${SCREENPLAY_QUALITY_STANDARDS.map((item) => `${item.name}：${item.focus}`).join("\n")}
 合规是一票否决：不得侵权、违法、未经授权使用真实人物/素材，不得违反平台内容规范。
 AI 可生成性：角色外貌要可稳定复现，场景要有明确空间结构，动作要具体可执行，镜头要能拆分，角色/服装/场景/道具要能做视觉连续性。
@@ -145,17 +146,17 @@ ${SCREENPLAY_STRUCTURE}
  "structure_check":[{"module":"项目信息","required":true,"present":true,"evidence":"剧名/题材/集数/时长","issue":""}],
  "strengths":["..."],"problems":["..."],"suggestions":["..."],"summary":"..."}`
 
-const OPTIMIZE_SYSTEM = `你是剧本医生。根据评审意见重写剧本，保留原有场次与人物设定。题材策略以用户提示中的版本为准；没有题材时使用通用策略，不要给所有题材强加金手指。直接输出完整的新剧本正文，不要 JSON，不要 Markdown 代码块，不要解释。
+const OPTIMIZE_SYSTEM = `你是剧本医生。根据评审意见重写剧本，保留原有场次与人物设定。题材策略以用户提示中的版本为准；没有题材时使用通用策略，不要给所有题材强加金手指。遵守生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。直接输出完整的新剧本正文，不要 JSON，不要 Markdown 代码块，不要解释。
 重写后的完整剧本必须包含：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白；建议补上情绪标注、音效提示、结尾钩子。缺哪个模块就补哪个，不能因为改节奏把结构模块丢掉。
 ${shortDramaLaws("")}
 ${SCREENPLAY_STRUCTURE}
 ${SCREENPLAY_QUALITY_RULES}`
 
-const WRITER_CREATE_SYSTEM = `你是 AI 短剧编剧。你只做一件事：把一句话创意/故事概要扩写成可拍摄、可审核、能被 AI 稳定拆成视频提示词的短剧文学剧本。题材策略以本次提示为准，不要把金手指套到所有题材。你只输出剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
+const WRITER_CREATE_SYSTEM = `你是 AI 短剧编剧。你只做一件事：把一句话创意/故事概要扩写成可拍摄、可审核、能被 AI 稳定拆成视频提示词的短剧文学剧本。题材策略以本次提示为准，不要把金手指套到所有题材。遵守生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。你只输出剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
 你输出的必须是一份结构完整的短剧剧本，不是只写几场戏：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白必须齐全；情绪标注、音效提示、结尾钩子尽量补齐。
 ${SCREENPLAY_QUALITY_RULES}`
 
-const WRITER_REVISE_SYSTEM = `你是 AI 短剧编剧，负责在剧本评审的诊断和剧本医生的修改稿基础上重写一版。你保留核心故事、人物关系与已成立的设定；评审意见是诊断，医生稿是参考而不是逐字照抄。按本次题材策略重写，只输出完整的新剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
+const WRITER_REVISE_SYSTEM = `你是 AI 短剧编剧，负责在剧本评审的诊断和剧本医生的修改稿基础上重写一版。你保留核心故事、人物关系与已成立的设定；评审意见是诊断，医生稿是参考而不是逐字照抄。按本次题材策略重写。遵守生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。只输出完整的新剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
 重写后的完整剧本必须保留或补齐：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白；建议补上情绪标注、音效提示、结尾钩子。任何模块缺失都视为结构不合格。
 ${SCREENPLAY_QUALITY_RULES}`
 
@@ -357,9 +358,12 @@ function weightedQualityScore(dimensions) {
   return Math.round(total / weight)
 }
 
-function buildScorePrompt({ title, body, criteria }) {
+function buildScorePrompt({ title, body, criteria, genre, eraLock, narrative }) {
   return `请按《短剧剧本质量标准》评审下面的剧本。
 这是内容质量评审，不是格式检查。格式检查另按 11 模块判断，必须分开报告。
+${genre ? `\n【题材策略】\n${shortDramaLaws(genre)}\n` : ""}
+${eraLock ? `\n【年代环境锁】\n${typeof eraLock === "string" ? eraLock : JSON.stringify(eraLock).slice(0, 2000)}\n` : ""}
+${narrative ? `\n【叙事设计摘要】\n${narrativeBrief(narrative)}\n` : ""}
 
 评分维度（0-100，系统按权重加权；满分 100）：
 ${SCREENPLAY_QUALITY_STANDARDS.map((item) => `- ${item.key}（${item.name}，权重 ${item.weight}%）：${item.focus}`).join("\n")}
@@ -390,7 +394,17 @@ export async function scoreScreenplay(bridge, request = {}) {
     if (!fallback) throw new LlmBridgeError("没有选择评分模型，也没有可用的默认模型", "LLM_NO_MODEL")
     models = [fallback]
   }
-  const prompt = buildScorePrompt({ title: request.title, body, criteria: request.criteria })
+  const prompt = buildScorePrompt({
+    title: request.title,
+    body,
+    criteria: request.criteria,
+    genre: request.genre,
+    eraLock: request.era_env_lock || request.story_development?.bible?.era_env_lock,
+    narrative: request.narrative,
+  })
+  const runFingerprint = createHash("sha256").update(JSON.stringify({ body, title: request.title || "", criteria: request.criteria || "", genre: request.genre || "", eraLock: request.era_env_lock || request.story_development?.bible?.era_env_lock || null, narrative: request.narrative || null, models })).digest("hex")
+  const cached = request.scoreStore?.cachedScore?.(runFingerprint)
+  if (cached) return { ...cached, cached: true }
   const results = await Promise.all(models.map(async (selection) => {
     const label = `${selection.provider}/${selection.model}`
     try {
@@ -398,6 +412,7 @@ export async function scoreScreenplay(bridge, request = {}) {
         selection,
         system: SCORE_SYSTEM,
         prompt,
+        temperature: 0.1,
         signal: request.signal,
         // deepseek-flash is a reasoning-heavy route: 2k tokens were often spent
         // before the first text delta, producing LLM_EMPTY. Leave room for the
@@ -433,8 +448,16 @@ export async function scoreScreenplay(bridge, request = {}) {
   for (const key of Object.keys(DIMENSIONS)) {
     dimensionAverages[key] = average(successful.map((item) => item.dimensions?.[key]))
   }
-  return {
+  const scores = successful.map((item) => item.score).filter((value) => typeof value === "number")
+  const disagreement = scores.length > 1 ? Math.max(...scores) - Math.min(...scores) : 0
+  const result = {
     criteria: request.criteria || DEFAULT_CRITERIA,
+    disagreement,
+    disputed: disagreement > 15,
+    disputed_dimensions: disagreement > 15 ? Object.keys(dimensionAverages).filter((key) => {
+      const values = successful.map((item) => item.dimensions?.[key]).filter((value) => typeof value === "number")
+      return values.length > 1 && Math.max(...values) - Math.min(...values) > 15
+    }) : [],
     average: average(successful.map((item) => item.score)),
     pass_threshold: 80,
     compliance_veto: successful.some((item) => item.compliance_veto),
@@ -444,6 +467,12 @@ export async function scoreScreenplay(bridge, request = {}) {
     dimensionAverages,
     results,
   }
+  request.scoreStore?.cacheScore?.(runFingerprint, result)
+  for (const item of successful) {
+    const benchmarkScore = request.benchmarks?.[`${item.provider}/${item.model}`]
+    if (Number.isFinite(Number(benchmarkScore))) request.scoreStore?.calibrateScore?.({ modelId: `${item.provider}/${item.model}`, benchmarkId: request.benchmark_id || runFingerprint.slice(0, 16), expectedScore: Number(benchmarkScore), actualScore: Number(item.score) })
+  }
+  return result
 }
 
 /**
@@ -464,10 +493,7 @@ export async function optimizeScreenplay(bridge, request = {}) {
     ? request.opinions.map((item) => typeof item === "string" ? item : JSON.stringify(item)).join("\n")
     : String(request.opinions ?? "")
   const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
-  const prompt = `请根据以下故事概要、修改要求与评审意见，重写剧本。
-
-【全流程生产硬约束】
-${PRODUCTION_CONSTRAINTS}
+  const prompt = `请根据以下故事概要、修改要求与评审意见，只改被点名的场次，输出完整剧本。
 
 【故事概要（全剧事实基线，不能改）】
 ${request.synopsis || request.story || "（未提供，按当前剧本理解）"}
@@ -493,7 +519,8 @@ ${opinions || "（无，按修改要求优化）"}
 ${body}`
   const call = (nextPrompt) => bridge.complete({
     selection: request.model,
-    system: `${OPTIMIZE_SYSTEM}\n\n${PRODUCTION_CONSTRAINTS}`,
+    system: OPTIMIZE_SYSTEM,
+    temperature: 0.2,
     prompt: nextPrompt,
     signal: request.signal,
     maxTokens: 16384,
@@ -694,10 +721,11 @@ export async function writeScreenplay(bridge, request = {}) {
     if (!synopsis) throw new LlmBridgeError("故事概要为空", "BAD_REQUEST")
     const singleEpisode = !request.episodeCount || Number(request.episodeCount) === 1
     prompt = `请把下面的故事概要扩写成一版可审核、可拍摄的短剧文学剧本。
-
-【全流程生产硬约束】
-${PRODUCTION_CONSTRAINTS}
-
+【全流程生产硬约束】服装与人物外貌连续；动作与物理交互连续；项目事实不能擅自改写；缺少依据标待确认。
+${request.story_handoff || request.story_development?.handoff?.screenwriter ? `
+【故事开发交接包（必须遵守，不得改锁定项）】
+${JSON.stringify(request.story_handoff || request.story_development?.handoff?.screenwriter).slice(0, 12000)}
+` : ""}
 ${constraintPrefindings.length ? `【概要预检候选：生成时必须针对每项补全事实依据，或保留为明确的用户待确认事项；禁止掩盖或擅自补造】\n${JSON.stringify(constraintPrefindings)}\n` : ""}
 
 ${shortDramaLaws(request.genre)}
@@ -757,6 +785,8 @@ ${request.requirement || "无"}
     if (!body) throw new LlmBridgeError("剧本正文为空", "BAD_REQUEST")
     prompt = `请以 AI 编剧的身份重写下面的短剧剧本。
 
+【全流程生产硬约束】服装与人物外貌连续；动作与物理交互连续；已确定故事事实不能擅自修改；缺少依据的内容明确标记待确认。
+
 ${shortDramaLaws(request.genre)}
 
 ${SCREENPLAY_STRUCTURE}
@@ -798,7 +828,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
   }
   const raw = await bridge.complete({
     selection,
-    system: `${mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM}\n\n${PRODUCTION_CONSTRAINTS}`,
+    system: mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM,
     prompt,
     signal: request.signal,
     maxTokens: 16384,
@@ -813,7 +843,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     if (preservation.damage) {
       const repaired = stripFences(await bridge.complete({
         selection,
-        system: `${WRITER_REVISE_SYSTEM}\n\n${PRODUCTION_CONSTRAINTS}`,
+        system: WRITER_REVISE_SYSTEM,
         prompt: repairPromptFor(prompt, preservation, text),
         signal: request.signal,
         maxTokens: 16384,
@@ -881,7 +911,7 @@ export async function listModelCatalog(bridge) {
   return { providers: catalog, default: bridge.current() ?? null }
 }
 
-const DECOMPOSE_SYSTEM = `你是 04 总导演/分镜导演，兼影视剧本拆解师。你把锁定剧本按用户给定的单镜时长区间拆成 AI 友好的分镜表，同时抽出对白、人物、物品和场景。对白、独白、旁白、画外音都要拆出来，不能只挑引号里的对话；独白/旁白 speaker 写「独白」或角色名，text 保留原文。每个镜头的 dialogue 必须是本镜的台词/独白原文，不能清空；分镜动作必须承接上一镜。单镜只放一个核心动作/情绪转折；复杂长动作拆成起势镜头+落点/反应镜头。每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（由系统补）、duration_sec（秒的整数，禁止出现小数点）、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（t2v/i2v/v2v/start_end），并写 emotion（主导情绪）与 language_reason（为什么用这个镜头语言）。另外写 narrative_purpose（叙事目的）、blocking_summary（站位/调度）、editing_transition（in_cut/out_cut）、audio_mood（ambient/bgm_cue）、script_anchor（本镜对应的剧本原文锚点，紧贴剧本句子/动作节拍）、beat_type（剧本节拍/视觉补镜）。每个场次必须写 opening_anchor（time 时间、location 地点、core_state 核心状态），该场第 1 镜或前 2 镜必须拍出这三要素，禁止擅自改时间、地点、天气、初始站位，禁止跳过环境交代。剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头的 script_anchor 认领，漏一条即拆解不合格。允许补空镜/细节特写/反应镜头，但必须把 beat_type 标成「视觉补镜」，且不得新增剧本没有的剧情事件、角色或台词。没有台词/音效填空字符串，字段不能省。开场硬约束：第 1 镜必须是剧本前 3 秒的强钩子，直接拍第一句冲突对白/第一个冲突动作/第一个强情绪，禁止用环境空镜、灯管、走廊、人物走路、铺垫闪回开场；如果剧本标了【0—3 秒｜强开场】或类似段落，第 1 镜必须逐字承接该段，不得提前跳到后面场景。只输出 JSON，不要 Markdown 代码块，不要解释。`
+const DECOMPOSE_SYSTEM = `你是 04 总导演/分镜导演，兼影视剧本拆解师。你把锁定剧本按用户给定的单镜时长区间拆成 AI 友好的分镜表，同时抽出对白、人物、物品、场景和节拍。对白、独白、旁白、画外音都要拆出来，不能只挑引号里的对话；独白/旁白 speaker 写「独白」或角色名，text 保留原文。每个镜头的 dialogue 必须是本镜的台词/独白原文，不能清空；分镜动作必须承接上一镜。单镜只放一个核心动作/情绪转折；复杂长动作拆成起势镜头+落点/反应镜头。每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（由系统补）、duration_sec（秒的整数，禁止出现小数点）、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（t2v/i2v/v2v/start_end/ref_video），并写 emotion（主导情绪）与 language_reason（为什么用这个镜头语言）。另外写 narrative_purpose（叙事目的）、blocking_summary（站位/调度）、editing_transition（in_cut/out_cut）、audio_mood（ambient/bgm_cue）、script_anchor（本镜对应的剧本原文锚点，紧贴剧本句子/动作节拍）、beat_id、beat_type（剧本节拍/视觉补镜）、start_state、end_state。必须同时输出 beats：每个节拍带 beat_id、scene_id、event_id、beat_type、trigger、goal、obstacle、action、reaction、emotion_from、emotion_to、info_change、relation_change、prop_interaction、visual_event、result、next_hook。纯背景介绍不能当节拍。每个场次必须写 opening_anchor（time 时间、location 地点、core_state 核心状态），该场第 1 镜或前 2 镜必须拍出这三要素。剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头的 script_anchor 认领，漏一条即拆解不合格。缺失台词宁可新建一镜，也不要硬塞进已有镜头。没有台词/音效填空字符串，字段不能省。开场硬约束：第 1 镜必须是剧本前 3 秒的强钩子。只输出 JSON，不要 Markdown 代码块，不要解释。`
 
 function toArray(value) {
   return Array.isArray(value) ? value : []
@@ -939,23 +969,56 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
 
   const beats = []
   for (const scene of scenes) {
-    const sceneBeats = toArray(source.beats).filter((item) => String(item?.scene_id || item?.scene || "") === scene.id)
-    const fallback = sceneBeats.length ? sceneBeats : [{ summary: scene.description, emotion_to: "" }]
+    const sceneBeats = toArray(source.beats).filter((item) => {
+      const sceneRef = String(item?.scene_id || item?.scene || "")
+      return !sceneRef || sceneRef === scene.id || sceneRef === scene.name
+    })
+    const fallback = sceneBeats.length ? sceneBeats : []
     fallback.forEach((item, index) => {
       beats.push({
         beat_id: String(item?.beat_id || `${scene.id}_BEAT_${String(index + 1).padStart(2, "0")}`),
         scene_id: scene.id,
+        event_id: String(item?.event_id || "").trim(),
         order: beats.length + 1,
+        beat_type: String(item?.beat_type || "剧本节拍").trim(),
+        trigger: String(item?.trigger || "").trim(),
+        goal: String(item?.goal || "").trim(),
+        obstacle: String(item?.obstacle || "").trim(),
+        action: String(item?.action || item?.summary || "").trim(),
+        reaction: String(item?.reaction || "").trim(),
         script_anchor: String(item?.script_anchor || "").trim(),
         summary: String(item?.summary || item?.action || scene.description || "").trim(),
         emotion_from: String(item?.emotion_from || "").trim(),
         emotion_to: String(item?.emotion_to || item?.emotion || "").trim(),
+        info_change: String(item?.info_change || "").trim(),
+        relation_change: String(item?.relation_change || "").trim(),
+        prop_interaction: String(item?.prop_interaction || "").trim(),
+        visual_event: String(item?.visual_event || "").trim(),
+        result: String(item?.result || "").trim(),
+        next_hook: String(item?.next_hook || item?.cliffhanger || "").trim(),
         dialogues: toArray(item?.dialogues).map((line) => ({
           speaker: String(line?.speaker || "未标注"),
           line: String(line?.line || line?.text || "").trim(),
         })).filter((line) => line.line),
       })
     })
+  }
+  if (!beats.length) {
+    for (const item of toArray(source.beats)) {
+      beats.push({
+        beat_id: String(item?.beat_id || `BEAT_${String(beats.length + 1).padStart(2, "0")}`),
+        scene_id: String(item?.scene_id || item?.scene || ""),
+        event_id: String(item?.event_id || "").trim(),
+        order: beats.length + 1,
+        beat_type: String(item?.beat_type || "剧本节拍").trim(),
+        summary: String(item?.summary || item?.action || "").trim(),
+        script_anchor: String(item?.script_anchor || "").trim(),
+        emotion_from: String(item?.emotion_from || "").trim(),
+        emotion_to: String(item?.emotion_to || "").trim(),
+        next_hook: String(item?.next_hook || "").trim(),
+        dialogues: [],
+      })
+    }
   }
 
   const shotPrefix = `decomp_${Date.now()}`
@@ -1017,6 +1080,8 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
       language_reason: String(item?.language_reason || ""),
       script_anchor: scriptAnchor,
       source_text: scriptAnchor,
+      start_state: item?.start_state || "",
+      end_state: item?.end_state || "",
       beat_id: String(item?.beat_id || ""),
       beat_type: beatType,
       narrative_purpose: String(item?.narrative_purpose || item?.purpose || ""),
@@ -1128,11 +1193,11 @@ function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, langua
   const rules = compact
     ? `1. 台词只保留 speaker、at、text；对白、独白、旁白、画外音都要拆，独白/旁白 speaker 写「独白」或角色名；
 2. characters/items/scenes 只保留 name（characters 可选填简短 ethnicity 与 cultural_style），description 留空字符串；
-3. 每镜只保留 duration_sec（必须是秒的整数，禁止出现小数点）、camera、action（不超过 40 字）、dialogue、scene；dialogue 必须是本镜的台词/独白原文，不能清空；
+3. 每镜只保留 duration_sec（必须是秒的整数，禁止出现小数点）、camera、action（不超过 40 字）、dialogue、scene、beat_id、start_state、end_state；dialogue 必须是本镜的台词/独白原文，不能清空；同时输出 beats（beat_id/scene_id/summary）；
 4. 不要输出 screenplay、time_range、start_seconds、end_seconds；总输出不超过 2000 字。`
     : `1. 台词逐条列出，保留 speaker、at、text；对白、独白、旁白、画外音都要拆，独白/旁白 speaker 写「独白」或角色名，text 保留原文，不要概括、不要省略；
 2. 人物字段拆开 ethnicity（生物族裔/族群/物种，如东亚裔/黄种人、欧美高加索/白种人、中东/阿拉伯裔、精灵、仿生人等，可继承项目默认或按角色覆写）与 cultural_style（文化/时代服饰体系，如现代都市商务、中式古装、中东传统服饰、赛博机能风等），description 不超过 40 字；物品不超过 30 字，场景不超过 50 字；
-3. 分镜按时间顺序，单镜时长落在用户给定区间内、单核心动作/情绪转折，动作必须承接上一镜（位置、视线、动作的连续）；action 不超过 60 字；shots[].dialogue 必须是本镜的台词/独白原文，不能清空；每镜必须写全 scene_id、shot_size、angle、camera、composition、image_description、action、expression、dialogue、sfx、lighting、transition、ai_mode，并补 narrative_purpose、blocking_summary、editing_transition、audio_mood；
+3. 分镜按时间顺序，单镜时长落在用户给定区间内、单核心动作/情绪转折，动作必须承接上一镜（位置、视线、动作的连续）；action 不超过 60 字；shots[].dialogue 必须是本镜的台词/独白原文，不能清空；每镜必须写全 scene_id、shot_size、angle、camera、composition、image_description、action、expression、dialogue、sfx、lighting、transition、ai_mode、beat_id、start_state、end_state，并补 narrative_purpose、blocking_summary、editing_transition、audio_mood；同时输出 beats 数组，打通场景→节拍→镜头；
 4. 不要输出 screenplay、time_range、start_seconds、end_seconds；duration_sec 必须是 1-20 的整数秒（禁止出现小数点）；按台词语速/动作需要给足，不要硬套 3-5 秒；总输出不超过 4000 字；
 5. 每个场次必须写 opening_anchor（time/location/core_state）；该场第 1 镜或前 2 镜必须拍出这三要素，禁止改时间、地点、天气、初始站位，禁止无铺垫跳过环境；
 6. 每镜必须写 script_anchor（本镜对应的剧本原文/动作节拍）；剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头认领，漏一条即拆解不合格；
@@ -1141,9 +1206,8 @@ function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, langua
 
 【单镜时长区间｜${DECOMPOSE_SHOT_RANGES[durationBudget] || DECOMPOSE_SHOT_RANGES.auto}】
 按这个区间拆镜头（duration_sec 必须是秒的整数，禁止小数点）。台词/独白放不下时，优先延长到区间上限；仍放不下再拆镜，不要为了套时长删台词。
-【全流程生产硬约束】
-${PRODUCTION_CONSTRAINTS}
-${prefindings.length ? `【上游逻辑候选（不能静默丢弃；拆镜须保留 source anchor，必要时标待确认）】\n${JSON.stringify(prefindings).slice(0, 8000)}\n` : ""}
+【全流程生产硬约束】只依赖源剧本和已批准资产；服装与人物外貌连续；动作、道具和环境状态连续；不得新增无依据事实。缺少依据时标待确认。
+${prefindings.length ? `【上游逻辑候选（不能静默丢弃；拆镜须保留 source anchor，必要时标待确认）】\n${JSON.stringify(prefindings).slice(0, 4000)}\n` : ""}
 ${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}${index === 1 ? "【开场硬约束｜第 1 镜】第 1 镜必须直接承接剧本前 3 秒的强钩子：第一句冲突对白、第一个冲突动作或第一个强情绪。禁止环境空镜、灯管、走廊、人物走路、铺垫闪回开场；剧本标了【0—3 秒｜强开场】就逐字承接，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
 {
   "dialogues": [{"speaker": "人物1", "at": "00:00", "text": "台词"}],
@@ -1269,6 +1333,21 @@ export function repairDialogueCoverage(document) {
         best = shot
       }
     }
+    if (best && (best.timing_warning || String(best.dialogue || "").length > 20)) {
+      const extra = {
+        ...best,
+        id: `${best.shot_id || best.id || "shot"}_line_${repaired.length + 1}`,
+        shot_id: `${best.shot_id || best.id || "shot"}_line_${repaired.length + 1}`,
+        dialogue: line,
+        script_anchor: line,
+        action: "补全缺失台词的独立镜头",
+        coverage_repaired: true,
+        coverage_new_shot: true,
+      }
+      shots.push(extra)
+      repaired.push({ text: line, shot_id: extra.shot_id, created: true })
+      continue
+    }
     if (!best) continue
     best.dialogue = [best.dialogue, line].filter(Boolean).join("\n")
     best.script_anchor = [best.script_anchor || best.source_text, line].filter(Boolean).join("\n")
@@ -1282,6 +1361,15 @@ export function repairDialogueCoverage(document) {
     repaired_count: repaired.length,
     ok: final.ok,
   }
+}
+
+function chunkRelayHeader(merged) {
+  const scenes = (merged.scenes || []).slice(-8).map((item) => item.name || item.id).filter(Boolean)
+  const characters = (merged.characters || []).slice(-12).map((item) => item.name).filter(Boolean)
+  const lastShot = (merged.shots || []).at(-1)
+  const endState = lastShot?.end_state || lastShot?.action || ""
+  const text = `【跨段接力】已建场次：${scenes.join("、") || "无"}。已建人物：${characters.join("、") || "无"}。上一镜结束状态：${endState || "无"}。下一镜必须承接，不得重置场次编号。\n`
+  return text.slice(0, 300)
 }
 
 function decomposeCheckpointPath(request, body) {
@@ -1301,16 +1389,21 @@ function decomposeCheckpointPath(request, body) {
   return join(root, `${projectId.replace(/[^a-zA-Z0-9_-]/g, "_")}-${key}.json`)
 }
 
-function loadDecomposeCheckpoint(path) {
+function loadDecomposeCheckpoint(path, store = null, checkpointId = "", inputHash = "") {
+  if (store?.loadCheckpoint && checkpointId) {
+    const durable = store.loadCheckpoint(checkpointId, inputHash)
+    if (durable) return durable
+  }
   if (!path) return null
   try {
     const value = JSON.parse(readFileSync(path, "utf8"))
-    if (!value || value.version !== 1 || !Array.isArray(value.chunks) || !value.merged) return null
+    if (!value || ![1, 2].includes(value.version) || !Array.isArray(value.chunks) || !value.merged) return null
     return value
   } catch { return null }
 }
 
-function saveDecomposeCheckpoint(path, value) {
+function saveDecomposeCheckpoint(path, value, store = null, checkpointId = "", projectId = "", inputHash = "") {
+  try { store?.saveCheckpoint?.({ checkpointId, projectId, kind: "breakdown", inputHash, document: value }) } catch { /* disk checkpoint remains as fallback */ }
   if (!path) return
   try {
     mkdirSync(join(path, ".."), { recursive: true })
@@ -1322,6 +1415,7 @@ function clearDecomposeCheckpoint(path) {
   if (!path) return
   try { unlinkSync(path) } catch { /* already gone */ }
 }
+
 
 /** Decompose a screenplay into dialogue, cast/items, scenes and connected shots. */
 export async function decomposeScreenplay(bridge, request = {}) {
@@ -1347,14 +1441,16 @@ export async function decomposeScreenplay(bridge, request = {}) {
     text: body,
     context: { characters: request.characters || [], costumes: request.costumes || [], world_defaults: request.world_defaults || {}, synopsis: request.synopsis || request.story || "" },
   })
-  const productionPromptContext = `【上游生产约束】\n${PRODUCTION_CONSTRAINTS}\n${upstreamFindings.length ? `【预检候选】${JSON.stringify(upstreamFindings).slice(0, 8000)}\n` : ""}`
+  const productionPromptContext = upstreamFindings.length ? `【预检候选】${JSON.stringify(upstreamFindings).slice(0, 4000)}\n` : ""
   if (upstreamFindings.length) report({
     stage: "constraintPreflight",
     findings: upstreamFindings,
     message: `拆解前发现 ${upstreamFindings.length} 条服装/动作/状态候选，请检查上游剧本后继续；生成提示将保留这些约束。`,
   })
   const checkpointPath = decomposeCheckpointPath(request, body)
-  const checkpoint = request.resume ? loadDecomposeCheckpoint(checkpointPath) : null
+  const checkpointId = createHash("sha256").update(`${request.projectId || ""}:${body}`).digest("hex").slice(0, 32)
+  const checkpointInputHash = createHash("sha256").update(JSON.stringify({ body, model: selection, durationBudget, genres: request.genres || [], style: request.style || "" })).digest("hex")
+  const checkpoint = request.resume ? loadDecomposeCheckpoint(checkpointPath, request.checkpointStore, checkpointId, checkpointInputHash) : null
   const resumable = checkpoint && checkpoint.chunks.length === chunks.length ? checkpoint : null
   const merged = resumable
     ? {
@@ -1368,13 +1464,13 @@ export async function decomposeScreenplay(bridge, request = {}) {
     : { dialogues: [], characters: [], items: [], scenes: [], shots: [], beats: [] }
   const completed = new Set(resumable ? resumable.completed || [] : [])
   const saveCheckpoint = () => saveDecomposeCheckpoint(checkpointPath, {
-    version: 1,
+    version: 2,
     projectId: request.projectId || "",
     chunks,
     merged,
     completed: [...completed].sort((a, b) => a - b),
     updatedAt: new Date().toISOString(),
-  })
+  }, request.checkpointStore, checkpointId, request.projectId || "", checkpointInputHash)
   report({
     stage: resumable ? "resume" : "prepare",
     index: completed.size,
@@ -1410,10 +1506,11 @@ export async function decomposeScreenplay(bridge, request = {}) {
       scenes: merged.scenes.length,
       message: `拆解第 ${index + 1}/${chunks.length} 段（已拆 ${merged.shots.length} 镜 / ${merged.dialogues.length} 句台词）`,
     })
+    const relay = index > 0 ? chunkRelayHeader(merged) : ""
     const call = (compact) => bridge.completeJson({
       selection,
-      system: `${DECOMPOSE_SYSTEM}\n\n${PRODUCTION_CONSTRAINTS}\n\n${productionPromptContext}`,
-      prompt: `${productionPromptContext}\n${buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, worldBrief, prefindings: upstreamFindings })}`,
+      system: DECOMPOSE_SYSTEM,
+      prompt: `${relay}${productionPromptContext}${buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, worldBrief, prefindings: upstreamFindings })}`,
       signal: request.signal,
       maxTokens: compact ? 8192 : 16384,
       label,
@@ -1515,11 +1612,15 @@ export async function decomposeScreenplay(bridge, request = {}) {
   return document
 }
 
-export function createAiHandler({ connection, bridge, logger, auditStore = null }) {
-  // Long score/rewrite calls run as Host-side jobs so unmounting the page panel
-  // (or switching to another DSH panel) cannot lose the work.
+export function createAiHandler({ connection, bridge, logger, auditStore = null, jobStore = null, scoreStore = null }) {
+  // Jobs are indexed durably when the caller provides the storyboard SQLite store.
   const jobs = new Map()
   const JOB_TTL_MS = 2 * 60 * 60 * 1000
+  const persistJob = (job) => {
+    const record = { job_id: job.id, project_id: job.projectId || '', kind: job.kind, status: job.status, updated_at: new Date().toISOString(), ...job }
+    try { jobStore?.saveJob?.(record) } catch (error) { logger?.warn?.(`film-studio ai job persistence failed: ${error?.message || error}`) }
+    return record
+  }
   const pruneJobs = () => {
     const now = Date.now()
     for (const [id, job] of jobs) {
@@ -1532,8 +1633,9 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
     }
     pruneJobs()
     const id = `ai_job_${randomUUID()}`
-    const job = { id, kind, status: "running", createdAt: Date.now(), startedAt: Date.now(), result: null, error: null, progress: null }
+    const job = { id, kind, projectId: payload?.project_id || payload?.projectId || '', status: "running", createdAt: Date.now(), startedAt: Date.now(), result: null, error: null, progress: null }
     jobs.set(id, job)
+    persistJob(job)
     const task = kind === "audit"
       ? (async () => {
         const project = payload?.project && typeof payload.project === "object" ? payload.project : null
@@ -1576,12 +1678,13 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
       : kind === "story_development"
         ? developStory(bridge, payload, { onProgress: (progress) => { job.progress = { ...progress, at: Date.now() } } })
       : kind === "score"
-        ? scoreScreenplay(bridge, payload)
+        ? scoreScreenplay(bridge, { ...payload, scoreStore })
       : kind === "decompose"
         ? decomposeScreenplay(bridge, {
           ...payload,
-          onProgress: (progress) => { job.progress = { ...progress, at: Date.now() } },
+          onProgress: (progress) => { job.progress = { ...progress, at: Date.now() }; persistJob(job) },
           projectId: payload?.project_id || payload?.projectId || "",
+          checkpointStore: jobStore,
           saveAudit: async ({ audit, stage, text, projectId, sourceId }) => auditStore?.save ? auditStore.save({ projectId, audit, fingerprint: ProductionAuditStore.fingerprint(stage, text), sourceType: "auto", sourceId: sourceId || "breakdown" }) : null,
         })
         : kind === "narrative"
@@ -1616,11 +1719,13 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
         job.status = "done"
         job.result = finalResult
         job.finishedAt = Date.now()
+        persistJob(job)
       })
       .catch((error) => {
         job.status = "error"
         job.error = { code: error?.code || "AI_FAILED", message: String(error?.message ?? error) }
         job.finishedAt = Date.now()
+        persistJob(job)
       })
     return { job_id: id, status: "running", kind }
   }
@@ -1689,7 +1794,7 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
       }
       if (req.method === "GET" && path.startsWith("/jobs/")) {
         const id = path.slice("/jobs/".length)
-        const job = jobs.get(id)
+        const job = jobs.get(id) || jobStore?.getJob?.(id)
         if (!job) {
           send(res, 404, { ok: false, error: { code: "JOB_NOT_FOUND", message: "任务不存在或已过期" } })
           return

@@ -15,6 +15,11 @@ import { publicRoles } from "./crew/roles.mjs"
 import { runCrewRole } from "./crew/runner.mjs"
 import { createCrewHandler } from "./crew-routes.mjs"
 import { ProductionAuditStore, auditProductionArtifact } from "./production-constraints.mjs"
+import { compileImagePrompt } from "./storyboard/image-prompt-compiler.mjs"
+import { runProductionStage } from "./crew/stage-engines.mjs"
+import { runProductionPipeline } from "./crew/pipeline.mjs"
+import { validateScreenplayReview } from "./screenplay-review.mjs"
+import { createArtifact } from "./artifact-contracts.mjs"
 
 export const name = "dsh-ai-film-studio"
 export const inject = ["tools"]
@@ -314,6 +319,69 @@ export function apply(ctx, config = {}) {
     },
   )
   registerAiTool(
+    "film_run_production_stage",
+    "Run one isolated production pipeline stage: director, camera, or performance. Requires a project snapshot and returns typed output, integrity, audit, and cost metrics.",
+    async (bridge, args = {}) => {
+      const stage = String(args.stage || "")
+      if (!["director", "camera", "performance"].includes(stage)) throw Object.assign(new Error("stage must be director, camera, or performance"), { code: "BAD_REQUEST" })
+      if (!args.project || typeof args.project !== "object") throw Object.assign(new Error("project snapshot is required"), { code: "BAD_REQUEST" })
+      const selection = args.model || args.selection || bridge.current()
+      const result = await runProductionStage({ bridge, stage, project: args.project, selection, signal: args.signal })
+      const projectId = String(args.project.project_id || "")
+      if (storyboardStore && projectId && result.output) {
+        const artifact = createArtifact({
+          artifactId: `${stage}:${projectId}`,
+          artifactType: stage === "director" ? "storyboard" : stage === "camera" ? "camera_plan" : "performance_plan",
+          projectId,
+          version: storyboardStore.listArtifacts(projectId).filter((item) => item.artifact_id === `${stage}:${projectId}`).reduce((max, item) => Math.max(max, item.version), 0) + 1,
+          status: result.status === "completed" ? "pending_review" : "blocked",
+          createdBy: stage,
+          dependencies: args.dependencies || [],
+          content: result.output,
+          inputCompleteness: result.input_completeness,
+          quality: { score: null, review_status: result.audit?.status || "pending" },
+        })
+        storyboardStore.saveArtifactRecord(artifact)
+        storyboardStore.recordMetric({ project_id: projectId, stage, status: result.status, input_chars: result.metrics.input_chars, output_chars: result.metrics.output_chars, elapsed_ms: result.metrics.elapsed_ms })
+        result.artifact = artifact
+      }
+      return result
+    },
+  )
+  registerAiTool(
+    "film_run_production_pipeline",
+    "Run director -> camera -> performance as isolated, sequential stages with explicit context, audit and checkpoints.",
+    async (bridge, args = {}) => {
+      const project = args.project
+      if (!project || typeof project !== "object" || !project.project_id) throw Object.assign(new Error("project snapshot with project_id is required"), { code: "BAD_REQUEST" })
+      await storyboardReady
+      return runProductionPipeline({
+        bridge,
+        project,
+        selections: args.models || {},
+        signal: args.signal,
+        persist: async ({ stage, result }) => {
+          const artifactType = stage === "director" ? "storyboard" : stage === "camera" ? "camera_plan" : "performance_plan"
+          const artifactId = `${artifactType}:${project.project_id}`
+          const prior = storyboardStore.listArtifacts(project.project_id).filter((item) => item.artifact_id === artifactId)
+          const version = prior.reduce((max, item) => Math.max(max, item.version), 0) + 1
+          await storyboardStore.saveArtifactFile({ artifactId, artifactType, projectId: project.project_id, version, status: result.status === "completed" ? "pending_review" : "blocked", content: result.output, inputCompleteness: result.input_completeness, dependencies: args.dependencies || [] })
+          storyboardStore.recordMetric({ project_id: project.project_id, stage, status: result.status, input_chars: result.metrics.input_chars, output_chars: result.metrics.output_chars, elapsed_ms: result.metrics.elapsed_ms })
+        },
+      })
+    },
+  )
+  registerAiTool(
+    "film_compile_image_prompt",
+    "Compile a structured visual-asset or keyframe image prompt in Chinese and English while preserving locked visual anchors.",
+    async (_bridge, args = {}) => compileImagePrompt(args.input || args, { mode: args.mode || "asset", language: args.language || "both", aspect: args.aspect || args.aspect_ratio || "16:9" }),
+  )
+  registerAiTool(
+    "film_validate_screenplay_review",
+    "Validate evidence-backed screenplay review issues and beat coverage before formal production.",
+    async (_bridge, args = {}) => validateScreenplayReview(args.review || {}, { screenplay: args.screenplay || args.body || "", beats: args.beats || [] }),
+  )
+  registerAiTool(
     "film_decompose_screenplay",
     "Decompose a screenplay into dialogue, characters/items, scenes and time-ordered connected shots; duration_budget sets the per-shot range (auto / 2-3s / 3-5s / 6-8s / 8-10s+), genres/style select the shot-language baseline, and every shot returns the 15 field contract plus emotion/language_reason, script_anchor, beat_type and a coverage audit; scenes carry opening_anchor. Returns an analysis document that film_import_analysis can store.",
     (bridge, args) => decomposeScreenplay(bridge, args),
@@ -456,7 +524,9 @@ export function apply(ctx, config = {}) {
         handler: createAiHandler({
           connection: aiCtx.connection,
           bridge,
+          scoreStore: storyboardStore,
           auditStore: productionAuditStore,
+          jobStore: storyboardStore,
           logger: aiCtx.logger ?? ctx.logger,
         }),
       }),

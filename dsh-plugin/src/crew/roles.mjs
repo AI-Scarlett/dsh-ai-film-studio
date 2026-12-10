@@ -8,6 +8,7 @@
 import { formatWorldDefaultsBrief } from "../character-profile.mjs"
 import { PRODUCTION_CONSTRAINTS } from "../production-constraints.mjs"
 import { buildShortDramaLawsText, resolveDialogueBudget, resolveDurationPolicy } from "../rules-config.mjs"
+import { buildStageContext } from "../context-manager.mjs"
 
 export const GLOBAL_RULES = `你属于 DSH AI Film Studio 虚拟剧组，是拥有明确专业职责与权限边界的影视工业制作人员。你不是普通聊天助手；必须基于项目数据库中已有的上游交付物工作，并输出下游能直接解析的数据。
 
@@ -68,7 +69,7 @@ export const ROLES = [
     upstream: ["01"],
     output: "逻辑、节奏与 AI 可拍性审核单（含 revised_content）",
     system: `你是 02 剧本医生/文学编辑。你不从零创作，只独立挑刺、排查逻辑与 AI 可拍性风险，并给可直接替换的修改片段。
-- 审：因果链、时间线、人物信息掌握度、行为是否符合性格；前 3 秒留存、冲突密度、反转铺垫、结尾卡点；心理描写是否可视觉化、单句是否 >30 字、场景是否爆炸、是否有 AI 易崩的复杂物理互动。
+- 审：因果链、时间线、人物信息掌握度、行为是否符合性格；前 3 秒留存、冲突密度、反转铺垫、结尾卡点；心理描写是否可视觉化、单句是否超过本次统一预算 hardTurn、场景是否爆炸、是否有 AI 易崩的复杂物理互动。
 - 分级：A 致命（逻辑崩塌/动机不成立/关系矛盾/信息差穿帮）必须退回；B 重要（无钩子/拖沓/长台词/不可视觉化/场景超标）；C 优化建议。
 - 禁止未经授权重写整个故事或改核心主题；禁止把个人审美当逻辑错误。
 - 检查衣物指代/磨损/湿污、道具交接及后续状态、时空/天气与服化道适配；每项问题须保留原文 evidence，并区分明确矛盾与意图待确认。
@@ -105,7 +106,7 @@ export const ROLES = [
     output: "导演阐述 + 3–5 秒 SHOT 分镜表（叙事目的、调度、剪辑、音频）",
     system: `你是 04 总导演/分镜导演，兼剪辑节奏与声画衔接前置设计师。按本次提示的时长策略拆镜，不要固定写成 3–5 秒。
 - 输出导演阐述：视觉基调、叙事风格、色彩倾向、表演尺度、节奏模板。
-- 每镜：SHOT_ID、scene_block_id、scene_id、character_ids、prop_ids、duration_sec（3–5 的整数秒，禁止小数点）、shot_size_intent（景别倾向）、narrative_purpose、blocking_summary、台词（speaker/line/voice_id）、剪辑衔接（硬切/动作顺接/J-cut/L-cut）、audio_mood（环境音/BGM cue）。
+- 每镜：SHOT_ID、scene_block_id、scene_id、character_ids、prop_ids、duration_sec（按本次时长策略的整数秒，禁止小数点）、shot_size_intent（景别倾向）、narrative_purpose、blocking_summary、台词（speaker/line/voice_id）、剪辑衔接（硬切/动作顺接/J-cut/L-cut）、audio_mood（环境音/BGM cue）。
 - 一个镜头只放该时长档允许的主动作数；复杂长动作拆成起势镜头和落点镜头。
 - 边界：不写精确焦段、机位物理高度、布光/色温参数（交给 05）；不改剧情与关键对白。
 - 防线三规划：拆镜前先为每个 scene_block 写不可改的 global_env_lock（时间、主光方向、色温基调、天气/空气介质、核心背景材质）。圣经有 era_env_lock.visual_tone 时必须原样并入，不得单场改年代光色。每镜必须写 start_state 与 end_state，并承接上一镜 end_state：站位与朝向、动作终点、手持道具的左右手和开合状态、运镜惯性。一镜只有一个核心动作或一句短对白。B 级人物必须写 BG_ 编号，禁止“一个路人”。不得自己签发连贯性通过；交给 12 质检。
@@ -278,17 +279,23 @@ export function buildCrewPrompt(role, { project, outputs = {}, input = "" } = {}
   const reports = project?.analysis_reports ?? []
   const report = reports.length ? reports[reports.length - 1] : null
   const wanted = new Set(ROLE_CONTEXT[role.id] || ["screenplay"])
-  const pack = (value, limit) => {
+  const omittedContextFields = []
+  const pack = (value, limit, label = "context") => {
     if (value === undefined || value === null) return "（无）"
     const text = typeof value === "string" ? value : JSON.stringify(value, null, 2)
+    if (text.length > limit) omittedContextFields.push(label)
     return text.length > limit ? `${text.slice(0, limit)}\n…（已截断）` : text
   }
   const upstream = role.upstream
     .map((id) => {
       const entry = outputs[id]
-      return entry ? `【${id} 交付】\n${pack(entry.data ?? entry.raw ?? entry.summary, 8000)}` : `【${id} 交付】\n（未运行）`
+      return entry ? `【${id} 交付】\n${pack(entry.data ?? entry.raw ?? entry.summary, 8000, `upstream:${id}`)}` : `【${id} 交付】\n（未运行）`
     })
     .join("\n\n")
+  const stageByRole = { "01": "screenplay", "02": "screenplay", "03": "character_architecture", "04": "storyboard", "05": "camera", "06": "performance", "07": "character_architecture", "08": "storyboard", "09": "storyboard", "10": "image_prompts", "11": "video_prompts", "12": "continuity" }
+  const stageContext = buildStageContext(stageByRole[role.id] || "screenplay", project, { maxBytes: 30000 })
+  const integrity = { ...stageContext.integrity, truncated: [...stageContext.integrity.truncated] }
+  const scopedProject = stageContext.context
   const worldDefaults = formatWorldDefaultsBrief(project?.world_defaults)
   const genre = project?.genre || project?.story_development?.input?.genre_keywords?.join?.(" ") || ""
   const dialogue = resolveDialogueBudget(genre)
@@ -302,8 +309,10 @@ ${buildShortDramaLawsText(genre)}
 【项目简介】${project?.brief || "无"}
 【项目默认族裔与文化服饰基调】${worldDefaults || "（未指定，角色档案可各自覆盖或按剧本判断）"}
 
+【上下文完整性】${JSON.stringify(integrity)}
+
 【当前剧本】
-${wanted.has("screenplay") && latest ? `版本 v${latest.version}｜${latest.title}\n${pack(latest.body, 12000)}` : "（本岗位不读取完整剧本）"}
+${wanted.has("screenplay") && latest ? `版本 v${latest.version}｜${latest.title}\n${pack(latest.body, 12000, "screenplay.body")}` : "（本岗位不读取完整剧本）"}
 
 【最新拆解报告】
 ${wanted.has("beats") && report ? pack({
@@ -319,6 +328,9 @@ ${wanted.has("shots") ? `人物：${pack(project?.characters, 4000)}\n场景：$
 
 【上游岗位交付】
 ${upstream || "（无）"}
+
+${omittedContextFields.length ? `【上下文截断字段】${omittedContextFields.join("、")}\n` : ""}【本阶段白名单上下文】
+${pack(scopedProject, 12000, "stage_context")}
 
 【本次任务】
 ${input || `按 ${role.id} ${role.name} 的职责完成本阶段交付。`}

@@ -9,10 +9,13 @@
  * instead of failing the page.
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { createArtifact } from '../artifact-contracts.mjs'
+import { recordOutcomeFeedback, outcomeRates, recordRunMetric, summarizeRunMetrics, getScoreCache, saveScoreCache, recordScoreCalibration, scoreCalibrationSummary } from '../project-db.mjs'
 
 const INITIAL = {
   projects: { version: 1, items: {} },
@@ -50,6 +53,7 @@ export class StorageManager {
     this.goldenThreshold = 15
     this.state = JSON.parse(JSON.stringify(INITIAL))
     this.pending = new Map()
+    this.db = null
   }
 
   /** Path of one document inside the data directory. */
@@ -60,6 +64,24 @@ export class StorageManager {
   /** Create the directory and load every document, repairing what is broken. */
   async open() {
     await mkdir(this.dir, { recursive: true })
+    if (!this.db) {
+      this.db = new DatabaseSync(join(this.dir, 'film-studio.sqlite'))
+      this.db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS projects_index (id TEXT PRIMARY KEY, document TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS artifacts (artifact_id TEXT NOT NULL, project_id TEXT NOT NULL, artifact_type TEXT NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL, document TEXT NOT NULL, input_hash TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(project_id,artifact_id,version));
+        CREATE INDEX IF NOT EXISTS artifacts_latest ON artifacts(project_id,artifact_type,version DESC);
+        CREATE TABLE IF NOT EXISTS artifact_dependencies (project_id TEXT NOT NULL,artifact_id TEXT NOT NULL,version INTEGER NOT NULL,depends_on_id TEXT NOT NULL,depends_on_version INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'valid',PRIMARY KEY(project_id,artifact_id,version,depends_on_id,depends_on_version));
+        CREATE TABLE IF NOT EXISTS checkpoints (checkpoint_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,kind TEXT NOT NULL,input_hash TEXT NOT NULL,document TEXT NOT NULL,updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS outcome_feedback (feedback_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,prompt_id TEXT NOT NULL,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,outcome TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS run_metrics (metric_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,stage TEXT NOT NULL,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,status TEXT NOT NULL,input_chars INTEGER NOT NULL,output_chars INTEGER NOT NULL,elapsed_ms INTEGER NOT NULL,retries INTEGER NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS score_cache (fingerprint TEXT PRIMARY KEY,response TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS score_calibration (model_id TEXT NOT NULL,benchmark_id TEXT NOT NULL,expected_score REAL NOT NULL,actual_score REAL NOT NULL,deviation REAL NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(model_id,benchmark_id));`)
+      const upsert = this.db.prepare(`INSERT OR IGNORE INTO projects_index(id,document,updated_at) VALUES(?,?,?)`)
+      for (const project of Object.values(this.state.projects.items || {})) {
+        upsert.run(project.id, JSON.stringify(project), project.updatedAt || '')
+      }
+    }
     const [projects, learned, assets] = await Promise.all([
       this.#read('projects'),
       this.#read('learned'),
@@ -89,6 +111,66 @@ export class StorageManager {
     const temporary = `${target}.${process.pid}.tmp`
     await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
     await rename(temporary, target)
+    if (name === 'projects' && this.db) {
+      const upsert = this.db.prepare(`INSERT INTO projects_index (id, document, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET document=excluded.document, updated_at=excluded.updated_at`)
+      this.db.exec('BEGIN')
+      try {
+        for (const project of Object.values(document.items || {})) upsert.run(project.id, JSON.stringify(project), project.updatedAt || '')
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+    }
+  }
+
+  #saveArtifactRecord(artifact) {
+    if (!this.db) throw new Error('artifact database is not open')
+    const projectId = String(artifact.project_id || '')
+    const artifactId = String(artifact.artifact_id || '')
+    const version = Number(artifact.version || 1)
+    const hash = createHash('sha256').update(JSON.stringify(artifact.content || {})).digest('hex')
+    this.db.prepare(`INSERT INTO artifacts (artifact_id,project_id,artifact_type,version,status,document,input_hash,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(artifactId, projectId, artifact.artifact_type, version, artifact.status, JSON.stringify(artifact), hash, artifact.created_at, artifact.updated_at)
+    const insertDependency = this.db.prepare(`INSERT OR IGNORE INTO artifact_dependencies
+      (project_id,artifact_id,version,depends_on_id,depends_on_version,status) VALUES (?,?,?,?,?,'valid')`)
+    for (const dependency of artifact.dependencies || []) {
+      if (dependency?.artifact_id && Number.isInteger(Number(dependency.version))) insertDependency.run(projectId, artifactId, version, dependency.artifact_id, Number(dependency.version))
+    }
+    this.#invalidateDependentArtifacts(projectId, artifactId, version)
+    return { ...artifact, input_hash: hash }
+  }
+
+  #invalidateDependentArtifacts(projectId, upstreamId, newVersion) {
+    const queue = [{ artifactId: upstreamId, maxVersion: newVersion }]
+    const visited = new Set()
+    const selectDependents = this.db.prepare(`SELECT DISTINCT a.artifact_id,a.version,a.document,d.depends_on_id,d.depends_on_version FROM artifacts a
+      JOIN artifact_dependencies d ON d.project_id=a.project_id AND d.artifact_id=a.artifact_id AND d.version=a.version
+      WHERE a.project_id=? AND d.depends_on_id=? AND d.status='valid' AND a.status!='superseded' AND (? < 0 OR d.depends_on_version < ?)`)
+    const updateArtifact = this.db.prepare('UPDATE artifacts SET status=?,document=?,updated_at=? WHERE project_id=? AND artifact_id=? AND version=?')
+    const staleEdges = this.db.prepare("UPDATE artifact_dependencies SET status='stale' WHERE project_id=? AND depends_on_id=? AND depends_on_version=? AND status='valid'")
+    while (queue.length) {
+      const current = queue.shift()
+      const rows = selectDependents.all(projectId, current.artifactId, current.maxVersion, current.maxVersion)
+      for (const row of rows) {
+        const key = `${row.artifact_id}:${row.version}`
+        if (visited.has(key)) continue
+        visited.add(key)
+        const artifact = JSON.parse(row.document)
+        artifact.status = 'blocked'
+        artifact.updated_at = new Date().toISOString()
+        artifact.quality = { ...(artifact.quality || {}), review_status: 'stale', invalidated_by: current.artifactId }
+        updateArtifact.run(artifact.status, JSON.stringify(artifact), artifact.updated_at, projectId, row.artifact_id, row.version)
+        staleEdges.run(projectId, row.depends_on_id, row.depends_on_version)
+        queue.push({ artifactId: row.artifact_id, maxVersion: -1 })
+      }
+    }
+  }
+
+  #nextArtifactVersion(projectId, artifactId) {
+    const row = this.db.prepare('SELECT MAX(version) AS version FROM artifacts WHERE project_id=? AND artifact_id=?').get(projectId, artifactId)
+    return Number(row?.version || 0) + 1
   }
 
   /** Serialize writes per document so two page actions cannot interleave. */
@@ -125,6 +207,109 @@ export class StorageManager {
     return this.state.projects.items[id]
   }
 
+  saveArtifactRecord(artifact) {
+    return this.#saveArtifactRecord(artifact)
+  }
+
+  listArtifacts(projectId, options = {}) {
+    if (!this.db) return []
+    const rows = this.db.prepare(`SELECT document FROM artifacts WHERE project_id=? AND (?='' OR artifact_type=?) AND (?='' OR status=?) ORDER BY artifact_type, artifact_id, version DESC`)
+      .all(projectId, options.type || '', options.type || '', options.status || '', options.status || '')
+    return rows.map((row) => JSON.parse(row.document))
+  }
+
+  latestArtifactVersions(projectId) {
+    if (!this.db) return {}
+    const rows = this.db.prepare('SELECT artifact_id, MAX(version) AS version FROM artifacts WHERE project_id=? GROUP BY artifact_id').all(projectId)
+    return Object.fromEntries(rows.map((row) => [row.artifact_id, row.version]))
+  }
+
+  artifactFreshness(projectId, artifactId, version = null) {
+    if (!this.db) return { valid: false, stale_dependencies: [] }
+    const sql = version == null
+      ? 'SELECT document FROM artifacts WHERE project_id=? AND artifact_id=? ORDER BY version DESC LIMIT 1'
+      : 'SELECT document FROM artifacts WHERE project_id=? AND artifact_id=? AND version=?'
+    const row = version == null ? this.db.prepare(sql).get(projectId, artifactId) : this.db.prepare(sql).get(projectId, artifactId, version)
+    if (!row) return { valid: false, stale_dependencies: [] }
+    const artifact = JSON.parse(row.document)
+    const latest = this.latestArtifactVersions(projectId)
+    const edgeRows = this.db.prepare('SELECT depends_on_id,depends_on_version,status FROM artifact_dependencies WHERE project_id=? AND artifact_id=? AND version=?').all(projectId, artifactId, artifact.version)
+    const stale = (artifact.dependencies || []).filter((item) => Number(latest[item.artifact_id] || 0) !== Number(item.version))
+    for (const edge of edgeRows) if (edge.status === 'stale' && !stale.some((item) => item.artifact_id === edge.depends_on_id && Number(item.version) === edge.depends_on_version)) stale.push({ artifact_id: edge.depends_on_id, version: edge.depends_on_version })
+    return { valid: stale.length === 0, stale_dependencies: stale }
+  }
+
+  async saveCheckpoint({ checkpointId, projectId = '', kind, inputHash, document }) {
+    if (!this.db) throw new Error('artifact database is not open')
+    this.db.prepare(`INSERT INTO checkpoints(checkpoint_id,project_id,kind,input_hash,document,updated_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(checkpoint_id) DO UPDATE SET document=excluded.document,updated_at=excluded.updated_at`)
+      .run(checkpointId, projectId, kind, inputHash, JSON.stringify(document), new Date().toISOString())
+  }
+
+  async saveArtifactFile({ artifactId, projectId, artifactType, version, status = 'draft', content, dependencies = [], inputCompleteness, quality } = {}) {
+    const artifact = createArtifact({ artifactId, artifactType, projectId, version, status, dependencies, content, inputCompleteness, quality, createdBy: 'storyboard-storage' })
+    const saved = this.#saveArtifactRecord(artifact)
+    return { ...artifact, input_hash: saved.input_hash }
+  }
+
+  async saveJob(job) {
+    if (!this.db) throw new Error('artifact database is not open')
+    const updatedAt = job.updated_at || new Date().toISOString()
+    this.db.prepare(`INSERT INTO jobs(job_id,project_id,kind,status,payload,updated_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(job_id) DO UPDATE SET status=excluded.status,payload=excluded.payload,updated_at=excluded.updated_at`)
+      .run(job.job_id, job.project_id || '', job.kind || '', job.status || '', JSON.stringify(job), updatedAt)
+  }
+
+  getJob(jobId) {
+    const row = this.db?.prepare('SELECT payload FROM jobs WHERE job_id=?').get(jobId)
+    return row ? JSON.parse(row.payload) : null
+  }
+
+  listJobs(projectId, { status = '' } = {}) {
+    if (!this.db) return []
+    const rows = this.db.prepare(`SELECT payload FROM jobs WHERE project_id=? AND (?='' OR status=?) ORDER BY updated_at DESC`).all(projectId, status, status)
+    return rows.map((row) => JSON.parse(row.payload))
+  }
+
+
+  loadCheckpoint(checkpointId, inputHash = '') {
+    if (!this.db) return null
+    const row = this.db.prepare('SELECT document,input_hash FROM checkpoints WHERE checkpoint_id=?').get(checkpointId)
+    if (!row || (inputHash && row.input_hash !== inputHash)) return null
+    return JSON.parse(row.document)
+  }
+
+  recordOutcome(feedback) {
+    if (!this.db) throw new Error('artifact database is not open')
+    return recordOutcomeFeedback(this.db, feedback)
+  }
+
+  outcomeAdjustedHints({ vendor = '', genre = '', modality = '', minSamples = 5 } = {}) {
+    const rate = this.outcomeRates({ vendor, genre, modality })
+    if (rate.total < minSamples || rate.success_rate == null) return { eligible: false, reason: 'insufficient_samples', sample_count: rate.total, hints: [] }
+    return { eligible: true, sample_count: rate.total, success_rate: rate.success_rate, hints: rate.success_rate >= 0.7 ? ['保留已验证动作/环境细节写法，并优先引用可复用视觉锚点'] : ['降低当前分类提示词偏好权重，先复核连续性失败原因'] }
+  }
+
+  outcomeRates(filters) {
+    if (!this.db) return { counts: {}, total: 0, success_rate: null }
+    return outcomeRates(this.db, filters)
+  }
+
+  recordMetric(metric) {
+    if (!this.db) throw new Error('artifact database is not open')
+    return recordRunMetric(this.db, metric)
+  }
+
+  summarizeMetrics(filters) {
+    if (!this.db) return []
+    return summarizeRunMetrics(this.db, filters)
+  }
+
+  cachedScore(fingerprint) { return this.db ? getScoreCache(this.db, fingerprint) : null }
+  cacheScore(fingerprint, response) { if (this.db) saveScoreCache(this.db, fingerprint, response) }
+  calibrateScore(input) { return this.db ? recordScoreCalibration(this.db, input) : null }
+  scoreCalibration(modelId = '') { return this.db ? scoreCalibrationSummary(this.db, modelId) : [] }
+
   /**
    * Insert or replace one project.
    * @returns {Promise<object>} the stored document.
@@ -134,14 +319,30 @@ export class StorageManager {
     const id = typeof input?.id === 'string' && input.id.trim() ? input.id.trim() : `proj_${randomUUID().slice(0, 8)}`
     const existing = this.state.projects.items[id]
     const version = Number(existing?.version ?? 0) + 1
+    const incomingShots = Array.isArray(input?.shots) ? input.shots : existing?.shots ?? []
+    const previousShots = Array.isArray(existing?.shots) ? existing.shots : []
+    const shots = incomingShots.map((shot) => {
+      const prior = previousShots.find((item) => String(item?.shot_id ?? item?.id) === String(shot?.shot_id ?? shot?.id))
+      if (!prior) return { ...shot, versions: Array.isArray(shot?.versions) ? shot.versions : [] }
+      const history = [...(Array.isArray(prior.versions) ? prior.versions : []), {
+        version: Number(existing?.version ?? 0) || 1,
+        updatedAt: existing?.updatedAt,
+        prompts: prior.prompts,
+        action: prior.action,
+        start_state: prior.start_state,
+        end_state: prior.end_state,
+      }].slice(-20)
+      return { ...shot, versions: history }
+    })
     const document = {
       id,
+      project_id: input?.meta?.filmProjectId || input?.meta?.project_id || id,
       version,
       title: String(input?.title ?? existing?.title ?? '未命名项目').slice(0, 120),
       script: String(input?.script ?? existing?.script ?? ''),
       meta: input?.meta ?? existing?.meta ?? {},
       assets: input?.assets ?? existing?.assets ?? { characters: [], scenes: [], props: [] },
-      shots: Array.isArray(input?.shots) ? input.shots : existing?.shots ?? [],
+      shots,
       learnedHints: input?.learnedHints ?? existing?.learnedHints ?? [],
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -162,6 +363,22 @@ export class StorageManager {
     }
     this.state.projects.items[id] = document
     await this.#write('projects')
+    const artifactId = `storyboard:${id}`
+    const artifactVersion = this.#nextArtifactVersion(document.project_id, artifactId)
+    const artifact = createArtifact({
+      artifactId,
+      artifactType: 'storyboard',
+      projectId: document.project_id,
+      version: artifactVersion,
+      status: document.meta?.partial ? 'generating' : 'draft',
+      createdBy: 'storyboard-engine',
+      sourceArtifacts: document.meta?.source_artifacts || [],
+      dependencies: document.meta?.dependencies || [],
+      content: { shots: document.shots, assets: document.assets, script_hash: createHash('sha256').update(document.script || '').digest('hex') },
+      inputCompleteness: document.meta?.input_completeness,
+      quality: { score: null, review_status: document.meta?.partial ? 'pending' : 'pending' },
+    })
+    this.#saveArtifactRecord(artifact)
     return document
   }
 

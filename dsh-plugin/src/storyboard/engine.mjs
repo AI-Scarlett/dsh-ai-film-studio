@@ -12,6 +12,8 @@ import { readFileSync } from 'node:fs'
 import { auditShotTiming, normalizeShotDuration, parseDurationInteger } from './timing.mjs'
 import { buildLanguageBrief, GENRE_STORIES, STYLE_GUIDES, resolveGenreProfile } from './language.mjs'
 import { PRODUCTION_CONSTRAINTS } from '../production-constraints.mjs'
+import { normalizeModality, STANDARD_MODALITIES } from './vendor-capabilities.mjs'
+import { compileShotPrompt } from './video-prompt-compiler.mjs'
 import {
   CULTURAL_STYLE_PRESETS,
   ETHNICITY_PRESETS,
@@ -190,7 +192,7 @@ export function publicRules(rules) {
       avoid: STYLE_GUIDES[item.id]?.avoid || "",
     })),
     vendors: rules.vendors.items,
-    modalities: rules.vendors.modalities,
+    modalities: STANDARD_MODALITIES,
     durations: Object.entries(DURATION_BUDGETS).map(([id, budget]) => ({
       id,
       zh: budget.zh,
@@ -221,8 +223,9 @@ export function resolveAxes(rules, meta = {}) {
   const vendors = (Array.isArray(meta.vendors) ? meta.vendors : [])
     .map((id) => rules.vendors.items.find((item) => item.id === id))
     .filter(Boolean)
-  const modalities = (Array.isArray(meta.modalities) ? meta.modalities : ['t2v', 'i2v'])
-    .filter((id) => ['t2v', 'i2v', 'v2v'].includes(id))
+  const modalities = [...new Set((Array.isArray(meta.modalities) ? meta.modalities : ['t2v', 'i2v'])
+    .map((id) => normalizeModality(id))
+    .filter((id) => STANDARD_MODALITIES.some((item) => item.id === id)))]
   const worldDefaults = normalizeWorldDefaults(meta?.world_defaults ?? meta)
   return { genres, style, budget, aspect, audio, vendors, modalities, worldDefaults }
 }
@@ -320,12 +323,15 @@ export function promptSlots(axes) {
 
 /** The slots as the model must fill them, grouped by modality. */
 function slotTemplate(axes) {
-  const grouped = { t2v: [], i2v: [], v2v: [] }
-  for (const slot of promptSlots(axes)) grouped[slot.modality].push(slot.vendor.id)
+  const grouped = Object.fromEntries(STANDARD_MODALITIES.map((item) => [item.id, []]))
+  for (const slot of promptSlots(axes)) {
+    if (!grouped[slot.modality]) grouped[slot.modality] = []
+    grouped[slot.modality].push(slot.vendor.id)
+  }
   const lines = []
   for (const modality of axes.modalities) {
     const ids = grouped[modality]
-    if (ids.length === 0) continue
+    if (!ids || ids.length === 0) continue
     lines.push(`    "${modality}": { ${ids.map((id) => `"${id}": "该厂商此模态的完整提示词"`).join(', ')} }`)
   }
   return lines.join(',\n')
@@ -391,13 +397,18 @@ export function normalizeKnownAssets(known) {
         ? Object.entries(source).map(([name, description]) => ({ name, description }))
         : []
     const seen = new Set()
+    const overflow = []
     for (const entry of entries) {
       const item = normalizeKnownEntry(entry, kind)
       if (!item || seen.has(item.name)) continue
       seen.add(item.name)
+      if (normalized[kind].length >= KNOWN_ASSET_LIMIT) {
+        overflow.push(item.name)
+        continue
+      }
       normalized[kind].push(item)
-      if (normalized[kind].length >= KNOWN_ASSET_LIMIT) break
     }
+    if (overflow.length) normalized.overflow = [...(normalized.overflow || []), { kind, names: overflow, extra: overflow.length }]
   }
   return normalized
 }
@@ -412,7 +423,10 @@ function knownEntitiesBlock(known, worldDefaults) {
     ...known.scenes.map((item) => `scene｜${item.name}｜${item.description || '（无描述）'}`),
     ...known.props.map((item) => `prop｜${item.name}｜${item.description || '（无描述）'}`),
   ]
-  return rows.length > 0 ? rows.join('\n') : '（无）'
+  const overflow = Array.isArray(known.overflow) && known.overflow.length
+    ? `\n【超数量上限，未静默丢弃】${known.overflow.map((item) => `${item.kind} 超出 ${item.extra} 个：${item.names.join('、')}`).join('；')}`
+    : ''
+  return rows.length > 0 ? `${rows.join('\n')}${overflow}` : '（无）'
 }
 
 /**
@@ -471,7 +485,7 @@ export function ensureKnownAssets(assets, known, worldDefaults = null) {
 export function buildAssetSystem(rules, meta, learned) {
   const axes = resolveAxes(rules, meta)
   const worldBrief = formatWorldDefaultsBrief(axes.worldDefaults)
-  return `你是视觉资产设定师。你只做静态设定图提示词：角色四视图、场景概念图、道具多角度图。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。${PRODUCTION_CONSTRAINTS}\n
+  return `你是视觉资产设定师。你只做静态设定图提示词：角色四视图、场景概念图、道具多角度图。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。
 
 ━━━━ 视觉风格（只控服化道、环境陈设、光影质感）━━━━
 【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
@@ -485,17 +499,14 @@ ${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 每个角色必须
 ━━━━ 投喂学习基因（优先于基线偏好）━━━━
 ${learnedBlock(learned)}
 
-━━━━ 全流程生产约束（锁定上下文；生成时逐条执行）━━━━
-${PRODUCTION_CONSTRAINTS}
-${Array.isArray(meta.production_findings) && meta.production_findings.length ? `\n【前置检查候选，必须核对来源并保留待确认状态】\n${JSON.stringify(meta.production_findings).slice(0, 8000)}\n` : ""}
-
 ━━━━ 资产设定铁律 ━━━━
-1. 角色：白底无背景全身四视图（正面、侧面、背面、面部特写），至少 2 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
+1. 角色：浅灰底或棋盘格底全身多视图（正面、侧面、背面、面部特写），至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
 2. 场景：16:9 宽画幅，画面无人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：白底无背景、多角度核心道具设定图；写清材质、尺寸感与磨损。
 4. 每个角色/场景/道具的关键特征词必须固定，供跨镜头复用；同一实体在不同批次里锚点不能漂移。
 5. 已锁定资产不要重复生成；拆解已识别的实体必须逐一输出，名称一致。
-6. 每项 prompt 控制在 150 字以内，优先写生物特征锚点、材质和光源，不展开成段落。
+6. 每项 prompt 控制在 250–350 字，必须同时给出中文 prompt 与英文 prompt_en；白色服装用浅灰底或棋盘格底，禁止纯白底白衣融底。角色多视图包含无头全身服装、侧面与背面全身、独立面部特写。
+7. 道具必须带母图 ID 与状态增量；破损/修复必须写清基于母图的局部修改，禁止平行另起一套外观。
 
 ━━━━ 禁止 ━━━━
 - 不写运镜、景别、镜头运动、时间轴。
@@ -515,13 +526,11 @@ export function buildAssetPrompt({ rules, meta, learned, scene, existing, known,
 【剧本拆解已识别的实体（必须逐一输出，名称保持一致）】
 ${knownEntitiesBlock(normalizeKnownAssets(known), axes.worldDefaults)}
 
-以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。每项 prompt 控制在 150 字以内，优先写生物骨相/肤色锚点、服化道材质和光源，不要展开成段落。
+以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。每项 prompt 控制在 250–350 字，同时输出中文和英文；白色服装避开纯白底。
 `
   return {
-    system: buildAssetSystem(rules, meta, learned),
-    prompt: `【全流程生产硬约束（preflight findings 为用户资料/剧本中已发现的候选）】
-${PRODUCTION_CONSTRAINTS}
-${worldBrief ? `项目服装/外貌默认：${worldBrief}\n` : ""}资产必须匹配人物档案与场景天气；拿不准的服装/状态不要补造，应在备注里标待确认。
+    system: `${buildAssetSystem(rules, meta, learned)}\n\n【阶段生产约束】${PRODUCTION_CONSTRAINTS}`,
+    prompt: `【阶段生产约束】只核对本阶段服装、材质和环境；发现候选问题标注 evidence 和待确认，不要无依据改事实。\n${worldBrief ? `项目服装/外貌默认：${worldBrief}\n` : ""}资产必须匹配人物档案与场景天气；拿不准的服装/状态不要补造，应在备注里标待确认。
 【任务】从下面的剧本片段中抽取本段需要的视觉资产，并写出可直接用于生图的设定提示词。
 ${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置检查候选】\n${JSON.stringify(meta.production_findings).slice(0, 8000)}\n不可静默删除候选中涉及的事实；证据不足则保留待确认，不要擅自编造修复。\n` : ""}
 
@@ -534,7 +543,7 @@ ${languageBrief ? `【题材/画面风格基线】\n${languageBrief}\n` : ''}
 ${scene.text}
 
 【抽取与写法要求】
-1. 角色：白底无背景的全身四视图设定图（正面、侧面、背面、面部特写），必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt 中把族裔特征具象化（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 2 个具体外观锚点，禁止抽象形容。
+1. 角色：浅灰底或棋盘格底全身多视图设定图（正面、侧面、背面、无头服装全身、独立面部特写），必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中把族裔特征具象化（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
 2. 场景：16:9 宽画幅，画面中不许出现人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：白底无背景，多角度核心道具设定图，写清材质、尺寸感与磨损。
 4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
@@ -544,13 +553,13 @@ ${scene.text}
 【输出 JSON 模板（只输出这个对象）】
 {
   "characters": [
-    { "id": "char_01", "name": "角色名", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "anchors": ["骨相/肤色/发质锚点", "服饰材质/配饰锚点"], "prompt": "白底无背景全身正面、侧面、背面及面部特写四视图设定图，…" }
+    { "id": "char_01", "name": "角色名", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "anchors": ["骨相/肤色/发质锚点", "服饰材质/配饰锚点", "第三锚点"], "prompt": "中文设定图提示词", "prompt_en": "English setting prompt", "background_mode": "light-gray|checker|16:9-empty" }
   ],
   "scenes": [
     { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "prompt": "16:9 宽画幅，无人物，…" }
   ],
   "props": [
-    { "id": "prop_01", "name": "道具名", "prompt": "白底无背景多角度核心道具设定图，…" }
+    { "id": "prop_01", "name": "道具名", "prompt": "中文道具设定", "prompt_en": "English prop prompt", "master_image_id": "prop_01_master", "state_delta": "基于母图的局部修改" }
   ]
 }`,
   }
@@ -584,7 +593,7 @@ export function buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots
     : '本档位不切分内部时间轴'
   return {
     system: buildSystem(rules, meta, learned),
-    prompt: `【全流程生产约束】\n${PRODUCTION_CONSTRAINTS}\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 8000)}\n` : ""}【任务】把下面的剧本片段拆成分镜，并为每个分镜写出指定厂商 × 模态的视频提示词。
+    prompt: `【全流程生产硬约束】规则引擎会在本阶段检查状态一致性；只根据可见证据写内容，不新增事实。\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 4000)}\n` : ""}【任务】把下面的剧本片段拆成分镜。模型只写镜头中间表示：动作过程、起止状态、资产 ID；不要一次写完整多厂商提示词。
 
 【本段剧本 · ${scene.title}】
 ${scene.text}
@@ -718,7 +727,7 @@ export function buildPlannedShotsPrompt({ rules, meta, learned, assets, plan, cr
   const indexes = plan.map((_, index) => index + 1).join('、')
   return {
     system: buildSystem(rules, meta, learned, "executor"),
-    prompt: `【全流程生产约束】\n${PRODUCTION_CONSTRAINTS}\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 8000)}\n` : ""}【任务】下面的镜头清单已经由剧本拆解固定，不要增删镜头、不要改动顺序。你只负责按清单为每一镜写 refs 与指定厂商 × 模态的视频提示词。
+    prompt: `【全流程生产硬约束】规则引擎会在本阶段检查状态一致性；只根据锁定镜头中间表示编译，不增删事实。\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 4000)}\n` : ""}【任务】下面的镜头清单已经由剧本拆解固定，不要增删镜头、不要改动顺序。你只负责按清单为每一镜写中间表示、refs 与指定厂商 × 模态的视频提示词。
 
 【可用资产（refs 只能填这些 id）】
 ${assetBlock(assets, axes.worldDefaults)}
@@ -785,13 +794,15 @@ export function buildShotRedrawPrompt({ rules, meta, learned, assets, shot, prev
   const axes = resolveAxes(rules, meta)
   const neighbour = (label, value) => {
     if (!value) return `（无${label}）`
-    return `第${value.shot_id}镜｜运镜：${value.camera ?? ''}｜动作：${value.action ?? ''}｜台词：${value.dialogue ?? ''}`
+    const start = typeof value.start_state === 'string' ? value.start_state : JSON.stringify(value.start_state || '')
+    const end = typeof value.end_state === 'string' ? value.end_state : JSON.stringify(value.end_state || '')
+    return `第${value.shot_id}镜｜运镜：${value.camera ?? ''}｜动作：${value.action ?? ''}｜台词：${value.dialogue ?? ''}｜起态：${start}｜止态：${end}`
   }
   return {
     system: buildSystem(rules, meta, learned, "redraw"),
-    prompt: `【全流程生产约束】\n${PRODUCTION_CONSTRAINTS}\n【任务】局部重绘单个分镜：只重写这一镜，保持与前后镜的衔接。
+    prompt: `【全流程生产硬约束】只根据锁定资产和前后镜状态修改；不新增剧情事实。\n【任务】局部重绘单个分镜：只重写这一镜，保持与前后镜的衔接。
 
-【可用资产】
+【资产锁定快照】
 ${assetBlock(assets, axes.worldDefaults)}
 
 ${languageBrief ? `【镜头语言调用基线】\n${languageBrief}\n` : ''}
@@ -812,6 +823,8 @@ ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
 2. 一镜一运；I2V 不重复参考图静态信息；V2V 不写新运镜。
 3. 每条提示词以「${PURITY.zh}」或「${PURITY.en}」收尾。
 4. 提示词写清导演台四要素：机位、站位、角度、光照；默认写实电影、35mm 胶片质感。
+5. 必须承接上一镜 end_state 作为本镜 start_state，并把本镜 end_state 交给下一镜。
+6. 重绘后必须能通过同一套质检与生产约束审计；空提示词不得当作完成。
 
 【输出 JSON 模板（只输出这个对象）】
 {
@@ -874,9 +887,10 @@ ${genes.map((gene, index) => `${index + 1}. ${gene}`).join('\n')}
 
 // --------------------------------------------------------------- enforcement ---
 
-/** Replacement for red line 5: abstract emotion words become impossible to shoot. */
-function deabstract(text) {
-  return String(text ?? '').replace(ABSTRACT_WORDS, '面部肌肉细微收紧')
+/** Abstract emotion words are flagged, never silently rewritten. */
+function flagAbstract(text) {
+  const value = String(text ?? '')
+  return ABSTRACT_WORDS.test(value)
 }
 
 /** Red line 4: V2V carries replacement variables, never a new camera instruction. */
@@ -906,12 +920,22 @@ function joinClause(value, clause, language) {
  * Enforce red lines 4 and 6 on one prompt string.
  * @returns {{text: string, notices: string[]}} the usable text and what changed.
  */
-export function enforcePrompt(text, { vendor, modality, audioMode }) {
+export function enforcePrompt(text, { vendor, modality, audioMode, shot } = {}) {
   const notices = []
+  if (shot) {
+    const compiled = compileShotPrompt(shot, {
+      vendor: vendor?.id || 'hailuo',
+      modality,
+      audioMode,
+    })
+    notices.push(...(compiled.warnings || []))
+    notices.push(...(compiled.errors || []))
+    return { text: compiled.compiled_prompt || '', notices, compilation: compiled }
+  }
   const language = vendor?.lang === 'en' ? 'en' : 'zh'
-  let value = deabstract(text).replace(/\s+/g, ' ').trim()
+  let value = String(text ?? '').replace(/\s+/g, ' ').trim()
   if (!value) return { text: '', notices: ['空提示词'] }
-  if (/[一-龥]/.test(value) && ABSTRACT_WORDS.test(String(text))) notices.push('已剔除抽象情绪词')
+  if (flagAbstract(value)) notices.push('抽象情绪词未改写，需定向重写')
 
   if (modality === 'v2v') {
     const stripped = dropCameraClauses(value)
@@ -938,17 +962,39 @@ export function enforcePrompt(text, { vendor, modality, audioMode }) {
   const hasPurity = language === 'en'
     ? /no subtitles|no on-screen text/i.test(value)
     : /无字幕|无画面文字/.test(value)
+  const limit = vendor?.limits?.[modality]
+  const unit = language === 'en' ? wordsForLimit(value) : value.length
+  const reserved = language === 'en' ? wordsForLimit(purity) + 2 : purity.length + 2
   if (!hasPurity) {
+    if (limit && unit + reserved > limit) {
+      value = clipKeepingTail(value, limit - reserved, language)
+      notices.push(language === 'en' ? `truncated to ${limit} words, purity lock kept` : `已截中间描述，纯净度尾句保留`)
+    }
     value = joinClause(value, purity, language)
     notices.push('已补齐无字幕声明')
-  }
-
-  const limit = vendor?.limits?.[modality]
-  if (limit && value.length > limit) {
-    value = `${value.slice(0, limit - 1)}…`
-    notices.push(`已截断到 ${limit} 字上限`)
+  } else if (limit && unit > limit) {
+    value = clipKeepingTail(value, limit, language)
+    notices.push(language === 'en' ? `truncated to ${limit} words, purity lock kept` : `已按厂商上限截中间描述，纯净度尾句保留`)
   }
   return { text: value, notices }
+}
+
+function wordsForLimit(text) {
+  return String(text || '').trim().split(/\s+/).filter(Boolean).length
+}
+
+function clipKeepingTail(text, budget, language) {
+  if (language === 'en') {
+    const tokens = String(text || '').trim().split(/\s+/).filter(Boolean)
+    if (tokens.length <= budget) return text
+    const head = Math.max(4, Math.ceil(budget * 0.6))
+    const tail = Math.max(4, budget - head)
+    return [...tokens.slice(0, head), '...', ...tokens.slice(-tail)].join(' ')
+  }
+  if (String(text).length <= budget) return text
+  const head = Math.max(8, Math.ceil(budget * 0.6))
+  const tail = Math.max(8, budget - head)
+  return `${String(text).slice(0, head)}…${String(text).slice(-tail)}`
 }
 
 /** Red line 1: clamp one duration to the picked integer-second budget. */
@@ -1005,18 +1051,19 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       cultural_style: raw?.cultural_style ?? raw?.culturalStyle ?? raw?.attire_system ?? knownChar?.cultural_style,
     }, worldDefaults)
     const anchors = (Array.isArray(raw?.anchors) ? raw.anchors : []).map((a) => String(a).trim()).filter(Boolean)
-    if (anchors.length < 2) {
-      anchors.push('服装材质需可复现')
-      notices.push(`角色「${name}」外观锚点不足 2 个，已补占位锚点`)
-    }
+    const missingAnchors = anchors.length < 3
+    if (missingAnchors) notices.push(`角色「${name}」外观锚点不足 3 个，已标记缺失，不进正式交付`)
     characters.push({
       id: take('characters', index),
       name,
       is_existing: locked.has(name),
       ethnicity: profile.ethnicity,
       cultural_style: profile.cultural_style,
-      anchors: anchors.slice(0, 4),
+      anchors: anchors.slice(0, 6),
+      missing_anchors: missingAnchors,
       prompt: String(raw?.prompt ?? '').trim(),
+      prompt_en: String(raw?.prompt_en ?? '').trim(),
+      background_mode: String(raw?.background_mode ?? '').trim(),
     })
   }
 
@@ -1030,6 +1077,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       is_existing: locked.has(name),
       lighting_tag: String(raw?.lighting_tag ?? '').trim(),
       prompt: String(raw?.prompt ?? '').trim(),
+      prompt_en: String(raw?.prompt_en ?? '').trim(),
     })
   }
 
@@ -1042,6 +1090,9 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       name,
       is_existing: locked.has(name),
       prompt: String(raw?.prompt ?? '').trim(),
+      prompt_en: String(raw?.prompt_en ?? '').trim(),
+      master_image_id: String(raw?.master_image_id ?? '').trim(),
+      state_delta: String(raw?.state_delta ?? '').trim(),
     })
   }
 
@@ -1065,6 +1116,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
   const slots = promptSlots(axes)
   const shots = []
   let cursor = startAt
+  let priorEndState = ""
   for (const [index, raw] of (Array.isArray(rawShots) ? rawShots : []).entries()) {
     const rawDuration = clampDuration(raw?.duration_sec, axes.budget)
     const action = String(raw?.action ?? '').trim()
@@ -1119,6 +1171,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
           vendor: slot.vendor,
           modality,
           audioMode: axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : 'native_sync',
+          shot: { ...raw, duration_sec: duration, action, dialogue, refs, source_prompt: value, prompt: value },
         })
         bucket[slot.vendor.id] = enforced.text
         for (const notice of enforced.notices) {
@@ -1130,13 +1183,12 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       if (Object.keys(bucket).length > 0) prompts[modality] = bucket
     }
 
-    const vendorNegatives = slots
-      .map((slot) => slot.vendor.negative)
-      .filter(Boolean)
-      .join('，')
-    const negative = [String(raw?.negative_prompt ?? '').trim(), vendorNegatives]
-      .filter(Boolean)
-      .join('，')
+    const negativesByVendor = {}
+    for (const slot of slots) {
+      const parts = [String(raw?.negative_prompt ?? '').trim(), slot.vendor.negative].filter(Boolean)
+      negativesByVendor[slot.vendor.id] = [...new Set(parts.join(slot.vendor.lang === 'en' ? ', ' : '，').split(/[,，]/).map((item) => item.trim()).filter(Boolean))].join(slot.vendor.lang === 'en' ? ', ' : '，')
+    }
+    const negative = negativesByVendor[slots[0]?.vendor?.id] || String(raw?.negative_prompt ?? '').trim()
     const transitionRaw = raw?.transition ?? raw?.editing_transition
     const transition = typeof transitionRaw === 'string'
       ? transitionRaw.trim()
@@ -1172,7 +1224,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       sfx: String(raw?.sfx ?? raw?.audio_mood?.ambient ?? '').trim(),
       lighting: String(raw?.lighting ?? raw?.light ?? '').trim(),
       transition,
-      ai_mode: String(raw?.ai_mode ?? raw?.pipeline_mode ?? (axes.modalities || []).join('/')).trim(),
+      ai_mode: normalizeModality(raw?.ai_mode ?? raw?.pipeline_mode) || String(raw?.ai_mode ?? raw?.pipeline_mode ?? (axes.modalities || []).join('/')).trim(),
       audio_mode: axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : 'native_sync',
       speech_seconds: timing.timing.total_seconds,
       speech_rate: timing.timing.rate,
@@ -1182,6 +1234,10 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       intent: String(raw?.intent ?? '').trim(),
       prompts,
       negative_prompt: negative,
+      negatives_by_vendor: negativesByVendor,
+      start_state: raw?.start_state || priorEndState,
+      end_state: raw?.end_state || '',
+      versions: Array.isArray(raw?.versions) ? raw.versions : [],
     }
     const fields = checkShotFields(shot)
     shot.field_check = fields.field_check
@@ -1190,6 +1246,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       notices.push(`第${shotId}镜缺少分镜字段：${fields.missing_fields.join('、')}`)
     }
     shots.push(shot)
+    priorEndState = shot.end_state || priorEndState
     cursor += duration
     const rawNum = typeof raw?.duration_sec === 'number'
       ? raw.duration_sec
@@ -1281,6 +1338,8 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       prompts: modelShot?.prompts && typeof modelShot.prompts === 'object' ? modelShot.prompts : {},
       negative_prompt: modelShot?.negative_prompt ?? '',
       intent: modelShot?.intent ?? '',
+      start_state: item?.start_state ?? modelShot?.start_state ?? planItems[position - 1]?.end_state,
+      end_state: item?.end_state ?? modelShot?.end_state,
     }
   })
 

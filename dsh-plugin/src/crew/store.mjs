@@ -7,6 +7,7 @@
  * half-written document.
  */
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { DatabaseSync } from "node:sqlite"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
@@ -30,6 +31,8 @@ export class CrewStore {
 
   async open() {
     await mkdir(this.dir, { recursive: true })
+    this.db = new DatabaseSync(join(this.dir, 'crew.sqlite'))
+    this.db.exec(`CREATE TABLE IF NOT EXISTS crew_outputs(project_id TEXT NOT NULL,role_id TEXT NOT NULL,version INTEGER NOT NULL,document TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,role_id,version)); CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);`)
     try {
       const parsed = JSON.parse(await readFile(this.path, "utf8"))
       if (parsed && typeof parsed === "object" && parsed.projects && typeof parsed.projects === "object") {
@@ -37,6 +40,10 @@ export class CrewStore {
       }
     } catch {
       this.state = JSON.parse(JSON.stringify(INITIAL))
+    }
+    const insert = this.db.prepare(`INSERT OR IGNORE INTO crew_outputs(project_id,role_id,version,document,updated_at) VALUES(?,?,?,?,?)`)
+    for (const [projectId, project] of Object.entries(this.state.projects || {})) {
+      for (const [roleId, output] of Object.entries(project.roles || {})) insert.run(projectId, roleId, Number(output.version || 1), JSON.stringify(output), output.updated_at || new Date().toISOString())
     }
     return this
   }
@@ -58,6 +65,11 @@ export class CrewStore {
     return project ? JSON.parse(JSON.stringify(project.roles ?? {})) : {}
   }
 
+  listVersions(projectId, roleId) {
+    if (!this.db) return []
+    return this.db.prepare('SELECT version,document,updated_at FROM crew_outputs WHERE project_id=? AND role_id=? ORDER BY version').all(projectId, roleId).map((row) => ({ version: row.version, updated_at: row.updated_at, data: JSON.parse(row.document) }))
+  }
+
   /** Return the exact saved role record. */
   get(projectId, roleId) {
     const value = this.state.projects?.[projectId]?.roles?.[roleId]
@@ -74,6 +86,9 @@ export class CrewStore {
     const entry = { ...output, role_id: roleId, project_id: projectId, version }
     project.roles[roleId] = entry
     await this.#write()
+    const updatedAt = entry.updated_at || new Date().toISOString()
+    this.db.prepare(`INSERT INTO crew_outputs(project_id,role_id,version,document,updated_at) VALUES(?,?,?,?,?)`)
+      .run(projectId, roleId, version, JSON.stringify(entry), updatedAt)
     return entry
   }
 }
