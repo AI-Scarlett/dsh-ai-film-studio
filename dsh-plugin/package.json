@@ -1,6 +1,6 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.10.18",
+  "version": "0.10.19",
   "description": "Standalone DSH sidebar workbench with an embedded project backend: AI screenwriter, evidence-backed end-to-end production-constraint audits, gated script review, screenplay breakdown, 12-role virtual crew, character visual profiles, and Storyboard Studio prompt generation.",
   "icon": "./icon.png",
   "license": "MIT",
@@ -41,6 +41,8 @@
     "./locale/*.json": "./locale/*.json"
   },
   "scripts": {
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "release:artifact": "node ../scripts/release-artifact.mjs",
+    "verify:release:artifact": "node ../scripts/release-artifact.mjs ../release/0.10.19/artifacts verify"
   }
 }
