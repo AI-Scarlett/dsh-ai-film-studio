@@ -155,6 +155,19 @@ test("crew role outputs normalize fractional shot durations to integer seconds",
   }
 })
 
+test("three production defenses stay separated from the roles that create the work", () => {
+  const byId = new Map(ROLES.map((role) => [role.id, role]))
+  assert.match(byId.get("01").system, /你只生产剧本/)
+  assert.match(byId.get("02").system, /你不写剧本/)
+  assert.match(byId.get("02").system, /洗得发白/)
+  assert.match(byId.get("09").system, /不得自审覆盖率/)
+  assert.match(byId.get("09").system, /BG_/)
+  assert.match(byId.get("04").system, /global_env_lock/)
+  assert.match(byId.get("11").system, /I2V_延续帧/)
+  assert.match(byId.get("12").system, /你不提取资产/)
+  assert.match(byId.get("12").system, /你不写分镜/)
+})
+
 test("crew roles 03, 07, 09, 10, 11 enforce orthogonal ethnicity and cultural_style", () => {
   const byId = new Map(ROLES.map((role) => [role.id, role]))
   assert.match(byId.get("03").system, /"ethnicity","cultural_style"/)

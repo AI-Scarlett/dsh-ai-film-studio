@@ -6998,7 +6998,7 @@ window.__ModuleLoader__.load({
           title: "跨镜连续性审核，下发可执行的返工单。",
           identityLayers: [
             "检查剧本 → 拆解 → 资产 → 每镜提示词 → 成片回填的纵向来源链：script_anchor 对原文，人物/服装/道具引用上游 ID，场景时间天气和状态变化必须可追溯。",
-            "按 evidence 分类为明确冲突（阻止交付）、待人工确认（意图/上下文不足）或建议；不能将角色有意拿旧衣、雨天室内仍干燥等有解释的创作选择机械报错。",
+            "防线二反向核对 09 的 A/B/C 资产，漏掉入画路人的 BG_ 编号就打回；防线三核对相邻镜站位、动作、手持道具、运镜惯性和同场环境锁。不提取资产，也不写分镜。",
           ],
           soul: "上一镜的错，下一镜必须还。",
           belief: ["连续性不是挑刺，是让观众不出戏。", "返工必须指名道姓：谁、哪个字段、怎么改。", "能裁掉的废帧，不要盲目重生成。"],
@@ -7867,17 +7867,17 @@ window.__ModuleLoader__.load({
 
       const roles = [
         { id: "01", name: "首席编剧 / 故事策划", dept: "剧本创作部", duty: "从故事或梗概生成单集剧本", needs: ["故事概要", "题材/集数/时长"], abilities: ["黄金前3秒", "30秒反转", "11模块结构", "可视觉化"], delivers: ["剧本正文", "项目信息/梗概/人物/大纲"], constraints: ["单集 600-800 字", "单句 ≤25 字", "不写镜头参数", "参考剧本审计候选，解释或修正上游明确矛盾，不要凭空补设定"], model: "强推理 + 长文本" },
-        { id: "02", name: "剧本医生 / 文学编辑", dept: "剧本创作部", duty: "独立挑错并给可替换修改片段", needs: ["剧本", "故事基线"], abilities: ["五维评分", "结构检查", "AI 可拍性", "A/B/C 分级"], delivers: ["评分/结构检查", "问题+建议", "医生稿"], constraints: ["只诊断不改核心", "丢场次/台词自动补齐", "检查场景/人物/服装/道具/天气等跨场次匹配并以原文证据列候选"], model: "强推理 + 结构化" },
+        { id: "02", name: "剧本医生 / 文学编辑", dept: "剧本创作部", duty: "独立挑错并给可替换修改片段", needs: ["剧本", "故事基线"], abilities: ["五维评分", "结构检查", "AI 可拍性", "A/B/C 分级"], delivers: ["评分/结构检查", "问题+建议", "医生稿"], constraints: ["只诊断不改核心", "防线一独立质检：材质、双手负载、室内外物理和文学套话，不由编剧自查", "1 处明确物理冲突即打回 01，未通过不得提取资产"], model: "强推理 + 结构化" },
         { id: "03", name: "人物关系设计师", dept: "剧本创作部", duty: "建立人物心理、关系、声纹、信息差与明确人设基线", needs: ["锁定剧本", "审核结果"], abilities: ["心理档案", "关系图谱", "信息差", "VOICE_ID", "为人物明确可核验的衣着/道具先验或标未设定"], delivers: ["CHAR_ID", "REL_ID", "VOICE_ID", "character baseline / known wardrobe and prop references"], constraints: ["不写五官/分场具体款式", "不改人物身份", "不得将未给出的服饰和物品说成已建立设定"], model: "强推理 + 数据库" },
-        { id: "04", name: "总导演 / 分镜导演", dept: "影视导演部", duty: "把剧本拆成 3-5 秒可执行分镜", needs: ["锁定剧本", "人物档案"], abilities: ["3-5s 单镜", "调度", "剪辑/声音", "15字段"], delivers: ["SHOT_ID", "分镜表", "叙事目的/转场"], constraints: ["不写焦段/布光", "不删场次/台词"], model: "影视专业 + 结构化" },
+        { id: "04", name: "总导演 / 分镜导演", dept: "影视导演部", duty: "把剧本拆成 3-5 秒可执行分镜", needs: ["锁定剧本", "人物档案", "09 的 A/B/C 资产"], abilities: ["3-5s 单镜", "场次环境锁", "起止状态", "15字段"], delivers: ["SHOT_ID", "global_env_lock", "start_state/end_state"], constraints: ["不写焦段/布光", "不删场次/台词", "不得自己签发连贯性通过"], model: "影视专业 + 结构化" },
         { id: "05", name: "摄影指导（DP）", dept: "影视导演部", duty: "把导演意图落成摄影参数和单一运镜", needs: ["04 分镜"], abilities: ["焦段/机位/构图", "布光/色温", "180°轴线", "AI 运镜"], delivers: ["摄影参数表", "轴线锁"], constraints: ["不改景别/时长/叙事", "同场主光方向一致", "保留场次时间/天气/环境与服装湿污状态连续"], model: "影视专业 + 结构化" },
         { id: "06", name: "表演指导", dept: "影视导演部", duty: "把情绪拆成物理微表情和读秒", needs: ["04 分镜", "03 人物"], abilities: ["起止姿态", "微表情", "台词读秒", "微时间轴"], delivers: ["表演表", "台词时长校验"], constraints: ["单镜 1 情绪 + 1 动作", "台词不超时"], model: "影视专业 + 结构化" },
         { id: "07", name: "角色造型设计师", dept: "影视美术部", duty: "锁定角色生物 DNA 与白底四视图，并明确分离族裔和基础服饰体系", needs: ["03 人物档案中的 ethnicity / cultural_style"], abilities: ["LOCKED 生物族裔视觉锚点", "肤色/骨相/眼型/发质锚点", "cultural_style 基础装束", "四视图", "表情基准"], delivers: ["visual_dna_locked.ethnicity / ethnicity_visual_anchors", "base_reference_sheet_spec.cultural_style / base_attire", "一致性锚点"], constraints: ["族裔只决定外貌，不自动决定服饰", "基础装束服从 cultural_style 与时代", "分场换装交由 09", "白底无背景", "查看剧本/资产逻辑预检候选，锁定有依据的状态锚点"], model: "影视美术 + 结构化" },
         { id: "08", name: "场景美术设计师", dept: "影视美术部", duty: "锁定空间拓扑与无人物空镜", needs: ["剧本", "04 分镜"], abilities: ["空间拓扑", "空镜", "光照变体"], delivers: ["SCENE_ID", "场景资产"], constraints: ["无人物", "无文字/商标"], model: "影视美术 + 结构化" },
-        { id: "09", name: "道具与服装设计师", dept: "影视美术部", duty: "管理换装、道具尺寸与状态时间线", needs: ["03/04/07", "各场环境/天气/时间上下文"], abilities: ["分场换装", "白底道具", "物理尺寸", "状态追踪", "同角色衣物引用/状态变更审计"], delivers: ["COSTUME_ID", "PROP_ID", "状态时间线", "scene/block look 清单"], constraints: ["不改 07 DNA", "状态剧变须有剧本依据", "新衣物指代须可回溯；状态改变要延续到后镜"], model: "影视美术 + 结构化" },
+        { id: "09", name: "道具与服装设计师", dept: "影视美术部", duty: "管理换装、道具尺寸与状态时间线", needs: ["03/04/07", "各场环境/天气/时间上下文"], abilities: ["分场换装", "白底道具", "物理尺寸", "状态追踪", "同角色衣物引用/状态变更审计"], delivers: ["COSTUME_ID", "PROP_ID", "状态时间线", "scene/block look 清单"], constraints: ["不改 07 DNA", "防线二只提取不自审：A 固定 ID，B 必须 BG_ 编号和 15 字锚点，C 只登记临时道具", "覆盖率由 12 反向扫描"], model: "影视美术 + 结构化" },
         { id: "10", name: "AI 图像提示词工程师", dept: "AI 视频制作部", duty: "把上游资产翻成图像/首帧提示词", needs: ["04/05/07/08/09"], abilities: ["资产图", "I2V 首帧", "参考槽位", "负面词"], delivers: ["image prompt", "参考图槽位"], constraints: ["不捏造资产", "画面无文字/水印", "提示词不得偏离锁定服装/道具状态和场景天气锚点"], model: "多厂商 + 严格 JSON" },
-        { id: "11", name: "AI 视频提示词工程师", dept: "AI 视频制作部", duty: "把分镜/资产翻成视频模型提示词", needs: ["04/05/06/07/09"], abilities: ["I2V/R2V/首尾帧", "3-5s 微时间轴", "原生音频", "多厂商槽位"], delivers: ["每镜 prompts", "negative", "音频配置"], constraints: ["单镜单运镜", "不删台词", "无字幕/BGM", "保持服装、道具和天气状态锚点连续"], model: "多厂商 + 严格 JSON" },
-        { id: "12", name: "连续性监制 / 质量审核", dept: "AI 视频制作部", duty: "跨镜连续性审核与定向返工", needs: ["资产", "生成结果"], abilities: ["轴线/服装/道具", "伪影/伪字幕", "A/B/C 分级", "REWORK_ID"], delivers: ["REVIEW", "REWORK_ID", "裁剪建议", "证据和人工确认状态"], constraints: ["每条返工锁定责任岗位", "A 级清零才放行", "区分明确冲突和创意意图候选"], model: "多模态视觉理解" },
+        { id: "11", name: "AI 视频提示词工程师", dept: "AI 视频制作部", duty: "把分镜/资产翻成视频模型提示词", needs: ["04/05/06/07/09"], abilities: ["I2V/R2V/首尾帧", "3-5s 微时间轴", "原生音频", "多厂商槽位"], delivers: ["每镜 prompts", "negative", "音频配置"], constraints: ["单镜单运镜", "同场 prompt 原样带 global_env_lock", "连续动作、相似构图变化和复杂道具交互必须 I2V_延续帧，禁止纯文生"], model: "多厂商 + 严格 JSON" },
+        { id: "12", name: "连续性监制 / 质量审核", dept: "AI 视频制作部", duty: "跨镜连续性审核与定向返工", needs: ["资产", "生成结果"], abilities: ["轴线/服装/道具", "伪影/伪字幕", "A/B/C 分级", "REWORK_ID"], delivers: ["REVIEW", "REWORK_ID", "裁剪建议", "证据和人工确认状态"], constraints: ["不提取资产、不写分镜", "漏提 BG_ 打回 09", "状态或环境锁断裂打回 04/11"], model: "多模态视觉理解" },
       ]
       const roleCard = (role) => h("article", { key: role.id, className: "fs-role-card" },
         h("div", { className: "fs-crew-head" },

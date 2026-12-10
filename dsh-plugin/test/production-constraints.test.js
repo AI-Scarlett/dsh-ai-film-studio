@@ -27,6 +27,15 @@ test("production rules scan wardrobe references, physical action, state resets a
   for (const finding of findings) assert.ok(text.includes(finding.evidence), "every rule finding has a verbatim evidence excerpt")
 })
 
+test("defense one blocks illegal material and environment combinations without flagging legal fabric wear", () => {
+  const illegal = "她穿着那件洗得发白的塑料雨衣。密闭室内，衣角狂飘。暴雨中她站在室外，衣服干爽。"
+  const findings = detectDeterministicFindings({ stage: "screenplay", text: illegal, context: { characters: [] } })
+  assert.equal(findings.filter((item) => item.severity === "blocker").length >= 3, true)
+  assert.ok(findings.some((item) => item.category === "material_state" && illegal.includes(item.evidence)))
+  const legal = detectDeterministicFindings({ stage: "screenplay", text: "旧棉外套洗得发白，袖口起球。", context: { characters: [] } })
+  assert.equal(legal.some((item) => item.category === "material_state"), false)
+})
+
 test("known wardrobe evidence suppresses only the unresolved-reference candidate", () => {
   const findings = detectDeterministicFindings({
     stage: "screenplay",
