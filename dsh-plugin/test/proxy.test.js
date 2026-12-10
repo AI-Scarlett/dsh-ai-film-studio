@@ -127,7 +127,7 @@ test("a gateway failure is reported as a structured envelope", async () => {
   await handler({ gateway: { callGateway: async () => { throw error } } })(
     fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/call`, body: { tool: "film_get_project", args: { project_id: "x" } } }), res)
   await settle(res)
-  assert.equal(res.status, 200)
+  assert.equal(res.status, 404)
   assert.deepEqual(res.json(), {
     ok: false,
     error: { code: "not_found", message: "project not found", status: 404 },
@@ -312,7 +312,7 @@ test("state reports running and disk plugin versions and update-plugin invokes t
   const failRes = new FakeResponse()
   await failingHandler(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), failRes)
   await settle(failRes)
-  assert.equal(failRes.status, 200)
+  assert.equal(failRes.status, 502)
   assert.equal(failRes.json().ok, false)
   assert.match(failRes.json().error.message, /network unreachable/)
 })

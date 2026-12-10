@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { buildCrewPrompt, publicRoles, ROLES } from "../src/crew/roles.mjs"
+import { buildCrewPrompt, GLOBAL_RULES, publicRoles, ROLES } from "../src/crew/roles.mjs"
 import { CrewStore } from "../src/crew/store.mjs"
 import { runCrewRole } from "../src/crew/runner.mjs"
 
@@ -31,6 +31,8 @@ test("the crew exposes the 12 fixed V2 roles", () => {
   assert.equal(roles[11].name, "连续性监制 / 质量审核")
   assert.equal("system" in roles[0], false, "system prompts stay on the Host")
   assert.match(ROLES[0].system, /统一预算/)
+  assert.match(ROLES[1].system, /hardTurn/)
+  assert.doesNotMatch(GLOBAL_RULES, /先给人类可读/)
   assert.match(ROLES[11].system, /REWORK_ID/)
 })
 

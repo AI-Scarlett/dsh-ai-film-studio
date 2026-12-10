@@ -1084,8 +1084,9 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       duration = clampDuration(Math.max(rawDuration, timing.recommended_seconds), axes.budget)
     }
     const actions = action.split(/[；;。\n]+/).map((part) => part.trim()).filter(Boolean)
-    if (actions.length > 3) {
-      notices.push(`第${shotOffset + index + 1}镜写了 ${actions.length} 个动作，建议拆成每镜不超过 3 个`)
+    const actionLimit = Number(axes?.budget?.maxActions) || 3
+    if (actions.length > actionLimit) {
+      notices.push(`第${shotOffset + index + 1}镜写了 ${actions.length} 个动作，当前时长档最多 ${actionLimit} 个`)
     }
     const shotId = shotOffset + index + 1
     if (timing.over_budget) {
@@ -1265,6 +1266,7 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       composition: modelShot?.composition ?? item?.composition,
       image_description: modelShot?.image_description ?? item?.image_description,
       action: item?.action,
+      beat_id: item?.beat_id ?? modelShot?.beat_id,
       expression: modelShot?.expression ?? item?.expression,
       emotion: modelShot?.emotion ?? item?.emotion,
       language_reason: modelShot?.language_reason ?? item?.language_reason,

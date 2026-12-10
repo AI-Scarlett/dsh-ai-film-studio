@@ -1363,8 +1363,9 @@ export async function decomposeScreenplay(bridge, request = {}) {
       items: [...(resumable.merged.items || [])],
       scenes: [...(resumable.merged.scenes || [])],
       shots: [...(resumable.merged.shots || [])],
+      beats: [...(resumable.merged.beats || [])],
     }
-    : { dialogues: [], characters: [], items: [], scenes: [], shots: [] }
+    : { dialogues: [], characters: [], items: [], scenes: [], shots: [], beats: [] }
   const completed = new Set(resumable ? resumable.completed || [] : [])
   const saveCheckpoint = () => saveDecomposeCheckpoint(checkpointPath, {
     version: 1,
@@ -1387,7 +1388,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
       : `已分段：共 ${chunks.length} 段，准备开始`,
   })
   const collect = (payload) => {
-    for (const key of ["dialogues", "characters", "items", "scenes", "shots"]) {
+    for (const key of ["dialogues", "characters", "items", "scenes", "shots", "beats"]) {
       if (Array.isArray(payload?.[key])) merged[key].push(...payload[key])
     }
   }
@@ -1705,40 +1706,6 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null 
         } catch (error) {
           send(res, Number(error.status) || 400, { ok: false, error: { code: error.code || "BAD_REQUEST", message: String(error.message || error) } })
         }
-        return
-      }
-      if (req.method === "GET" && path === "/audits") {
-        if (!auditStore?.list) {
-          send(res, 200, { ok: true, result: { audits: [] } })
-          return
-        }
-        const projectId = url.searchParams.get("project_id") || ""
-        const rows = auditStore.list(projectId).slice(0, 30)
-        send(res, 200, { ok: true, result: { audits: rows } })
-        return
-      }
-      if (req.method === "POST" && path === "/audit") {
-        const payload = await readJsonBody(req, 2 * 1024 * 1024)
-        if (!bridge) {
-          send(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
-          return
-        }
-        const sourceText = payload?.text ?? payload?.body
-        if (typeof sourceText !== "string" || !sourceText.trim()) {
-          send(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "text is required" } })
-          return
-        }
-        const audit = await auditProductionArtifact({
-          bridge,
-          stage: payload?.stage || "screenplay",
-          text: sourceText,
-          context: { ...(payload.project || {}), ...(payload.context || {}) },
-          selection: payload?.model || payload?.selection,
-        })
-        const record = auditStore?.save
-          ? await auditStore.save({ projectId: payload?.project_id || "", audit, fingerprint: ProductionAuditStore.fingerprint(audit.stage, sourceText), sourceType: "manual", sourceId: payload?.source_id || "" })
-          : audit
-        send(res, 200, { ok: true, result: record })
         return
       }
       if (!bridge && !["/audits"].includes(path)) {

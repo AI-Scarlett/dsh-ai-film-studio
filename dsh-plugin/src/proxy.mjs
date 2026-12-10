@@ -180,7 +180,7 @@ export function createProxyHandler({
       const code = error?.code || "GATEWAY_ERROR"
       const status = typeof error?.status === "number" ? error.status : 502
       logger?.warn?.(`film-studio proxy: ${tool.name} failed: ${error?.message || error}`)
-      json(res, 200, { ok: false, error: { code, message: String(error?.message || error), status } })
+      json(res, status, { ok: false, error: { code, message: String(error?.message || error), status } })
     }
   }
 
@@ -217,7 +217,7 @@ export function createProxyHandler({
       const parsed = text ? JSON.parse(text) : {}
       if (!upstream.ok) {
         const error = parsed?.error || {}
-        json(res, 200, { ok: false, error: { code: error.code || "UPLOAD_FAILED", message: error.message || `gateway returned ${upstream.status}`, status: upstream.status } })
+        json(res, upstream.status || 502, { ok: false, error: { code: error.code || "UPLOAD_FAILED", message: error.message || `gateway returned ${upstream.status}`, status: upstream.status } })
         return
       }
       json(res, 200, { ok: true, result: parsed })
@@ -234,7 +234,7 @@ export function createProxyHandler({
       json(res, 200, { ok: true, result })
     } catch (error) {
       logger?.warn?.(`film-studio proxy: plugin update failed: ${error?.message || error}`)
-      json(res, 200, { ok: false, error: { code: error?.code || "UPDATE_FAILED", message: String(error?.message || error) } })
+      json(res, 502, { ok: false, error: { code: error?.code || "UPDATE_FAILED", message: String(error?.message || error) } })
     }
   }
 

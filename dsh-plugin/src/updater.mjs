@@ -6,7 +6,7 @@ import { join } from "node:path"
 export const PACKAGE_NAME = "dsh-ai-film-studio"
 export const DEFAULT_UPDATE_REPO = "github:AI-Scarlett/dsh-ai-film-studio"
 
-const REPO_SPEC_PATTERN = /^[A-Za-z0-9._:/@-]{3,200}$/
+const REPO_SPEC_PATTERN = /^[A-Za-z0-9._:/@#-]{3,220}$/
 
 export function readPluginVersion(packageUrl = new URL("../../package.json", import.meta.url)) {
   try {
@@ -113,6 +113,11 @@ export async function executePluginUpdate({
   timeoutMs = 90000,
 } = {}) {
   const targetSpec = typeof repoSpec === "string" ? repoSpec.trim() : ""
+  if (!/#(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)$/.test(targetSpec)) {
+    const error = new Error("更新源必须锁定 commit 或版本标签，不能安装浮动的最新代码。")
+    error.code = "UNPINNED_REPO_SPEC"
+    throw error
+  }
   if (!REPO_SPEC_PATTERN.test(targetSpec)) {
     const error = new Error("Invalid plugin repository specification.")
     error.code = "INVALID_REPO_SPEC"

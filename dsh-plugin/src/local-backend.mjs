@@ -101,11 +101,23 @@ export function resolveDataDir(config = {}) {
   return join(home, "film-studio-data")
 }
 
+export const PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/
+export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+const UPLOAD_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm", "mov", "mp3", "wav", "json", "txt", "md"])
+
+export function assertProjectId(projectId) {
+  const value = String(projectId || "")
+  if (!PROJECT_ID_PATTERN.test(value)) {
+    throw localError("invalid_project_id", "project_id contains unsupported characters", 400)
+  }
+  return value
+}
+
 export function createLocalBackend(config = {}) {
   const dataDir = resolveDataDir(config)
   const projectsRoot = join(dataDir, "projects")
 
-  const projectDir = (projectId) => join(projectsRoot, projectId)
+  const projectDir = (projectId) => join(projectsRoot, assertProjectId(projectId))
   const projectFile = (projectId) => join(projectDir(projectId), "project.json")
   const revisionsDir = (projectId) => join(projectDir(projectId), "revisions")
 
@@ -163,7 +175,6 @@ export function createLocalBackend(config = {}) {
   }
 
   async function persist(project, event) {
-    return withProjectWrite(project.project_id, async () => {
       await open()
       const revision = Number(project.revision || 0) + 1
       project.revision = revision
@@ -175,7 +186,6 @@ export function createLocalBackend(config = {}) {
       await atomicWrite(join(revisionsDir(project.project_id), `${revision}.json`), JSON.stringify(snapshot, null, 2))
       await pruneRevisions(project.project_id)
       return project
-    })
   }
 
   async function listProjects() {
@@ -216,6 +226,15 @@ export function createLocalBackend(config = {}) {
 
   function route(path) {
     return new URL(path, "http://film-studio.local")
+  }
+
+  async function mutateProject(projectId, event, change) {
+    return withProjectWrite(projectId, async () => {
+      const project = await readProject(projectId)
+      const result = await change(project)
+      await persist(project, event)
+      return result === undefined ? project : result
+    })
   }
 
   async function callGateway({ method, path, args = {}, body } = {}) {
@@ -270,7 +289,7 @@ export function createLocalBackend(config = {}) {
       return readProject(projectId)
     }
     if (url.pathname === `/api/projects/${projectId}` && methodName === "PUT") {
-      const project = await readProject(projectId)
+      return mutateProject(projectId, "project_updated", async (project) => {
       if (body?.name !== undefined) {
         if (!String(body.name).trim()) throw localError("invalid_payload", "project name is required", 400)
         project.name = String(body.name).trim()
@@ -295,16 +314,15 @@ export function createLocalBackend(config = {}) {
           ...(body?.default_cultural_style !== undefined ? { cultural_style: body.default_cultural_style } : {}),
         })
       }
-      await persist(project, "project_updated")
       return project
+      })
     }
 
-    const project = await readProject(projectId)
-
     if (url.pathname === `/api/projects/${projectId}/analysis` && methodName === "POST") {
+      return mutateProject(projectId, "analysis_imported", async (project) => {
       const latest = project.screenplays[project.screenplays.length - 1]
       if (!latest) throw localError("screenplay_required", "save a screenplay before importing its breakdown", 409)
-      if (latest.status !== "approved") throw localError("screenplay_review_required", "approve the screenplay before importing its breakdown", 409)
+      if (!["approved", "locked"].includes(latest.status)) throw localError("screenplay_review_required", "approve or lock the screenplay before importing its breakdown", 409)
       const declared = body?.screenplay_version ?? body?.source?.screenplay_version
       if (declared !== undefined && Number(declared) !== Number(latest.version)) {
         throw localError("screenplay_version_mismatch", "breakdown does not match the latest screenplay version", 409)
@@ -333,11 +351,12 @@ export function createLocalBackend(config = {}) {
         }
       }
       project.stage = "analysis_imported"
-      await persist(project, "analysis_imported")
       return document
+      })
     }
 
     if (url.pathname === `/api/projects/${projectId}/screenplay` && methodName === "PUT") {
+      return mutateProject(projectId, "screenplay_saved", async (project) => {
       const current = project.screenplays[project.screenplays.length - 1]
       if (current?.status === "locked") throw localError("locked", "locked screenplay cannot be overwritten", 409)
       if (current?.status === "approved" && body?.revision_request !== true) {
@@ -355,21 +374,24 @@ export function createLocalBackend(config = {}) {
       if (!item.body.trim()) throw localError("invalid_payload", "screenplay body is required", 400)
       project.screenplays.push(item)
       project.stage = "screenplay"
-      await persist(project, "screenplay_saved")
       return item
+      })
     }
 
     if (url.pathname === `/api/projects/${projectId}/characters` && methodName === "PUT") {
-      project.characters = normalizeCharacterItems(body?.items)
-      await persist(project, "characters_saved")
-      return { characters: project.characters }
+      return mutateProject(projectId, "characters_saved", async (project) => {
+        project.characters = normalizeCharacterItems(body?.items)
+        return { characters: project.characters }
+      })
     }
     if (url.pathname === `/api/projects/${projectId}/scenes` && methodName === "PUT") {
-      project.locations = Array.isArray(body?.items) ? clone(body.items) : []
-      await persist(project, "locations_saved")
-      return { locations: project.locations }
+      return mutateProject(projectId, "locations_saved", async (project) => {
+        project.locations = Array.isArray(body?.items) ? clone(body.items) : []
+        return { locations: project.locations }
+      })
     }
     if (url.pathname === `/api/projects/${projectId}/storyboards` && methodName === "POST") {
+      return mutateProject(projectId, "storyboard_created", async (project) => {
       const item = {
         storyboard_id: newId("storyboard"),
         title: String(body?.title || "分镜表"),
@@ -378,10 +400,11 @@ export function createLocalBackend(config = {}) {
       }
       project.storyboards.push(item)
       project.stage = "storyboard"
-      await persist(project, "storyboard_created")
       return item
+      })
     }
     if (url.pathname === `/api/projects/${projectId}/shots/apply` && methodName === "POST") {
+      return mutateProject(projectId, "shot_prompts_applied", async (project) => {
       const patches = Array.isArray(body?.shots) ? body.shots : []
       if (patches.length === 0) throw localError("invalid_payload", "shots must not be empty", 400)
       const editable = new Set(["prompt", "negative_prompt", "reference_assets", "parameters", "duration_seconds", "seed", "scene_id"])
@@ -402,11 +425,12 @@ export function createLocalBackend(config = {}) {
         }
         shot.updated_at = now()
       }
-      await persist(project, "shot_prompts_applied")
       return resolved.map(([shot]) => shot)
+      })
     }
     const shotMatch = url.pathname.match(new RegExp(`^/api/projects/${projectId}/shots/([^/]+)$`))
     if (shotMatch && methodName === "PUT") {
+      return mutateProject(projectId, "shot_updated", async (project) => {
       const shot = project.shots.find((item) => item.shot_id === decodeURIComponent(shotMatch[1]) || item.id === decodeURIComponent(shotMatch[1]))
       if (!shot) throw localError("not_found", "shot not found", 404)
       if (body?.duration_seconds !== undefined && body?.duration_seconds !== null) {
@@ -420,11 +444,12 @@ export function createLocalBackend(config = {}) {
           : value
       }
       shot.updated_at = now()
-      await persist(project, "shot_updated")
       return shot
+      })
     }
 
     if (url.pathname === "/api/reviews" && methodName === "POST") {
+      return mutateProject(projectId, "review_recorded", async (project) => {
       const decision = String(body?.decision || "")
       if (!["approved", "rejected", "needs_review"].includes(decision)) throw localError("invalid_review", "invalid review decision", 400)
       const review = {
@@ -445,20 +470,21 @@ export function createLocalBackend(config = {}) {
         if (item) item.review_status = decision
       }
       project.reviews.push(review)
-      await persist(project, "review_recorded")
       return review
+      })
     }
 
     if (url.pathname === `/api/projects/${projectId}/skip` && methodName === "POST") {
+      return mutateProject(projectId, "stage_skipped", async (project) => {
       const entry = {
         stage: String(body?.stage || ""),
         reason: String(body?.reason || ""),
         skipped_at: now(),
       }
-      if (!entry.stage.trim()) throw localError("invalid_payload", "stage is required", 400)
+      if (!entry.stage.trim() || !entry.reason.trim()) throw localError("invalid_payload", "stage and reason are required", 400)
       project.skipped_stages.push(entry)
-      await persist(project, "stage_skipped")
       return entry
+      })
     }
 
     if (url.pathname === `/api/projects/${projectId}/revisions` && methodName === "GET") {
@@ -481,6 +507,7 @@ export function createLocalBackend(config = {}) {
     }
 
     if (url.pathname === `/api/projects/${projectId}/export` && methodName === "POST") {
+      return mutateProject(projectId, "project_exported", async (project) => {
       const destination = join(dataDir, "exports", projectId)
       await mkdir(destination, { recursive: true })
       const target = join(destination, "project.json")
@@ -488,8 +515,8 @@ export function createLocalBackend(config = {}) {
       const record = { export_id: newId("export"), path: target, status: "completed", created_at: now() }
       project.exports.push(record)
       project.stage = "exported"
-      await persist(project, "project_exported")
       return record
+      })
     }
 
     throw localError("not_found", `unknown local route ${methodName} ${url.pathname}`, 404)
@@ -511,19 +538,23 @@ export function createLocalBackend(config = {}) {
       throw localError("not_found", `unknown local upload route ${url.pathname}`, 404)
     }
     const projectId = args.project_id || ""
-    const project = await readProject(projectId)
+    assertProjectId(projectId)
+    return mutateProject(projectId, "asset_uploaded", async (project) => {
     const kind = String(query.kind || "image")
     const filename = String(query.filename || "upload.bin").replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 120) || "upload.bin"
     const content = await readBody(body)
     if (content.length === 0) throw localError("empty_upload", "request body is empty", 400)
-    const destination = join(dataDir, "ingest", projectId)
+    if (content.length > MAX_UPLOAD_BYTES) throw localError("upload_too_large", "upload exceeds 200 MB", 413)
+    const extension = filename.split(".").pop()?.toLowerCase() || ""
+    if (!UPLOAD_EXTENSIONS.has(extension)) throw localError("unsupported_upload", "file type is not accepted", 415)
+    const destination = join(dataDir, "ingest", assertProjectId(projectId))
     await mkdir(destination, { recursive: true })
     const target = join(destination, `${newId("upload")}-${filename}`)
     await writeFile(target, content)
     const asset = { asset_id: newId("asset"), path: target, kind, source: "upload", bytes: content.length, created_at: now() }
     project.assets.push(asset)
-    await persist(project, "asset_uploaded")
     return new Response(JSON.stringify(asset), { status: 200, headers: { "content-type": "application/json", ...headers } })
+    })
   }
 
   return {

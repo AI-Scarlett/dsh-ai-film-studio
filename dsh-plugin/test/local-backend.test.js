@@ -113,6 +113,18 @@ test("the embedded backend uploads an asset and returns a normal response", asyn
       args: { project_id: project.project_id },
     })
     assert.equal(loaded.assets[0].kind, "image")
+    await assert.rejects(() => backend.callGatewayRaw({
+      path: "/api/projects/{project_id}/assets/upload",
+      args: { project_id: "../escape" },
+      query: { kind: "image", filename: "ref.png" },
+      body: (async function* () { yield Buffer.from("png") })(),
+    }), /not found|unsupported characters/)
+    await assert.rejects(() => backend.callGatewayRaw({
+      path: "/api/projects/{project_id}/assets/upload",
+      args: { project_id: project.project_id },
+      query: { kind: "image", filename: "payload.exe" },
+      body: (async function* () { yield Buffer.from("exe") })(),
+    }), /file type/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

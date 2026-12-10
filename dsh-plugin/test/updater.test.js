@@ -87,6 +87,7 @@ test("executePluginUpdate installs from github:AI-Scarlett/dsh-ai-film-studio an
 
     const calls = []
     const result = await executePluginUpdate({
+      repoSpec: `${DEFAULT_UPDATE_REPO}#v0.10.17`,
       dshHome: dir,
       env: {},
       resourcesPath: "",
@@ -104,9 +105,9 @@ test("executePluginUpdate installs from github:AI-Scarlett/dsh-ai-film-studio an
 
     assert.equal(calls.length, 1)
     assert.equal(calls[0].command, nodeBin)
-    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", DEFAULT_UPDATE_REPO])
+    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.17`])
     assert.equal(result.success, true)
-    assert.equal(result.targetSpec, DEFAULT_UPDATE_REPO)
+    assert.equal(result.targetSpec, `${DEFAULT_UPDATE_REPO}#v0.10.17`)
     assert.equal(result.results[0].profile, "desktop")
     assert.equal(result.results[0].updatedVersion, "0.10.99")
     assert.equal(result.results[0].commit, "deadbeef1234567890abcdef")
@@ -116,10 +117,11 @@ test("executePluginUpdate installs from github:AI-Scarlett/dsh-ai-film-studio an
 })
 
 test("executePluginUpdate rejects invalid repo specs and missing profiles", async () => {
-  await assert.rejects(() => executePluginUpdate({ repoSpec: "bad spec with spaces" }), /Invalid plugin repository/)
+  await assert.rejects(() => executePluginUpdate({ repoSpec: "bad spec with spaces" }), /锁定 commit|Invalid plugin repository/)
+  await assert.rejects(() => executePluginUpdate({ repoSpec: DEFAULT_UPDATE_REPO }), /锁定 commit/)
   const emptyDir = mkdtempSync(join(tmpdir(), "film-studio-empty-"))
   try {
-    await assert.rejects(() => executePluginUpdate({ dshHome: emptyDir }), /未检测到 DSH 本地 Profile/)
+    await assert.rejects(() => executePluginUpdate({ repoSpec: `${DEFAULT_UPDATE_REPO}#v0.10.17`, dshHome: emptyDir }), /未检测到 DSH 本地 Profile/)
   } finally {
     rmSync(emptyDir, { recursive: true, force: true })
   }

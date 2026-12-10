@@ -414,7 +414,7 @@ export class LlmBridge {
       provider: route.provider,
       model: route.model,
       messages: [{ role: "user", content: [{ type: "text", text: request.prompt }] }],
-      temperature: request.temperature ?? this.temperature,
+      temperature: request.temperature ?? (request.json ? Math.min(this.temperature, 0.2) : this.temperature),
     }
     if (request.system) options.system = request.system
     if (request.maxTokens) options.maxTokens = request.maxTokens
@@ -465,7 +465,7 @@ export class LlmBridge {
 
   /** One streamed completion parsed as JSON, recovering prose/Markdown replies automatically. */
   async completeJson(request) {
-    const raw = await this.complete(request)
+    const raw = await this.complete({ ...request, json: true })
     try {
       return parseJsonLoose(raw)
     } catch (error) {

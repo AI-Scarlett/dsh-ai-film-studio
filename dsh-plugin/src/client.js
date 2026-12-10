@@ -8323,11 +8323,12 @@ window.__ModuleLoader__.load({
       }, [refresh])
 
       useEffect(() => {
+        if (!busy) return undefined
         const id = window.setInterval(() => {
           if (!document.hidden) void refresh({ silent: true })
         }, 15000)
         return () => window.clearInterval(id)
-      }, [refresh])
+      }, [busy, refresh])
 
       const studio = useMemo(() => ({
         t,
