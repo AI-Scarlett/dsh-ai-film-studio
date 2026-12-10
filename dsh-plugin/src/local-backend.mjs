@@ -16,6 +16,8 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { normalizeWorldDefaults } from "./character-profile.mjs"
+import { openProjectDb, saveProjectRecord } from "./project-db.mjs"
+import { writeProductionPack } from "./exporters/production-pack.mjs"
 
 const now = () => new Date().toISOString()
 const newId = (prefix) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 12)}`
@@ -115,6 +117,7 @@ export function assertProjectId(projectId) {
 
 export function createLocalBackend(config = {}) {
   const dataDir = resolveDataDir(config)
+  const db = openProjectDb(dataDir)
   const projectsRoot = join(dataDir, "projects")
 
   const projectDir = (projectId) => join(projectsRoot, assertProjectId(projectId))
@@ -185,6 +188,7 @@ export function createLocalBackend(config = {}) {
       const snapshot = { revision, event, at: project.updated_at, counts: projectCounts(project), project: clone(project) }
       await atomicWrite(join(revisionsDir(project.project_id), `${revision}.json`), JSON.stringify(snapshot, null, 2))
       await pruneRevisions(project.project_id)
+      saveProjectRecord(db, project)
       return project
   }
 
@@ -509,10 +513,8 @@ export function createLocalBackend(config = {}) {
     if (url.pathname === `/api/projects/${projectId}/export` && methodName === "POST") {
       return mutateProject(projectId, "project_exported", async (project) => {
       const destination = join(dataDir, "exports", projectId)
-      await mkdir(destination, { recursive: true })
-      const target = join(destination, "project.json")
-      await writeFile(target, JSON.stringify(project, null, 2), "utf8")
-      const record = { export_id: newId("export"), path: target, status: "completed", created_at: now() }
+      const written = await writeProductionPack(project, destination, body?.vendor || "hailuo")
+      const record = { export_id: newId("export"), path: written.files.json, files: written.files, status: "completed", created_at: now() }
       project.exports.push(record)
       project.stage = "exported"
       return record

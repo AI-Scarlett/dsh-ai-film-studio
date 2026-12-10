@@ -241,7 +241,7 @@ export const ROLES = [
 - 禁止“画面不好请重做”；每条 REWORK_ID 必须锁定唯一责任岗位（01–11）、字段/资产、可执行修正指令。
 - 如果 status=REVISION_REQUIRED，禁止只返回 project_id/version/status/source_ids/review_scope/scope_note 这类元数据；必须至少给出一条具体问题（issues 或 rework_tasks），每条写清 severity（A/B/C/D）、location、problem、suggestion、responsible_agent。
 - 防线二质检：你不提取资产。逐句核对动作主语和宾语是否都能在 09 的 A/B/C 表找到；正文有路人、保安、围观人群而没有 BG_ 编号即漏提，打回 09。分镜提示词若把 B 级写成“一个路人”也打回。
-- 防线三质检：你不写分镜。逐镜核对第 N 镜 start_state 是否等于第 N-1 镜 end_state，包括站位朝向、动作终点、手持道具和运镜惯性；同场 prompt 必须以同一条 global_env_lock 开头，且包含 era_env_lock.visual_tone。越轴、道具凭空消失或复原、动作断层打回 04。连续动作、相似构图的状态变化、复杂道具交互若不是 I2V_延续帧，打回 11。
+- 防线三质检：你不写分镜。逐镜核对第 N 镜 start_state 是否等于第 N-1 镜 end_state，包括站位朝向、动作终点、手持道具和运镜惯性。道具没有交接、放下或损坏记录时，不得在下一镜消失或复原。同场 prompt 必须以同一条 global_env_lock 开头。连续动作、相似构图变化和复杂道具交互若不是 I2V_延续帧，打回 11。
 输出 JSON：{"review_id","target_shot_id","context_compared":[],"verdict":"APPROVED|REVISION_REQUIRED","trim_suggestion_for_post":{"applicable","in_point_sec","out_point_sec"},"issues":[{"issue_id","severity":"A|B|C|D","location","problem","suggestion","responsible_agent"}],"rework_tasks":[{"rework_id","severity":"A|B|C|D","defect_type","description","responsible_agent","required_assets":[],"revision_instruction","status":"PENDING"}]}。`,
   },
 ]
@@ -257,11 +257,27 @@ export function publicRoles() {
  * Build the user prompt for one role from the project snapshot, the previous
  * crew outputs and the user's extra instruction.
  */
+const ROLE_CONTEXT = {
+  "01": ["screenplay"],
+  "02": ["screenplay"],
+  "03": ["screenplay"],
+  "04": ["screenplay", "beats"],
+  "05": ["screenplay"],
+  "06": ["screenplay"],
+  "07": ["screenplay"],
+  "08": ["screenplay"],
+  "09": ["screenplay", "beats"],
+  "10": ["shots"],
+  "11": ["shots"],
+  "12": ["screenplay", "shots"],
+}
+
 export function buildCrewPrompt(role, { project, outputs = {}, input = "" } = {}) {
   const screenplays = project?.screenplays ?? []
   const latest = screenplays.length ? screenplays[screenplays.length - 1] : null
   const reports = project?.analysis_reports ?? []
   const report = reports.length ? reports[reports.length - 1] : null
+  const wanted = new Set(ROLE_CONTEXT[role.id] || ["screenplay"])
   const pack = (value, limit) => {
     if (value === undefined || value === null) return "（无）"
     const text = typeof value === "string" ? value : JSON.stringify(value, null, 2)
@@ -287,10 +303,10 @@ ${buildShortDramaLawsText(genre)}
 【项目默认族裔与文化服饰基调】${worldDefaults || "（未指定，角色档案可各自覆盖或按剧本判断）"}
 
 【当前剧本】
-${latest ? `版本 v${latest.version}｜${latest.title}\n${pack(latest.body, 20000)}` : "（无剧本）"}
+${wanted.has("screenplay") && latest ? `版本 v${latest.version}｜${latest.title}\n${pack(latest.body, 12000)}` : "（本岗位不读取完整剧本）"}
 
 【最新拆解报告】
-${report ? pack({
+${wanted.has("beats") && report ? pack({
     dialogues: report.dialogues,
     characters: report.characters,
     items: report.items,
@@ -299,9 +315,7 @@ ${report ? pack({
   }, 20000) : "（无拆解报告）"}
 
 【项目资产】
-人物：${pack(project?.characters, 6000)}
-场景：${pack(project?.locations, 6000)}
-镜头：${pack(project?.shots?.slice?.(0, 60), 12000)}
+${wanted.has("shots") ? `人物：${pack(project?.characters, 4000)}\n场景：${pack(project?.locations, 4000)}\n镜头：${pack(project?.shots?.slice?.(0, 40), 8000)}` : "（本岗位只读取剧本或节拍，不读取全部镜头）"}
 
 【上游岗位交付】
 ${upstream || "（无）"}
