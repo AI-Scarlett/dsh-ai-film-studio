@@ -173,10 +173,10 @@ test("default auto-update repairs a floating legacy Profile spec even when the r
 })
 
 test("executePluginUpdate rejects invalid repo specs and missing profiles", async () => {
-  await assert.rejects(() => executePluginUpdate({ repoSpec: "bad spec with spaces" }), /锁定 commit|Invalid plugin repository/)
-  await assert.rejects(() => executePluginUpdate({ repoSpec: DEFAULT_UPDATE_REPO }), /锁定 commit/)
   const emptyDir = mkdtempSync(join(tmpdir(), "film-studio-empty-"))
   try {
+    await assert.rejects(() => executePluginUpdate({ repoSpec: "bad spec with spaces", dshHome: emptyDir }), /锁定 commit|Invalid plugin repository/)
+    await assert.rejects(() => executePluginUpdate({ repoSpec: DEFAULT_UPDATE_REPO, dshHome: emptyDir }), /锁定 commit/)
     await assert.rejects(() => executePluginUpdate({ repoSpec: `${DEFAULT_UPDATE_REPO}#v0.10.17`, dshHome: emptyDir }), /未检测到 DSH 本地 Profile/)
   } finally {
     rmSync(emptyDir, { recursive: true, force: true })

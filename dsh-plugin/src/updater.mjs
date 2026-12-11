@@ -173,13 +173,23 @@ export async function executePluginUpdate({
   currentVersion = readPluginVersion(),
 } = {}) {
   const activeDshHome = dshHome || resolveDshHome(env)
+  let targetSpec = typeof repoSpec === "string" ? repoSpec.trim() : ""
+  if (targetSpec && !/(?:^|#)(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)$/.test(targetSpec)) {
+    const error = new Error("更新源必须锁定 commit 或版本标签，不能安装浮动的最新代码。")
+    error.code = "UNPINNED_REPO_SPEC"
+    throw error
+  }
+  if (targetSpec && !REPO_SPEC_PATTERN.test(targetSpec)) {
+    const error = new Error("Invalid plugin repository specification.")
+    error.code = "INVALID_REPO_SPEC"
+    throw error
+  }
   const profiles = resolveDshProfiles({ dshHome: activeDshHome, exists, readFile })
   if (profiles.length === 0) {
     const error = new Error("未检测到 DSH 本地 Profile 目录（~/.dsh/profiles/desktop 或 web）")
     error.code = "DSH_PROFILE_MISSING"
     throw error
   }
-  let targetSpec = typeof repoSpec === "string" ? repoSpec.trim() : ""
   let resolvedRelease = null
   if (!targetSpec) {
     resolvedRelease = await resolveLatestUpdate({ fetchImpl, currentVersion })
