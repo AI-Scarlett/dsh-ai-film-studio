@@ -52,6 +52,8 @@ test("the embedded backend runs the project -> screenplay -> breakdown flow with
         target_id: screenplay.screenplay_id,
         decision: "approved",
         reviewer: "user",
+        screenplay_version: screenplay.version,
+        score_report: { total_score: 90, format_passed: true, compliance_veto: false, ai_check_complete: true, score_spread: 0 },
       },
     })
 
@@ -150,6 +152,8 @@ test("the embedded backend enforces integer-second shot durations", async () => 
         target_id: screenplay.screenplay_id,
         decision: "approved",
         reviewer: "user",
+        screenplay_version: screenplay.version,
+        score_report: { total_score: 90, format_passed: true, compliance_veto: false, ai_check_complete: true, score_spread: 0 },
       },
     })
     const imported = await backend.callGateway({

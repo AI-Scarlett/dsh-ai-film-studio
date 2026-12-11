@@ -183,6 +183,13 @@ test("every t() literal resolves in both dictionaries", () => {
   }
 })
 
+test("the client does not advertise obsolete video rendering or ComfyUI controls", () => {
+  assert.equal(SOURCE.includes("createAndRender"), false)
+  assert.equal(SOURCE.includes("ComfyUI"), false)
+  assert.equal(SOURCE.includes("8188"), false)
+  assert.equal(SOURCE.includes("tab.analysis"), false)
+})
+
 test("the page styles with host theme tokens rather than literal colours", () => {
   const css = SOURCE.slice(SOURCE.indexOf("const CSS"), SOURCE.indexOf("// -------------------------------------------------------------- plugin"))
   assert.ok(css.includes("var(--dsw-alias-bg-base)"))

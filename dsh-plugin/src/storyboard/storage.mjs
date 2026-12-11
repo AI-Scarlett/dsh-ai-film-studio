@@ -11,20 +11,21 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createArtifact } from '../artifact-contracts.mjs'
 import { recordOutcomeFeedback, outcomeRates, recordRunMetric, summarizeRunMetrics, getScoreCache, saveScoreCache, recordScoreCalibration, scoreCalibrationSummary } from '../project-db.mjs'
 
 const INITIAL = {
-  projects: { version: 1, items: {} },
-  learned: { version: 1, goldenThreshold: 15, categories: {} },
-  assets: { version: 1, characters: {}, scenes: {}, props: {} },
+  projects: { version: 1, schema_version: 2, items: {} },
+  learned: { version: 1, schema_version: 2, goldenThreshold: 15, categories: {} },
+  assets: { version: 1, schema_version: 2, characters: {}, scenes: {}, props: {} },
 }
 
 /** Field names the locked asset library keeps, per kind. */
 const KIND_TABLE = { char: 'characters', characters: 'characters', scene: 'scenes', scenes: 'scenes', prop: 'props', props: 'props' }
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
 
 /** The plugin data directory: `$DSH_HOME/storyboard-studio` by default. */
 export function resolveDataDir(config = {}) {
@@ -50,6 +51,8 @@ export class StorageManager {
   /** @param {object} config plugin config (`dataDir`). */
   constructor(config = {}) {
     this.dir = resolveDataDir(config)
+    this.referenceRoots = [...new Set([this.dir, ...(Array.isArray(config.referenceRoots) ? config.referenceRoots : []).map((item) => resolve(String(item)))])]
+    this.legacyDir = String(config.legacyDataDir || '')
     this.goldenThreshold = 15
     this.state = JSON.parse(JSON.stringify(INITIAL))
     this.pending = new Map()
@@ -64,6 +67,13 @@ export class StorageManager {
   /** Create the directory and load every document, repairing what is broken. */
   async open() {
     await mkdir(this.dir, { recursive: true })
+    if (this.legacyDir && this.legacyDir !== this.dir) {
+      for (const name of ['projects.json', 'learned.json', 'assets.json']) {
+        try { await access(this.#path(name.replace(/\.json$/, ''))) } catch {
+          try { await copyFile(join(this.legacyDir, name), join(this.dir, name)) } catch { /* no legacy document */ }
+        }
+      }
+    }
     if (!this.db) {
       this.db = new DatabaseSync(join(this.dir, 'film-studio.sqlite'))
       this.db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -80,6 +90,10 @@ export class StorageManager {
         CREATE TABLE IF NOT EXISTS learned_genes (sample_id TEXT PRIMARY KEY,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,genes TEXT NOT NULL,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS learned_prompt_links (sample_id TEXT NOT NULL,prompt_id TEXT NOT NULL,PRIMARY KEY(sample_id,prompt_id));
         CREATE TABLE IF NOT EXISTS score_calibration (model_id TEXT NOT NULL,benchmark_id TEXT NOT NULL,expected_score REAL NOT NULL,actual_score REAL NOT NULL,deviation REAL NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(model_id,benchmark_id));`)
+      this.#migrateLegacyDatabase()
+      const schema = this.db.prepare("SELECT value FROM meta WHERE key='storyboard_schema_version'").get()
+      if (!schema) this.db.prepare("INSERT INTO meta(key,value) VALUES('storyboard_schema_version','2')").run()
+      else if (Number(schema.value) < 2) this.db.prepare("UPDATE meta SET value='2' WHERE key='storyboard_schema_version'").run()
       const upsert = this.db.prepare(`INSERT OR IGNORE INTO projects_index(id,document,updated_at) VALUES(?,?,?)`)
       for (const project of Object.values(this.state.projects.items || {})) {
         upsert.run(project.id, JSON.stringify(project), project.updatedAt || '')
@@ -101,10 +115,27 @@ export class StorageManager {
       const text = await readFile(this.#path(name), 'utf8')
       const parsed = JSON.parse(text)
       if (!parsed || typeof parsed !== 'object') return JSON.parse(JSON.stringify(initial))
-      const merged = { ...JSON.parse(JSON.stringify(initial)), ...parsed }
+      const merged = { ...JSON.parse(JSON.stringify(initial)), ...parsed, schema_version: 2 }
       return merged
     } catch {
       return JSON.parse(JSON.stringify(initial))
+    }
+  }
+
+  #migrateLegacyDatabase() {
+    if (!this.legacyDir || this.legacyDir === this.dir) return
+    const legacy = join(this.legacyDir, 'film-studio.sqlite')
+    try {
+      const escaped = legacy.replaceAll("'", "''")
+      this.db.exec(`ATTACH DATABASE '${escaped}' AS legacy_storyboard`)
+      for (const table of ['projects_index', 'jobs', 'artifacts', 'artifact_dependencies', 'checkpoints', 'outcome_feedback', 'learned_prompt_links', 'run_metrics', 'score_cache', 'learned_genes', 'score_calibration']) {
+        try { this.db.exec(`INSERT OR IGNORE INTO main.${table} SELECT * FROM legacy_storyboard.${table}`) }
+        catch (error) { if (!/no such table/i.test(String(error?.message || error))) throw error }
+      }
+      this.db.exec('DETACH DATABASE legacy_storyboard')
+    } catch (error) {
+      try { this.db.exec('DETACH DATABASE legacy_storyboard') } catch { /* not attached */ }
+      if (!/unable to open database file/i.test(String(error?.message || error))) throw error
     }
   }
 
@@ -114,12 +145,18 @@ export class StorageManager {
     const temporary = `${target}.${process.pid}.tmp`
     await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
     await rename(temporary, target)
+    const readBack = JSON.parse(await readFile(target, 'utf8'))
+    if (Number(readBack.schema_version) !== 2) throw new Error(`storyboard ${name} JSON readback schema mismatch`)
     if (name === 'projects' && this.db) {
       const upsert = this.db.prepare(`INSERT INTO projects_index (id, document, updated_at) VALUES (?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET document=excluded.document, updated_at=excluded.updated_at`)
       this.db.exec('BEGIN')
       try {
-        for (const project of Object.values(document.items || {})) upsert.run(project.id, JSON.stringify(project), project.updatedAt || '')
+        for (const project of Object.values(document.items || {})) {
+          upsert.run(project.id, JSON.stringify(project), project.updatedAt || '')
+          const row = this.db.prepare('SELECT document FROM projects_index WHERE id=?').get(project.id)
+          if (!row || JSON.stringify(JSON.parse(row.document)) !== JSON.stringify(project)) throw new Error(`storyboard JSON/SQLite mirror mismatch for ${project.id}`)
+        }
         this.db.exec('COMMIT')
       } catch (error) {
         this.db.exec('ROLLBACK')
@@ -219,6 +256,140 @@ export class StorageManager {
     const rows = this.db.prepare(`SELECT document FROM artifacts WHERE project_id=? AND (?='' OR artifact_type=?) AND (?='' OR status=?) ORDER BY artifact_type, artifact_id, version DESC`)
       .all(projectId, options.type || '', options.type || '', options.status || '', options.status || '')
     return rows.map((row) => JSON.parse(row.document))
+  }
+
+  /** Persist one generated PNG frame and bind it to a saved Shot IR. */
+  async saveFrameImage({ projectId, shotId, boundary, bytes, mimeType = 'image/png', prompt = '', model = '', width = null, height = null } = {}) {
+    const id = String(projectId || '')
+    const shotKey = String(shotId || '')
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id) || !/^[A-Za-z0-9_.-]{1,120}$/.test(shotKey)) throw new Error('项目或镜头 ID 格式无效')
+    if (!['start', 'end'].includes(boundary)) throw new Error('boundary 必须是 start 或 end')
+    if (mimeType !== 'image/png') throw new Error('首尾帧仅接受 PNG 图片')
+    const project = this.state.projects.items[id]
+    if (!project) throw new Error('分镜项目不存在')
+    if (!(project.shots || []).some((shot) => String(shot.shot_id || shot.id) === shotKey)) throw new Error('分镜项目中找不到该镜头')
+    const image = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || [])
+    if (!image.length || image.length > 20 * 1024 * 1024) throw new Error('首尾帧图片为空或超过 20 MiB')
+    if (image.length < 24 || !PNG_SIGNATURE.equals(image.subarray(0, 8))) throw new Error('首尾帧内容不是 PNG 文件')
+    const actualWidth = image.readUInt32BE(16)
+    const actualHeight = image.readUInt32BE(20)
+    if (actualWidth < 1 || actualHeight < 1 || actualWidth > 8192 || actualHeight > 8192 || actualWidth * actualHeight > 40_000_000) throw new Error('首尾帧 PNG 尺寸无效或超过 40 MP 限制')
+    const frameId = `frame_${randomUUID().replaceAll('-', '')}`
+    const safeProjectId = id.replace(/[^A-Za-z0-9_-]/g, '_')
+    const relativePath = `frame-images/${safeProjectId}/${frameId}.png`
+    const target = join(this.dir, relativePath)
+    const hash = createHash('sha256').update(image).digest('hex')
+    await mkdir(join(this.dir, 'frame-images', safeProjectId), { recursive: true })
+    await writeFile(target, image, { flag: 'wx' })
+    const record = {
+      frame_id: frameId,
+      project_id: id,
+      shot_id: shotKey,
+      boundary,
+      relative_path: relativePath,
+      mime_type: mimeType,
+      bytes: image.length,
+      width: actualWidth,
+      height: actualHeight,
+      sha256: hash,
+      prompt: String(prompt).slice(0, 12_000),
+      model: String(model).slice(0, 160),
+      review_status: 'pending',
+      created_at: new Date().toISOString(),
+    }
+    try {
+      const field = boundary === 'start' ? 'first_frame_image' : 'last_frame_image'
+      const hashField = boundary === 'start' ? 'first_frame_sha256' : 'last_frame_sha256'
+      const shots = project.shots.map((shot) => String(shot.shot_id || shot.id) === shotKey
+        ? { ...shot, [field]: target, [hashField]: hash }
+        : shot)
+      await this.saveProject({ ...project, shots, frame_images: [...(project.frame_images || []), record] })
+    } catch (error) {
+      await unlink(target).catch(() => {})
+      throw error
+    }
+    return record
+  }
+
+  /** Read a frame only through its project-bound record, never a caller path. */
+  async readFrameImage(projectId, frameId) {
+    const id = String(projectId || '')
+    const project = this.state.projects.items[id]
+    const frame = (project?.frame_images || []).find((item) => item.frame_id === frameId)
+    if (!frame || frame.project_id !== id || !/^frame-images\/[A-Za-z0-9_-]+\/frame_[A-Fa-f0-9]+\.png$/u.test(String(frame.relative_path || ''))) return null
+    const bytes = await readFile(join(this.dir, frame.relative_path))
+    if (bytes.length !== Number(frame.bytes) || bytes.length > 20 * 1024 * 1024 || !PNG_SIGNATURE.equals(bytes.subarray(0, 8))) return null
+    if (createHash('sha256').update(bytes).digest('hex') !== frame.sha256) return null
+    return { frame, bytes }
+  }
+
+  /** Read one assigned reference image without accepting a caller-supplied path. */
+  async readReferenceImage({ projectId, shotId, assetId } = {}) {
+    const projectKey = String(projectId || '')
+    const shotKey = String(shotId || '')
+    const assetKey = String(assetId || '')
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(projectKey) || !/^[A-Za-z0-9_.-]{1,120}$/.test(shotKey) || !/^[A-Za-z0-9_.:-]{1,160}$/.test(assetKey)) return null
+    const project = this.state.projects.items[projectKey]
+    const shot = (project?.shots || []).find((item) => String(item.shot_id || item.id) === shotKey)
+    if (!shot) return null
+    const references = Array.isArray(shot.reference_images) ? shot.reference_images : Array.isArray(shot.reference_assets) ? shot.reference_assets : []
+    const reference = references.find((item) => String(typeof item === 'string' ? item : item?.asset_id || item?.id || '') === assetKey)
+    if (!reference) return null
+    const flatten = (value) => Array.isArray(value) ? value : Object.values(value || {})
+    const savedAssets = [
+      ...flatten(project.assets?.characters),
+      ...flatten(project.assets?.scenes),
+      ...flatten(project.assets?.props),
+      ...flatten(this.state.assets?.characters),
+      ...flatten(this.state.assets?.scenes),
+      ...flatten(this.state.assets?.props),
+    ]
+    const storedAsset = savedAssets.find((item) => String(item?.asset_id || item?.id || '') === assetKey) || {}
+    const source = typeof reference === 'object' ? reference : storedAsset
+    const file = String(source?.file || source?.path || source?.image_path || source?.reference_file || storedAsset.file || storedAsset.image_path || storedAsset.reference_file || '')
+    if (!file || /^https?:\/\//iu.test(file)) return null
+    for (const rootName of this.referenceRoots) {
+      try {
+        const root = await realpath(rootName)
+        const candidate = isAbsolute(file) ? resolve(file) : resolve(root, file)
+        const sourcePath = await realpath(candidate)
+        const contained = relative(root, sourcePath)
+        if (!contained || contained === '..' || contained.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(contained)) continue
+        const info = await stat(sourcePath)
+        if (!info.isFile() || info.size <= 0 || info.size > 20 * 1024 * 1024) continue
+        const bytes = await readFile(sourcePath)
+        const extension = extname(sourcePath).toLowerCase()
+        const signature = bytes.subarray(0, 12)
+        let mimeType = ''
+        if (extension === '.png' && PNG_SIGNATURE.equals(signature.subarray(0, 8))) mimeType = 'image/png'
+        else if (['.jpg', '.jpeg'].includes(extension) && signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff) mimeType = 'image/jpeg'
+        else if (extension === '.webp' && signature.subarray(0, 4).toString() === 'RIFF' && signature.subarray(8, 12).toString() === 'WEBP') mimeType = 'image/webp'
+        if (!mimeType) continue
+        if (source?.sha256 && createHash('sha256').update(bytes).digest('hex') !== source.sha256) return null
+        return { bytes, mimeType }
+      } catch { /* try the next configured project root */ }
+    }
+    return null
+  }
+
+  /** Store the human's final decision for the current pair of frame images. */
+  async decideFramePair({ projectId, shotId, decision, note = '' } = {}) {
+    if (!['approved', 'needs_revision'].includes(decision)) throw new Error('首尾帧判定必须是 approved 或 needs_revision')
+    const project = this.state.projects.items[String(projectId || '')]
+    if (!project) throw new Error('分镜项目不存在')
+    const records = (project.frame_images || []).filter((item) => String(item.shot_id) === String(shotId))
+    const latest = (boundary) => records.filter((item) => item.boundary === boundary).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0]
+    const start = latest('start')
+    const end = latest('end')
+    if (!start || !end) throw new Error('首帧和尾帧都生成后才能提交检查结论')
+    const [startImage, endImage] = await Promise.all([this.readFrameImage(project.id, start.frame_id), this.readFrameImage(project.id, end.frame_id)])
+    if (!startImage || !endImage) throw new Error('首尾帧文件缺失或 SHA-256 校验失败，请重新生成')
+    if (decision === 'approved' && (!start.width || !start.height || !end.width || !end.height || start.width !== end.width || start.height !== end.height)) throw new Error('首帧和尾帧分辨率不一致，不能通过检查')
+    const ids = new Set([start.frame_id, end.frame_id])
+    const frameImages = (project.frame_images || []).map((item) => ids.has(item.frame_id)
+      ? { ...item, review_status: decision, review_note: String(note).slice(0, 500), reviewed_at: new Date().toISOString() }
+      : item)
+    return this.saveProject({ ...project, frame_images: frameImages })
   }
 
   latestArtifactVersions(projectId) {
@@ -349,9 +520,23 @@ export class StorageManager {
     const version = Number(existing?.version ?? 0) + 1
     const incomingShots = Array.isArray(input?.shots) ? input.shots : existing?.shots ?? []
     const previousShots = Array.isArray(existing?.shots) ? existing.shots : []
+    const changedFrameShots = new Set()
     const shots = incomingShots.map((shot) => {
       const prior = previousShots.find((item) => String(item?.shot_id ?? item?.id) === String(shot?.shot_id ?? shot?.id))
       if (!prior) return { ...shot, versions: Array.isArray(shot?.versions) ? shot.versions : [] }
+      const frameSourceFields = ['action', 'image_description', 'lighting', 'expression', 'start_state', 'end_state', 'start_frame_prompt', 'end_frame_prompt']
+      const visualStateChanged = frameSourceFields.some((key) => shot?.[key] !== undefined && JSON.stringify(shot[key]) !== JSON.stringify(prior[key]))
+      const nextShot = visualStateChanged
+        ? (({ first_frame_image: _first, first_frame_sha256: _firstHash, last_frame_image: _last, last_frame_sha256: _lastHash, ...rest }) => rest)({ ...prior, ...shot })
+        : {
+            ...prior,
+            ...shot,
+            first_frame_image: shot?.first_frame_image || prior.first_frame_image,
+            first_frame_sha256: shot?.first_frame_sha256 || prior.first_frame_sha256,
+            last_frame_image: shot?.last_frame_image || prior.last_frame_image,
+            last_frame_sha256: shot?.last_frame_sha256 || prior.last_frame_sha256,
+          }
+      if (visualStateChanged) changedFrameShots.add(String(shot?.shot_id ?? shot?.id))
       const history = [...(Array.isArray(prior.versions) ? prior.versions : []), {
         version: Number(existing?.version ?? 0) || 1,
         updatedAt: existing?.updatedAt,
@@ -360,8 +545,14 @@ export class StorageManager {
         start_state: prior.start_state,
         end_state: prior.end_state,
       }].slice(-20)
-      return { ...shot, versions: history }
+      return { ...nextShot, versions: history }
     })
+    const incomingFrameImages = input?.frame_images ?? existing?.frame_images ?? []
+    const frameImages = changedFrameShots.size
+      ? incomingFrameImages.map((frame) => changedFrameShots.has(String(frame.shot_id))
+        ? { ...frame, review_status: 'pending', review_note: 'Shot IR changed; review the regenerated keyframe pair.', invalidated_at: now }
+        : frame)
+      : incomingFrameImages
     const document = {
       id,
       project_id: input?.meta?.filmProjectId || input?.meta?.project_id || id,
@@ -371,6 +562,7 @@ export class StorageManager {
       meta: input?.meta ?? existing?.meta ?? {},
       assets: input?.assets ?? existing?.assets ?? { characters: [], scenes: [], props: [] },
       shots,
+      frame_images: frameImages,
       learnedHints: input?.learnedHints ?? existing?.learnedHints ?? [],
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -381,6 +573,7 @@ export class StorageManager {
           updatedAt: now,
           partial: Boolean(input?.meta?.partial),
           shots: Array.isArray(input?.shots) ? input.shots.length : 0,
+          frame_images: Array.isArray(input?.frame_images) ? input.frame_images.length : (existing?.frame_images || []).length,
           assets: {
             characters: input?.assets?.characters?.length ?? 0,
             scenes: input?.assets?.scenes?.length ?? 0,
@@ -402,7 +595,7 @@ export class StorageManager {
       createdBy: 'storyboard-engine',
       sourceArtifacts: document.meta?.source_artifacts || [],
       dependencies: document.meta?.dependencies || [],
-      content: { shots: document.shots, assets: document.assets, script_hash: createHash('sha256').update(document.script || '').digest('hex') },
+      content: { shots: document.shots, assets: document.assets, frame_images: document.frame_images, script_hash: createHash('sha256').update(document.script || '').digest('hex') },
       inputCompleteness: document.meta?.input_completeness,
       quality: { score: null, review_status: document.meta?.partial ? 'pending' : 'pending' },
     })

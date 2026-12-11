@@ -60,7 +60,7 @@ export function createCrewHandler({ connection, bridge, store, ready, auditStore
           sendJson(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "project_id is required" } })
           return
         }
-        const result = await runCrewRole({
+        const run = () => runCrewRole({
           bridge,
           store,
           roleId: body?.role_id,
@@ -69,6 +69,9 @@ export function createCrewHandler({ connection, bridge, store, ready, auditStore
           input: typeof body?.input === "string" ? body.input : "",
           auditStore,
         })
+        const result = typeof bridge.withContext === "function"
+          ? await bridge.withContext({ projectId, stage: `crew:${body?.role_id || "unknown"}`, budgetChars: body?.budget_chars }, run)
+          : await run()
         sendJson(res, 200, { ok: true, result })
         return
       }

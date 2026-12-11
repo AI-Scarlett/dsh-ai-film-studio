@@ -47,7 +47,7 @@ test("compiled shots carry start and end frame prompts from state locks", async 
 })
 
 test("vendor compiler produces hard failure with empty prompt above duration cap", () => {
-  const result = compileShotPrompt({ shot_id: "S1", duration_sec: 9, action: "walk", start_state: "outside", end_state: "inside" }, { vendor: "hailuo", modality: "t2v" })
+  const result = compileShotPrompt({ shot_id: "S1", duration_sec: 48, action: "walk", start_state: "outside", end_state: "inside" }, { vendor: "happywan@replicate", modality: "t2v" })
   assert.equal(result.status, "failed")
   assert.equal(result.compiled_prompt, "")
   assert.equal(result.compiled_parameters.duration_sec, undefined)
@@ -60,7 +60,13 @@ test("crew batch retry persists merged progress and resumes only remaining batch
   try {
     const store = await new CrewStore({ dataDir: dir }).open()
     const shots = Array.from({ length: 10 }, (_, index) => ({ shot_id: `S${index + 1}`, action: `动作${index + 1}` }))
-    const project = { project_id: "p", name: "x", brief: "x", screenplays: [{ version: 1, body: "script" }], analysis_reports: [], characters: [], locations: [], shots }
+    const project = {
+      project_id: "p", name: "x", brief: "x", screenplays: [{ version: 1, body: "script" }],
+      analysis_reports: [{ screenplay_version: 1, beats: [{ beat_id: "B1" }] }],
+      characters: [{ character_id: "C1", name: "人物1" }], locations: [], shots,
+      assets: { characters: [{ asset_id: "C1", name: "人物1" }], scenes: [], props: [] },
+      camera_plan: { shots: [] }, performance_plan: { shots: [] },
+    }
     let failSecond = true
     const calls = []
     const bridge = { current: () => ({ provider: "p", model: "m" }), complete: async (request) => {

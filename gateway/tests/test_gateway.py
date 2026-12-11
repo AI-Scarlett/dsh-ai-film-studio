@@ -45,13 +45,30 @@ def add_shot(client, project_id, **fields):
     return item
 
 
+def approval_payload(screenplay):
+    return {
+        "target_type": "screenplay",
+        "target_id": screenplay["screenplay_id"],
+        "decision": "approved",
+        "reviewer": "user",
+        "screenplay_version": screenplay["version"],
+        "score_report": {
+            "total_score": 90,
+            "format_passed": True,
+            "compliance_veto": False,
+            "ai_checks": [{"passed": True}],
+            "score_spread": 0,
+        },
+    }
+
+
 def test_project_screenplay_and_review_gate(client):
     headers = {"authorization": "Bearer test-token"}
     created = client.post("/api/projects", headers=headers, json={"name": "示例短片"}).json()
     project_id = created["project_id"]
     saved = client.put(f"/api/projects/{project_id}/screenplay", headers=headers, json={"title": "第一稿", "body": "内景"})
     assert saved.status_code == 200
-    review = client.post("/api/reviews", headers=headers, params={"project_id": project_id}, json={"target_type": "screenplay", "target_id": saved.json()["screenplay_id"], "decision": "approved", "reviewer": "user"})
+    review = client.post("/api/reviews", headers=headers, params={"project_id": project_id}, json=approval_payload(saved.json()))
     assert review.status_code == 200
     overwrite = client.put(f"/api/projects/{project_id}/screenplay", headers=headers, json={"title": "覆盖", "body": "不行"})
     assert overwrite.status_code == 409
@@ -96,20 +113,26 @@ def test_upload_streams_asset_into_ingest_root(tmp_path, monkeypatch):
     project_id = test_client.post("/api/projects", headers=headers, json={"name": "上传测试"}).json()["project_id"]
 
     response = test_client.post(
-        f"/api/projects/{project_id}/assets/upload?kind=video&filename=clip 01.mp4",
+        f"/api/projects/{project_id}/assets/upload?kind=image&filename=poster 01.png",
         headers=headers,
-        content=b"fake-mp4-bytes",
+        content=b"fake-png-bytes",
     )
     assert response.status_code == 200
     asset = response.json()
-    assert asset["kind"] == "video"
+    assert asset["kind"] == "image"
     assert asset["source"] == "upload"
-    assert asset["bytes"] == len(b"fake-mp4-bytes")
+    assert asset["bytes"] == len(b"fake-png-bytes")
     assert asset["sha256"]
     stored = Path(asset["path"])
-    assert stored.read_bytes() == b"fake-mp4-bytes"
+    assert stored.read_bytes() == b"fake-png-bytes"
     assert stored.parent == tmp_path / "ingest" / project_id
     assert " " not in stored.name
+    rejected = test_client.post(
+        f"/api/projects/{project_id}/assets/upload?kind=video&filename=clip.mp4",
+        headers=headers,
+        content=b"fake-mp4-bytes",
+    )
+    assert rejected.status_code == 400
 
 
 def test_upload_rejects_empty_body(tmp_path, monkeypatch):
@@ -152,7 +175,7 @@ def test_revisions_are_listed_and_can_be_restored(client):
     client.put(f"/api/projects/{project_id}/screenplay", headers=headers, json={"title": "第一稿", "body": "内景"})
     listed = client.get(f"/api/projects/{project_id}/revisions", headers=headers).json()["revisions"]
     assert len(listed) >= 2
-    assert listed[0]["revision"] == "0001"
+    assert listed[0]["revision"] == 1
     assert {item["event"] for item in listed} >= {"project_created", "screenplay_saved"}
     restore = client.post(f"/api/projects/{project_id}/revisions/0001/restore", headers=headers)
     assert restore.status_code == 200
@@ -180,7 +203,7 @@ def test_approved_screenplay_can_be_revised_with_explicit_request(client):
     ).json()
     approved = client.post(
         "/api/reviews", headers=headers, params={"project_id": project_id},
-        json={"target_type": "screenplay", "target_id": first["screenplay_id"], "decision": "approved", "reviewer": "user"},
+        json=approval_payload(first),
     )
     assert approved.status_code == 200
 
@@ -229,7 +252,7 @@ def test_screenplay_breakdown_import_gate_and_reimport_replaces_shots(client):
     manual = add_shot(client, project_id, prompt="手工镜头")
     approved = client.post(
         "/api/reviews", headers=headers, params={"project_id": project_id},
-        json={"target_type": "screenplay", "target_id": screenplay["screenplay_id"], "decision": "approved", "reviewer": "user"},
+        json=approval_payload(screenplay),
     )
     assert approved.status_code == 200
 

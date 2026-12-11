@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks"
+
 /**
  * DSH model bridge for the Film Studio workbench.
  *
@@ -357,6 +359,17 @@ export class LlmBridge {
     this.defaultSelection = deps.defaultSelection
     this.timeoutMs = Number(config.requestTimeoutMs ?? 180_000)
     this.temperature = Number(config.temperature ?? 0.6)
+    this.usageStore = deps.usageStore || null
+    this.usageReady = deps.usageReady || null
+    this.projectBudgetChars = Number(config.projectBudgetChars ?? 500_000)
+    this.contextStorage = new AsyncLocalStorage()
+    this.reservedChars = new Map()
+  }
+
+  /** Carry a project and pipeline-stage label through nested streamed calls. */
+  withContext(context, callback) {
+    const parent = this.contextStorage.getStore() || {}
+    return this.contextStorage.run({ ...parent, ...context }, callback)
   }
 
   /** Providers this composition can call. */
@@ -421,47 +434,95 @@ export class LlmBridge {
     if (request.maxTokens) options.maxTokens = request.maxTokens
     if (signal) options.signal = signal
 
+    const context = this.contextStorage.getStore() || {}
+    const projectId = String(request.project_id || request.projectId || context.projectId || "")
+    const stage = String(request.stage || context.stage || request.label || "")
+    const inputChars = String(request.system || "").length + String(request.prompt || "").length
+    const requestedBudgetValue = request.budget_chars ?? context.budgetChars
+    const requestedBudget = Number(requestedBudgetValue)
+    const hasCallBudget = requestedBudgetValue !== undefined && requestedBudgetValue !== null
+      && Number.isFinite(requestedBudget) && requestedBudget >= 0
+    const configuredBudget = Number.isFinite(this.projectBudgetChars) && this.projectBudgetChars > 0
+      ? this.projectBudgetChars
+      : null
+    const budget = hasCallBudget
+      ? configuredBudget === null ? requestedBudget : Math.min(configuredBudget, requestedBudget)
+      : configuredBudget
+    let reservation = 0
+    if (budget !== null && projectId) {
+      if (this.usageReady) await this.usageReady
+      if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
+        throw Object.assign(new Error("项目用量记账不可用，已停止本次模型调用"), { code: "USAGE_STORE_UNAVAILABLE" })
+      }
+      const rows = this.usageStore.summarizeMetrics({ projectId })
+      const used = rows.reduce((sum, row) => sum + Number(row.count || 0) * (Number(row.avg_input_chars || 0) + Number(row.avg_output_chars || 0)), 0)
+      reservation = inputChars + Math.max(0, Number(request.maxTokens || 0)) * 4
+      const reserved = this.reservedChars.get(projectId) || 0
+      if (used + reserved + reservation > budget) {
+        throw Object.assign(new Error(`项目文本用量预算已触顶：已用约 ${Math.round(used)} 字符，本次至少需 ${Math.ceil(inputChars)} 字符，预算 ${budget} 字符。请提高 projectBudgetChars 或减少本次输入。`), {
+          code: "BUDGET_EXCEEDED",
+          details: { project_id: projectId, used_chars: Math.round(used), requested_chars: inputChars, reserved_chars: reserved, budget_chars: budget },
+        })
+      }
+      this.reservedChars.set(projectId, reserved + reservation)
+    }
+
+    const startedAt = Date.now()
     let text = ""
-    let failure
+    let status = "failed"
     try {
-      for await (const chunk of this.llm.stream(options)) {
-        if (!chunk || typeof chunk !== "object") continue
-        if (chunk.type === "text-delta") text += chunk.text ?? ""
-        else if (chunk.type === "finish") {
-          if (chunk.reason?.kind === "error") {
-            failure = chunk.reason.failure ?? { message: "模型调用失败", code: "error" }
-          } else if (chunk.reason?.kind === "aborted") {
-            failure = chunk.reason.failure ?? { message: "模型调用已中断", code: "aborted" }
+      let failure
+      try {
+        for await (const chunk of this.llm.stream(options)) {
+          if (!chunk || typeof chunk !== "object") continue
+          if (chunk.type === "text-delta") text += chunk.text ?? ""
+          else if (chunk.type === "finish") {
+            if (chunk.reason?.kind === "error") failure = chunk.reason.failure ?? { message: "模型调用失败", code: "error" }
+            else if (chunk.reason?.kind === "aborted") failure = chunk.reason.failure ?? { message: "模型调用已中断", code: "aborted" }
           }
         }
+      } catch (error) {
+        if (error?.name === "AbortError" || signal?.aborted) {
+          throw new LlmBridgeError(`${request.label ?? "生成"} 超时或已取消`, "LLM_ABORTED")
+        }
+        const friendly = classifyProviderFailure(error)
+        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code, error)
       }
-    } catch (error) {
-      if (error?.name === "AbortError" || signal?.aborted) {
-        throw new LlmBridgeError(`${request.label ?? "生成"} 超时或已取消`, "LLM_ABORTED")
+      if (failure) {
+        const friendly = classifyProviderFailure(failure)
+        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code, failure)
       }
-      const friendly = classifyProviderFailure(error)
-      throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code, error)
+      if (!text.trim()) throw new LlmBridgeError(`${request.label ?? "生成"} 没有返回文本`, "LLM_EMPTY")
+      const plainFailure = providerTextFailure(text)
+      if (plainFailure) {
+        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${plainFailure.message}`, plainFailure.code, { text: text.slice(0, 800) })
+      }
+      status = "success"
+      return text
+    } finally {
+      try {
+        if (this.usageReady) await this.usageReady
+        this.usageStore?.recordMetric?.({
+          project_id: projectId,
+          stage,
+          vendor: `${route.provider}/${route.model}`,
+          modality: "text",
+          status,
+          input_chars: inputChars,
+          output_chars: text.length,
+          elapsed_ms: Date.now() - startedAt,
+          retries: 0,
+        })
+      } catch {
+        // Usage persistence must not hide a successful provider response. A
+        // budgeted call fails closed before generation if the store is absent.
+      }
+      if (reservation && projectId) {
+        const remaining = Math.max(0, (this.reservedChars.get(projectId) || 0) - reservation)
+        if (remaining) this.reservedChars.set(projectId, remaining)
+        else this.reservedChars.delete(projectId)
+      }
     }
-    if (failure) {
-      const friendly = classifyProviderFailure(failure)
-      throw new LlmBridgeError(
-        `${request.label ?? "生成"} 失败：${friendly.message}`,
-        friendly.code,
-        failure,
-      )
-    }
-    if (!text.trim()) {
-      throw new LlmBridgeError(`${request.label ?? "生成"} 没有返回文本`, "LLM_EMPTY")
-    }
-    const plainFailure = providerTextFailure(text)
-    if (plainFailure) {
-      throw new LlmBridgeError(
-        `${request.label ?? "生成"} 失败：${plainFailure.message}`,
-        plainFailure.code,
-        { text: text.slice(0, 800) },
-      )
-    }
-    return text
   }
 
   /** One streamed completion parsed as JSON, recovering prose/Markdown replies automatically. */
@@ -470,10 +531,8 @@ export class LlmBridge {
     try {
       raw = await this.complete({ ...request, json: true })
     } catch (error) {
-      if (!request.responseFormat || !["LLM_CALL_FAILED", "LLM_UNAVAILABLE"].includes(error?.code)) throw error
-      const fallback = { ...request }
-      delete fallback.responseFormat
-      raw = await this.complete({ ...fallback, json: true })
+      if (!request.responseFormat || !/response[_ -]?format|json[_ -]?schema|schema.{0,20}(unsupported|not supported|invalid)|unsupported.{0,20}schema/i.test(String(error?.message || ""))) throw error
+      throw Object.assign(new Error("The selected model does not support the required JSON Schema response format."), { code: "SCHEMA_UNSUPPORTED", cause: error })
     }
     try {
       return parseJsonLoose(raw)

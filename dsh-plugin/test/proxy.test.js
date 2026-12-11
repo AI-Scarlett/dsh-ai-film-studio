@@ -121,6 +121,26 @@ test("an allowlisted call is forwarded with the bearer token and returns its res
   assert.deepEqual(res.json(), { ok: true, result: { project_id: "project_1" } })
 })
 
+test("long running project operations receive the configured long timeout", async () => {
+  const seen = {}
+  const res = new FakeResponse()
+  const longHandler = createProxyHandler({
+    config: { gatewayBaseUrl: "http://127.0.0.1:8780" },
+    connection,
+    resolveToken: () => "secret-token",
+    timeoutMs: 30_000,
+    longTimeoutMs: 210_000,
+    gateway: { callGateway: async (input) => { Object.assign(seen, input); return { export_id: "e1" } } },
+  })
+  await longHandler(fakeRequest({
+    method: "POST",
+    url: `${ROUTE_PREFIX}/api/call`,
+    body: { tool: "film_export_project", args: { project_id: "project_1" }, body: {} },
+  }), res)
+  await settle(res)
+  assert.equal(seen.timeoutMs, 210_000)
+})
+
 test("a gateway failure is reported as a structured envelope", async () => {
   const res = new FakeResponse()
   const error = Object.assign(new Error("project not found"), { code: "not_found", status: 404 })
@@ -297,7 +317,14 @@ test("state reports running and disk plugin versions and update-plugin invokes t
   assert.equal(rejected.status, 403)
 
   const updateRes = new FakeResponse()
-  await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), updateRes)
+  const missingConfirm = new FakeResponse()
+  await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), missingConfirm)
+  await settle(missingConfirm)
+  assert.equal(missingConfirm.status, 409)
+  assert.equal(missingConfirm.json().error.code, "CONFIRMATION_REQUIRED")
+  assert.equal(seen.length, 0)
+
+  await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: { confirm: true } }), updateRes)
   await settle(updateRes)
   assert.equal(updateRes.status, 200)
   assert.deepEqual(seen, [{ repoSpec: "" }])
@@ -310,7 +337,7 @@ test("state reports running and disk plugin versions and update-plugin invokes t
     },
   })
   const failRes = new FakeResponse()
-  await failingHandler(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), failRes)
+  await failingHandler(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: { confirm: true } }), failRes)
   await settle(failRes)
   assert.equal(failRes.status, 502)
   assert.equal(failRes.json().ok, false)

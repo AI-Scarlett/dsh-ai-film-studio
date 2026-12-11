@@ -4,6 +4,8 @@ A standalone-by-default short-drama production workbench for DeepSeek Harness (D
 
 **Current release: 0.10.21** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.21) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/dsh-ai-film-studio-0.10.21.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/dsh-ai-film-studio-0.10.21.zip.sha256) · MIT License
 
+Source development version: **0.10.22**. This branch is not a published Release.
+
 
 - Repository: <https://github.com/AI-Scarlett/dsh-ai-film-studio>
 - Install spec: `github:AI-Scarlett/dsh-ai-film-studio`
@@ -82,19 +84,21 @@ The current plugin scope is:
 project/story → screenplay → review → breakdown → visual assets → shot prompts → project shot backfill
 ```
 
-Video analysis, direct video rendering, ComfyUI operation, and GPU scheduling are not part of the current plugin workflow. Storyboard Studio creates prompts for use with external generation products; it does not claim to render finished video itself.
+Video analysis, direct video rendering, ComfyUI operation, and GPU scheduling are not part of the current plugin workflow. Storyboard Studio creates prompts for external generation products; it does not render finished video or generate frame images. The keyframe prompt compiler prepares first/last frame instructions, but real image files must be supplied before those modes pass preflight. See the [user review guide](docs/user-review-judgment-guide.md) for the human review boundary.
 
 ## Development and tests
 
 Requirements: a supported Node.js runtime for the installed DSH environment; Python 3 for the optional Gateway/shared contract tests.
 
 ```bash
+npm run build:client
 npm test
+npm run lint
 python3 -m pytest -q
 npm pack --dry-run
 ```
 
-The repository root is the installable package; implementation is under `dsh-plugin/`. The package contains runtime source and does not require a generated build or install-time `prepare` script. Passing local tests is not the same as verifying installation or UI rendering in a real DSH Profile.
+The repository root is the installable package; implementation is under `dsh-plugin/`. Client copy and transport sources are under `client-src/`; `npm run build:client` writes the self-contained runtime bundle to `src/client.js`, and tests run this build automatically. The package contains the generated runtime bundle and needs no install-time `prepare` script. Passing local tests is not the same as verifying installation or UI rendering in a real DSH Profile.
 
 ## Security and data handling
 

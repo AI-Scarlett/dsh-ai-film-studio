@@ -14,6 +14,12 @@ import {
   resolveDshProfiles,
 } from "../src/updater.mjs"
 
+const PINNED_SHA = "0123456789abcdef0123456789abcdef01234567"
+const updateFetch = (release) => async (url) => ({
+  ok: true,
+  json: async () => String(url).includes("/commits/") ? { sha: PINNED_SHA } : release,
+})
+
 test("readPluginVersion reads the root package version and handles missing files", () => {
   const version = readPluginVersion()
   assert.match(version, /^\d+\.\d+\.\d+$/)
@@ -78,8 +84,9 @@ test("release resolver pins the latest stable tag and treats malformed metadata 
   assert.equal(current.upToDate, true)
   assert.throws(() => resolvePinnedUpdateSpec({ release: { tag_name: "main", draft: false } }), /invalid|prerelease/i)
   await assert.rejects(() => resolveLatestUpdate({ fetchImpl: async () => ({ ok: false, status: 503 }) }), /lookup failed/)
-  const latest = await resolveLatestUpdate({ currentVersion: "0.10.18", fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.21", draft: false, prerelease: false, html_url: "https://github.com/example/release" }) }) })
+  const latest = await resolveLatestUpdate({ currentVersion: "0.10.18", fetchImpl: updateFetch({ tag_name: "v0.10.21", draft: false, prerelease: false, html_url: "https://github.com/example/release" }) })
   assert.equal(latest.spec, `${DEFAULT_UPDATE_REPO}#v0.10.21`)
+  assert.equal(latest.commit, PINNED_SHA)
 })
 
 test("executePluginUpdate pins and installs the latest stable release", async () => {
@@ -101,7 +108,7 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
     const calls = []
     const result = await executePluginUpdate({
       currentVersion: "0.10.19",
-      fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.21", draft: false, prerelease: false }) }),
+      fetchImpl: updateFetch({ tag_name: "v0.10.21", draft: false, prerelease: false }),
       dshHome: dir,
       env: {},
       resourcesPath: "",
@@ -111,7 +118,7 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
         writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.10.21" }))
         writeFileSync(
           join(desktop, "pnpm-lock.yaml"),
-          "dsh-ai-film-studio@https://codeload.github.com/AI-Scarlett/dsh-ai-film-studio/tar.gz/deadbeef1234567890abcdef:\n",
+          `dsh-ai-film-studio@https://codeload.github.com/AI-Scarlett/dsh-ai-film-studio/tar.gz/${PINNED_SHA}:\n`,
         )
         cb(null, "Done in 1.2s", "")
       },
@@ -125,7 +132,7 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
     assert.equal(result.release.version, "0.10.21")
     assert.equal(result.results[0].profile, "desktop")
     assert.equal(result.results[0].updatedVersion, "0.10.21")
-    assert.equal(result.results[0].commit, "deadbeef1234567890abcdef")
+    assert.equal(result.results[0].commit, PINNED_SHA)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -148,12 +155,13 @@ test("default auto-update repairs a floating legacy Profile spec even when the r
     const result = await executePluginUpdate({
       dshHome: dir,
       currentVersion: "0.10.21",
-      fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.21", draft: false, prerelease: false }) }),
+      fetchImpl: updateFetch({ tag_name: "v0.10.21", draft: false, prerelease: false }),
       env: {},
       resourcesPath: "",
       execFileImpl: (command, args, _opts, callback) => {
         calls.push({ command, args })
         writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version: "0.10.21" }))
+        writeFileSync(join(desktop, "pnpm-lock.yaml"), `dsh-ai-film-studio@https://codeload.github.com/AI-Scarlett/dsh-ai-film-studio/tar.gz/${PINNED_SHA}:\n`)
         callback(null, "Done", "")
       },
     })

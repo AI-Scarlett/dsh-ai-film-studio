@@ -39,6 +39,22 @@ export function toolCatalog() {
   return TOOLS.map(([name, method, path]) => ({ name: assertToolName(name), method, path }))
 }
 
+export const LONG_RUNNING_TOOLS = new Set([
+  "film_import_analysis",
+  "film_create_storyboard",
+  "film_apply_shot_prompts",
+  "film_export_project",
+])
+
+/** Keep long project operations aligned with the Host LLM's 180-second deadline. */
+export function timeoutForTool(name, { timeoutMs = 30_000, longTimeoutMs = 180_000 } = {}) {
+  const normal = Number(timeoutMs)
+  const long = Number(longTimeoutMs)
+  const safeNormal = Number.isFinite(normal) && normal > 0 ? normal : 30_000
+  const safeLong = Number.isFinite(long) && long > 0 ? long : 180_000
+  return LONG_RUNNING_TOOLS.has(String(name)) ? Math.max(safeNormal, safeLong) : safeNormal
+}
+
 /** Look one catalog tool up by its registered name. */
 export function findTool(name) {
   return toolCatalog().find((tool) => tool.name === name)

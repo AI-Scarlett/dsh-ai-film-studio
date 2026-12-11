@@ -1,5 +1,6 @@
 const STAGE_FIELDS = Object.freeze({
   screenplay: ["project_id", "brief", "story_development", "narrative_design", "genre", "duration_policy", "world_defaults"],
+  director: ["project_id", "brief", "screenplay", "beats", "shots", "era_env_lock"],
   scoring: ["project_id", "genre", "story_development.bible.era_env_lock", "narrative_design", "screenplay"],
   breakdown: ["project_id", "screenplay", "genre", "duration_policy", "world_defaults", "characters", "locations"],
   character_architecture: ["project_id", "story_development.bible.world_and_assets.characters", "screenplay", "world_defaults"],
@@ -31,7 +32,7 @@ export function contextFields(stage) {
 }
 
 export function buildStageContext(stage, source, { maxBytes = 24000, required = [], truncated = [] } = {}) {
-  const fields = contextFields(stage)
+  const fields = [...new Set([...contextFields(stage), ...required])]
   const context = {}
   const missing = []
   const omitted = []
@@ -46,15 +47,22 @@ export function buildStageContext(stage, source, { maxBytes = 24000, required = 
     setPath(trial, field, value)
     if (serializedSize(trial) > maxBytes) {
       omitted.push(field)
+      if (required.includes(field)) missing.push(field)
       continue
     }
     setPath(context, field, value)
   }
+  const latestScreenplay = source?.screenplays?.at?.(-1)
+  const latestReport = source?.analysis_reports?.at?.(-1)
+  const reportVersion = latestReport?.screenplay_version ?? latestReport?.source?.screenplay_version
+  const conflicts = latestScreenplay && reportVersion != null && Number(reportVersion) !== Number(latestScreenplay.version)
+    ? [{ field: "screenplay_version", expected: Number(latestScreenplay.version), actual: Number(reportVersion), message: "拆解报告与当前剧本版本不一致" }]
+    : []
   const integrity = {
-    status: missing.length || truncated.length ? "blocked" : omitted.length ? "partial" : "complete",
+    status: missing.length || truncated.length || conflicts.length ? "blocked" : omitted.length ? "partial" : "complete",
     missing,
     truncated: [...truncated, ...omitted],
-    conflicts: [],
+    conflicts,
     included_fields: Object.keys(context),
   }
   return { context, integrity, status: integrity.status, token_estimate: Math.ceil(serializedSize(context) / 4) }
@@ -62,8 +70,11 @@ export function buildStageContext(stage, source, { maxBytes = 24000, required = 
 
 export function assertContextReady(result, { allowPartial = true } = {}) {
   if (result?.integrity?.status === "blocked" || (!allowPartial && result?.integrity?.status !== "complete")) {
-    const error = new Error(`阶段上下文不完整：${(result?.integrity?.missing || []).join("、") || (result?.integrity?.truncated || []).join("、")}`)
+    const errors = [...(result?.integrity?.missing || []), ...(result?.integrity?.truncated || []), ...(result?.integrity?.conflicts || []).map((item) => item.field || item.message)]
+    const error = new Error(`阶段上下文不完整：${errors.join("、") || result?.integrity?.status}`)
     error.code = "CONTEXT_INCOMPLETE"
+    error.missing = result?.integrity?.missing || []
+    error.conflicts = result?.integrity?.conflicts || []
     throw error
   }
   return result

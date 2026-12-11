@@ -1,9 +1,15 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.10.21",
+  "version": "0.10.22",
   "description": "Standalone DSH sidebar workbench with an embedded project backend: AI screenwriter, evidence-backed end-to-end production-constraint audits, gated script review, screenplay breakdown, 12-role virtual crew, character visual profiles, and Storyboard Studio prompt generation.",
   "icon": "./icon.png",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AI-Scarlett/dsh-ai-film-studio.git",
+    "directory": "dsh-plugin"
+  },
+  "homepage": "https://github.com/AI-Scarlett/dsh-ai-film-studio#readme",
   "type": "module",
   "main": "./src/index.mjs",
   "files": [
@@ -40,8 +46,13 @@
     "./icon": "./icon.png",
     "./locale/*.json": "./locale/*.json"
   },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "build:client": "node ../scripts/build-client.mjs",
+    "lint": "node ../scripts/build-client.mjs --check && node --check client-src/client-copy.mjs && node --check client-src/client-transport.mjs && node --check src/index.mjs && node --check src/local-backend.mjs && node --check src/ai.mjs && node --check src/storyboard/video-prompt-compiler.mjs && node --check src/storyboard/vendor-preflight.mjs && node --check src/exporters/production-pack.mjs && node --check src/proxy.mjs && node --check src/updater.mjs",
+    "test": "node ../scripts/build-client.mjs && node --test test/*.test.js",
     "release:artifact": "node ../scripts/release-artifact.mjs ../release/0.10.21/artifacts",
     "verify:release:artifact": "node ../scripts/release-artifact.mjs ../release/0.10.21/artifacts verify"
   }

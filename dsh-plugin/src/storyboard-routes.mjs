@@ -11,6 +11,9 @@ import { readJsonBody } from "./proxy.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore } from "./production-constraints.mjs"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
+import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
+import { compileShotPrompt } from "./storyboard/video-prompt-compiler.mjs"
+import { generateFrameImage } from "./storyboard/frame-image-generator.mjs"
 import {
   buildAssetPrompt,
   buildGoldenPrompt,
@@ -652,7 +655,7 @@ export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, s
 }
 
 /** HTTP route `/film-studio/storyboard/*`. */
-export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger }) {
+export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null }) {
   const maxScriptChars = Number(config.maxScriptChars ?? 24_000)
   const maxShotsPerScene = Number(config.maxShotsPerScene ?? 24)
   return async function handle(req, res) {
@@ -665,7 +668,9 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       sendJson(res, rejection, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
       return
     }
-    if (!bridge && !String(req.url || "").startsWith(`${PREFIX}/audit`)) {
+  const requestedPath = String(req.url || "").slice(PREFIX.length).split("?")[0]
+  const localOnly = ["/recommend", "/choose-vendor", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision"].includes(requestedPath)
+  if (!bridge && !String(req.url || "").startsWith(`${PREFIX}/audit`) && !localOnly) {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
     }
@@ -709,6 +714,22 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         sendJson(res, 200, { ok: true, provider, models: await bridge.listModels(provider) })
         return
       }
+      if (req.method === "POST" && path === "/recommend") {
+        const body = await readJsonBody(req, MAX_BODY_BYTES)
+        if (!body?.shot || typeof body.shot !== "object") throw httpError("shot is required")
+        const genre = String(body.genre || body.taxonomy?.genre || "")
+        const modality = body.modality || body.shot.ai_mode || "t2v"
+        const result = recommendVendorProfiles(body.shot, {
+          modality,
+          aspect: body.aspect || body.shot.aspect_ratio || "9:16",
+          audioMode: body.audio_mode || body.shot.audio_mode || "native_sync",
+          previousProfile: body.previous_profile || "",
+          assets: body.assets || EMPTY_ASSETS,
+          outcomes: (profile) => store.outcomeRates?.({ vendor: profile.profile_id, genre, modality: String(modality) }) || { total: 0, success_rate: null },
+        })
+        sendJson(res, 200, { ok: true, result })
+        return
+      }
       if (req.method === "GET" && path === "/project") {
         const id = url.searchParams.get("id") ?? ""
         const project = store.getProject(id)
@@ -717,6 +738,44 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           return
         }
         sendJson(res, 200, { ok: true, result: { project } })
+        return
+      }
+      if (req.method === "GET" && path === "/keyframes/image") {
+        const projectId = String(url.searchParams.get("project_id") || "")
+        const frameId = String(url.searchParams.get("frame_id") || "")
+        const stored = await store.readFrameImage(projectId, frameId)
+        if (!stored) {
+          sendJson(res, 404, { ok: false, error: { code: "FRAME_NOT_FOUND", message: "首尾帧图片不存在" } })
+          return
+        }
+        res.writeHead(200, {
+          "content-type": stored.frame.mime_type,
+          "content-length": stored.bytes.length,
+          "content-disposition": "inline",
+          "cache-control": "private, max-age=60",
+          "x-content-type-options": "nosniff",
+        })
+        res.end(stored.bytes)
+        return
+      }
+      if (req.method === "GET" && path === "/keyframes/reference-image") {
+        const stored = await store.readReferenceImage({
+          projectId: url.searchParams.get("project_id") || "",
+          shotId: url.searchParams.get("shot_id") || "",
+          assetId: url.searchParams.get("asset_id") || "",
+        })
+        if (!stored) {
+          sendJson(res, 404, { ok: false, error: { code: "REFERENCE_IMAGE_NOT_FOUND", message: "该镜头没有可预览的本地参考图文件" } })
+          return
+        }
+        res.writeHead(200, {
+          "content-type": stored.mimeType,
+          "content-length": stored.bytes.length,
+          "content-disposition": "inline",
+          "cache-control": "private, max-age=60",
+          "x-content-type-options": "nosniff",
+        })
+        res.end(stored.bytes)
         return
       }
       if (req.method === "POST" && path.startsWith("/audit/") && path.endsWith("/decision")) {
@@ -735,12 +794,89 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return
       }
       const body = await readJsonBody(req, MAX_BODY_BYTES)
+      if (path === "/keyframes/generate") {
+        const projectId = String(body?.project_id || "")
+        const shotId = String(body?.shot_id || "")
+        const boundary = String(body?.boundary || "")
+        if (!/^[A-Za-z0-9_-]{1,100}$/.test(projectId) || !/^[A-Za-z0-9_.-]{1,120}$/.test(shotId)) throw httpError("项目或镜头 ID 格式无效")
+        if (!["start", "end"].includes(boundary)) throw httpError("boundary 必须是 start 或 end")
+        const project = store.getProject(projectId)
+        if (!project) throw httpError("分镜项目不存在", "NOT_FOUND", 404)
+        const shot = (project.shots || []).find((item) => String(item.shot_id || item.id) === shotId)
+        if (!shot) throw httpError("分镜项目中找不到该镜头", "NOT_FOUND", 404)
+        if (!shot.start_state || !shot.end_state) throw httpError("镜头缺少起落状态，不能生成首尾帧", "SHOT_STATE_REQUIRED", 409)
+        const maxFrames = Math.max(1, Math.min(1000, Number(config.maxFrameImagesPerProject) || 200))
+        if ((project.frame_images || []).length >= maxFrames) throw httpError(`项目首尾帧生成数已达到 ${maxFrames} 张上限`, "FRAME_IMAGE_BUDGET_EXCEEDED", 429)
+        const framePrompt = boundary === "start" ? shot.start_frame_prompt : shot.end_frame_prompt
+        const prompt = String(typeof framePrompt === "string" ? framePrompt : framePrompt?.prompt || framePrompt?.text || "").trim()
+        if (!prompt) throw httpError("镜头缺少首尾帧提示词，请先重新生成分镜提示词", "FRAME_PROMPT_MISSING", 409)
+        const generated = await generateFrameImage({
+          prompt,
+          aspect: project.meta?.aspect_ratio || "16:9",
+          config,
+          fetchImpl: config.imageFetchImpl || fetch,
+          signal: controller.signal,
+        })
+        const frame = await store.saveFrameImage({
+          projectId,
+          shotId,
+          boundary,
+          bytes: generated.bytes,
+          mimeType: generated.mimeType,
+          prompt,
+          model: generated.model,
+          width: generated.width,
+          height: generated.height,
+        })
+        const savedProject = store.getProject(projectId)
+        const filmProjectId = savedProject?.meta?.filmProjectId || savedProject?.meta?.projectId || ""
+        if (filmProjectId && typeof syncProject === "function") {
+          await syncProject(filmProjectId, {
+            storyboard_meta: savedProject.meta || {},
+            storyboard_frame_images: (savedProject.frame_images || []).map(({ prompt: _prompt, ...item }) => item),
+            storyboard_shots: savedProject.shots || [],
+          })
+        }
+        const pair = (savedProject?.frame_images || []).filter((item) => String(item.shot_id) === shotId)
+        const latest = (name) => pair.filter((item) => item.boundary === name).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0] || null
+        const start = latest("start"), end = latest("end")
+        sendJson(res, 200, { ok: true, result: {
+          frame,
+          image_url: `${PREFIX}/keyframes/image?project_id=${encodeURIComponent(projectId)}&frame_id=${encodeURIComponent(frame.frame_id)}`,
+          pair_check: {
+            complete: Boolean(start && end),
+            dimensions_match: Boolean(start && end && start.width && end.width && start.width === end.width && start.height === end.height),
+            semantic_review: "human_required",
+            message: start && end ? "分辨率已核对；人物、服装、光线与尾帧落点请人工并排确认。" : "首尾帧尚未齐全。",
+          },
+        } })
+        return
+      }
+      if (path === "/keyframes/decision") {
+        const projectId = String(body?.project_id || "")
+        const shotId = String(body?.shot_id || "")
+        const project = store.getProject(projectId)
+        if (!project) throw httpError("分镜项目不存在", "NOT_FOUND", 404)
+        const updated = await store.decideFramePair({ projectId, shotId, decision: body?.decision, note: body?.note || "" })
+        const filmProjectId = updated?.meta?.filmProjectId || updated?.meta?.projectId || ""
+        if (filmProjectId && typeof syncProject === "function") {
+          await syncProject(filmProjectId, {
+            storyboard_meta: updated.meta || {},
+            storyboard_frame_images: (updated.frame_images || []).map(({ prompt: _prompt, ...item }) => item),
+            storyboard_shots: updated.shots || [],
+          })
+        }
+        const records = (updated.frame_images || []).filter((item) => String(item.shot_id) === shotId)
+        const latest = (name) => records.filter((item) => item.boundary === name).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0] || null
+        sendJson(res, 200, { ok: true, result: { frame_images: [latest("start"), latest("end")].filter(Boolean), decision: body?.decision } })
+        return
+      }
       if (path === "/audit") {
         if (!bridge && (body?.selection || body?.model)) {
           sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service for the requested semantic model." } })
           return
         }
-        const auditResult = await auditProductionArtifact({
+        const runAudit = () => auditProductionArtifact({
           bridge,
           stage: body?.stage || "continuity",
           text: body?.text ?? body?.artifact,
@@ -749,6 +885,9 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           signal: controller.signal,
         })
         const projectId = body?.projectId || body?.project_id || ""
+        const auditResult = typeof bridge?.withContext === "function"
+          ? await bridge.withContext({ projectId, stage: body?.stage || "continuity", budgetChars: body?.budget_chars }, runAudit)
+          : await runAudit()
         const saved = audit?.save ? await audit.save({ stage: auditResult.stage, text: body?.text ?? body?.artifact, audit: auditResult, projectId, fingerprint: ProductionAuditStore.fingerprint(auditResult.stage, body?.text ?? body?.artifact), sourceType: "manual", sourceId: body?.source_id || "" }) : auditResult
         sendJson(res, 200, { ok: true, result: saved })
         return
@@ -764,7 +903,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           if (!res.writableEnded) res.write(`${JSON.stringify(event)}\n`)
         }
         try {
-          await generateStoryboard({
+          const runGeneration = () => generateStoryboard({
             bridge,
             store,
             rules,
@@ -791,6 +930,19 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
             onEvent: send,
             signal: controller.signal,
           })
+          const projectId = body?.meta?.filmProjectId || body?.meta?.projectId || body?.meta?.project_id || ""
+          const generated = typeof bridge?.withContext === "function"
+            ? await bridge.withContext({ projectId, stage: "storyboard", budgetChars: body?.budget_chars }, runGeneration)
+            : await runGeneration()
+          const filmProjectId = body?.meta?.filmProjectId || body?.meta?.projectId
+          if (filmProjectId && generated?.project?.meta && typeof syncProject === "function") {
+            await syncProject(filmProjectId, {
+              storyboard_meta: generated.project.meta,
+              storyboard_frame_images: (generated.project.frame_images || []).map(({ prompt: _prompt, ...item }) => item),
+              storyboard_shots: generated.project.shots || [],
+              constraint_audit: generated.constraint_audit || null,
+            })
+          }
         } catch (error) {
           send({ type: "error", code: error?.code ?? "GENERATE_FAILED", message: String(error?.message ?? error) })
         }
@@ -798,7 +950,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return
       }
       if (path === "/shot") {
-        const shot = await redrawStoryboardShot({
+        const runRedraw = () => redrawStoryboardShot({
           bridge,
           rules,
           learned: store.enabledLearned(),
@@ -811,6 +963,10 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           selection: body?.selection,
           signal: controller.signal,
         })
+        const projectId = body?.meta?.filmProjectId || body?.meta?.projectId || body?.meta?.project_id || ""
+        const shot = typeof bridge?.withContext === "function"
+          ? await bridge.withContext({ projectId, stage: "storyboard_shot_redraw", budgetChars: body?.budget_chars }, runRedraw)
+          : await runRedraw()
         const previousVersions = Array.isArray(body?.shot?.versions) ? body.shot.versions : []
         const versioned = {
           ...shot,
@@ -824,6 +980,50 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           }].slice(-20),
         }
         sendJson(res, 200, { ok: true, shot: versioned })
+        return
+      }
+      if (path === "/choose-vendor") {
+        const projectId = String(body?.project_id || body?.id || "")
+        const shotId = String(body?.shot_id || "")
+        const profileId = String(body?.profile_id || "")
+        const decision = String(body?.decision || "")
+        const reason = String(body?.reason || "")
+        const allowedReasons = new Set(["too_expensive", "too_slow", "style_mismatch", "try_new_model", "other"])
+        if (!projectId || !shotId || !profileId || !["recommended", "override"].includes(decision)) throw httpError("project_id, shot_id, profile_id and decision are required")
+        if (decision === "override" && !allowedReasons.has(reason)) throw httpError("overriding the recommendation requires a recognized reason")
+        const project = store.getProject(projectId)
+        if (!project) throw httpError("storyboard project not found", "NOT_FOUND", 404)
+        const shot = (project.shots || []).find((item) => String(item.shot_id || item.id) === shotId)
+        if (!shot) throw httpError(`shot ${shotId} not found`, "NOT_FOUND", 404)
+        const compilation = compileShotPrompt(shot, {
+          vendor: profileId,
+          modality: body.modality || shot.ai_mode || "t2v",
+          aspect: body.aspect || project.meta?.aspect_ratio || "9:16",
+          audioMode: body.audio_mode || shot.audio_mode || "native_sync",
+          assets: project.assets || EMPTY_ASSETS,
+        })
+        if (compilation.status !== "success" || compilation.preflight?.ok !== true) {
+          sendJson(res, 409, { ok: false, error: { code: "VENDOR_PREFLIGHT_FAILED", message: "所选模型未通过静态预检", details: compilation.errors } })
+          return
+        }
+        const choices = [...(project.meta?.vendor_decisions || []), {
+          shot_id: shotId,
+          profile_id: profileId,
+          decision,
+          reason: decision === "override" ? reason : "",
+          decided_at: new Date().toISOString(),
+        }]
+        const nextShots = (project.shots || []).map((item) => String(item.shot_id || item.id) === shotId
+          ? {
+            ...item,
+            selected_vendor_profile: profileId,
+            vendor_choice_reason: decision === "override" ? reason : "recommended",
+            compilation_reports: [...(item.compilation_reports || []).filter((entry) => entry.vendor_id !== profileId || entry.modality !== compilation.modality), compilation],
+            compiled_prompts: { ...(item.compiled_prompts || {}), [compilation.modality]: { ...(item.compiled_prompts?.[compilation.modality] || {}), [profileId]: compilation } },
+          }
+          : item)
+        const saved = await store.saveProject({ ...project, meta: { ...(project.meta || {}), vendor_decisions: choices }, shots: nextShots })
+        sendJson(res, 200, { ok: true, result: { project: saved, shot: nextShots.find((item) => String(item.shot_id || item.id) === shotId), compilation } })
         return
       }
       if (path === "/project") {

@@ -43,6 +43,7 @@ const dept = {
 export const ROLES = [
   {
     id: "01",
+    context: ["screenplay"], stage: "screenplay", audit_stage: "screenplay", llm_audit: true,
     key: "screenwriter",
     name: "首席编剧 / 故事策划",
     dept: dept.script,
@@ -62,6 +63,7 @@ export const ROLES = [
   },
   {
     id: "02",
+    context: ["screenplay"], stage: "screenplay", audit_stage: "screenplay", llm_audit: true,
     key: "script_doctor",
     name: "剧本医生 / 文学编辑",
     dept: dept.script,
@@ -81,6 +83,7 @@ export const ROLES = [
   },
   {
     id: "03",
+    context: ["screenplay"], stage: "character_architecture", audit_stage: "character_architecture", llm_audit: false,
     key: "character_architect",
     name: "人物关系设计师",
     dept: dept.script,
@@ -99,6 +102,7 @@ export const ROLES = [
   },
   {
     id: "04",
+    context: ["screenplay", "beats"], stage: "director", audit_stage: "breakdown", llm_audit: true,
     key: "director",
     name: "总导演 / 分镜导演",
     dept: dept.director,
@@ -116,6 +120,7 @@ export const ROLES = [
   },
   {
     id: "05",
+    context: ["screenplay", "beats"], stage: "camera", audit_stage: "camera", llm_audit: false,
     key: "cinematographer",
     name: "摄影指导（DP）",
     dept: dept.director,
@@ -133,6 +138,7 @@ export const ROLES = [
   },
   {
     id: "06",
+    context: ["screenplay", "shots"], stage: "performance", audit_stage: "performance", llm_audit: false,
     key: "acting_coach",
     name: "表演指导",
     dept: dept.director,
@@ -148,6 +154,7 @@ export const ROLES = [
   },
   {
     id: "07",
+    context: ["screenplay"], stage: "character_architecture", audit_stage: "character_architecture", llm_audit: false,
     key: "character_designer",
     name: "角色造型设计师",
     dept: dept.art,
@@ -166,6 +173,7 @@ export const ROLES = [
   },
   {
     id: "08",
+    context: ["screenplay", "assets"], stage: "storyboard", audit_stage: "storyboard_assets", llm_audit: false,
     key: "scene_designer",
     name: "场景美术设计师",
     dept: dept.art,
@@ -181,6 +189,7 @@ export const ROLES = [
   },
   {
     id: "09",
+    context: ["screenplay", "beats"], stage: "storyboard", audit_stage: "storyboard_assets", llm_audit: false,
     key: "props_costume",
     name: "道具与服装设计师",
     dept: dept.art,
@@ -197,6 +206,7 @@ export const ROLES = [
   },
   {
     id: "10",
+    context: ["shots", "assets"], stage: "image_prompts", audit_stage: "storyboard_assets", llm_audit: true,
     key: "image_prompt",
     name: "AI 图像提示词工程师",
     dept: dept.ai,
@@ -213,6 +223,7 @@ export const ROLES = [
   },
   {
     id: "11",
+    context: ["shots", "assets", "camera_plan", "performance_plan"], stage: "video_prompts", audit_stage: "storyboard_shots", llm_audit: true,
     key: "video_prompt",
     name: "AI 视频提示词工程师",
     dept: dept.ai,
@@ -232,6 +243,7 @@ export const ROLES = [
   },
   {
     id: "12",
+    context: ["screenplay", "shots"], stage: "continuity", audit_stage: "continuity", llm_audit: true,
     key: "continuity",
     name: "连续性监制 / 质量审核",
     dept: dept.ai,
@@ -262,19 +274,22 @@ export function publicRoles() {
  * Build the user prompt for one role from the project snapshot, the previous
  * crew outputs and the user's extra instruction.
  */
-const ROLE_CONTEXT = {
-  "01": ["screenplay"],
-  "02": ["screenplay"],
-  "03": ["screenplay"],
-  "04": ["screenplay", "beats"],
-  "05": ["screenplay"],
-  "06": ["screenplay"],
-  "07": ["screenplay"],
-  "08": ["screenplay"],
-  "09": ["screenplay", "beats"],
-  "10": ["shots"],
-  "11": ["shots"],
-  "12": ["screenplay", "shots"],
+function roleProjectContext(role, project = {}) {
+  const latest = project?.screenplays?.at?.(-1) || null
+  const report = project?.analysis_reports?.at?.(-1) || null
+  return {
+    ...project,
+    screenplay: latest ? { version: latest.version, title: latest.title, body: latest.body, status: latest.status } : null,
+    beats: report?.beats || report?.analysis?.beats || [],
+    era_env_lock: project?.story_development?.bible?.era_env_lock || project?.era_env_lock || null,
+  }
+}
+
+export function buildCrewContext(role, project = {}, options = {}) {
+  return buildStageContext(role.stage || "screenplay", roleProjectContext(role, project), {
+    maxBytes: options.maxBytes || 30000,
+    required: role.context || ["screenplay"],
+  })
 }
 
 export function buildCrewPrompt(role, { project, outputs = {}, input = "" } = {}) {
@@ -282,7 +297,7 @@ export function buildCrewPrompt(role, { project, outputs = {}, input = "" } = {}
   const latest = screenplays.length ? screenplays[screenplays.length - 1] : null
   const reports = project?.analysis_reports ?? []
   const report = reports.length ? reports[reports.length - 1] : null
-  const wanted = new Set(ROLE_CONTEXT[role.id] || ["screenplay"])
+  const wanted = new Set(role.context || ["screenplay"])
   const omittedContextFields = []
   const pack = (value, limit, label = "context") => {
     if (value === undefined || value === null) return "（无）"
@@ -296,8 +311,7 @@ export function buildCrewPrompt(role, { project, outputs = {}, input = "" } = {}
       return entry ? `【${id} 交付】\n${pack(entry.data ?? entry.raw ?? entry.summary, 8000, `upstream:${id}`)}` : `【${id} 交付】\n（未运行）`
     })
     .join("\n\n")
-  const stageByRole = { "01": "screenplay", "02": "screenplay", "03": "character_architecture", "04": "storyboard", "05": "camera", "06": "performance", "07": "character_architecture", "08": "storyboard", "09": "storyboard", "10": "image_prompts", "11": "video_prompts", "12": "continuity" }
-  const stageContext = buildStageContext(stageByRole[role.id] || "screenplay", project, { maxBytes: 30000 })
+  const stageContext = buildCrewContext(role, project)
   const integrity = { ...stageContext.integrity, truncated: [...stageContext.integrity.truncated] }
   const scopedProject = stageContext.context
   const worldDefaults = formatWorldDefaultsBrief(project?.world_defaults)

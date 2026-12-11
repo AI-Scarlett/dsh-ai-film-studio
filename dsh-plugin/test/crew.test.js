@@ -17,10 +17,13 @@ const PROJECT = {
     status: "approved",
     body: "赵明：这可是乐团首席用过的琴箱！",
   }],
-  analysis_reports: [],
-  characters: [],
-  locations: [],
-  shots: [],
+  analysis_reports: [{ screenplay_version: 1, beats: [{ beat_id: "B1", summary: "发现琴箱" }] }],
+  characters: [{ character_id: "C1", name: "赵明" }],
+  locations: [{ scene_id: "SC1", name: "走廊" }],
+  shots: [{ shot_id: "S1", scene_id: "SC1", beat_id: "B1", action: "赵明停下" }],
+  assets: { characters: [{ asset_id: "C1", name: "赵明" }], scenes: [], props: [] },
+  camera_plan: { shots: [{ shot_id: "S1", camera: "固定" }] },
+  performance_plan: { shots: [{ shot_id: "S1", performance: "停下" }] },
 }
 
 test("the crew exposes the 12 fixed V2 roles", () => {

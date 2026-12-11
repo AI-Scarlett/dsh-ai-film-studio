@@ -17,6 +17,11 @@ from film_studio.repository import ProjectRepository
 from .auth import check_token
 from .permissions import authorize
 
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+ALLOWED_UPLOAD_EXTENSIONS = {
+    ".json", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp",
+}
+
 
 class ProjectIn(BaseModel):
     name: str
@@ -29,6 +34,12 @@ class ProjectPatch(BaseModel):
     brief: Optional[str] = None
     narrative: Optional[dict] = None
     world_defaults: Optional[dict] = None
+    director_plan: Optional[dict] = None
+    camera_plan: Optional[dict] = None
+    performance_plan: Optional[dict] = None
+    storyboard_meta: Optional[dict] = None
+    constraint_audit: Optional[dict] = None
+    storyboard_frame_images: Optional[list] = None
 
 
 class ScreenplayIn(BaseModel):
@@ -75,6 +86,8 @@ class ReviewIn(BaseModel):
     decision: str
     reviewer: str
     notes: str = ""
+    screenplay_version: Optional[int] = None
+    score_report: Optional[dict] = None
 
 
 class SkipIn(BaseModel):
@@ -129,6 +142,12 @@ def create_app(config=None, repository=None):
             brief=body.brief,
             narrative=body.narrative,
             world_defaults=body.world_defaults,
+            director_plan=body.director_plan,
+            camera_plan=body.camera_plan,
+            performance_plan=body.performance_plan,
+            storyboard_meta=body.storyboard_meta,
+            constraint_audit=body.constraint_audit,
+            storyboard_frame_images=body.storyboard_frame_images,
         )
 
     @app.post("/api/projects/{project_id}/assets/upload")
@@ -140,26 +159,43 @@ def create_app(config=None, repository=None):
         streamed to ``paths.ingest_root`` and registered as a normal asset, so
         later screenplay and breakdown calls can reference one server-side path.
         """
+        if request.headers.get("content-length") == "0":
+            raise FilmError("empty_upload", "request body is empty", status_code=400)
         app.state.repo.get(project_id)
-        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "upload.bin")[:120] or "upload.bin"
-        target_dir = Path(app.state.config["paths"]["ingest_root"]) / project_id
+        original_name = Path(str(filename or "upload.bin")).name
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", original_name)[:120] or "upload.bin"
+        extension = Path(safe_name).suffix.lower()
+        if extension not in ALLOWED_UPLOAD_EXTENSIONS:
+            raise FilmError("unsupported_upload", "file extension is not accepted", status_code=400)
+        root = Path(app.state.config["paths"]["ingest_root"]).resolve()
+        target_dir = (root / project_id).resolve()
+        if root not in target_dir.parents:
+            raise FilmError("invalid_target_dir", "target_dir escapes upload root", status_code=400)
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / f"{new_id('upload')}-{safe_name}"
-        limit_bytes = int(app.state.config["paths"].get("max_upload_mb") or 8192) * 1024 * 1024
-        size = 0
         try:
-            with target.open("wb") as handle:
+            configured_mb = int(app.state.config["paths"].get("max_upload_mb", 200))
+        except (TypeError, ValueError):
+            configured_mb = 200
+        limit_bytes = min(MAX_UPLOAD_BYTES, max(1, configured_mb) * 1024 * 1024)
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit() and int(content_length) > limit_bytes:
+            raise FilmError("upload_too_large", f"upload exceeds {limit_bytes} bytes", status_code=413)
+        size = 0
+        temporary = target.with_suffix(target.suffix + ".part")
+        try:
+            with temporary.open("xb") as handle:
                 async for chunk in request.stream():
                     size += len(chunk)
                     if size > limit_bytes:
                         raise FilmError("upload_too_large", f"upload exceeds {limit_bytes} bytes", status_code=413)
                     handle.write(chunk)
-        except FilmError:
-            target.unlink(missing_ok=True)
+            if size == 0:
+                raise FilmError("empty_upload", "request body is empty", status_code=400)
+            temporary.replace(target)
+        except Exception:
+            temporary.unlink(missing_ok=True)
             raise
-        if size == 0:
-            target.unlink(missing_ok=True)
-            raise FilmError("empty_upload", "request body is empty", status_code=400)
         return app.state.repo.add_asset(project_id, path=str(target), kind=kind, source="upload")
 
     @app.post("/api/projects/{project_id}/analysis")
@@ -208,7 +244,7 @@ def create_app(config=None, repository=None):
 
     @app.post("/api/reviews")
     def review(project_id: str, body: ReviewIn):
-        return app.state.repo.review(project_id, target_type=body.target_type, target_id=body.target_id, decision=body.decision, reviewer=body.reviewer, notes=body.notes)
+        return app.state.repo.review(project_id, target_type=body.target_type, target_id=body.target_id, decision=body.decision, reviewer=body.reviewer, notes=body.notes, screenplay_version=body.screenplay_version, score_report=body.score_report)
 
     @app.post("/api/projects/{project_id}/skip")
     def skip(project_id: str, body: SkipIn):

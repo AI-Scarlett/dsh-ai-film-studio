@@ -10,7 +10,7 @@
  * the route is a closed allowlist rather than an open proxy.
  */
 
-import { callGateway, callGatewayRaw, findTool, toolCatalog } from "./gateway-client.mjs"
+import { callGateway, callGatewayRaw, findTool, toolCatalog, timeoutForTool } from "./gateway-client.mjs"
 import { DEFAULT_UPDATE_REPO, executePluginUpdate, readPluginVersion, resolveLatestUpdate } from "./updater.mjs"
 
 // Version of the code actually running in Host memory. Re-reading package.json
@@ -113,6 +113,7 @@ export function createProxyHandler({
   logger,
   fetchImpl = fetch,
   timeoutMs = 30000,
+  longTimeoutMs = 180000,
   readVersion = readPluginVersion,
   loadedVersion = LOADED_VERSION,
   updatePlugin = executePluginUpdate,
@@ -173,7 +174,8 @@ export function createProxyHandler({
     if (bearer === undefined) return
     try {
       const result = await gateway.callGateway({
-        baseUrl, token: bearer, method: tool.method, path: tool.path, args, body, options, timeoutMs,
+        baseUrl, token: bearer, method: tool.method, path: tool.path, args, body, options,
+        timeoutMs: timeoutForTool(tool.name, { timeoutMs, longTimeoutMs }),
       })
       json(res, 200, { ok: true, result })
     } catch (error) {
@@ -227,7 +229,18 @@ export function createProxyHandler({
     }
   }
 
-  async function handleUpdatePlugin(res) {
+  async function handleUpdatePlugin(req, res) {
+    let payload
+    try {
+      payload = await readJsonBody(req, 16 * 1024)
+    } catch (error) {
+      fail(res, error.code === "BODY_TOO_LARGE" ? 413 : 400, error.code || "BAD_BODY", error.message)
+      return
+    }
+    if (payload.confirm !== true) {
+      fail(res, 409, "CONFIRMATION_REQUIRED", "The plugin update requires an explicit confirm=true request.")
+      return
+    }
     try {
       const repoSpec = config.updateRepo || DEFAULT_UPDATE_REPO
       const result = await updatePlugin({ repoSpec: config.updateRepo ? repoSpec : "" })
@@ -278,7 +291,7 @@ export function createProxyHandler({
       }
       if (route === "/api/update-plugin") {
         if (!authorized(req, res)) return
-        await handleUpdatePlugin(res)
+        await handleUpdatePlugin(req, res)
         return
       }
       if (route === "/upload") {

@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { assertToolName, buildUrl, callGateway, TOOL_NAME_PATTERN, toolCatalog } from "../src/gateway-client.mjs"
+import { assertToolName, buildUrl, callGateway, timeoutForTool, TOOL_NAME_PATTERN, toolCatalog } from "../src/gateway-client.mjs"
 
 test("catalog covers the screenplay-to-storyboard business tools only", () => {
   const names = toolCatalog().map((tool) => tool.name)
@@ -19,6 +19,12 @@ test("every tool name is API-safe", () => {
     assert.match(name, TOOL_NAME_PATTERN, `tool name "${name}" is rejected by the model API`)
   }
   assert.equal(new Set(names).size, names.length, "tool names must stay unique")
+})
+
+test("long project operations use the same 180-second deadline as LLM work", () => {
+  assert.equal(timeoutForTool("film_export_project"), 180_000)
+  assert.equal(timeoutForTool("film_import_analysis", { timeoutMs: 45_000, longTimeoutMs: 240_000 }), 240_000)
+  assert.equal(timeoutForTool("film_get_project"), 30_000)
 })
 
 test("a dotted tool name is rejected before registration", () => {

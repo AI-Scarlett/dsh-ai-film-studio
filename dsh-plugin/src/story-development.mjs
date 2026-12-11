@@ -10,17 +10,31 @@ export const STORY_BIBLE_JSON_SCHEMA = Object.freeze({
   name: "film_story_bible",
   strict: true,
   schema: {
-    type: "object", required: ["version", "project_setup", "world_and_assets", "era_env_lock", "five_act_narrative", "visual_events"],
+    type: "object", additionalProperties: false, required: ["version", "project_setup", "world_and_assets", "era_env_lock", "five_act_narrative", "visual_events"],
     properties: {
       version: { type: "string" },
       project_setup: { type: "object", required: ["logline", "budget_lock"], properties: { logline: { type: "string" }, budget_lock: { type: "object", properties: { max_a_tier_characters: { type: "integer" }, max_core_scenes: { type: "integer" }, max_core_props: { type: "integer" }, episodes: { type: "integer" }, series: { type: "boolean" } } } } },
       world_and_assets: { type: "object", required: ["characters", "core_scenes", "core_props"], properties: { characters: { type: "array" }, core_scenes: { type: "array" }, core_props: { type: "array" } } },
-      era_env_lock: { type: "object", required: ["exact_era", "region_and_climate", "social_class_env", "visual_tone", "era_tech_rules", "era_dialogue_rules"], properties: { exact_era: { type: "string" }, region_and_climate: { type: "string" }, social_class_env: { type: "string" }, visual_tone: { type: "string" }, era_tech_rules: { type: "object" }, era_dialogue_rules: { type: "object" } } },
+      era_env_lock: { type: "object", additionalProperties: false, required: ["exact_era", "region_and_climate", "social_class_env", "visual_tone", "era_tech_rules", "era_dialogue_rules"], properties: {
+        exact_era: { type: "string", minLength: 1 }, region_and_climate: { type: "string", minLength: 1 }, social_class_env: { type: "string", minLength: 1 }, visual_tone: { type: "string", minLength: 1 },
+        era_tech_rules: { type: "object", additionalProperties: false, required: ["allowed_tech", "anachronism_blacklist"], properties: { allowed_tech: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, anachronism_blacklist: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } },
+        era_dialogue_rules: { type: "object", additionalProperties: false, required: ["register", "forbidden_terms"], properties: { register: { type: "string", minLength: 1 }, forbidden_terms: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } },
+      } },
       five_act_narrative: { type: "object", required: ACT_KEYS, properties: Object.fromEntries(ACT_KEYS.map((key) => [key, { type: "string" }])) },
       visual_events: { type: "array" },
     },
   },
 })
+
+export function freezeEraLock(bible) {
+  const lock = structuredClone(bible?.era_env_lock || {})
+  const freeze = (value) => {
+    if (!value || typeof value !== "object" || Object.isFrozen(value)) return value
+    for (const child of Object.values(value)) freeze(child)
+    return Object.freeze(value)
+  }
+  return freeze(lock)
+}
 
 export function storyBudget(input = {}) {
   const episodes = Math.max(1, Number(input.episode_count) || 1)
@@ -104,6 +118,13 @@ export function validateStoryBible(bible, input = {}) {
   const errors = [], budget = bible?.project_setup?.budget_lock || storyBudget(input), assets = bible?.world_and_assets || {}
   const characters = Array.isArray(assets.characters) ? assets.characters : [], scenes = Array.isArray(assets.core_scenes) ? assets.core_scenes : [], props = Array.isArray(assets.core_props) ? assets.core_props : [], acts = bible?.five_act_narrative || {}
   if (!bible?.project_setup?.logline) errors.push({ code: "SCHEMA", field: "project_setup.logline", message: "缺少 logline" })
+  const era = bible?.era_env_lock || {}
+  for (const field of ["exact_era", "region_and_climate", "social_class_env", "visual_tone"]) {
+    if (!String(era[field] || "").trim()) errors.push({ code: "SCHEMA", field: `era_env_lock.${field}`, message: `时代环境锁缺少${field}` })
+  }
+  for (const field of ["allowed_tech", "anachronism_blacklist"]) if (!Array.isArray(era.era_tech_rules?.[field]) || !era.era_tech_rules[field].some((item) => String(item || "").trim())) errors.push({ code: "SCHEMA", field: `era_env_lock.era_tech_rules.${field}`, message: `${field}必须至少包含一项` })
+  if (!String(era.era_dialogue_rules?.register || "").trim()) errors.push({ code: "SCHEMA", field: "era_env_lock.era_dialogue_rules.register", message: "时代对白规则缺少语域" })
+  if (!Array.isArray(era.era_dialogue_rules?.forbidden_terms) || !era.era_dialogue_rules.forbidden_terms.some((item) => String(item || "").trim())) errors.push({ code: "SCHEMA", field: "era_env_lock.era_dialogue_rules.forbidden_terms", message: "禁用词必须至少包含一项" })
   for (const key of ACT_KEYS) if (!String(acts[key] || "").trim()) errors.push({ code: "SCHEMA", field: `five_act_narrative.${key}`, message: `${key}缺失` })
   if (characters.length > budget.max_a_tier_characters) errors.push({ code: "AI_BUDGET_EXCEEDED", field: "world_and_assets.characters", message: `A级人物${characters.length}超过${budget.max_a_tier_characters}` })
   if (scenes.length > budget.max_core_scenes) errors.push({ code: "AI_BUDGET_EXCEEDED", field: "world_and_assets.core_scenes", message: `核心场景${scenes.length}超过${budget.max_core_scenes}` })
@@ -124,7 +145,7 @@ export function validateStoryBible(bible, input = {}) {
   if (SCENE_BOUNDARY.test(body)) errors.push({ code: "BOUNDARY", field: "five_act_narrative", message: "故事圣经不能含场次/镜头标记" })
   const exactEra = String(bible?.era_env_lock?.exact_era || "")
   if (!exactEra || VAGUE_ERA.test(exactEra)) errors.push({ code: "VAGUE_ERA", field: "era_env_lock.exact_era", message: "需要具体年份和季节" })
-  const forbidden = [...stringList(bible?.era_env_lock?.era_tech_rules?.anachronism_blacklist), ...stringList(bible?.era_env_lock?.era_dialogue_rules?.forbidden_modern_slang)]
+  const forbidden = [...stringList(bible?.era_env_lock?.era_tech_rules?.anachronism_blacklist), ...stringList(bible?.era_env_lock?.era_dialogue_rules?.forbidden_terms)]
   if (forbidden.some((word) => body.includes(word))) errors.push({ code: "ERA_LEXICON", field: "five_act_narrative", message: `命中年代禁词：${forbidden.filter((word) => body.includes(word)).join("、")}` })
   if (characters.some((item) => !item?.voice_profile)) errors.push({ code: "SCHEMA", field: "world_and_assets.characters.voice_profile", message: "每个A级人物需要voice_profile" })
   return { ok: errors.length === 0, errors, char_count: count, timing }
@@ -205,8 +226,10 @@ export async function developStory(bridge, request = {}, { onProgress } = {}) {
     try {
       bibleResponse = await completeObject(bridge, { selection: request.model, system: bibleSystem(input), responseFormat: { type: "json_schema", json_schema: STORY_BIBLE_JSON_SCHEMA }, temperature: .15, prompt: biblePrompt, signal: request.signal, label: `故事策划师 · 圣经${round}` })
     } catch (error) {
-      if (!/response_format|unsupported|unknown field|additional property/i.test(String(error?.message || ""))) throw error
-      bibleResponse = await completeObject(bridge, { selection: request.model, system: `${bibleSystem(input)}\n按附带schema严格输出合法JSON。`, temperature: .15, prompt: `${biblePrompt}\nSCHEMA:${JSON.stringify(STORY_BIBLE_JSON_SCHEMA.schema)}`, signal: request.signal, label: `故事策划师 · 圣经${round} · Schema兼容` })
+      if (error?.code === "SCHEMA_UNSUPPORTED" || /response_format|unsupported|unknown field|additional property/i.test(String(error?.message || ""))) {
+        return { status: "ABORTED", input, bible: null, review, handoff: null, reason: "SCHEMA_UNSUPPORTED", draft: true, passed_items: [], failed_items: [{ code: "SCHEMA_UNSUPPORTED", field: "responseFormat", message: "当前模型不支持受约束 JSON 输出；请选择支持 JSON Schema 的模型。" }] }
+      }
+      throw error
     }
     if (review && bible && Array.isArray(bibleResponse?.patches)) {
       const next = structuredClone(bible)
@@ -221,7 +244,7 @@ export async function developStory(bridge, request = {}, { onProgress } = {}) {
     const precheck = validateStoryBible(bible, input)
     if (!precheck.ok) {
       review = { passed: false, retry_round: round, failed_fields: [...new Set(precheck.errors.map((item) => item.field).filter(Boolean))], checks: precheck.errors.map((item) => ({ rule_id: item.code, field: item.field, status: "FAIL", fix_instruction: item.message })), summary_feedback: "代码硬校验未通过，仅列失败字段。" }
-      if (round === MAX_GATE0_ROUNDS) return { status: "ABORTED", input, bible, review, reason: "PRE_CHECK", draft: true, passed_items: [], failed_items: precheck.errors }
+      if (round === MAX_GATE0_ROUNDS) return { status: "ABORTED", input, bible, review, handoff: null, reason: "PRE_CHECK", draft: true, passed_items: [], failed_items: precheck.errors }
       continue
     }
     report("GATE0_REVIEW", { round })
@@ -232,7 +255,7 @@ export async function developStory(bridge, request = {}, { onProgress } = {}) {
     const byRule = new Map((Array.isArray(rawReview?.checks) ? rawReview.checks : []).map((item) => [item?.rule_id, item]))
     review = { passed: GATE0_RULES.every((rule) => byRule.get(rule)?.status === "PASS"), retry_round: round, checks: GATE0_RULES.map((rule) => byRule.get(rule) || { rule_id: rule, status: "FAIL", evidence: "", fix_instruction: "责编漏审，补充原文证据。" }), failed_fields: [...new Set(GATE0_RULES.map((rule) => byRule.get(rule)).filter((item) => item?.status !== "PASS").map((item) => item?.field).filter(Boolean))], summary_feedback: String(rawReview?.summary_feedback || "") }
     if (review.passed) break
-    if (round === MAX_GATE0_ROUNDS) return { status: "ABORTED", input, bible, review, reason: "GATE0", draft: true, passed_items: review.checks.filter((item) => item.status === "PASS"), failed_items: review.checks.filter((item) => item.status !== "PASS") }
+    if (round === MAX_GATE0_ROUNDS) return { status: "ABORTED", input, bible, review, handoff: null, reason: "GATE0", draft: true, passed_items: review.checks.filter((item) => item.status === "PASS"), failed_items: review.checks.filter((item) => item.status !== "PASS") }
     report("REVISION", { round })
   }
   bible.version = "vFinal"; bible.is_locked = true
@@ -243,7 +266,8 @@ export async function developStory(bridge, request = {}, { onProgress } = {}) {
     structureCheck = validateStoryStructure(structure, bible)
     if (structureCheck.ok) break
   }
-  if (!structureCheck?.ok) return { status: "ABORTED", input, bible, review, structure, structure_check: structureCheck, reason: "STRUCTURE" }
+  if (!structureCheck?.ok) return { status: "ABORTED", input, bible, review, structure, structure_check: structureCheck, handoff: null, reason: "STRUCTURE", draft: true }
+  bible.era_env_lock = freezeEraLock(bible)
   report("COMPLETED")
   return { status: "COMPLETED", input, bible, review, structure, structure_check: structureCheck, handoff: { screenwriter: { bible, beat_sheet: structure.beat_sheet, episode_outlines: structure.episode_outlines, readonly: ["characters", "physical_material", "ending"] }, asset_lead: bible.world_and_assets } }
 }

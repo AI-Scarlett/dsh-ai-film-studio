@@ -9,6 +9,38 @@ export const DEFAULT_UPDATE_API = "https://api.github.com/repos/AI-Scarlett/dsh-
 
 const REPO_SPEC_PATTERN = /^[A-Za-z0-9._:/@#-]{3,220}$/
 
+function parseGitHubRef(spec) {
+  const normalized = String(spec || "").replace(/^github:/, "https://github.com/")
+  const match = normalized.match(/(?:https?:\/\/github\.com\/)([^/]+)\/([^/#]+?)(?:\.git)?#([^#]+)$/i)
+  return match ? { owner: match[1], repo: match[2], ref: match[3] } : null
+}
+
+async function resolvePinnedCommit(spec, fetchImpl = globalThis.fetch) {
+  const parsed = parseGitHubRef(spec)
+  if (!parsed) throw Object.assign(new Error("更新源必须是带固定版本标签或 commit 的 GitHub 仓库。"), { code: "INVALID_REPO_SPEC" })
+  if (/^[0-9a-f]{7,40}$/i.test(parsed.ref)) return parsed.ref.toLowerCase()
+  const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits/${encodeURIComponent(parsed.ref)}`
+  const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
+  if (!response?.ok) throw Object.assign(new Error(`无法将固定标签 ${parsed.ref} 解析为 commit (${response?.status || "network"})。`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
+  const payload = await response.json()
+  const sha = String(payload?.sha || "").toLowerCase()
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw Object.assign(new Error(`固定标签 ${parsed.ref} 未返回有效 commit SHA。`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
+  return sha
+}
+
+function commitFromLock(lockContent) {
+  const text = String(lockContent || "")
+  const patterns = [
+    /codeload\.github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/tar\.gz\/([0-9a-f]{7,40})(?:[?#\s:]|$)/ig,
+    /github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/archive\/([0-9a-f]{7,40})\.tar\.gz(?:[?#\s:]|$)/ig,
+  ]
+  for (const pattern of patterns) {
+    const match = pattern.exec(text)
+    if (match) return match[1].toLowerCase()
+  }
+  return ""
+}
+
 export function resolvePinnedUpdateSpec({ release, currentVersion = readPluginVersion(), repo = DEFAULT_UPDATE_REPO } = {}) {
   const tag = typeof release?.tag_name === "string" ? release.tag_name.trim() : ""
   const version = typeof release?.version === "string" ? release.version.trim() : tag.replace(/^v/, "")
@@ -30,7 +62,8 @@ export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, apiUrl
   if (!response?.ok) throw Object.assign(new Error(`GitHub latest release lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
   const release = await response.json()
   const pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
-  return { ...pinned, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
+  const commit = pinned.upToDate ? "" : await resolvePinnedCommit(pinned.spec, fetchImpl)
+  return { ...pinned, commit, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
 }
 
 export function readPluginVersion(packageUrl = new URL("../../package.json", import.meta.url)) {
@@ -220,7 +253,25 @@ export async function executePluginUpdate({
     })
   }
   const enforcedVersion = resolvedRelease?.version || expectedVersion
-  const inconsistent = enforcedVersion && results.some((item) => item.updatedVersion && item.updatedVersion !== enforcedVersion)
+  const expectedCommit = resolvedRelease?.commit || await resolvePinnedCommit(targetSpec, fetchImpl)
+  for (const profile of profiles) {
+    // The DSH package manager records git dependencies as a fixed tarball in
+    // pnpm-lock.yaml. Package metadata alone cannot prove which commit landed.
+    const index = results.findIndex((item) => item.profile === profile.name)
+    if (index < 0) continue
+    const lockPath = join(profile.dir, "pnpm-lock.yaml")
+    let installedCommit = ""
+    try { if (exists(lockPath)) installedCommit = commitFromLock(readFile(lockPath, "utf8")) } catch { /* checked below */ }
+    results[index].commit = installedCommit || null
+    results[index].expectedCommit = expectedCommit
+    if (!results[index].updatedVersion || (enforcedVersion && results[index].updatedVersion !== enforcedVersion)) {
+      throw Object.assign(new Error(`[${profile.name}] 安装后版本校验失败：期望 ${enforcedVersion || "固定版本"}，实际 ${results[index].updatedVersion || "缺失"}`), { code: "INSTALLED_VERSION_MISMATCH" })
+    }
+    if (!installedCommit || installedCommit !== expectedCommit) {
+      throw Object.assign(new Error(`[${profile.name}] pnpm-lock.yaml commit 校验失败：期望 ${expectedCommit}，实际 ${installedCommit || "缺失"}`), { code: "INSTALLED_COMMIT_MISMATCH" })
+    }
+  }
+  const inconsistent = enforcedVersion && results.some((item) => !item.updatedVersion || item.updatedVersion !== enforcedVersion)
   if (inconsistent) {
     const error = new Error(`Pinned release ${enforcedVersion} installed inconsistent package versions: ${results.map((item) => item.updatedVersion).join(", ")}`)
     error.code = "INSTALLED_VERSION_MISMATCH"

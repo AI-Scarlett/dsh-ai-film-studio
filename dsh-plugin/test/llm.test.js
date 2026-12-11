@@ -127,6 +127,43 @@ test("complete joins text deltas and rejects an error finish", async () => {
   })
 })
 
+test("complete records project text usage and trips the configured character budget", async () => {
+  const metrics = []
+  let calls = 0
+  const usageStore = {
+    summarizeMetrics({ projectId }) {
+      return metrics.filter((item) => item.project_id === projectId).map((item) => ({
+        count: 1,
+        avg_input_chars: item.input_chars,
+        avg_output_chars: item.output_chars,
+      }))
+    },
+    recordMetric(metric) { metrics.push(metric) },
+  }
+  const llm = {
+    async *stream() {
+      calls += 1
+      yield { type: "text-delta", text: "ok" }
+      yield { type: "finish", reason: { kind: "stop" } }
+    },
+  }
+  const bridge = new LlmBridge(
+    { llm, usageStore, defaultSelection: () => ({ provider: "p", model: "m" }) },
+    { projectBudgetChars: 6 },
+  )
+  const answer = await bridge.withContext({ projectId: "p1", stage: "storyboard" }, () => bridge.complete({ prompt: "ab", maxTokens: 1 }))
+  assert.equal(answer, "ok")
+  assert.equal(metrics[0].project_id, "p1")
+  assert.equal(metrics[0].stage, "storyboard")
+  assert.equal(metrics[0].input_chars, 2)
+  assert.equal(metrics[0].output_chars, 2)
+  await assert.rejects(
+    () => bridge.withContext({ projectId: "p1", stage: "storyboard" }, () => bridge.complete({ prompt: "x", maxTokens: 1 })),
+    (error) => error.code === "BUDGET_EXCEEDED" && error.details.used_chars === 4,
+  )
+  assert.equal(calls, 1)
+})
+
 test("listProviders and listModels degrade to empty on a broken llm service", async () => {
   const bridge = new LlmBridge({ llm: { listProviders: () => { throw new Error("no") } } })
   assert.deepEqual(bridge.listProviders(), [])

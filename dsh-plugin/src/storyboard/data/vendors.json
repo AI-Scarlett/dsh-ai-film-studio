@@ -1,120 +1,1461 @@
 {
-  "version": 1,
+  "version": 2,
   "axis": "E",
   "role": "厂商语法适配器：决定语言、语序、字数软上限、时间轴切片写法与负面词字段。",
   "modalities": [
-    { "id": "t2v", "zh": "文生视频", "en": "Text to video" },
-    { "id": "i2v", "zh": "图生视频", "en": "Image to video" },
-    { "id": "v2v", "zh": "视频生视频", "en": "Video to video" },
-    { "id": "ref_video", "zh": "参考视频", "en": "Reference video" },
-    { "id": "start_end", "zh": "首尾帧", "en": "First and last frame" },
-    { "id": "multi_ref", "zh": "多参考", "en": "Multi-reference" },
-    { "id": "multi_shot", "zh": "多镜头", "en": "Multi-shot" }
+    {
+      "id": "t2v",
+      "zh": "文生视频",
+      "en": "Text to video"
+    },
+    {
+      "id": "i2v",
+      "zh": "图生视频",
+      "en": "Image to video"
+    },
+    {
+      "id": "v2v",
+      "zh": "视频生视频",
+      "en": "Video to video"
+    },
+    {
+      "id": "ref_video",
+      "zh": "参考视频",
+      "en": "Reference video"
+    },
+    {
+      "id": "start_end",
+      "zh": "首尾帧",
+      "en": "First and last frame"
+    },
+    {
+      "id": "multi_ref",
+      "zh": "多参考",
+      "en": "Multi-reference"
+    },
+    {
+      "id": "multi_shot",
+      "zh": "多镜头",
+      "en": "Multi-shot"
+    }
   ],
-  "items": [
+  "profiles": [
     {
-      "id": "hailuo",
-      "zh": "海螺 Hailuo H3",
-      "en": "Hailuo",
+      "id": "happywan@replicate",
+      "model_id": "alibaba/happywan",
+      "channel": "replicate",
+      "source_url": "https://replicate.com/alibaba/happywan",
+      "verified_at": "2026-12-11",
       "lang": "zh",
-      "order": "镜头指令在前，主体动作居中，环境光影收尾，末句锁纯净度",
-      "timeline": "none",
-      "limits": { "t2v": 800, "i2v": 600, "v2v": 400 },
-      "negativeField": true,
-      "modes": ["t2v", "i2v", "ref_video", "start_end"],
-      "negative": "模糊, 变形, 五官扭曲, 多余手指, 字幕, 水印, 镜头剧烈晃动, 画面闪烁",
-      "notes": "对连续大位移敏感，单镜内动作超过 2 个易崩坏。"
-    },
-    {
-      "id": "kling",
-      "zh": "可灵 Kling",
-      "en": "Kling",
-      "lang": "zh",
-      "order": "主体 + 动作 + 场景三句连贯，运镜词单独一句，负面词走独立字段",
-      "timeline": "optional",
-      "limits": { "t2v": 1000, "i2v": 700, "v2v": 500 },
-      "negativeField": true,
-      "modes": ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref"],
-      "negative": "塑料感, 变形, 面部崩坏, 文字, 水印, 过曝, 拖影",
-      "notes": "5 秒档位最稳；超过 5 秒建议给出时间轴分段描述。"
-    },
-    {
-      "id": "seedance",
-      "zh": "即梦 Seedance",
-      "en": "Seedance",
-      "lang": "zh",
-      "order": "时间轴切片优先：0-2s / 2-5s 分段叙述，每段只写一个动作",
+      "aliases": [
+        "happywan"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "ref_video",
+        "start_end"
+      ],
+      "prompt_limits": {
+        "t2v": 25000,
+        "i2v": 25000,
+        "v2v": null,
+        "ref_video": 25000,
+        "start_end": 25000,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "min": 2,
+        "max": 45,
+        "special_values": [
+          -1
+        ]
+      },
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "adaptive",
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16"
+      ],
+      "max_duration_sec": 45,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 50,
+      "supports_audio": true,
+      "supports_start_end": true,
+      "supports_timeline": true,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 50,
+          "formats": [
+            "jpg",
+            "jpeg",
+            "png",
+            "webp",
+            "bmp",
+            "gif",
+            "tif",
+            "tiff",
+            "heic"
+          ]
+        },
+        "videos": {
+          "max_count": 10,
+          "max_total_sec": 45,
+          "min_duration_sec": 2,
+          "max_duration_sec": 45,
+          "formats": [
+            "mp4",
+            "mov"
+          ]
+        },
+        "audios": {
+          "max_count": 10,
+          "max_total_sec": 45,
+          "formats": [
+            "wav",
+            "mp3"
+          ]
+        }
+      },
+      "mutual_exclusions": [
+        [
+          "boundary_frames",
+          "reference_images"
+        ],
+        [
+          "boundary_frames",
+          "reference_videos"
+        ],
+        [
+          "boundary_frames",
+          "reference_audios"
+        ]
+      ],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_image_urls",
+        "reference_videos": "reference_video_urls",
+        "reference_audios": "reference_audio_urls",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image",
+        "task_type": "task_type"
+      },
+      "schema_version": 2,
+      "zh": "HappyWan",
+      "en": "HappyWan",
+      "order": "按动作顺序写主体变化、镜头运动与场景光线。",
       "timeline": "required",
-      "limits": { "t2v": 1200, "i2v": 900, "v2v": 700 },
-      "negativeField": true,
-      "modes": ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref"],
-      "negative": "模糊, 抖动, 面部崩坏, 手指畸形, 字幕, 花屏, 画面撕裂",
-      "notes": "原生音画同步可带短台词，必须写在引号内并对齐时长。"
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": true
+      },
+      "reference_syntax": "Image 1 / Video 1 / Audio 1",
+      "prompt_template": "timeline",
+      "source_verified": true
     },
     {
-      "id": "wan",
-      "zh": "通义万相 Wan",
-      "en": "Wan",
+      "id": "wan27@aliyun-bailian",
+      "model_id": "wan2.7",
+      "channel": "aliyun-bailian",
+      "source_url": "https://help.aliyun.com/zh/model-studio/text-to-video-api-reference",
+      "verified_at": "2026-12-11",
       "lang": "zh",
-      "order": "景别与主体先行，环境描述具体到材质，最后锁定无字幕",
-      "timeline": "optional",
-      "limits": { "t2v": 900, "i2v": 700, "v2v": 500 },
-      "negativeField": true,
-      "modes": ["t2v", "i2v", "ref_video", "start_end"],
-      "negative": "低清, 变形, 畸形手, 文字, 台标, 噪点, 画面发灰",
-      "notes": "对材质词敏感，金属/织物/雾气写清楚收益高。"
-    },
-    {
-      "id": "sora",
-      "zh": "OpenAI Sora",
-      "en": "Sora",
-      "lang": "en",
-      "order": "Subject and action first, then setting and light, camera move last, end with purity lock",
-      "timeline": "optional",
-      "limits": { "t2v": 1500, "i2v": 1000, "v2v": 800 },
-      "negativeField": false,
-      "modes": ["t2v", "i2v", "start_end", "multi_shot"],
-      "negative": "blurry, warped anatomy, extra fingers, subtitles, watermark, flicker, text overlay",
-      "notes": "偏好自然语言长句；否定词写在正向描述里会被弱化，改用正向表述。"
-    },
-    {
-      "id": "veo",
-      "zh": "Google Veo",
-      "en": "Veo",
-      "lang": "en",
-      "order": "Cinematography line, then subject performance, then one timestamped beat sequence",
+      "aliases": [
+        "wan"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "start_end"
+      ],
+      "prompt_limits": {
+        "t2v": 5000,
+        "i2v": 5000,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": 5000,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ]
+      },
+      "resolutions": [
+        "720P",
+        "1080P"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4"
+      ],
+      "max_duration_sec": 15,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 4,
+      "supports_audio": true,
+      "supports_start_end": true,
+      "supports_timeline": true,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": true,
+        "field": "negative_prompt",
+        "max_chars": 500,
+        "default": "低清, 变形, 畸形手, 文字, 台标, 噪点, 画面发灰"
+      },
+      "references": {
+        "images": {
+          "max_count": 4,
+          "formats": [
+            "jpg",
+            "jpeg",
+            "png",
+            "webp"
+          ]
+        },
+        "videos": {
+          "max_count": 1,
+          "max_total_sec": 15,
+          "formats": [
+            "mp4",
+            "mov"
+          ]
+        }
+      },
+      "mutual_exclusions": [
+        [
+          "reference_images",
+          "first_frame_image"
+        ],
+        [
+          "reference_images",
+          "last_frame_image"
+        ]
+      ],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": "negative_prompt",
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image",
+        "prompt_extend": "prompt_extend",
+        "fps": "fps"
+      },
+      "schema_version": 2,
+      "zh": "通义万相 Wan 2.7",
+      "en": "Wan 2.7",
+      "order": "精确分镜使用结构化时间轴，prompt_extend关闭。",
       "timeline": "required",
-      "limits": { "t2v": 1200, "i2v": 900, "v2v": 700 },
-      "negativeField": true,
-      "modes": ["t2v", "i2v", "ref_video", "start_end"],
-      "negative": "distorted face, extra limbs, text, subtitles, logo, motion blur artifacts, overexposed",
-      "notes": "原生音频支持环境音；台词必须极短且用引号包裹。"
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": false
+      },
+      "reference_syntax": "Image 1",
+      "prompt_template": "timeline",
+      "source_verified": true
     },
     {
-      "id": "runway",
-      "zh": "Runway Gen-3 / Gen-4",
-      "en": "Runway",
-      "lang": "en",
-      "order": "Camera move and shot size first, then one continuous micro-performance, then light and texture",
+      "id": "minimax-h3@api",
+      "model_id": "MiniMax-H3",
+      "channel": "minimax-api",
+      "source_url": "https://minimaxh3.studio/developers",
+      "verified_at": "2026-12-11",
+      "lang": "zh",
+      "aliases": [
+        "minimax-h3"
+      ],
+      "modes": [
+        "ref_video",
+        "start_end"
+      ],
+      "prompt_limits": {
+        "t2v": null,
+        "i2v": null,
+        "v2v": null,
+        "ref_video": 7000,
+        "start_end": 7000,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ]
+      },
+      "resolutions": [
+        "768p",
+        "2K"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "max_duration_sec": 15,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 9,
+      "supports_audio": true,
+      "supports_start_end": true,
+      "supports_timeline": false,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 9,
+          "formats": [
+            "jpg",
+            "jpeg",
+            "png",
+            "webp"
+          ],
+          "max_mb": 30,
+          "min_edge": 256,
+          "max_edge": 5760,
+          "min_aspect_ratio": 0.4,
+          "max_aspect_ratio": 2.5
+        },
+        "videos": {
+          "max_count": 3,
+          "min_duration_sec": 2,
+          "max_duration_sec": 45,
+          "max_total_sec": 45,
+          "formats": [
+            "mp4",
+            "mov"
+          ]
+        },
+        "audios": {
+          "max_count": 3,
+          "min_duration_sec": 2,
+          "max_duration_sec": 45,
+          "max_total_sec": 45,
+          "formats": [
+            "wav",
+            "mp3"
+          ]
+        }
+      },
+      "mutual_exclusions": [
+        [
+          "boundary_frames",
+          "reference_images"
+        ],
+        [
+          "boundary_frames",
+          "reference_videos"
+        ],
+        [
+          "boundary_frames",
+          "reference_audios"
+        ]
+      ],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_image_urls",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image"
+      },
+      "schema_version": 2,
+      "zh": "MiniMax H3",
+      "en": "MiniMax H3",
+      "order": "按六段式输出主体、摘要、保持项、细节、环境音与配乐。",
       "timeline": "none",
-      "limits": { "t2v": 1000, "i2v": 800, "v2v": 600 },
-      "negativeField": false,
-      "modes": ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref"],
-      "negative": "warped hands, morphing face, subtitles, watermark, jitter, oversaturated",
-      "notes": "V2V 只写替换变量（新外貌、新材质、新光影），不要写新运镜。"
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": true
+      },
+      "reference_syntax": "<Subject N> / <Picture N> / <Video N> / <Audio N>",
+      "prompt_template": "h3_six_section",
+      "source_verified": true,
+      "requirements": [
+        {
+          "requires_any": [
+            "reference_images",
+            "reference_videos"
+          ],
+          "when": {
+            "reference_audios_nonempty": true
+          },
+          "message": "reference_audios requires reference_images or reference_videos"
+        }
+      ]
     },
     {
-      "id": "luma",
-      "zh": "Luma Ray",
-      "en": "Luma",
+      "id": "seedance20@vercel-gateway",
+      "model_id": "seedance-2.0",
+      "channel": "vercel-ai-gateway",
+      "source_url": "https://vercel.com/ai-gateway/models/bytedance/seedance-2.0",
+      "verified_at": "2026-12-11",
+      "lang": "zh",
+      "aliases": [
+        "seedance"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "ref_video",
+        "start_end",
+        "multi_ref"
+      ],
+      "prompt_limits": {
+        "t2v": null,
+        "i2v": null,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "min": 4,
+        "max": 15,
+        "special_values": [
+          "auto"
+        ]
+      },
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "adaptive",
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16"
+      ],
+      "max_duration_sec": 15,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 9,
+      "supports_audio": true,
+      "supports_start_end": true,
+      "supports_timeline": true,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 9
+        },
+        "videos": {
+          "max_count": 3,
+          "max_total_sec": 15
+        },
+        "audios": {
+          "max_count": 3,
+          "max_total_sec": 15
+        }
+      },
+      "mutual_exclusions": [
+        [
+          "boundary_frames",
+          "reference_images"
+        ],
+        [
+          "reference_audios",
+          "reference_videos"
+        ]
+      ],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_image_urls",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image"
+      },
+      "schema_version": 2,
+      "zh": "Seedance 2.0",
+      "en": "Seedance 2.0",
+      "order": "按参考清单说明每项素材用途、动作、运镜与声音。",
+      "timeline": "required",
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": true
+      },
+      "reference_syntax": "@Image1 / @Video1 / @Audio1",
+      "prompt_template": "reference_list",
+      "source_verified": true,
+      "requirements": [
+        {
+          "requires_any": [
+            "reference_images",
+            "reference_videos"
+          ],
+          "when": {
+            "reference_audios_nonempty": true
+          },
+          "message": "reference_audios cannot be submitted without reference_images or reference_videos"
+        }
+      ],
+      "exact_counts": [
+        {
+          "field": "reference_images",
+          "count": 2,
+          "when": {
+            "mode": "start_end"
+          },
+          "message": "start_end requires exactly 2 images"
+        }
+      ]
+    },
+    {
+      "id": "kling30@fal",
+      "model_id": "kling-video-v3",
+      "channel": "fal",
+      "source_url": "https://fal.ai/models/fal-ai/kling-video/v3/standard/image-to-video/api",
+      "verified_at": "2026-12-11",
+      "lang": "zh",
+      "aliases": [
+        "kling"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "multi_ref",
+        "multi_shot"
+      ],
+      "prompt_limits": {
+        "t2v": 2500,
+        "i2v": 2500,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": 2500,
+        "multi_shot": 2500
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ]
+      },
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "max_duration_sec": 15,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 3,
+      "supports_audio": true,
+      "supports_start_end": true,
+      "supports_timeline": true,
+      "supports_multi_shot": true,
+      "negative": {
+        "supported": true,
+        "field": "negative_prompt",
+        "max_chars": 2500,
+        "default": "塑料感, 变形, 面部崩坏, 文字, 水印, 过曝, 拖影"
+      },
+      "references": {
+        "images": {
+          "max_count": 3
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": "negative_prompt",
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image",
+        "cfg_scale": "cfg_scale",
+        "multi_prompt": "multi_prompt"
+      },
+      "schema_version": 2,
+      "zh": "Kling 3.0",
+      "en": "Kling 3.0",
+      "order": "多镜头按multi_prompt数组逐段映射并保持总时长。",
+      "timeline": "required",
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": false
+      },
+      "reference_syntax": "@Element1",
+      "prompt_template": "multi_prompt",
+      "source_verified": true
+    },
+    {
+      "id": "veo31@gateway",
+      "model_id": "veo-3.1-generate-001",
+      "channel": "vercel-ai-gateway",
+      "source_url": "https://vercel.com/ai-gateway/models/google/veo-3.1-generate-001",
+      "verified_at": "2026-12-11",
       "lang": "en",
-      "order": "Short declarative sentences, one idea per sentence, camera move named explicitly",
+      "aliases": [
+        "veo"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "start_end",
+        "multi_ref"
+      ],
+      "prompt_limits": {
+        "t2v": 1024,
+        "i2v": 1024,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": 1024,
+        "multi_ref": 1024,
+        "multi_shot": null
+      },
+      "prompt_counting": "tokens",
+      "duration": {
+        "enum": [
+          4,
+          6,
+          8
+        ]
+      },
+      "resolutions": [
+        "720p",
+        "1080p",
+        "4K"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "max_duration_sec": 8,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 3,
+      "supports_audio": true,
+      "supports_start_end": true,
+      "supports_timeline": false,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": true,
+        "field": "negativePrompt",
+        "max_chars": 2500,
+        "default": "distorted face, extra limbs, text, subtitles, logo, motion blur artifacts, overexposed"
+      },
+      "references": {
+        "images": {
+          "max_count": 3
+        },
+        "videos": {
+          "max_count": 0
+        }
+      },
+      "mutual_exclusions": [
+        [
+          "boundary_frames",
+          "reference_images"
+        ]
+      ],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": "negativePrompt",
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image"
+      },
+      "schema_version": 2,
+      "zh": "Veo 3.1",
+      "en": "Veo 3.1",
+      "order": "自然语言动作、引号对白与单独negativePrompt字段。",
       "timeline": "none",
-      "limits": { "t2v": 800, "i2v": 600, "v2v": 400 },
-      "negativeField": false,
-      "modes": ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref"],
-      "negative": "blurry, distorted features, text, captions, watermark, unstable framing",
-      "notes": "对超长提示词敏感，超过 200 词收益递减。"
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": false
+      },
+      "reference_syntax": "no numbered reference syntax",
+      "prompt_template": "prose",
+      "source_verified": true,
+      "conditional_rules": [
+        {
+          "when": {
+            "resolution_in": [
+              "1080p",
+              "4K"
+            ]
+          },
+          "equals": {
+            "duration_sec": 8
+          },
+          "message": "1080p/4K requires duration_sec=8"
+        },
+        {
+          "when": {
+            "reference_images_nonempty": true
+          },
+          "equals": {
+            "duration_sec": 8
+          },
+          "message": "reference images require duration_sec=8 for this profile"
+        }
+      ]
+    },
+    {
+      "id": "sora2@openai",
+      "model_id": "sora-2",
+      "channel": "openai-api",
+      "source_url": "https://developers.openai.com/api/reference/typescript/resources/videos/methods/extend",
+      "verified_at": "2026-12-11",
+      "lang": "en",
+      "aliases": [
+        "sora"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "start_end",
+        "multi_shot"
+      ],
+      "prompt_limits": {
+        "t2v": 32000,
+        "i2v": 32000,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": 32000,
+        "multi_ref": null,
+        "multi_shot": 32000
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          4,
+          8,
+          12,
+          16,
+          20
+        ]
+      },
+      "resolutions": [
+        "720p"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "max_duration_sec": 20,
+      "max_actions": 3,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 1,
+      "supports_audio": true,
+      "supports_start_end": true,
+      "supports_timeline": false,
+      "supports_multi_shot": true,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 1,
+          "formats": [
+            "jpg",
+            "jpeg",
+            "png",
+            "webp"
+          ]
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": null,
+        "aspect_ratio": null,
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "input_reference",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image"
+      },
+      "schema_version": 2,
+      "zh": "Sora 2",
+      "en": "Sora 2",
+      "order": "分开摄影、动作、对白；参数只写请求字段。",
+      "timeline": "none",
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": false
+      },
+      "reference_syntax": "no numbered reference syntax",
+      "prompt_template": "sora_cinematics",
+      "source_verified": true,
+      "combined_parameters": {
+        "size": {
+          "source_keys": [
+            "aspect_ratio",
+            "resolution"
+          ],
+          "format": "resolution_aspect",
+          "values": {
+            "16:9|720p": "1280x720",
+            "9:16|720p": "720x1280"
+          }
+        }
+      }
+    },
+    {
+      "id": "runway45@magnific",
+      "model_id": "gen4.5",
+      "channel": "magnific-api",
+      "source_url": "https://docs.magnific.com/api-reference/video/runway-gen-4-5/overview",
+      "verified_at": "2026-12-11",
+      "lang": "en",
+      "aliases": [
+        "runway"
+      ],
+      "modes": [
+        "t2v",
+        "i2v"
+      ],
+      "prompt_limits": {
+        "t2v": 1000,
+        "i2v": 1000,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ]
+      },
+      "resolutions": [
+        "1280:720",
+        "720:1280",
+        "1104:832",
+        "832:1104",
+        "960:960",
+        "1584:672"
+      ],
+      "aspect_ratios": [
+        "1280:720",
+        "720:1280"
+      ],
+      "max_duration_sec": 10,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 1,
+      "supports_audio": false,
+      "supports_start_end": false,
+      "supports_timeline": false,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 1
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "ratio",
+        "prompt": "promptText",
+        "negative_prompt": null,
+        "reference_images": "promptImage",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image",
+        "seed": "seed"
+      },
+      "schema_version": 2,
+      "zh": "Runway Gen-4.5",
+      "en": "Runway Gen-4.5",
+      "order": "图生只描述主体与镜头运动，不重复静态图像内容。",
+      "timeline": "none",
+      "audio": {
+        "native": false,
+        "dialogue": false,
+        "reference_audio": false
+      },
+      "reference_syntax": "first frame image",
+      "prompt_template": "runway_motion_only",
+      "source_verified": false
+    },
+    {
+      "id": "luma-ray32@agents",
+      "model_id": "ray-3.2",
+      "channel": "luma-agents",
+      "source_url": "https://aidtoolstack.com/blog/luma-dream-machine-api-video",
+      "verified_at": "2026-12-11",
+      "lang": "en",
+      "aliases": [
+        "luma"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "start_end",
+        "multi_ref"
+      ],
+      "prompt_limits": {
+        "t2v": 6000,
+        "i2v": 6000,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": 6000,
+        "multi_ref": 6000,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          5,
+          10
+        ]
+      },
+      "resolutions": [
+        "360p",
+        "540p",
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "9:16",
+        "16:9",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9"
+      ],
+      "max_duration_sec": 10,
+      "max_actions": 1,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 64,
+      "supports_audio": false,
+      "supports_start_end": true,
+      "supports_timeline": false,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 64
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image"
+      },
+      "schema_version": 2,
+      "zh": "Luma Ray 3.2",
+      "en": "Luma Ray 3.2",
+      "order": "短句表达连续动作与运镜，首尾帧按帧参数传入。",
+      "timeline": "none",
+      "audio": {
+        "native": false,
+        "dialogue": false,
+        "reference_audio": false
+      },
+      "reference_syntax": "keyframes indexes",
+      "prompt_template": "keyframe",
+      "source_verified": false,
+      "conditional_rules": [
+        {
+          "when": {
+            "mode_in": [
+              "start_end",
+              "multi_ref"
+            ]
+          },
+          "equals": {
+            "duration_sec": 5
+          },
+          "message": "start/end frames and keyframes are limited to 5 seconds"
+        }
+      ]
+    },
+    {
+      "id": "pika22-t2v@scenario",
+      "model_id": "pika-2.2",
+      "channel": "scenario-api",
+      "source_url": "https://docs.scenario.com/get-started/generation/video-generation/video-generation-pika",
+      "verified_at": "2026-12-11",
+      "lang": "zh",
+      "aliases": [],
+      "modes": [
+        "t2v"
+      ],
+      "prompt_limits": {
+        "t2v": null,
+        "i2v": null,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          5,
+          10
+        ]
+      },
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "max_duration_sec": 10,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 0,
+      "supports_audio": false,
+      "supports_start_end": true,
+      "supports_timeline": false,
+      "supports_multi_shot": true,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {},
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image",
+        "multi_prompt": null
+      },
+      "schema_version": 2,
+      "zh": "Pika 2.2",
+      "en": "Pika 2.2",
+      "order": "依据子模型区分文本、单图、场景多参考与关键帧。",
+      "timeline": "none",
+      "audio": {
+        "native": false,
+        "dialogue": false,
+        "reference_audio": false
+      },
+      "reference_syntax": "ingredient image order",
+      "prompt_template": "standard",
+      "source_verified": false
+    },
+    {
+      "id": "pika22-i2v@scenario",
+      "model_id": "pika-2.2",
+      "channel": "scenario-api",
+      "source_url": "https://docs.scenario.com/get-started/generation/video-generation/video-generation-pika",
+      "verified_at": "2026-12-11",
+      "lang": "zh",
+      "aliases": [],
+      "modes": [
+        "i2v"
+      ],
+      "prompt_limits": {
+        "t2v": null,
+        "i2v": null,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          5,
+          10
+        ]
+      },
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "max_duration_sec": 10,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 1,
+      "supports_audio": false,
+      "supports_start_end": true,
+      "supports_timeline": false,
+      "supports_multi_shot": true,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 1,
+          "formats": [
+            "jpg",
+            "jpeg",
+            "png",
+            "webp"
+          ]
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image",
+        "multi_prompt": null
+      },
+      "schema_version": 2,
+      "zh": "Pika 2.2",
+      "en": "Pika 2.2",
+      "order": "依据子模型区分文本、单图、场景多参考与关键帧。",
+      "timeline": "none",
+      "audio": {
+        "native": false,
+        "dialogue": false,
+        "reference_audio": false
+      },
+      "reference_syntax": "ingredient image order",
+      "prompt_template": "keyframe",
+      "source_verified": false
+    },
+    {
+      "id": "pika22-scenes@scenario",
+      "model_id": "pika-2.2",
+      "channel": "scenario-api",
+      "source_url": "https://docs.scenario.com/get-started/generation/video-generation/video-generation-pika",
+      "verified_at": "2026-12-11",
+      "lang": "zh",
+      "aliases": [],
+      "modes": [
+        "multi_ref"
+      ],
+      "prompt_limits": {
+        "t2v": null,
+        "i2v": null,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "enum": [
+          5,
+          10
+        ]
+      },
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "max_duration_sec": 10,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 10,
+      "supports_audio": false,
+      "supports_start_end": true,
+      "supports_timeline": false,
+      "supports_multi_shot": true,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 10,
+          "formats": [
+            "jpg",
+            "jpeg",
+            "png",
+            "webp"
+          ]
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image",
+        "multi_prompt": null
+      },
+      "schema_version": 2,
+      "zh": "Pika 2.2",
+      "en": "Pika 2.2",
+      "order": "依据子模型区分文本、单图、场景多参考与关键帧。",
+      "timeline": "none",
+      "audio": {
+        "native": false,
+        "dialogue": false,
+        "reference_audio": false
+      },
+      "reference_syntax": "ingredient image order",
+      "prompt_template": "ingredient",
+      "source_verified": false,
+      "requirements": [
+        {
+          "equals": {
+            "ingredients_mode": "precise"
+          },
+          "message": "Scenes requires ingredients_mode=precise"
+        }
+      ]
+    },
+    {
+      "id": "pika22-frames@scenario",
+      "model_id": "pika-2.2",
+      "channel": "scenario-api",
+      "source_url": "https://docs.scenario.com/get-started/generation/video-generation/video-generation-pika",
+      "verified_at": "2026-12-11",
+      "lang": "zh",
+      "aliases": [],
+      "modes": [
+        "multi_shot"
+      ],
+      "prompt_limits": {
+        "t2v": null,
+        "i2v": null,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "min": 5,
+        "max": 25
+      },
+      "resolutions": [
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ],
+      "max_duration_sec": 10,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 5,
+      "supports_audio": false,
+      "supports_start_end": true,
+      "supports_timeline": false,
+      "supports_multi_shot": true,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "min_count": 2,
+          "max_count": 5,
+          "formats": [
+            "jpg",
+            "jpeg",
+            "png",
+            "webp"
+          ]
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image",
+        "multi_prompt": "multi_prompt"
+      },
+      "schema_version": 2,
+      "zh": "Pika 2.2",
+      "en": "Pika 2.2",
+      "order": "依据子模型区分文本、单图、场景多参考与关键帧。",
+      "timeline": "none",
+      "audio": {
+        "native": false,
+        "dialogue": false,
+        "reference_audio": false
+      },
+      "reference_syntax": "ingredient image order",
+      "prompt_template": "multi_prompt",
+      "source_verified": false,
+      "exact_counts": []
     }
   ]
 }

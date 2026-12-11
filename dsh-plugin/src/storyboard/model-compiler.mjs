@@ -6,15 +6,17 @@ export function compileShot(shot, options = {}) {
     ...compiled,
     vendor: compiled.vendor || compiled.vendor_id,
     prompt: compiled.prompt || compiled.compiled_prompt,
-    warnings: [...(compiled.warnings || []), ...(compiled.errors || [])],
+    warnings: [...(compiled.warnings || [])],
+    errors: [...(compiled.errors || [])],
   }
 }
 
-export function compileProjectPrompts(project, vendor = "hailuo", options = {}) {
+export function compileProjectPrompts(project, vendor = "happywan@replicate", options = {}) {
   return compileAll(project, vendor, options).map((item) => ({
     ...item,
     vendor: item.vendor || item.vendor_id,
     prompt: item.prompt || item.compiled_prompt,
-    warnings: [...(item.warnings || []), ...(item.errors || [])],
+    warnings: [...(item.warnings || [])],
+    errors: [...(item.errors || [])],
   }))
 }

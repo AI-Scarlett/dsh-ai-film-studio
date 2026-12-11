@@ -19,3 +19,9 @@
         mode: local
         localDataDir: null
         requestTimeoutMs: 30000
+        longRequestTimeoutMs: 180000
+        projectBudgetChars: 500000
+        imageApiBaseUrl: null
+        imageModel: null
+        imageApiKeyEnv: FILM_STUDIO_IMAGE_API_KEY
+        imageTimeoutMs: 180000

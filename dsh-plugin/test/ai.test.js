@@ -31,6 +31,13 @@ function selection() {
   return { provider: "p", model: "m" }
 }
 
+const BREAKDOWN_GATE = {
+  breakdown_gate: true,
+  screenplay_status: "approved",
+  screenplay_version: 1,
+  current_screenplay_version: 1,
+}
+
 test("selections accept objects and provider/model strings", () => {
   assert.deepEqual(normalizeSelection("p/m"), { provider: "p", model: "m" })
   assert.equal(normalizeSelection("broken"), undefined)
@@ -107,7 +114,7 @@ test("scoring runs every selected model and averages the successful ones", async
   }
   const result = await scoreScreenplay(bridge, {
     title: "测试剧本",
-    body: "第一场\n【状态锁】时间：夜；地点：仓库；天气：阴；服装：灰外套；手持物：无",
+    body: "第一场\n【状态锁】时间：深夜；地点：仓库；天气：阴雨；服装：赵明=灰外套；手持物：赵明=空手",
     models: [{ provider: "p", model: "m" }, { provider: "p", model: "bad" }, { provider: "q", model: "n" }],
   })
   assert.equal(calls.length, 3)
@@ -385,7 +392,7 @@ test("scene Patch edits exactly one scene and rejects ambiguous or locked-field 
 })
 
 test("scene state lock extraction returns ordered explicit fields and handoff validity", () => {
-  const screenplay = "第1场 内景\n【状态锁】时间：夜；地点：站台；天气：雨；服装：林夏灰外套；手持物：黄铜钥匙\n林夏查看钥匙。\n第2场 外景\n【状态锁】时间：稍后；地点：出口；天气：雨；服装：林夏灰外套；手持物：黄铜钥匙\n承接上一场状态；仅地点变化。"
+  const screenplay = "第1场 内景\n【状态锁】时间：夜晚；地点：站台；天气：雨；服装：林夏=灰外套；手持物：林夏=黄铜钥匙\n林夏查看钥匙。\n第2场 外景\n【状态锁】时间：深夜；地点：出口；天气：雨；服装：林夏=灰外套；手持物：林夏=黄铜钥匙\n承接上一场状态；仅地点变化。"
   const locks = extractSceneStateLocks(screenplay)
   assert.equal(locks.length, 2)
   assert.equal(locks[0].valid, true)
@@ -397,13 +404,14 @@ test("scene state lock extraction returns ordered explicit fields and handoff va
 test("scene relay keeps every scene id in appearance order even when the budget is tight", () => {
   const merged = { scenes: Array.from({ length: 12 }, (_, index) => ({ id: `SC_${index + 1}`, name: `场景${index + 1}`, opening_anchor: { location: `地点${index + 1}` } })), characters: [{ id: "C1", name: "林夏" }], shots: [{ shot_id: "S1", scene_id: "SC_1", character_ids: ["C1"], end_state: "门内" }, { shot_id: "S2", scene_id: "SC_12", end_state: "出口" }] }
   const relay = chunkRelayHeader(merged, 12000)
-  assert.match(relay, /SC_1｜场景1/)
-  assert.match(relay, /SC_12｜场景12/)
-  assert.match(relay, /最后状态:出口/)
-  const tight = chunkRelayHeader(merged, 420)
-  const ids = [...tight.matchAll(/SC_\d+/g)].map((item) => item[0])
+  assert.match(relay.header, /SC_1｜场景1/)
+  assert.match(relay.header, /SC_12｜场景12/)
+  assert.match(relay.header, /最后状态:出口/)
+  const tight = chunkRelayHeader(merged, 120)
+  const ids = [...tight.header.matchAll(/SC_\d+/g)].map((item) => item[0])
   assert.deepEqual([...new Set(ids)].slice(0, 12), Array.from({ length: 12 }, (_, index) => `SC_${index + 1}`))
-  assert.ok(tight.indexOf("SC_1") < tight.indexOf("SC_12"))
+  assert.ok(tight.header.indexOf("SC_1") < tight.header.indexOf("SC_12"))
+  assert.equal(tight.over_budget, true, "the relay reports when mandatory IDs exceed the requested budget")
 })
 
 test("the AI screenwriter revises with review and doctor input", async () => {
@@ -450,8 +458,9 @@ test("decomposeScreenplay calls the chosen model and returns the document", asyn
     },
   }
   const document = await decomposeScreenplay(bridge, {
+    ...BREAKDOWN_GATE,
     title: "t",
-    body: "第一场\n【状态锁】时间：夜；地点：仓库；天气：阴；服装：灰外套；手持物：无",
+    body: "第一场\n【状态锁】时间：深夜；地点：仓库；天气：阴雨；服装：顾言=灰外套；手持物：顾言=空手",
     model: { provider: "q", model: "n" },
     genres: ["02_revenge_slap"],
     style: "01_modern_urban",
@@ -553,7 +562,7 @@ test("a long screenplay is decomposed in chunks and merged", async () => {
       }
     },
   }
-  const document = await decomposeScreenplay(bridge, { title: "长剧本", body })
+  const document = await decomposeScreenplay(bridge, { ...BREAKDOWN_GATE, title: "长剧本", body })
   assert.equal(calls, 3)
   assert.equal(document.shots.length, 3)
   assert.equal(document.dialogues.length, 3)
@@ -579,7 +588,7 @@ test("a dense chunk is split and merged when both answers are malformed", async 
       }
     },
   }
-  const document = await decomposeScreenplay(bridge, { title: "再分段", body })
+  const document = await decomposeScreenplay(bridge, { ...BREAKDOWN_GATE, title: "再分段", body })
   assert.equal(calls, 4)
   assert.equal(document.dialogues.length, 2)
   assert.equal(document.shots.length, 2)
@@ -599,7 +608,7 @@ test("a malformed chunk is retried once with the compact prompt", async () => {
       }
     },
   }
-  const document = await decomposeScreenplay(bridge, { title: "重试", body: "第一场……" })
+  const document = await decomposeScreenplay(bridge, { ...BREAKDOWN_GATE, title: "重试", body: "第一场……" })
   assert.equal(calls, 2)
   assert.equal(document.shots.length, 1)
 })
@@ -613,6 +622,7 @@ test("decomposition reports chunk progress with shot counts", async () => {
       : ({ dialogues: [{ speaker: "顾言", at: "00:00", text: "hi" }], shots: [{ duration_sec: 4, camera: "中景", action: "推门", dialogue: "hi", scene: "走廊" }] }),
   }
   await decomposeScreenplay(bridge, {
+    ...BREAKDOWN_GATE,
     title: "进度",
     body: "第一场\n【状态锁】时间：夜；地点：仓库；天气：阴；服装：灰外套；手持物：无",
     model: { provider: "p", model: "m" },
@@ -638,7 +648,7 @@ test("an empty chunk is retried with the compact prompt instead of failing the w
       }
     },
   }
-  const document = await decomposeScreenplay(bridge, { title: "空返回", body: "第一场……" })
+  const document = await decomposeScreenplay(bridge, { ...BREAKDOWN_GATE, title: "空返回", body: "第一场……" })
   assert.equal(calls, 2)
   assert.equal(document.shots.length, 1)
 })
@@ -687,12 +697,16 @@ test("a screenplay decomposition also runs as a background job", async () => {
       shots: [{ duration_sec: 4, camera: "中景", action: "坐下", connect_prev: false }],
     }),
   }
-  const handler = createAiHandler({ connection: { requestRejection: () => undefined }, bridge })
+  const handler = createAiHandler({
+    connection: { requestRejection: () => undefined },
+    bridge,
+    readProject: async () => ({ screenplays: [{ version: 1, status: "approved", body: "第一场……" }] }),
+  })
   const startRes = fakeResponse()
   await handler(fakeRequest({
     method: "POST",
     url: "/film-studio/ai/jobs",
-    body: { kind: "decompose", title: "t", body: "第一场……", model: { provider: "p", model: "m" } },
+    body: { kind: "decompose", project_id: "project_1", screenplay_version: 1, title: "t", body: "第一场……", model: { provider: "p", model: "m" } },
   }), startRes)
   assert.equal(startRes.statusCode, 202)
   const jobId = startRes.json().result.job_id
@@ -894,7 +908,7 @@ test("screenplay writer and decomposition preserve orthogonal ethnicity and cult
   assert.match(prompts[0], /全流程生产硬约束/)
   assert.match(prompts.map((item) => String(item)).join("\n"), /动作和物理交互连续|动作与物理交互连续/)
 
-  const decomp = await decomposeScreenplay(bridge, { title: "跨国谈判", body: "第一场\n【状态锁】时间：上午；地点：会议室；天气：阴；服装：炭灰风衣；手持物：合同\n塔里克：签字吧。", world_defaults })
+  const decomp = await decomposeScreenplay(bridge, { ...BREAKDOWN_GATE, title: "跨国谈判", body: "第一场\n【状态锁】时间：上午；地点：会议室；天气：阴；服装：炭灰风衣；手持物：合同\n塔里克：签字吧。", world_defaults })
   assert.match(prompts.map((item) => String(item)).join("\n"), /项目默认族裔与文化服饰基调/)
   assert.equal(decomp.characters[0].ethnicity, "中东 / 阿拉伯裔")
   assert.equal(decomp.characters[0].cultural_style, "现代都市商务")

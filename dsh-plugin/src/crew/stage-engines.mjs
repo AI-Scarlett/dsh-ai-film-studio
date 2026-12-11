@@ -25,10 +25,17 @@ export function buildStagePrompt(stage, project = {}, { maxBytes = 24000, requir
 }
 
 export async function runProductionStage({ bridge, stage, project, selection, signal, audit = true } = {}) {
-  if (!project?.project_id || !Array.isArray(project?.shots) || project.shots.length === 0) {
-    return { stage, status: "blocked", input_completeness: { status: "blocked", missing: [!project?.project_id ? "project_id" : "shots"], truncated: [], conflicts: [] }, output: null }
+  const contextProject = {
+    ...project,
+    screenplay: project?.screenplay || project?.screenplays?.at?.(-1) || null,
+    beats: project?.beats || project?.analysis_reports?.at?.(-1)?.beats || [],
+    era_env_lock: project?.era_env_lock || project?.story_development?.bible?.era_env_lock || null,
   }
-  const request = buildStagePrompt(stage, project, { required: ["project_id", "shots"] })
+  const directorReady = stage === "director" && Boolean(contextProject.screenplay?.body) && Array.isArray(contextProject.beats) && contextProject.beats.length > 0
+  if (!project?.project_id || (!directorReady && (!Array.isArray(project?.shots) || project.shots.length === 0))) {
+    return { stage, status: "blocked", input_completeness: { status: "blocked", missing: [!project?.project_id ? "project_id" : stage === "director" ? "screenplay, beats" : "shots"], truncated: [], conflicts: [] }, output: null }
+  }
+  const request = buildStagePrompt(stage, contextProject, { required: stage === "director" ? ["project_id", "screenplay", "beats"] : ["project_id", "shots"] })
   if (request.input_completeness.status === "blocked") {
     return { stage, status: "blocked", input_completeness: request.input_completeness, output: null }
   }
@@ -43,7 +50,7 @@ export async function runProductionStage({ bridge, stage, project, selection, si
     label: `制作流水线 · ${stage}`,
   })
   const review = audit
-    ? await auditProductionArtifact({ bridge, stage: "storyboard_shots", text: output, context: request.context, selection, signal })
+    ? await auditProductionArtifact({ bridge, stage, text: output, context: request.context, selection, signal })
     : null
   return {
     stage,

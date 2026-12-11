@@ -90,6 +90,20 @@ CREATE TABLE IF NOT EXISTS score_calibration (
   created_at TEXT NOT NULL,
   PRIMARY KEY(model_id,benchmark_id)
 );
+CREATE TABLE IF NOT EXISTS learned_genes (
+  sample_id TEXT PRIMARY KEY,
+  vendor TEXT NOT NULL,
+  genre TEXT NOT NULL,
+  modality TEXT NOT NULL,
+  genes TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS learned_prompt_links (
+  sample_id TEXT NOT NULL,
+  prompt_id TEXT NOT NULL,
+  PRIMARY KEY(sample_id,prompt_id)
+);
+CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at);
 `
 
 export function openProjectDb(dataDir) {
@@ -97,8 +111,21 @@ export function openProjectDb(dataDir) {
   const db = new DatabaseSync(join(dataDir, "film-studio.sqlite"))
   db.exec(SCHEMA)
   const version = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()
-  if (!version) db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '2')").run()
-  else if (Number(version.value) < 2) db.prepare("UPDATE meta SET value='2' WHERE key='schema_version'").run()
+  if (!version) db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '1')").run()
+  const currentVersion = Number(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value || 1)
+  if (!Number.isInteger(currentVersion) || currentVersion > 3) throw new Error(`unsupported project database schema version ${currentVersion}`)
+  for (let next = currentVersion + 1; next <= 3; next += 1) {
+    db.exec("BEGIN IMMEDIATE")
+    try {
+      if (next === 2) db.exec("CREATE INDEX IF NOT EXISTS artifacts_project_type_version ON artifacts(project_id,artifact_type,version DESC)")
+      if (next === 3) db.exec("CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at)")
+      db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(next))
+      db.exec("COMMIT")
+    } catch (error) {
+      db.exec("ROLLBACK")
+      throw error
+    }
+  }
   importJsonProjects(db, join(dataDir, "projects"))
   return db
 }
@@ -120,10 +147,16 @@ function importJsonProjects(db, projectsRoot) {
 }
 
 export function saveProjectRecord(db, project) {
+  const serialized = JSON.stringify(project)
   db.prepare(`INSERT INTO projects (project_id, name, document, updated_at)
     VALUES (?, ?, ?, ?)
     ON CONFLICT(project_id) DO UPDATE SET name = excluded.name, document = excluded.document, updated_at = excluded.updated_at`)
-    .run(project.project_id, project.name || "", JSON.stringify(project), project.updated_at || "")
+    .run(project.project_id, project.name || "", serialized, project.updated_at || "")
+  const row = db.prepare("SELECT document FROM projects WHERE project_id=?").get(project.project_id)
+  const mirrored = row ? JSON.parse(row.document) : null
+  if (!mirrored || Number(mirrored.revision || 0) !== Number(project.revision || 0) || JSON.stringify(mirrored) !== serialized) {
+    throw new Error(`project JSON/SQLite mirror mismatch for ${project.project_id}`)
+  }
   persistProjectArtifacts(db, project)
 }
 

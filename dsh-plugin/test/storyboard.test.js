@@ -17,6 +17,7 @@ import {
 } from "../src/storyboard/engine.mjs"
 import { StorageManager } from "../src/storyboard/storage.mjs"
 import { createStoryboardHandler, generateStoryboard } from "../src/storyboard-routes.mjs"
+import { validShotIR } from "./fixtures/shot-ir.mjs"
 
 const rules = loadRules()
 
@@ -70,7 +71,7 @@ function fakeBridge() {
       }
       return {
         beats: [{ beat_id: "B1", event_id: "E1", scene_id: "SCENE_001", summary: "人物抬头" }],
-        shots: [{ shot_id: "SHOT_0001", beat_id: "B1", event_id: "E1", duration_sec: 4, camera: "固定机位", action: "人物1抬头", action_sequence: { start: "低头", physical_process: "抬头", change: "视线抬起", end: "看向门口" }, start_state: "人物在桌边低头", end_state: "人物看向门口", dialogue: "", refs: [], scene_id: "SCENE_001" }],
+        shots: [validShotIR({ shot_id: "SHOT_0001", beat_id: "B1", event_id: "E1", scene_id: "SCENE_001", camera: "固定机位", action: "人物1抬头", actions: ["人物1抬头"], action_phases: [{ ...validShotIR().action_phases[0], actor: "人物1", moving_parts: ["头部"], motion: "人物1从低头转为抬头", still_parts: ["躯干保持静止"] }], start_state: "人物在桌边低头", end_state: "人物看向门口", subjects: [{ id: "char_01", name: "人物1", count: 1 }] })],
       }
     },
   }
@@ -83,7 +84,7 @@ test("asset prompt English quality and five-view layout fail closed when incompl
   assert.equal(character.prompt_quality.valid, false)
   assert.equal(character.prompt, "")
   assert.equal(character.prompt_zh_withheld, "中文提示")
-  assert.equal(character.prompt_en, "short English")
+  assert.equal(character.prompt_en, "")
   assert.ok(character.prompt_quality.issues.some((item) => item.includes("word count")))
   assert.ok(character.prompt_quality.issues.some((item) => item.includes("multiview")))
 })
@@ -353,27 +354,15 @@ test("plan shots mode writes prompts for exactly the planned shots in one batch"
       }
       return {
         shots: [
-          {
-            index: 1,
-            intent: "开场",
-            refs: ["char_01"],
-            beat_id: "B1", event_id: "E1", action: "人物1抬头", character_ids: ["char_01"], action_sequence: { start: "低头", physical_process: "抬头", change: "视线抬起", end: "看向门口" }, start_state: "低头在桌边", end_state: "抬头看门口", prompts: { t2v: { hailuo: "图中人物抬头看向门口" } },
-            negative_prompt: "模糊",
-          },
-          {
-            index: 2,
-            intent: "反应",
-            refs: [],
-            beat_id: "B2", event_id: "E2", action: "人物1低头", action_sequence: { start: "抬头", physical_process: "低头", change: "视线落桌面", end: "低头" }, start_state: "抬头看门口", end_state: "低头看桌面", prompts: { t2v: { hailuo: "图中人物低头看桌面" } },
-            negative_prompt: "",
-          },
+          validShotIR({ index: 1, beat_id: "B1", event_id: "E1", duration_sec: 3, action: "人物1抬头", actions: ["人物1抬头"], action_phases: [{ ...validShotIR().action_phases[0], t: "0-3s", actor: "人物1", moving_parts: ["头部"], motion: "人物1抬头看向门口", still_parts: ["躯干保持静止"] }], start_state: "低头在桌边", end_state: "抬头看门口", subjects: [{ id: "char_01", name: "人物1", count: 1 }], dialogue_speaker: "人物1" }),
+          validShotIR({ index: 2, beat_id: "B2", event_id: "E2", duration_sec: 4, action: "人物1低头", actions: ["人物1低头"], action_phases: [{ ...validShotIR().action_phases[0], actor: "人物1", moving_parts: ["头部"], motion: "人物1低头看向桌面", still_parts: ["躯干保持静止"] }], start_state: "抬头看门口", end_state: "低头看桌面", subjects: [{ id: "char_01", name: "人物1", count: 1 }], dialogue_speaker: "人物1" }),
         ],
       }
     },
   }
   const plan = [
-    { shot_id: 1, time_range: "00:00 - 00:03", duration_sec: 3, camera: "推近", action: "人物1抬头", dialogue: "你来了", scene: "火锅店", connect_prev: false },
-    { shot_id: 2, time_range: "00:03 - 00:07", duration_sec: 4, camera: "固定机位", action: "人物1低头", dialogue: "嗯", scene: "火锅店", connect_prev: true },
+    { shot_id: 1, time_range: "00:00 - 00:03", duration_sec: 3, camera: "推近", action: "人物1抬头", dialogue: "你来了", dialogue_speaker: "人物1", scene: "火锅店", connect_prev: false },
+    { shot_id: 2, time_range: "00:03 - 00:07", duration_sec: 4, camera: "固定机位", action: "人物1低头", dialogue: "嗯", dialogue_speaker: "人物1", scene: "火锅店", connect_prev: true },
   ]
   const result = await generateStoryboard({
     bridge,
@@ -400,9 +389,10 @@ test("plan shots mode writes prompts for exactly the planned shots in one batch"
   assert.deepEqual(result.shots.map((shot) => shot.dialogue), ["你来了", "嗯"])
   assert.deepEqual(result.shots.map((shot) => shot.connect_prev), [false, true])
   assert.deepEqual(result.shots.map((shot) => shot.time_range), ["00:00 - 00:03", "00:03 - 00:07"])
-  assert.match(result.shots[0].prompts.t2v.hailuo, /无字幕/)
-  assert.match(result.shots[1].prompts.t2v.hailuo, /无字幕/)
-  assert.equal(result.shots[0].ref_mapping["图1"].name, "人物1")
+  const selectedVendor = meta().vendors[0]
+  assert.match(result.shots[0].prompts.t2v[selectedVendor], /无字幕/)
+  assert.match(result.shots[1].prompts.t2v[selectedVendor], /无字幕/)
+  assert.deepEqual(result.shots[0].ref_mapping, {})
   assert.deepEqual(result.counts, { shots: 2, scenes: 1 })
   assert.ok(result.project.id)
   assert.equal(result.project.shots.length, 2)
@@ -501,11 +491,11 @@ test("each storyboard stage has its own fixed persona", () => {
   assert.match(asset.system, /视觉资产设定师/)
   assert.doesNotMatch(asset.system, /分镜提示词工程师/)
   const shots = buildShotsPrompt({ rules, meta: meta(), learned: [], scene, assets: emptyAssets, maxShots: 6 })
-  assert.match(shots.system, /分镜提示词工程师/)
+  assert.match(shots.system, /分镜导演/)
   assert.match(shots.system, /导演台四要素/)
   assert.match(shots.prompt, /35mm/)
   const plan = buildPlannedShotsPrompt({ rules, meta: meta(), learned: [], assets: emptyAssets, plan: [] })
-  assert.match(plan.system, /分镜提示词执行师/)
+  assert.match(plan.system, /分镜 Shot IR 执行师/)
   const redraw = buildShotRedrawPrompt({
     rules,
     meta: meta(),
@@ -701,16 +691,12 @@ test("a truncated planned batch is retried one shot at a time", async () => {
       }
       if (String(request.label).includes("单镜")) {
         singleCalls += 1
-        return { shots: [{ index: 1, refs: [], shot_id: `SHOT_${batchCalls}_${singleCalls}`, beat_id: `B${singleCalls}`, event_id: `E${singleCalls}`, action: "单镜重试动作", action_sequence: { start: "起", physical_process: "动作", change: "变", end: "落" }, start_state: "起始站位", end_state: "动作落点", prompts: { t2v: { hailuo: "单镜重试" } } }] }
+        return { shots: [validShotIR({ index: 1, shot_id: `SHOT_${batchCalls}_${singleCalls}`, beat_id: `B${singleCalls}`, event_id: `E${singleCalls}` })] }
       }
       batchCalls += 1
       if (batchCalls === 1) throw Object.assign(new Error("截断"), { code: "LLM_BAD_JSON" })
       return {
-        shots: Array.from({ length: 4 }, (_, index) => ({
-          index: index + 1,
-          refs: [],
-          beat_id: `B${index + 1}`, event_id: `E${index + 1}`, action_sequence: { start: "起势", physical_process: "动作中", change: "状态改变", end: "落点" }, start_state: "起始站位", end_state: `终态${index + 1}`,
-        })),
+        shots: Array.from({ length: 4 }, (_, index) => validShotIR({ index: index + 1, shot_id: `BATCH_${batchCalls}_${index + 1}`, beat_id: `B${index + 1}`, event_id: `E${index + 1}` })),
       }
     },
   }
