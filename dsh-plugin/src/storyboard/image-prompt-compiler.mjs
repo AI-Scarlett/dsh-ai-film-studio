@@ -3,6 +3,22 @@ const IMAGE_MODES = Object.freeze(["asset", "keyframe"])
 function text(value) { return typeof value === "string" ? value.trim() : "" }
 function list(value) { return Array.isArray(value) ? value.map(text).filter(Boolean) : [] }
 
+export function compileBoundaryFrame(shot = {}, boundary = "start", options = {}) {
+  const state = boundary === "end" ? (shot.end_state || shot.endState) : (shot.start_state || shot.startState)
+  const stateText = typeof state === "string" ? state : state ? JSON.stringify(state) : ""
+  return compileImagePrompt({
+    ...shot,
+    shot_id: shot.shot_id || shot.id,
+    prompt_id: `${shot.shot_id || shot.id || "shot"}_${boundary}_frame`,
+    subject: shot.image_description || shot.subject || "",
+    scene: shot.scene_id || shot.scene || "",
+    action: boundary === "end" ? `落幅定格，动作完成：${stateText}` : `起幅定格，动作尚未开始：${stateText}`,
+    composition: [shot.shot_size, shot.angle, shot.composition, shot.camera].filter(Boolean).join("，"),
+    lighting: shot.lighting || shot.global_env_lock || "",
+    reference_asset_ids: [...(shot.character_ids || []), ...(shot.prop_ids || []), ...(shot.refs || [])],
+  }, { ...options, mode: "keyframe" })
+}
+
 export function compileImagePrompt(input = {}, { mode = "asset", language = "both", aspect = "16:9" } = {}) {
   if (!IMAGE_MODES.includes(mode)) throw Object.assign(new Error(`unknown image prompt mode: ${mode}`), { code: "BAD_REQUEST" })
   const anchors = list(input.visual_anchors || input.anchors)

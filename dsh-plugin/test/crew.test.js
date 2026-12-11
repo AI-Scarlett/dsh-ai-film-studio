@@ -147,7 +147,7 @@ test("crew role outputs normalize fractional shot durations to integer seconds",
       bridge,
       store,
       roleId: "04",
-      project: PROJECT,
+      project: { ...PROJECT, shots: [{ shot_id: "SHOT_001", scene_id: "SC1", action: "甲抬头" }] },
       model: { provider: "p", model: "m" },
     })
     assert.equal(result.output.data.shots[0].duration_sec, 5)

@@ -74,8 +74,11 @@ export class StorageManager {
         CREATE TABLE IF NOT EXISTS artifact_dependencies (project_id TEXT NOT NULL,artifact_id TEXT NOT NULL,version INTEGER NOT NULL,depends_on_id TEXT NOT NULL,depends_on_version INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'valid',PRIMARY KEY(project_id,artifact_id,version,depends_on_id,depends_on_version));
         CREATE TABLE IF NOT EXISTS checkpoints (checkpoint_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,kind TEXT NOT NULL,input_hash TEXT NOT NULL,document TEXT NOT NULL,updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS outcome_feedback (feedback_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,prompt_id TEXT NOT NULL,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,outcome TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS learned_prompt_links (sample_id TEXT NOT NULL,prompt_id TEXT NOT NULL,PRIMARY KEY(sample_id,prompt_id));
         CREATE TABLE IF NOT EXISTS run_metrics (metric_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,stage TEXT NOT NULL,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,status TEXT NOT NULL,input_chars INTEGER NOT NULL,output_chars INTEGER NOT NULL,elapsed_ms INTEGER NOT NULL,retries INTEGER NOT NULL,created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS score_cache (fingerprint TEXT PRIMARY KEY,response TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS learned_genes (sample_id TEXT PRIMARY KEY,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,genes TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS learned_prompt_links (sample_id TEXT NOT NULL,prompt_id TEXT NOT NULL,PRIMARY KEY(sample_id,prompt_id));
         CREATE TABLE IF NOT EXISTS score_calibration (model_id TEXT NOT NULL,benchmark_id TEXT NOT NULL,expected_score REAL NOT NULL,actual_score REAL NOT NULL,deviation REAL NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(model_id,benchmark_id));`)
       const upsert = this.db.prepare(`INSERT OR IGNORE INTO projects_index(id,document,updated_at) VALUES(?,?,?)`)
       for (const project of Object.values(this.state.projects.items || {})) {
@@ -279,6 +282,12 @@ export class StorageManager {
     return JSON.parse(row.document)
   }
 
+  linkLearnedPrompt(sampleId, promptId) {
+    if (!this.db) throw new Error('artifact database is not open')
+    if (!sampleId || !promptId) throw new Error('sampleId and promptId are required')
+    this.db.prepare('INSERT OR IGNORE INTO learned_prompt_links(sample_id,prompt_id) VALUES(?,?)').run(String(sampleId), String(promptId))
+  }
+
   recordOutcome(feedback) {
     if (!this.db) throw new Error('artifact database is not open')
     return recordOutcomeFeedback(this.db, feedback)
@@ -286,13 +295,32 @@ export class StorageManager {
 
   outcomeAdjustedHints({ vendor = '', genre = '', modality = '', minSamples = 5 } = {}) {
     const rate = this.outcomeRates({ vendor, genre, modality })
-    if (rate.total < minSamples || rate.success_rate == null) return { eligible: false, reason: 'insufficient_samples', sample_count: rate.total, hints: [] }
-    return { eligible: true, sample_count: rate.total, success_rate: rate.success_rate, hints: rate.success_rate >= 0.7 ? ['保留已验证动作/环境细节写法，并优先引用可复用视觉锚点'] : ['降低当前分类提示词偏好权重，先复核连续性失败原因'] }
+    const genes = this.learnedGeneHints({ vendor, genre, modality, minSamples: Math.min(3, minSamples) })
+    const ranked = (genes.hints || []).map((item) => ({ ...item, priority: item.weight >= 0.65 ? 'prefer' : item.weight < 0.45 ? 'downrank' : 'neutral' }))
+    if ((rate.total < minSamples || rate.success_rate == null) && !ranked.length) return { eligible: false, reason: 'insufficient_samples', sample_count: rate.total, hints: [], genes: [] }
+    return { eligible: true, sample_count: Math.max(rate.total, genes.sample_count || 0), success_rate: rate.success_rate, hints: ranked.filter((item) => item.priority === 'prefer').map((item) => item.gene), genes: ranked }
   }
 
   outcomeRates(filters) {
     if (!this.db) return { counts: {}, total: 0, success_rate: null }
     return outcomeRates(this.db, filters)
+  }
+
+  learnedGeneHints({ vendor = '', genre = '', modality = '', minSamples = 3 } = {}) {
+    if (!this.db) return { eligible: false, reason: 'storage_unavailable', sample_count: 0, hints: [] }
+    const rows = this.db.prepare(`SELECT g.sample_id,g.genes,COUNT(DISTINCT o.feedback_id) AS samples,SUM(CASE WHEN o.outcome='success' THEN 1 ELSE 0 END) AS successes
+      FROM learned_genes g JOIN learned_prompt_links l ON l.sample_id=g.sample_id JOIN outcome_feedback o ON o.prompt_id=l.prompt_id
+      WHERE (?='' OR o.vendor=?) AND (?='' OR o.genre=?) AND (?='' OR o.modality=?)
+      GROUP BY g.sample_id,g.genes HAVING COUNT(DISTINCT o.feedback_id)>=?`).all(vendor, vendor, genre, genre, modality, modality, minSamples)
+    const hints = []
+    for (const row of rows) {
+      let genes = []
+      try { genes = JSON.parse(row.genes) } catch { /* skip corrupt legacy record */ }
+      const samples = Number(row.samples || 0), successes = Number(row.successes || 0), weight = (successes + 1) / (samples + 2)
+      for (const gene of genes) if (String(gene).trim()) hints.push({ gene: String(gene).trim(), sample_id: row.sample_id, samples, success_rate: successes / samples, weight })
+    }
+    hints.sort((a, b) => b.weight - a.weight)
+    return { eligible: hints.length > 0, sample_count: rows.reduce((sum, row) => sum + Number(row.samples || 0), 0), hints: hints.slice(0, 10) }
   }
 
   recordMetric(metric) {
@@ -488,10 +516,14 @@ export class StorageManager {
       enabled: true,
       createdAt: new Date().toISOString(),
     }
+    const normalizedTaxonomy = { ...taxonomy, vendor: taxonomy.vendor || 'any-vendor', genre: (taxonomy.genres || []).join('+') || 'any-genre', modality: taxonomy.modality || 'any-modality' }
+    sample.taxonomy = normalizedTaxonomy
     category.samples.push(sample)
     category.taxonomy = taxonomy
     this.state.learned.categories[key] = category
     await this.#write('learned')
+    if (this.db) this.db.prepare(`INSERT OR REPLACE INTO learned_genes(sample_id,vendor,genre,modality,genes,created_at) VALUES(?,?,?,?,?,?)`).run(sample.id, normalizedTaxonomy.vendor, normalizedTaxonomy.genre, normalizedTaxonomy.modality, JSON.stringify(sample.genes), sample.createdAt)
+    for (const promptId of taxonomy.prompt_ids || []) this.linkLearnedPrompt(sample.id, promptId)
     return { key, sampleId: sample.id, count: category.samples.length, threshold: this.goldenThreshold }
   }
 
@@ -503,6 +535,7 @@ export class StorageManager {
     if (index < 0) throw new Error('样本不存在')
     if (remove) {
       category.samples.splice(index, 1)
+      this.db?.prepare('DELETE FROM learned_genes WHERE sample_id=?').run(sampleId)
       if (category.samples.length === 0) delete this.state.learned.categories[key]
     } else {
       const sample = category.samples[index]
@@ -512,6 +545,7 @@ export class StorageManager {
         if (typeof patch.skeleton === 'string') sample.skeleton = patch.skeleton.trim()
         if (Array.isArray(patch.tags)) sample.tags = patch.tags.map((tag) => String(tag).trim()).filter(Boolean)
         sample.updatedAt = new Date().toISOString()
+        this.db?.prepare('UPDATE learned_genes SET genes=? WHERE sample_id=?').run(JSON.stringify(sample.genes || []), sampleId)
       }
     }
     await this.#write('learned')

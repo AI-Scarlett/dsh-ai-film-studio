@@ -14,6 +14,7 @@ import { buildLanguageBrief, GENRE_STORIES, STYLE_GUIDES, resolveGenreProfile } 
 import { PRODUCTION_CONSTRAINTS } from '../production-constraints.mjs'
 import { normalizeModality, STANDARD_MODALITIES } from './vendor-capabilities.mjs'
 import { compileShotPrompt } from './video-prompt-compiler.mjs'
+import { compileBoundaryFrame } from './image-prompt-compiler.mjs'
 import {
   CULTURAL_STYLE_PRESETS,
   ETHNICITY_PRESETS,
@@ -233,10 +234,15 @@ export function resolveAxes(rules, meta = {}) {
 /** Enabled learned genes, already compressed per category by the store. */
 function learnedBlock(learned) {
   if (!Array.isArray(learned) || learned.length === 0) return '（暂无投喂基因，按规则库基线执行）'
+  const ranked = [...learned].sort((a, b) => (Number(b?.weight) || 0) - (Number(a?.weight) || 0))
   const lines = []
-  for (const category of learned.slice(0, 8)) {
+  for (const category of ranked.slice(0, 8)) {
     if (!category || !Array.isArray(category.genes) || category.genes.length === 0) continue
-    lines.push(`● ${category.label ?? category.key}`)
+    const weight = Number(category.weight)
+    const rate = Number(category.success_rate)
+    const badge = Number.isFinite(rate) ? `｜胜率${Math.round(rate * 100)}%｜权重${weight.toFixed(2)}` : ''
+    lines.push(`● ${category.label ?? category.key}${badge}`)
+    if (weight < 0.45) lines.push('  降权：只作反例，不要照搬失败写法。')
     if (Array.isArray(category.golden) && category.golden.length > 0) {
       lines.push(`  黄金法则：${category.golden.join('；')}`)
     }
@@ -500,7 +506,7 @@ ${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 每个角色必须
 ${learnedBlock(learned)}
 
 ━━━━ 资产设定铁律 ━━━━
-1. 角色：浅灰底或棋盘格底全身多视图（正面、侧面、背面、面部特写），至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
+1. 角色：浅灰底或棋盘格底五视图（正面全身、侧面、背面、无头全身、面部特写），至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
 2. 场景：16:9 宽画幅，画面无人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：白底无背景、多角度核心道具设定图；写清材质、尺寸感与磨损。
 4. 每个角色/场景/道具的关键特征词必须固定，供跨镜头复用；同一实体在不同批次里锚点不能漂移。
@@ -543,7 +549,7 @@ ${languageBrief ? `【题材/画面风格基线】\n${languageBrief}\n` : ''}
 ${scene.text}
 
 【抽取与写法要求】
-1. 角色：浅灰底或棋盘格底全身多视图设定图（正面、侧面、背面、无头服装全身、独立面部特写），必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中把族裔特征具象化（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
+1. 角色：浅灰底或棋盘格底五视图设定图（正面全身、侧面、背面、无头服装全身、独立面部特写），必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中把族裔特征具象化（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
 2. 场景：16:9 宽画幅，画面中不许出现人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：白底无背景，多角度核心道具设定图，写清材质、尺寸感与磨损。
 4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
@@ -588,9 +594,7 @@ export function buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots
   const slotNote = slots.length > 0
     ? slots.map((slot) => `- ${slot.modality.toUpperCase()} × ${slot.vendor.zh}`).join('\n')
     : '（未选择厂商，prompts 输出空对象）'
-  const timelineNote = slots.some((slot) => slot.vendor.timeline !== 'none' && slot.vendor.timeline !== undefined)
-    ? `时间轴切片：${axes.budget.slices.length > 0 ? axes.budget.slices.join(' / ') : '本档位不切分'}`
-    : '本档位不切分内部时间轴'
+  const timelineNote = 'IR只含顺序动作，不输出多厂商/多模态提示词；编译器按厂商能力处理时间轴。'
   return {
     system: buildSystem(rules, meta, learned),
     prompt: `【全流程生产硬约束】规则引擎会在本阶段检查状态一致性；只根据可见证据写内容，不新增事实。\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 4000)}\n` : ""}【任务】把下面的剧本片段拆成分镜。模型只写镜头中间表示：动作过程、起止状态、资产 ID；不要一次写完整多厂商提示词。
@@ -604,34 +608,29 @@ ${assetBlock(assets, axes.worldDefaults)}
 ${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
 ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
 【分镜要求】
-1. 时长：每镜 duration_sec 必须是 ${axes.budget.min}~${axes.budget.max} 之间的整数秒（如 3、4、5，禁止出现小数点）；动作上限 ${axes.budget.maxActions} 个；视频里可出声的台词上限 ${axes.budget.maxChars} 字（shots[].dialogue 字段仍必须保留台词/独白原文，可超出这个字数，供后期配音）。动作超载时拆成连续短镜，不要塞进一镜。
+1. 时长：每镜 duration_sec 必须是 ${axes.budget.min}~${axes.budget.max} 之间的整数秒（如 3、4、5，禁止出现小数点）；动作上限 ${axes.budget.maxActions} 个；台词原文保留在 dialogue。动作超载时拆成连续短镜。
 2. 镜头数：本段最多 ${maxShots} 镜，按叙事顺序，不要遗漏剧情转折。
-3. 每镜只写一种主导运镜（写在 camera 字段）。
-4. ${timelineNote}；需要切片的厂商，提示词里直接写成"0-2s：… 2-5s：…"的分段叙述。
-5. refs：填本镜真正需要的资产 id；画面不需要参考图就填空数组 []。
-6. 台词：${axes.audio.zh}。${axes.audio.rule}
-   dialogue 字段必须保留本镜的对白/独白/旁白原文，不能清空、不能改写成动作描述；静音模式只影响 prompts 里是否写口型/出声。
-7. 三大模态写法的铁律：
-   - T2V：100% 信息完备 —— 运镜景别 + 角色完整外貌锚点 + 具象动作 + 环境陈设光影 + 无字幕。
-   - I2V：严禁重复参考图里已有的静态外貌与背景，80% 篇幅用于动态、微表情与物理交互，并用"图1人物""图2场景"这样的槽位编号指代参考图。
-   - V2V：严禁写入新运镜或冲突动作，100% 只写替换变量（新角色外貌服饰 + 新环境材质光影）。
-8. 每条提示词都要以「${PURITY.zh}」或「${PURITY.en}」收尾，按厂商语言选择。
-9. 每条提示词必须写清导演台四要素：机位（方位+高度+距离）、站位（角色@九宫格位置+朝向+状态）、角度（类型+程度）、光照（主光方向+色温+环境光效+时段）；camera 字段只写主导运镜。默认写实电影、35mm 胶片质感。
-10. 台词时长按语速核算：正常约 4.2 字/秒，缓慢/低语约 3.2，急促约 5.2，爆发约 6；停顿按标点另计，动作再留 0.5 秒缓冲。duration_sec 必须 ≥ 台词时长 + 停顿 + 动作缓冲，且向上取整为秒的整数（禁止出现小数点）；超出就拆成多个连续短镜或精简台词，不能硬塞。
-11. 输出 tone（平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白）和 speech_rate（slow/normal/fast/very_fast），供时长核算。
-12. 每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（引擎补）、duration_sec、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（AI 生成方式）。没有台词/音效就填空字符串，但字段不能省。
-13. 每镜还要写 emotion（本镜主导情绪）和 language_reason（为什么用这个景别/角度/运镜/构图/光影/转场）。情绪与题材基线冲突时，以剧情和人物为准，不要机械套题材模板。
-14. 第 1 镜必须直接拍本段剧本前 3 秒的强钩子：第一句冲突对白、第一个冲突动作或第一个强情绪。禁止环境空镜、灯管、走廊、人物走路、铺垫闪回开场；剧本标了【0—3 秒｜强开场】就逐字承接。每镜补 source_text，填它对应的剧本原文，方便核对分镜是否真的来自剧本。
+3. 每镜只写一种主导运镜（写在 camera 字段），不要写厂商提示词。
+4. ${timelineNote}
+5. refs 与 character_ids、prop_ids 只填资产 id；用 @asset_id 引用，不要展开成长提示词。
+6. 台词：${axes.audio.zh}。dialogue 保留原文。
+7. 每镜只写一份 Shot IR：action_sequence 必须含起势、物理过程、变化、落点；start_state 是起幅定格，end_state 是收幅定格。拍摄角度写在 angle。画面默认写实电影、35mm 胶片质感。首尾帧画面由编译器生成，不要自己写 prompts。
+8. 输出 tone 和 speech_rate。
+9. 每镜写全 15 字段：scene_id 场景ID、duration_sec、shot_size 景别、angle 拍摄角度、camera 运镜方式、composition 构图、image_description 画面描述、action 人物动作、expression 人物表情、dialogue 台词、sfx 音效、lighting 光影、transition 转场、ai_mode AI 生成方式。
+10. 每镜写 emotion 和 language_reason。
+11. 第 1 镜必须直接拍本段剧本前 3 秒的强钩子，并补 source_text。
 
-【本镜必须覆盖的提示词槽位】
+【目标编译slot（只供引擎后处理，不在本阶段输出提示词文本）】
 ${slotNote}
 
-【输出 JSON 模板（只输出这个对象）】
+【输出 JSON 模板：Shot IR（只输出这个对象，不得出现prompts或vendor级成品文本）】
 {
   "shots": [
     {
       "intent": "这一镜的叙事目的（≤30 字）",
       "scene_id": "SCENE_001 或场景名",
+      "event_id": "源事件ID",
+      "beat_id": "节拍ID",
       "duration_sec": ${Math.min(axes.budget.max, axes.budget.min + 1)},
       "connect_prev": false,
       "refs": ["char_01", "scene_01"],
@@ -650,13 +649,17 @@ ${slotNote}
       "emotion": "本镜主导情绪（愤怒/悲伤/恐惧/震惊/暧昧/威严/孤独/紧张/神秘/爽感爆发）",
       "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
       "script_anchor": "本镜对应的剧本原文/动作节拍",
+      "event_id": "源事件ID",
+      "beat_id": "节拍ID",
       "beat_type": "剧本节拍/视觉补镜",
+      "action_sequence": {"起势":"","physical_process":"","变化":"","落点":""},
+      "start_state": {"人物站位":"","服装状态":"","手持道具":"","环境状态":""},
+      "end_state": {"人物站位":"","服装状态":"","手持道具":"","环境状态":""},
+      "character_ids": [],
+      "prop_ids": [],
       "tone": "平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白",
       "speech_rate": "slow/normal/fast/very_fast",
-      "prompts": {
-${slotTemplate(axes)}
-      },
-      "negative_prompt": "中文逗号分隔的负面词，可留空"
+      "提示": "不得输出 prompts、prompt、negative_prompt 或任何厂商成品。首尾帧由编译器根据 start_state / end_state 生成。"
     }
   ]
 }`,
@@ -735,6 +738,7 @@ ${assetBlock(assets, axes.worldDefaults)}
 【固定镜头清单（顺序、数量、运镜、动作、台词、时长均不可更改）】
 ${planBlock(plan)}
 
+本阶段仅交付Shot IR和资产refs。目标厂商slot仅供后处理编译，不要输出prompts、prompt或厂商成品提示词。
 ${crewBrief ? `【上游剧组交付（只读，必须遵循；不能改清单字段）】\n${crewBrief}\n` : ''}
 ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
 【写作要求】
@@ -930,7 +934,7 @@ export function enforcePrompt(text, { vendor, modality, audioMode, shot } = {}) 
     })
     notices.push(...(compiled.warnings || []))
     notices.push(...(compiled.errors || []))
-    return { text: compiled.compiled_prompt || '', notices, compilation: compiled }
+    return { text: compiled.compiled_prompt || '', notices, compilation: compiled, status: compiled.status, retry_required: Boolean(compiled.retry_required) }
   }
   const language = vendor?.lang === 'en' ? 'en' : 'zh'
   let value = String(text ?? '').replace(/\s+/g, ' ').trim()
@@ -1053,6 +1057,27 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
     const anchors = (Array.isArray(raw?.anchors) ? raw.anchors : []).map((a) => String(a).trim()).filter(Boolean)
     const missingAnchors = anchors.length < 3
     if (missingAnchors) notices.push(`角色「${name}」外观锚点不足 3 个，已标记缺失，不进正式交付`)
+    const promptZh = String(raw?.prompt ?? '').trim()
+    const promptEn = String(raw?.prompt_en ?? '').trim()
+    const englishWordCount = promptEn.split(/\s+/).filter(Boolean).length
+    const englishOnly = promptEn.toLowerCase()
+    const hasAnatomy = /(bone|cheekbone|cheek|brow|nose|eye|iris|skin|hair|jaw|skull)/i.test(englishOnly)
+    const hasAttire = /(attire|clothing|coat|dress|uniform|garment|robe|suit|outfit|wardrobe)/i.test(englishOnly)
+    const hasMaterial = /(cotton|leather|wool|silk|linen|denim|metal|nylon|canvas|fabric|woolen)/i.test(englishOnly)
+    const layout = raw?.layout || raw?.view_layout || {}
+    const hasViews = Boolean(layout.front_full_body || layout.front || raw?.views?.includes?.('front'))
+      && Boolean(layout.side_full_body || layout.side || raw?.views?.includes?.('side'))
+      && Boolean(layout.back_full_body || layout.back || raw?.views?.includes?.('back'))
+      && Boolean(layout.headless_full_body_outfit || layout.headless || raw?.views?.includes?.('headless'))
+      && Boolean(layout.face_closeup || layout.face || raw?.views?.includes?.('face'))
+    const promptIssues = []
+    if (!promptEn || englishWordCount < 250 || englishWordCount > 350) promptIssues.push(`prompt_en word count ${englishWordCount}, expected 250-350`)
+    if (!hasAnatomy) promptIssues.push('prompt_en missing ethnicity/anatomy anchors')
+    if (!hasAttire) promptIssues.push('prompt_en missing cultural attire anchor')
+    if (!hasMaterial) promptIssues.push('prompt_en missing material term')
+    if (!hasViews) promptIssues.push('multiview layout must include front, side, back, headless full outfit and face closeup')
+    if (!String(raw?.background_mode || '').trim()) promptIssues.push('background_mode is required; white garment must use light-gray/checkerboard')
+    if (promptIssues.length) notices.push(`角色「${name}」资产质量失败：${promptIssues.join('；')}`)
     characters.push({
       id: take('characters', index),
       name,
@@ -1061,8 +1086,11 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       cultural_style: profile.cultural_style,
       anchors: anchors.slice(0, 6),
       missing_anchors: missingAnchors,
-      prompt: String(raw?.prompt ?? '').trim(),
-      prompt_en: String(raw?.prompt_en ?? '').trim(),
+      prompt_quality: { valid: promptIssues.length === 0, word_count: englishWordCount, issues: promptIssues, deliverable: promptIssues.length === 0 },
+      prompt: promptIssues.length ? "" : promptZh,
+      prompt_zh_withheld: promptIssues.length ? promptZh : "",
+      prompt_en: promptEn,
+      reference_views: Array.isArray(raw?.views) ? raw.views.map(String) : Object.entries(layout).filter(([, enabled]) => enabled === true).map(([key]) => key),
       background_mode: String(raw?.background_mode ?? '').trim(),
     })
   }
@@ -1120,6 +1148,9 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
   for (const [index, raw] of (Array.isArray(rawShots) ? rawShots : []).entries()) {
     const rawDuration = clampDuration(raw?.duration_sec, axes.budget)
     const action = String(raw?.action ?? '').trim()
+    const rawRefs = (Array.isArray(raw?.refs) ? raw.refs : []).map((id) => String(id))
+    const unknownRefs = rawRefs.filter((id) => !catalog.has(id))
+    const refs = rawRefs.filter((id) => catalog.has(id))
     const dialogue = String(raw?.dialogue ?? '').trim()
     const timing = auditShotTiming({
       dialogue,
@@ -1136,6 +1167,12 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       duration = clampDuration(Math.max(rawDuration, timing.recommended_seconds), axes.budget)
     }
     const actions = action.split(/[；;。\n]+/).map((part) => part.trim()).filter(Boolean)
+    const irMissing = []
+    if (unknownRefs.length) irMissing.push(`invalid_asset_ids:${unknownRefs.join(',')}`)
+    if (!action && !dialogue) irMissing.push('action_sequence')
+    if (!raw?.start_state) irMissing.push('start_state')
+    if (!raw?.end_state) irMissing.push('end_state')
+    if (!raw?.beat_id && !raw?.event_id) irMissing.push('beat_id/event_id')
     const actionLimit = Number(axes?.budget?.maxActions) || 3
     if (actions.length > actionLimit) {
       notices.push(`第${shotOffset + index + 1}镜写了 ${actions.length} 个动作，当前时长档最多 ${actionLimit} 个`)
@@ -1146,7 +1183,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     } else if (timing.warning) {
       notices.push(`第${shotId}镜台词约需 ${timing.needed_seconds}s，当前 ${duration}s 可能不够；建议延长或拆镜`)
     }
-    const refs = (Array.isArray(raw?.refs) ? raw.refs : []).map((id) => String(id)).filter((id) => catalog.has(id))
+    if (unknownRefs.length) notices.push(`第${shotOffset + index + 1}镜引用未知资产ID：${unknownRefs.join('、')}`)
     const refMapping = {}
     refs.forEach((id, position) => {
       const entry = catalog.get(id)
@@ -1160,24 +1197,27 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     })
 
     const prompts = {}
+    const irParts = [raw?.image_description, action, raw?.expression, raw?.lighting, raw?.global_env_lock, raw?.start_state, raw?.end_state].map((value) => typeof value === 'string' ? value : value ? JSON.stringify(value) : '').filter(Boolean)
+    const shotIrText = [...new Set(irParts)].join('；')
+    const irFailure = irMissing.length ? { status: 'failed', errors: [`Shot IR缺失字段：${irMissing.join('、')}`], retry_required: true, remedies: ['重生成Shot IR'] } : null
+    if (irFailure) notices.push(`第${shotOffset + index + 1}镜被阻断：${irFailure.errors[0]}`)
     for (const modality of axes.modalities) {
-      const source = raw?.prompts?.[modality]
-      if (!source || typeof source !== 'object') continue
       const bucket = {}
+      if (irFailure) { prompts[modality] = bucket; continue }
       for (const slot of slots.filter((entry) => entry.modality === modality)) {
-        const value = source[slot.vendor.id]
-        if (typeof value !== 'string' || !value.trim()) continue
-        const enforced = enforcePrompt(value, {
+        if (irFailure) {
+          bucket[slot.vendor.id] = ''
+          continue
+        }
+        const enforced = enforcePrompt(shotIrText, {
           vendor: slot.vendor,
           modality,
           audioMode: axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : 'native_sync',
-          shot: { ...raw, duration_sec: duration, action, dialogue, refs, source_prompt: value, prompt: value },
+          shot: { ...raw, duration_sec: duration, action, dialogue, refs, source_prompt: shotIrText, prompt: shotIrText },
         })
         bucket[slot.vendor.id] = enforced.text
         for (const notice of enforced.notices) {
-          if (!notices.includes(`${slot.vendor.id}/${modality}：${notice}`)) {
-            notices.push(`${slot.vendor.id}/${modality}：${notice}`)
-          }
+          if (!notices.includes(`${slot.vendor.id}/${modality}：${notice}`)) notices.push(`${slot.vendor.id}/${modality}：${notice}`)
         }
       }
       if (Object.keys(bucket).length > 0) prompts[modality] = bucket
@@ -1189,6 +1229,39 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       negativesByVendor[slot.vendor.id] = [...new Set(parts.join(slot.vendor.lang === 'en' ? ', ' : '，').split(/[,，]/).map((item) => item.trim()).filter(Boolean))].join(slot.vendor.lang === 'en' ? ', ' : '，')
     }
     const negative = negativesByVendor[slots[0]?.vendor?.id] || String(raw?.negative_prompt ?? '').trim()
+    const compiledByModality = {}
+    const compilationReports = []
+    const stableShotId = String(raw?.shot_id || raw?.id || `SHOT_${String(shotOffset + index + 1).padStart(4, '0')}`)
+    for (const slot of slots) {
+      const compiled = compileShotPrompt({
+        ...raw,
+        shot_id: stableShotId,
+        duration_sec: duration,
+        action,
+        actions,
+        dialogue,
+        refs,
+        character_ids: raw?.character_ids || refs.filter((id) => catalog.get(id)?.kind === 'char'),
+        prop_ids: raw?.prop_ids || refs.filter((id) => catalog.get(id)?.kind === 'prop'),
+        prompts: Object.fromEntries([[slot.modality, { [slot.vendor.id]: prompts[slot.modality]?.[slot.vendor.id] || '' }]]),
+        negative_prompt: negativesByVendor[slot.vendor.id] || '',
+      }, {
+        vendor: slot.vendor.id,
+        modality: slot.modality,
+        audioMode: axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : 'native_sync',
+        aspect: axes.aspect.id,
+      })
+      if (!compiledByModality[slot.modality]) compiledByModality[slot.modality] = {}
+      compiledByModality[slot.modality][slot.vendor.id] = compiled
+      compilationReports.push(compiled)
+    }
+    const boundaryFrames = {
+      start: compileBoundaryFrame({ ...raw, shot_id: stableShotId, duration_sec: duration, action, dialogue, refs }, "start", { aspect: axes.aspect.id }),
+      end: compileBoundaryFrame({ ...raw, shot_id: stableShotId, duration_sec: duration, action, dialogue, refs }, "end", { aspect: axes.aspect.id }),
+    }
+    if (irFailure) compilationReports.push(irFailure)
+    const compilationFailures = compilationReports.filter((item) => item.status !== 'success')
+    if (compilationFailures.length) notices.push(...compilationFailures.flatMap((item) => item.errors || []).map((message) => `提示词编译失败：${message}`))
     const transitionRaw = raw?.transition ?? raw?.editing_transition
     const transition = typeof transitionRaw === 'string'
       ? transitionRaw.trim()
@@ -1197,8 +1270,12 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
         : ''
 
     const shot = {
-      shot_id: shotId,
+      shot_id: String(raw?.shot_id || raw?.id || shotId),
+      shot_id_order: shotId,
+      shot_id_stable: stableShotId,
       scene_id: String(raw?.scene_id ?? raw?.scene ?? '').trim(),
+      event_id: String(raw?.event_id || '').trim(),
+      source_artifact_ids: Array.isArray(raw?.source_artifact_ids) ? raw.source_artifact_ids.map(String) : [],
       time_range: `${stamp(cursor)} - ${stamp(cursor + duration)}`,
       duration_sec: duration,
       connect_prev: Boolean(raw?.connect_prev),
@@ -1233,6 +1310,15 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       timing_warning: timing.warning || timing.over_budget,
       intent: String(raw?.intent ?? '').trim(),
       prompts,
+      compiled_prompts: compiledByModality,
+      boundary_frames: boundaryFrames,
+      start_frame_prompt: boundaryFrames.start,
+      end_frame_prompt: boundaryFrames.end,
+      compilation_reports: compilationReports,
+      generation_status: compilationFailures.length ? 'blocked' : 'draft',
+      ir_status: irFailure ? 'blocked' : 'valid',
+      ir_missing_fields: irMissing,
+      retry_plan: compilationFailures.map((item) => ({ shot_id: item.shot_id, vendor: item.vendor_id, modality: item.modality, status: 'PENDING', remedies: item.remedies, errors: item.errors })),
       negative_prompt: negative,
       negatives_by_vendor: negativesByVendor,
       start_state: raw?.start_state || priorEndState,

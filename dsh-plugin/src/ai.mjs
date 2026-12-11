@@ -38,6 +38,7 @@ export const SCREENPLAY_MODULES = [
   { key: "emotion", name: "情绪标注", required: false, content: "愤怒、恐惧、惊讶等" },
   { key: "sfx", name: "音效提示", required: false, content: "环境音、特殊音效、音乐" },
   { key: "hook", name: "结尾钩子", required: false, content: "悬念、反转、冲突" },
+  { key: "scene_state_lock", name: "场次状态锁", required: true, content: "每场开头的时间、地点、天气、人物初始服装、手持物与承接变化" },
 ]
 
 /**
@@ -65,6 +66,7 @@ const QUALITY_BY_KEY = new Map(SCREENPLAY_QUALITY_STANDARDS.map((item) => [item.
 
 const STRUCTURE_PATTERNS = {
   project_info: /项目信息|剧名\s*[:：]|题材\s*[:：]|集数\s*[:：]|单集时长|叙事结构|叙事方法|叙事手法/,
+  scene_state_lock: /场次状态锁|状态锁\s*[:：].*(?:时间|地点|天气|服装|手持物)/,
   synopsis: /故事梗概|内容梗概|剧情梗概|^梗概/m,
   characters: /人物设定|人物小传|角色设定|角色小传/,
   outline: /故事大纲|分集大纲|剧情大纲/,
@@ -96,9 +98,17 @@ function hasDialogueLines(value) {
  */
 export function auditScreenplayStructure(text) {
   const value = String(text ?? "")
+  const stateLockScenes = screenplaySceneBlocks(value)
+  const sceneBlocks = stateLockScenes.map((scene) => scene.lines.join("\n"))
+  const validStateLocks = sceneBlocks.length > 0 && sceneBlocks.every((block, index) => {
+    const lockLine = block.split(/\r?\n/).find((line) => /状态锁/u.test(line)) || ""
+    const hasFields = ["时间", "地点", "天气", "服装", "手持物"].every((field) => lockLine.includes(field))
+    const handoffOk = index === 0 || /承接上一场状态/u.test(block)
+    return Boolean(lockLine) && hasFields && handoffOk
+  })
   return SCREENPLAY_MODULES.map((module) => {
     const pattern = STRUCTURE_PATTERNS[module.key]
-    const present = module.key === "dialogue" ? hasDialogueLines(value) : pattern ? pattern.test(value) : false
+    const present = module.key === "dialogue" ? hasDialogueLines(value) : module.key === "scene_state_lock" ? validStateLocks : pattern ? pattern.test(value) : false
     return {
       module: module.name,
       required: module.required,
@@ -146,8 +156,7 @@ ${SCREENPLAY_STRUCTURE}
  "structure_check":[{"module":"项目信息","required":true,"present":true,"evidence":"剧名/题材/集数/时长","issue":""}],
  "strengths":["..."],"problems":["..."],"suggestions":["..."],"summary":"..."}`
 
-const OPTIMIZE_SYSTEM = `你是剧本医生。根据评审意见重写剧本，保留原有场次与人物设定。题材策略以用户提示中的版本为准；没有题材时使用通用策略，不要给所有题材强加金手指。遵守生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。直接输出完整的新剧本正文，不要 JSON，不要 Markdown 代码块，不要解释。
-重写后的完整剧本必须包含：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白；建议补上情绪标注、音效提示、结尾钩子。缺哪个模块就补哪个，不能因为改节奏把结构模块丢掉。
+const OPTIMIZE_SYSTEM = `你是剧本医生与最小Patch编辑器。只输出合法 JSON Patch 数组，不要全文重写，不要Markdown，不要 body 字段。scene_id 必须原样使用调用方给出的 SCENE_001 这类内部 ID，禁止写成“第1场”或场次标题。每项必须精确指向 scene_id、op（replace/insert）、field、field_value 和 value；field_value 从该场逐字复制用于定位，insert 可留空。只改被点名的句子，不得删除或改写其他场次。无法准确定位时返回空数组。JSON Schema：[{"scene_id":"SCENE_001","op":"replace","field":"dialogue","field_value":"原文台词","value":"替换台词"}]。
 ${shortDramaLaws("")}
 ${SCREENPLAY_STRUCTURE}
 ${SCREENPLAY_QUALITY_RULES}`
@@ -480,6 +489,82 @@ export async function scoreScreenplay(bridge, request = {}) {
  * @param bridge - LlmBridge instance.
  * @param request - `{title, body, model, requirement, opinions, signal}`.
  */
+function screenplaySceneBlocks(body) {
+  const lines = String(body || "").split(/\r?\n/)
+  const scenes = []
+  let current = null
+  const headingPattern = /^\s*(?:(第\s*[0-9一二三四五六七八九十]+\s*场)|(?:场景\s*[0-9一二三四五六七八九十]+)|(?:【场景[^】]*】))/u
+  for (const line of lines) {
+    const heading = line.match(headingPattern)
+    const stateLockWithoutHeading = /【状态锁】/u.test(line) && !current
+    if (heading || stateLockWithoutHeading) {
+      if (current) scenes.push(current)
+      const stateMatch = line.match(/场次ID\s*[:：=]\s*([A-Za-z0-9_-]+)/u)
+      const id = stateMatch?.[1] || heading?.[1] || heading?.[0] || `SCENE_${String(scenes.length + 1).padStart(2, "0")}`
+      current = { scene_id: `SCENE_${String(scenes.length + 1).padStart(3, "0")}`, source_scene_label: String(id).trim(), heading: heading?.[0]?.trim() || "", state_lock: line, lines: heading ? [line] : [line] }
+    } else if (current) current.lines.push(line)
+  }
+  if (current) scenes.push(current)
+  return scenes
+}
+
+export function applyScreenplayPatches(body, patches) {
+  if (!Array.isArray(patches) || !patches.length) throw new Error("Patch output must be a non-empty JSON array")
+  let lines = String(body || "").split(/\r?\n/)
+  const scenes = screenplaySceneBlocks(body)
+  const working = [...lines]
+  const allowedFields = new Set(["dialogue", "action", "expression", "scene_description", "sfx", "emotion", "hook", "scene_state_lock"])
+  for (const patch of patches) {
+    if (!patch || !["replace", "insert"].includes(patch.op) || !allowedFields.has(String(patch.field || "")) || patch.value === undefined) throw new Error("Invalid or locked scene patch field")
+    const scene = scenes.find((item) => item.scene_id === patch.scene_id)
+    if (!scene) throw new Error(`Unknown scene_id: ${patch.scene_id}`)
+    const start = working.indexOf(scene.lines[0])
+    if (start < 0) throw new Error(`Scene location changed: ${patch.scene_id}`)
+    let end = working.length
+    for (let i = start + 1; i < working.length; i += 1) {
+      if (/^\s*(?:(?:第\s*[0-9一二三四五六七八九十]+\s*场)|(?:场景\s*[0-9一二三四五六七八九十]+)|(?:【场景[^】]*】))/u.test(working[i]) || (/【状态锁】/u.test(working[i]) && i > start)) { end = i; break }
+    }
+    const value = String(patch.value).trim()
+    if (!value) throw new Error("Patch value must not be empty")
+    if (patch.op === "insert") {
+      const insertion = String(patch.field || "").toLowerCase() === "state_lock" ? Math.min(start + 1, end) : end
+      working.splice(insertion, 0, value)
+      continue
+    }
+    const needle = String(patch.field_value || "").trim()
+    if (!needle) throw new Error("Replace patch requires field_value to identify exact source text")
+    const matches = []
+    for (let i = start; i < end; i += 1) if (working[i].includes(needle)) matches.push(i)
+    if (matches.length !== 1) throw new Error(matches.length ? `Ambiguous replace target in ${patch.scene_id}` : `Replace target not found in ${patch.scene_id}`)
+    working[matches[0]] = working[matches[0]].replace(needle, value)
+  }
+  lines = working
+  return lines.join("\n")
+}
+
+async function rewriteScreenplayFallback(bridge, request, body, prompt) {
+  const call = (nextPrompt) => bridge.complete({
+    selection: request.model,
+    system: WRITER_REVISE_SYSTEM,
+    temperature: 0.2,
+    prompt: nextPrompt,
+    signal: request.signal,
+    maxTokens: 16384,
+    label: "剧本优化 · 全文兼容回退",
+  })
+  let text = stripFences(await call(prompt))
+  let audit = auditRewritePreservation(body, text)
+  if (audit.damage) {
+    const repaired = stripFences(await call(repairPromptFor(prompt, audit, text)))
+    const repairedAudit = auditRewritePreservation(body, repaired)
+    if (repairedAudit.lost_dialogue_count <= audit.lost_dialogue_count && repairedAudit.missing_scenes.length <= audit.missing_scenes.length) {
+      text = repaired
+      audit = repairedAudit
+    }
+  }
+  return { text, audit }
+}
+
 export async function optimizeScreenplay(bridge, request = {}) {
   const body = String(request.body ?? "").trim()
   if (!body) throw new LlmBridgeError("剧本正文为空", "BAD_REQUEST")
@@ -493,7 +578,7 @@ export async function optimizeScreenplay(bridge, request = {}) {
     ? request.opinions.map((item) => typeof item === "string" ? item : JSON.stringify(item)).join("\n")
     : String(request.opinions ?? "")
   const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
-  const prompt = `请根据以下故事概要、修改要求与评审意见，只改被点名的场次，输出完整剧本。
+  const prompt = `请根据以下故事概要、修改要求与评审意见，只改被点名的场次。不要输出完整剧本。
 
 【故事概要（全剧事实基线，不能改）】
 ${request.synopsis || request.story || "（未提供，按当前剧本理解）"}
@@ -509,7 +594,7 @@ ${narrativeBrief(request.narrative)}
 1. 保留原剧本的所有场次和场次顺序，不得合并、删除、跳过场次。
 2. 保留所有人物和关键台词；只修改有问题的句子，不得整段重写导致信息丢失。
 3. 新剧本必须与故事概要的因果、人物关系、关键事件一致；不得新增未铺垫的主线。
-4. 输出完整剧本（11 模块），不是片段、不是提纲。
+4. 只输出 JSON Patch 数组，不输出完整剧本、片段或提纲。
 
 修改要求：${request.requirement || "综合评审意见优化剧本"}
 评审意见：
@@ -517,45 +602,36 @@ ${opinions || "（无，按修改要求优化）"}
 标题：${request.title || "未命名"}
 正文：
 ${body}`
-  const call = (nextPrompt) => bridge.complete({
-    selection: request.model,
-    system: OPTIMIZE_SYSTEM,
-    temperature: 0.2,
-    prompt: nextPrompt,
-    signal: request.signal,
-    maxTokens: 16384,
-    label: "剧本优化",
-  })
-  let text = stripFences(await call(prompt))
-  let audit = auditRewritePreservation(body, text)
-  if (audit.damage) {
-    // One repair pass restores lost scenes/lines instead of silently shipping a
-    // shorter, incoherent script.
-    const repaired = stripFences(await call(repairPromptFor(prompt, audit, text)))
-    const repairedAudit = auditRewritePreservation(body, repaired)
-    if (repairedAudit.lost_dialogue_count <= audit.lost_dialogue_count && repairedAudit.missing_scenes.length <= audit.missing_scenes.length) {
-      text = repaired
-      audit = repairedAudit
-    }
-  }
-  let payload = null
+  const sceneBlocks = screenplaySceneBlocks(body)
+  const patchContext = sceneBlocks.length
+    ? sceneBlocks.map((scene, index) => `scene_id=${scene.scene_id}\nsource_scene_label=${scene.source_scene_label}\nheading=${scene.heading || "（依状态锁/顺序注册）"}\nstate_lock=${scene.state_lock || "MISSING"}\n${scene.lines.join("\n")}`).join("\n\n")
+    : `scene_id=SCENE_01（未识别场次标题；只允许在此场内操作）\n${body}`
+  const patchPrompt = `${prompt}\n\n【按场次局部Patch】\n场次ID与原文：\n${patchContext}\n\n只返回 JSON Patch 数组。scene_id 必须使用上面的 SCENE_001 形式，不要用场次标题。replace项必须提供field_value（从目标场逐字复制以定位）和value；insert项提供field及value。例：[ {"scene_id":"SCENE_001","op":"replace","field":"dialogue","field_value":"原台词","value":"新台词"} ]。不得返回body字段或全文剧本。`
+  let patchRaw
+  let patches
   try {
-    payload = parseJsonLoose(text)
-  } catch {
-    payload = null
-  }
-  const nextBody = ensureNarrativeProjectInfo(
-    typeof payload?.body === "string" && payload.body.trim() ? payload.body.trim() : text,
-    request.narrative,
-  )
-  const finalAudit = nextBody === text ? audit : auditRewritePreservation(body, nextBody)
-  return {
-    provider: request.model.provider,
-    model: request.model.model,
-    title: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : (request.title || "未命名"),
-    body: nextBody,
-    changes: asList(payload?.changes),
-    preservation: finalAudit,
+    if (typeof bridge.completeJson === "function") {
+      patches = await bridge.completeJson({ selection: request.model, system: OPTIMIZE_SYSTEM, temperature: 0.2, prompt: patchPrompt, signal: request.signal, maxTokens: 8192, label: "剧本医生 · 场次Patch" })
+    } else {
+      patchRaw = await bridge.complete({ selection: request.model, system: OPTIMIZE_SYSTEM, temperature: 0.2, prompt: patchPrompt, signal: request.signal, maxTokens: 8192, label: "剧本医生 · 场次Patch" })
+      patches = parseJsonLoose(patchRaw)
+    }
+    if (patches && !Array.isArray(patches) && Array.isArray(patches.patches)) patches = patches.patches
+    if (!Array.isArray(patches) || !patches.length) throw new Error("Patch array empty or malformed")
+    const patchedBody = ensureNarrativeProjectInfo(applyScreenplayPatches(body, patches), request.narrative)
+    const allowedDialogueChanges = patches
+      .filter((patch) => String(patch?.field || "") === "dialogue" && patch?.op === "replace")
+      .flatMap((patch) => [patch.field_value, patch.value])
+    const preservation = auditRewritePreservation(body, patchedBody, { allowedDialogueChanges })
+    if (!preservation.ok) throw new Error(`Patch preservation audit failed: ${JSON.stringify(preservation)}`)
+    return { provider: request.model.provider, model: request.model.model, title: request.title || "未命名", body: patchedBody, changes: patches.map((patch) => `${patch.scene_id}:${patch.op}:${patch.field}`), patches, preservation, edit_mode: "scene_patch" }
+  } catch (patchError) {
+    const fallback = await rewriteScreenplayFallback(bridge, request, body, `${prompt}\n\n【兼容回退】场次Patch解析或应用失败（${String(patchError.message || patchError).slice(0, 300)}）。按兼容全文模式输出完整剧本，并严格保留所有场次与关键台词。`)
+    let payload = null
+    try { payload = parseJsonLoose(fallback.text) } catch { payload = null }
+    const nextBody = ensureNarrativeProjectInfo(typeof payload?.body === "string" && payload.body.trim() ? payload.body.trim() : fallback.text, request.narrative)
+    const finalAudit = nextBody === fallback.text ? fallback.audit : auditRewritePreservation(body, nextBody)
+    return { provider: request.model.provider, model: request.model.model, title: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : (request.title || "未命名"), body: nextBody, changes: asList(payload?.changes), preservation: finalAudit, edit_mode: "full_rewrite_fallback", patch_error: String(patchError.message || patchError) }
   }
 }
 
@@ -620,14 +696,15 @@ function dialogueLines(text) {
  * polish lines, but it must not silently delete scenes or a large share of the
  * dialogue; that is exactly what made the previous rewrites incoherent.
  */
-export function auditRewritePreservation(original, revised) {
+export function auditRewritePreservation(original, revised, { allowedDialogueChanges = [] } = {}) {
   const originalScenes = sceneHeadings(original)
   const revisedScenes = sceneHeadings(revised)
   const revisedSceneSet = new Set(revisedScenes)
   const missingScenes = originalScenes.filter((scene) => !revisedSceneSet.has(scene))
   const originalLines = dialogueLines(original)
   const revisedNormalized = String(revised ?? "").replace(/[*#“”"'「」\s]/g, "")
-  const lostLines = originalLines.filter((line) => !revisedNormalized.includes(line))
+  const allowed = new Set(allowedDialogueChanges.map((item) => normalizeCoverageText(item)))
+  const lostLines = originalLines.filter((line) => !revisedNormalized.includes(line) && !allowed.has(normalizeCoverageText(line)))
   const lostRatio = originalLines.length > 0 ? lostLines.length / originalLines.length : 0
   return {
     scenes_original: originalScenes.length,
@@ -772,7 +849,7 @@ ${request.requirement || "无"}
    二、故事梗概（整个故事核心内容）
    三、人物设定（身份、生物族裔/物种、文化/时代服饰风格、性格、外貌、关系；族裔与服饰分开写，避免刻板绑定）
    四、故事大纲（第 1 集剧情发展；可附全剧一句话走向）
-   五、场次正文（每场写清：场次号、场景、时间、内外景；场景描述；人物动作；人物对白）
+   五、场次正文（每场开头必须写【状态锁】时间/地点/天气/人物初始服装/手持物；第1场描述初态，后续各场先写“承接上一场状态”，再逐项写变化；随后场次正文含场景/时间/内外景/动作/对白）
 2. 场次正文按故事概要的实际内容完整展开，不设固定字数上限；概要里的每个事件、人物、地点、关键对白和结尾都必须进入场次，不得只写前半段、不得摘要式省略、不得停在中途。单集模式只写第 1 集，一集内完整讲完；多集模式本次只写第 1 集，不写多集大纲。
 3. 每场必须有场景描述（环境、氛围、人物初始状态）和人物动作；对白、独白、画外音都要标注。
 4. 建议补上情绪标注（愤怒/恐惧/惊讶等）、音效提示（环境音/特殊音效/音乐）、结尾钩子（悬念/反转/冲突）。
@@ -785,7 +862,7 @@ ${request.requirement || "无"}
     if (!body) throw new LlmBridgeError("剧本正文为空", "BAD_REQUEST")
     prompt = `请以 AI 编剧的身份重写下面的短剧剧本。
 
-【全流程生产硬约束】服装与人物外貌连续；动作与物理交互连续；已确定故事事实不能擅自修改；缺少依据的内容明确标记待确认。
+【全流程生产硬约束】服装与人物外貌连续；动作与物理交互连续；已确定故事事实不能擅自修改；缺少依据的内容明确标记待确认。每场开头保留状态锁；不得把“承接上一场状态”改为空泛文本。
 
 ${shortDramaLaws(request.genre)}
 
@@ -858,7 +935,22 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     }
   }
   text = ensureNarrativeProjectInfo(text, request.narrative)
-  const structureCheck = auditScreenplayStructure(text)
+  let structureCheck = auditScreenplayStructure(text)
+  const missingRequired = () => structureCheck.filter((entry) => entry.required && !entry.present).map((entry) => entry.module)
+  if (missingRequired().includes("场次状态锁")) {
+    const repaired = stripFences(await bridge.complete({
+      selection,
+      system: mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM,
+      prompt: `${prompt}\n\n【状态锁打回】上一稿缺少合格场次状态锁。每一场开头必须单独写一行【状态锁】时间：…；地点：…；天气：…；服装：…；手持物：…。第1场写初态；从第2场起先写“承接上一场状态”，再逐项写变化。缺任一项都不得交付。上一稿：\n${text}`,
+      signal: request.signal,
+      maxTokens: 16384,
+      label: "AI编剧 · 补场次状态锁",
+    }))
+    if (repaired.trim()) {
+      text = ensureNarrativeProjectInfo(repaired, request.narrative)
+      structureCheck = auditScreenplayStructure(text)
+    }
+  }
   let constraintPostflight
   if (typeof bridge.completeJson === "function") {
     constraintPostflight = await auditProductionArtifact({
@@ -881,7 +973,8 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     body: text,
     synopsis: mode === "create" ? String(request.synopsis ?? "").trim() : undefined,
     structure_check: structureCheck,
-    missing_modules: structureCheck.filter((entry) => entry.required && !entry.present).map((entry) => entry.module),
+    missing_modules: missingRequired(),
+    delivery_blocked: missingRequired().includes("场次状态锁"),
     preservation,
     constraint_preflight: { stage: "screenplay", findings: constraintPrefindings },
     constraint_audit: constraintPostflight,
@@ -933,6 +1026,33 @@ function clampDuration(value) {
 }
 
 /** Normalize a model's decomposition into the analysis document shape. */
+export function sceneStateLockStatus(body, scene, index = 0) {
+  const title = String(scene?.name || scene?.scene || scene?.scene_id || "")
+  const blocks = screenplaySceneBlocks(body)
+  const lock = blocks[index] || blocks.find((item) => item.heading && title && item.heading.includes(title))
+  const lockLine = lock?.state_lock || lock?.lines?.find((line) => /状态锁/u.test(line)) || ""
+  const fields = ["时间", "地点", "天气", "服装", "手持物"]
+  const missing = fields.filter((field) => !lockLine.includes(field))
+  const handoffMissing = index > 0 && !lock?.lines?.join("\n").includes("承接上一场状态")
+  return { scene_id: lock?.scene_id || scene?.id || scene?.scene_id || `scene_${String(index + 1).padStart(3,"0")}`, status: lockLine && !missing.length && !handoffMissing ? "valid" : "blocked", lock_line: lockLine, missing, handoff_missing: handoffMissing }
+}
+
+export function extractSceneStateLocks(body) {
+  const scenes = screenplaySceneBlocks(body)
+  return scenes.map((scene, index) => {
+    const block = scene.lines.join("\n")
+    const lockLine = block.split(/\r?\n/).find((line) => /状态锁/u.test(line)) || ""
+    const read = (labels) => {
+      for (const label of labels) {
+        const match = lockLine.match(new RegExp(`${label}\\s*[:=：]\\s*([^；;|]+)`, "u"))
+        if (match) return match[1].trim()
+      }
+      return ""
+    }
+    return { scene_id: scene.scene_id, order: index, lock_line: lockLine, time: read(["时间"]), location: read(["地点"]), weather: read(["天气"]), costumes: read(["人物初始服装", "初始服装", "服装"]), held_props: read(["手持物", "道具"]), handoff: /承接上一场状态/u.test(block), valid: Boolean(lockLine) && ["时间", "地点", "天气", "服装", "手持物"].every((field) => lockLine.includes(field)) && (index === 0 || /承接上一场状态/u.test(block)) }
+  })
+}
+
 export function normalizeDecomposition(payload, { title, body, model } = {}) {
   const source = payload && typeof payload === "object" ? payload : {}
   const screenplay = {
@@ -957,6 +1077,8 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
     description: String(item?.description || item?.prompt || ""),
   })).filter((item) => item.name)
   const scenes = toArray(source.scenes).map((item, index) => ({
+    ...item,
+    scene_id_status_lock: sceneStateLockStatus(screenplay.body, item, index),
     id: String(item?.id || `scene_${String(index + 1).padStart(3, "0")}`),
     name: String(item?.name || `场景${index + 1}`),
     description: String(item?.description || item?.prompt || ""),
@@ -968,6 +1090,7 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
   })).filter((item) => item.name)
 
   const beats = []
+  const sourceEventIds = new Set(Array.isArray(source.visual_events) ? source.visual_events.map((item) => String(item.event_id || '')).filter(Boolean) : [])
   for (const scene of scenes) {
     const sceneBeats = toArray(source.beats).filter((item) => {
       const sceneRef = String(item?.scene_id || item?.scene || "")
@@ -1023,6 +1146,9 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
 
   const shotPrefix = `decomp_${Date.now()}`
   let cursor = 0
+  const sceneStateLocks = extractSceneStateLocks(screenplay.body)
+  const stateLockByScene = new Map(sceneStateLocks.map((item) => [item.scene_id, item]))
+  const invalidStateLocks = sceneStateLocks.filter((item) => !item.valid)
   const shots = toArray(source.shots).map((item, index) => {
     const rawDuration = clampDuration(item?.duration_sec)
     const camera = String(item?.camera ?? item?.shot_size ?? "").trim()
@@ -1044,6 +1170,8 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
     const timeRange = String(`${stamp(start)} - ${stamp(end)}`)
     cursor = end
     const scriptAnchor = String(item?.script_anchor || item?.source_text || item?.source_quote || item?.script_quote || "").trim()
+    const sceneRef = String(item?.scene_id || item?.scene || "").trim()
+    const stateLock = stateLockByScene.get(sceneRef) || sceneStateLocks.find((entry) => entry.scene_id === sceneRef || screenplaySceneBlocks(screenplay.body).find((scene) => scene.scene_id === entry.scene_id)?.heading === sceneRef)
     const beatType = /视觉补镜|visual[_\s-]?fill/i.test(String(item?.beat_type || "")) ? "视觉补镜" : "剧本节拍"
     return {
       id: String(item?.id || `${shotPrefix}_${String(index + 1).padStart(3, "0")}`),
@@ -1080,8 +1208,10 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
       language_reason: String(item?.language_reason || ""),
       script_anchor: scriptAnchor,
       source_text: scriptAnchor,
-      start_state: item?.start_state || "",
+      start_state: item?.start_state || stateLock?.lock_line || "",
       end_state: item?.end_state || "",
+      state_lock_id: stateLock?.scene_id || "",
+      state_lock_valid: Boolean(stateLock?.valid),
       beat_id: String(item?.beat_id || ""),
       beat_type: beatType,
       narrative_purpose: String(item?.narrative_purpose || item?.purpose || ""),
@@ -1105,9 +1235,12 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
     source: { kind: "screenplay", model: model || "" },
     analysis: {
       model: model || "",
-      status: "completed",
-      summary: `剧本拆解：${dialogues.length} 句台词、${characters.length} 个人物、${items.length} 件物品、${scenes.length} 个场景、${beats.length} 个节拍、${shots.length} 个镜头`,
+      status: invalidStateLocks.length ? "blocked" : "completed",
+      summary: `剧本拆解：${dialogues.length} 句台词、${characters.length} 个人物、${items.length} 件物品、${scenes.length} 个场景、${beats.length} 个节拍、${shots.length} 个镜头${invalidStateLocks.length ? `；状态锁缺失/不完整 ${invalidStateLocks.length} 场` : ""}`,
     },
+    scene_state_locks: sceneStateLocks,
+    state_lock_errors: invalidStateLocks.map((item) => ({ scene_id: item.scene_id, reason: item.valid ? "" : "场次状态锁缺时间/地点/天气/服装/手持物或承接上一场状态" })),
+    delivery_blocked: invalidStateLocks.length > 0,
     screenplay,
     dialogues,
     characters,
@@ -1363,13 +1496,59 @@ export function repairDialogueCoverage(document) {
   }
 }
 
-function chunkRelayHeader(merged) {
-  const scenes = (merged.scenes || []).slice(-8).map((item) => item.name || item.id).filter(Boolean)
-  const characters = (merged.characters || []).slice(-12).map((item) => item.name).filter(Boolean)
+export function buildSceneRegistry(merged) {
+  const registry = new Map()
+  for (const scene of merged.scenes || []) {
+    const id = String(scene.id || scene.scene_id || "")
+    if (!id) continue
+    const existing = registry.get(id) || { scene_id: id, scene_name: scene.name || "", opening_anchor: scene.opening_anchor || {}, characters: [], last_end_state: "" }
+    existing.scene_name ||= scene.name || ""
+    existing.opening_anchor = existing.opening_anchor?.location ? existing.opening_anchor : (scene.opening_anchor || existing.opening_anchor)
+    registry.set(id, existing)
+  }
+  const byId = new Map((merged.scenes || []).map((scene) => [String(scene.id || scene.scene_id || ""), scene]))
+  for (const shot of merged.shots || []) {
+    const sceneId = String(shot.scene_id || shot.scene || "")
+    const scene = byId.get(sceneId) || (merged.scenes || []).find((item) => item.name === sceneId)
+    const id = String(scene?.id || scene?.scene_id || sceneId)
+    if (!id) continue
+    if (!registry.has(id)) registry.set(id, { scene_id: id, scene_name: scene?.name || sceneId, opening_anchor: scene?.opening_anchor || {}, characters: [], last_end_state: "" })
+    const row = registry.get(id)
+    row.characters = [...new Set([...row.characters, ...(shot.character_ids || []), ...(shot.characters || [])].map((item) => typeof item === "string" ? item : item?.name).filter(Boolean))]
+    row.last_end_state = shot.end_state || shot.action || row.last_end_state
+  }
   const lastShot = (merged.shots || []).at(-1)
-  const endState = lastShot?.end_state || lastShot?.action || ""
-  const text = `【跨段接力】已建场次：${scenes.join("、") || "无"}。已建人物：${characters.join("、") || "无"}。上一镜结束状态：${endState || "无"}。下一镜必须承接，不得重置场次编号。\n`
-  return text.slice(0, 300)
+  return { version: 1, scenes: [...registry.values()], global_character_registry: dedupeByName(merged.characters || []).map((item) => ({ id: item.id, name: item.name })) , last_shot_id: lastShot?.shot_id || lastShot?.id || "" }
+}
+
+function compactRegistryValue(value, limit = 80) {
+  const text = typeof value === "string" ? value : JSON.stringify(value || "")
+  const compact = String(text || "").replace(/\s+/g, " ").trim()
+  return compact.length > limit ? `${compact.slice(0, limit)}…` : compact
+}
+
+export function chunkRelayHeader(merged, maxChars = 6000) {
+  const registry = buildSceneRegistry(merged)
+  const header = "【完整场景ID注册表｜按首次出现顺序，ID不得丢弃】"
+  const footer = `最后已完成镜头：${registry.last_shot_id || "无"}。后续场次必须沿用对应 scene_id；同场首镜 start_state 承接注册表 last_end_state。`
+  const characters = registry.global_character_registry.map((item) => `${item.id || ""}:${item.name}`).filter(Boolean).join("、")
+  const rows = registry.scenes.map((scene) => ({
+    id: scene.scene_id,
+    full: `${scene.scene_id}｜${scene.scene_name}｜锚点:${compactRegistryValue(scene.opening_anchor, 120)}｜人物:${scene.characters.join("、")}｜最后状态:${compactRegistryValue(scene.last_end_state, 80)}`,
+    brief: `${scene.scene_id}｜${compactRegistryValue(scene.scene_name, 24)}｜人物:${scene.characters.slice(0, 4).join("、")}｜状态:${compactRegistryValue(scene.last_end_state, 24)}`,
+    idOnly: `${scene.scene_id}｜${compactRegistryValue(scene.scene_name, 16)}`,
+  }))
+  const characterLine = `全局人物ID注册表：${compactRegistryValue(characters || "无", 240)}`
+  const render = (pick) => [header, ...rows.map(pick), characterLine, footer].join("\n")
+  const picks = [(row) => row.full, (row) => row.brief, (row) => row.idOnly]
+  for (const pick of picks) {
+    const text = render(pick)
+    if (text.length <= maxChars) return `${text}\n`
+  }
+  const packed = [header]
+  for (const row of rows) packed.push(row.idOnly)
+  packed.push(footer)
+  return `${packed.join("\n")}\n`
 }
 
 function decomposeCheckpointPath(request, body) {
@@ -1462,6 +1641,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
       beats: [...(resumable.merged.beats || [])],
     }
     : { dialogues: [], characters: [], items: [], scenes: [], shots: [], beats: [] }
+  merged.scene_registry = resumable?.merged?.scene_registry || buildSceneRegistry(merged)
   const completed = new Set(resumable ? resumable.completed || [] : [])
   const saveCheckpoint = () => saveDecomposeCheckpoint(checkpointPath, {
     version: 2,
@@ -1487,6 +1667,13 @@ export async function decomposeScreenplay(bridge, request = {}) {
     for (const key of ["dialogues", "characters", "items", "scenes", "shots", "beats"]) {
       if (Array.isArray(payload?.[key])) merged[key].push(...payload[key])
     }
+    const latestRegistry = buildSceneRegistry(merged)
+    const registryById = new Map((merged.scene_registry?.scenes || []).map((scene) => [scene.scene_id, scene]))
+    for (const scene of latestRegistry.scenes) {
+      const old = registryById.get(scene.scene_id)
+      registryById.set(scene.scene_id, old ? { ...old, ...scene, characters: [...new Set([...(old.characters || []), ...(scene.characters || [])])], last_end_state: scene.last_end_state || old.last_end_state } : scene)
+    }
+    merged.scene_registry = { ...latestRegistry, scenes: [...registryById.values()], global_character_registry: [...new Map([...(merged.scene_registry?.global_character_registry || []), ...latestRegistry.global_character_registry].map((item) => [item.id || item.name, item])).values()] }
   }
   const markDone = (index) => {
     completed.add(index)
@@ -1506,7 +1693,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
       scenes: merged.scenes.length,
       message: `拆解第 ${index + 1}/${chunks.length} 段（已拆 ${merged.shots.length} 镜 / ${merged.dialogues.length} 句台词）`,
     })
-    const relay = index > 0 ? chunkRelayHeader(merged) : ""
+    const relay = index > 0 ? chunkRelayHeader(merged, 6000) : ""
     const call = (compact) => bridge.completeJson({
       selection,
       system: DECOMPOSE_SYSTEM,
@@ -1575,6 +1762,14 @@ export async function decomposeScreenplay(bridge, request = {}) {
   }, { title, body, model: `${selection.provider}/${selection.model}` })
   if (document.shots.length === 0 && document.dialogues.length === 0 && document.characters.length === 0) {
     throw new LlmBridgeError("剧本拆解没有返回可用内容", "LLM_EMPTY")
+  }
+  if (document.delivery_blocked) {
+    const stateLockMessage = `场次状态锁不合格，已打回编剧：${(document.state_lock_errors || []).map((item) => item.scene_id).filter(Boolean).join("、") || "缺少时间/地点/天气/服装/手持物或承接上一场状态"}`
+    document.analysis.status = "blocked"
+    document.analysis.summary = `${document.analysis.summary}；${stateLockMessage}`
+    report({ stage: "stateLockRejected", message: stateLockMessage, state_lock_errors: document.state_lock_errors })
+    clearDecomposeCheckpoint(checkpointPath)
+    return document
   }
   report({
     stage: "coverage",

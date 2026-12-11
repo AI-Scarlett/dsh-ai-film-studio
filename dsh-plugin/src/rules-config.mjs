@@ -10,7 +10,7 @@ export const GENRE_NARRATIVE_STRATEGIES = Object.freeze([
   {
     id: "urban_romance",
     name: "都市情感",
-    pattern: /都市|情感|家庭|伦理|亲情|现实|温情|生活/u,
+    pattern: /都市|情感|家庭|家庭伦理|伦理|亲情|现实|温情|生活/u,
     coreFocus: "情感冲突、人物关系、情绪递进与真实生活细节",
     dialogueBudget: { targetTurn: 24, maxExchange: 48, hardTurn: 40 },
     requireGoldenFinger: false,

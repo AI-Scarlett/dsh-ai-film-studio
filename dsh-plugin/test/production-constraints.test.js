@@ -16,24 +16,24 @@ const knownContext = {
   world_defaults: { ethnicity: "东亚裔", cultural_style: "现代都市" },
 }
 
-test("production rules scan wardrobe references, physical action, state resets and weather mismatch as evidence candidates", () => {
-  const text = "林晚穿着那件洗得发白的雨衣。她接过钱在袖口上蹭了蹭。下一秒衣服干爽如新，窗外仍是倾盆大雨，地面干燥。"
-  const findings = detectDeterministicFindings({ stage: "screenplay", text, context: { characters: [] } })
-  const categories = new Set(findings.map((item) => item.category))
-  assert.ok(categories.has("wardrobe_reference"))
-  assert.ok(categories.has("action_object_affordance"))
-  assert.ok(categories.has("state_reset"))
-  assert.ok(categories.has("weather_environment"))
-  for (const finding of findings) assert.ok(text.includes(finding.evidence), "every rule finding has a verbatim evidence excerpt")
+test("explicit costume, prop and environment state tables detect transitions with evidence", () => {
+  const shots = [
+    { shot_id: "S1", scene_id: "LOC1", action: "林晚推门进入，钥匙仍在右手", start_state: { costume_state: { 林晚: { condition: "干燥" } }, props: { KEY1: { holder: "林晚", hand: "右手", condition: "完好" } } }, end_state: { costume_state: { 林晚: { condition: "干燥" } }, props: { KEY1: { holder: "林晚", hand: "右手", condition: "完好" } } } },
+    { shot_id: "S2", scene_id: "LOC1", action: "林晚把钥匙摔碎，外套湿透", start_state: { costume_state: { 林晚: { condition: "湿透" } }, props: { KEY1: { holder: "林晚", hand: "右手", condition: "完好" } } }, end_state: { costume_state: { 林晚: { condition: "湿透" } }, props: { KEY1: { holder: "地面", condition: "破碎" } } } },
+  ]
+  const findings = detectDeterministicFindings({ stage: "continuity", text: { shots }, context: { costume_locks: [{ costume_id: "C1", character_id: "林晚", condition: "干燥" }], prop_locks: [{ prop_id: "KEY1", name: "钥匙", state: "完好" }], environment_locks: [{ scene_id: "LOC1", weather_medium: "室内无雨" }] } })
+  assert.ok(findings.some((item) => item.category === "costume_lock"))
+  assert.ok(findings.some((item) => item.category === "prop_lock"))
+  assert.ok(findings.every((item) => item.evidence))
+  const environment = detectDeterministicFindings({ stage: "continuity", text: { shots: [{ shot_id: "S1", scene_id: "LOC1", action: "林晚推门", start_state: { environment: { weather_medium: "暴雨" } }, end_state: { environment: { weather_medium: "暴雨" } } }] }, context: { environment_locks: [{ scene_id: "LOC1", weather_medium: "室内无雨" }] } })
+  assert.ok(environment.some((item) => item.category === "environment_lock" && item.severity === "blocker"))
 })
 
-test("defense one blocks illegal material and environment combinations without flagging legal fabric wear", () => {
-  const illegal = "她穿着那件洗得发白的塑料雨衣。密闭室内，衣角狂飘。暴雨中她站在室外，衣服干爽。"
-  const findings = detectDeterministicFindings({ stage: "screenplay", text: illegal, context: { characters: [] } })
-  assert.equal(findings.filter((item) => item.severity === "blocker").length >= 3, true)
-  assert.ok(findings.some((item) => item.category === "material_state" && illegal.includes(item.evidence)))
-  const legal = detectDeterministicFindings({ stage: "screenplay", text: "旧棉外套洗得发白，袖口起球。", context: { characters: [] } })
-  assert.equal(legal.some((item) => item.category === "material_state"), false)
+test("narrow example-specific tripwires are removed in favor of declared state locks", () => {
+  const legacyExamples = detectDeterministicFindings({ stage: "screenplay", text: "她接过钱在袖口上蹭了蹭。透明玻璃杯掉漆。", context: {} })
+  assert.equal(legacyExamples.some((item) => ["action_object_affordance", "material_state"].includes(item.category)), false)
+  const locked = detectDeterministicFindings({ stage: "continuity", text: { shots: [{ shot_id: "S1", action: "她把透明玻璃杯摔碎", start_state: { props: { P1: { state: "完好" } } }, end_state: { props: { P1: { state: "碎裂" } } } }] }, context: { prop_locks: [{ prop_id: "P1", name: "透明玻璃杯", state: "完整" }] } })
+  assert.ok(locked.some((item) => item.category === "prop_lock"))
 })
 
 test("defense one flags literary and overlong dialogue lines", () => {
@@ -60,12 +60,12 @@ test("audit accepts only exact model evidence and degrades to explicit partial s
     stage: "screenplay",
     text,
     bridge: { current: () => ({ provider: "p", model: "m" }), completeJson: async () => ({ summary: "检查完毕", findings: [
-      { category: "action_object_affordance", severity: "review", claim: "检查擦拭后状态", evidence: "她接过钱在袖口上蹭了蹭。", suggestion: "说明动作意图并跟踪袖口状态" },
+      { category: "state_continuity", severity: "review", claim: "需核对状态更新", evidence: "她接过钱在袖口上蹭了蹭。", suggestion: "关联相应服装和道具状态锁" },
       { category: "other", severity: "blocker", claim: "无证据的编造发现", evidence: "文本中不存在", suggestion: "no-op" },
     ] }) },
   })
   assert.equal(valid.model_checked, true)
-  assert.equal(valid.findings.filter((item) => item.source === "rule+model").length, 1)
+  assert.equal(valid.findings.filter((item) => item.source === "model" || item.source === "rule+model").length, 1)
   assert.equal(valid.findings[0].evidence, text)
 
   const partial = await auditProductionArtifact({
@@ -84,7 +84,7 @@ test("unconfigured audit explicitly reports deterministic-only status", async ()
   assert.equal(result.status, "partial")
   assert.equal(result.model_checked, false)
   assert.ok(result.errors.includes("LLM_UNAVAILABLE"))
-  assert.ok(result.findings.some((item) => item.category === "action_object_affordance"))
+  assert.equal(result.findings.some((item) => item.category === "action_object_affordance"), false)
 })
 
 test("audit history is bounded, deduplicated by fingerprint and persists in a disposable directory", async () => {

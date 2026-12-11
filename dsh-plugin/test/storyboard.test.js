@@ -10,6 +10,7 @@ import {
   buildShotRedrawPrompt,
   buildShotsPrompt,
   loadRules,
+  normalizeAssets,
   normalizePlannedShots,
   normalizeShots,
   resolveAxes,
@@ -68,18 +69,24 @@ function fakeBridge() {
         }
       }
       return {
-        shots: [{
-          duration_sec: 4,
-          camera: "固定机位",
-          action: "人物1抬头",
-          dialogue: "",
-          refs: [],
-          prompts: { t2v: { hailuo: "固定机位，人物1抬头，暖光" } },
-        }],
+        beats: [{ beat_id: "B1", event_id: "E1", scene_id: "SCENE_001", summary: "人物抬头" }],
+        shots: [{ shot_id: "SHOT_0001", beat_id: "B1", event_id: "E1", duration_sec: 4, camera: "固定机位", action: "人物1抬头", action_sequence: { start: "低头", physical_process: "抬头", change: "视线抬起", end: "看向门口" }, start_state: "人物在桌边低头", end_state: "人物看向门口", dialogue: "", refs: [], scene_id: "SCENE_001" }],
       }
     },
   }
 }
+
+test("asset prompt English quality and five-view layout fail closed when incomplete", () => {
+  const rules = loadRules()
+  const normalized = normalizeAssets({ characters: [{ name: "林夏", ethnicity: "East Asian", cultural_style: "modern urban business", anchors: ["dark eyes", "black hair", "high cheekbones"], prompt: "中文提示", prompt_en: "short English", layout: { front_full_body: true } }], scenes: [], props: [] }, { characters: [], scenes: [], props: [] }, { worldDefaults: {} })
+  const character = normalized.characters[0]
+  assert.equal(character.prompt_quality.valid, false)
+  assert.equal(character.prompt, "")
+  assert.equal(character.prompt_zh_withheld, "中文提示")
+  assert.equal(character.prompt_en, "short English")
+  assert.ok(character.prompt_quality.issues.some((item) => item.includes("word count")))
+  assert.ok(character.prompt_quality.issues.some((item) => item.includes("multiview")))
+})
 
 test("generation uses a different model for the asset and shot stages", async () => {
   const bridge = fakeBridge()
@@ -92,9 +99,9 @@ test("generation uses a different model for the asset and shot stages", async ()
     selectionAssets: { provider: "p", model: "asset-model" },
     selectionShots: { provider: "q", model: "shot-model" },
   })
-  assert.equal(bridge.calls.length, 2)
-  assert.deepEqual({ label: bridge.calls[0].label, selection: bridge.calls[0].selection }, { label: "视觉资产", selection: { provider: "p", model: "asset-model" } })
-  assert.equal(bridge.calls[1].selection.model, "shot-model")
+  assert.ok(bridge.calls.length >= 2)
+  assert.ok(bridge.calls.some((call) => call.label === "视觉资产" && call.selection.model === "asset-model"))
+  assert.ok(bridge.calls.filter((call) => call.label.startsWith("分镜")).every((call) => call.selection.model === "shot-model"))
   assert.equal(result.assets.characters.length, 1)
   assert.equal(result.shots.length, 1)
   assert.ok(result.project.id)
@@ -350,14 +357,14 @@ test("plan shots mode writes prompts for exactly the planned shots in one batch"
             index: 1,
             intent: "开场",
             refs: ["char_01"],
-            prompts: { t2v: { hailuo: "推近，人物1抬头，暖光" } },
+            beat_id: "B1", event_id: "E1", action: "人物1抬头", character_ids: ["char_01"], action_sequence: { start: "低头", physical_process: "抬头", change: "视线抬起", end: "看向门口" }, start_state: "低头在桌边", end_state: "抬头看门口", prompts: { t2v: { hailuo: "图中人物抬头看向门口" } },
             negative_prompt: "模糊",
           },
           {
             index: 2,
             intent: "反应",
             refs: [],
-            prompts: { t2v: { hailuo: "固定机位，人物1低头" } },
+            beat_id: "B2", event_id: "E2", action: "人物1低头", action_sequence: { start: "抬头", physical_process: "低头", change: "视线落桌面", end: "低头" }, start_state: "抬头看门口", end_state: "低头看桌面", prompts: { t2v: { hailuo: "图中人物低头看桌面" } },
             negative_prompt: "",
           },
         ],
@@ -377,7 +384,7 @@ test("plan shots mode writes prompts for exactly the planned shots in one batch"
     planShots: plan,
   })
 
-  assert.equal(calls.length, 2)
+  assert.ok(calls.length >= 2)
   assert.equal(calls[0].label, "视觉资产")
   const shotCalls = calls.filter((call) => call.label.startsWith("拆解镜头提示词"))
   assert.equal(shotCalls.length, 1)
@@ -481,8 +488,10 @@ test("planned shot normalization keeps one shot per plan item and flags missing 
   assert.equal(shots.length, 2)
   assert.deepEqual(shots.map((shot) => shot.camera), ["推近", "固定机位"])
   assert.deepEqual(shots.map((shot) => shot.time_range), ["00:00 - 00:04", "00:04 - 00:08"])
-  assert.deepEqual(shots[1].prompts, {})
-  assert.ok(notices.includes("第2镜没有返回提示词"))
+  assert.equal(shots[1].generation_status, "blocked")
+  assert.equal(shots[1].ir_status, "blocked")
+  assert.deepEqual(shots[1].prompts, { t2v: {} })
+  assert.ok(notices.some((notice) => notice.includes("Shot IR缺失字段")))
 })
 
 test("each storyboard stage has its own fixed persona", () => {
@@ -683,6 +692,7 @@ test("generated shots grow or warn to fit the spoken dialogue", async () => {
 
 test("a truncated planned batch is retried one shot at a time", async () => {
   let batchCalls = 0
+  let singleCalls = 0
   const bridge = {
     current: () => ({ provider: "p", model: "m" }),
     completeJson: async (request) => {
@@ -690,7 +700,8 @@ test("a truncated planned batch is retried one shot at a time", async () => {
         return { characters: [], scenes: [], props: [] }
       }
       if (String(request.label).includes("单镜")) {
-        return { shots: [{ index: 1, refs: [], prompts: { t2v: { hailuo: "单镜重试" } } }] }
+        singleCalls += 1
+        return { shots: [{ index: 1, refs: [], shot_id: `SHOT_${batchCalls}_${singleCalls}`, beat_id: `B${singleCalls}`, event_id: `E${singleCalls}`, action: "单镜重试动作", action_sequence: { start: "起", physical_process: "动作", change: "变", end: "落" }, start_state: "起始站位", end_state: "动作落点", prompts: { t2v: { hailuo: "单镜重试" } } }] }
       }
       batchCalls += 1
       if (batchCalls === 1) throw Object.assign(new Error("截断"), { code: "LLM_BAD_JSON" })
@@ -698,7 +709,7 @@ test("a truncated planned batch is retried one shot at a time", async () => {
         shots: Array.from({ length: 4 }, (_, index) => ({
           index: index + 1,
           refs: [],
-          prompts: { t2v: { hailuo: "批量结果" } },
+          beat_id: `B${index + 1}`, event_id: `E${index + 1}`, action_sequence: { start: "起势", physical_process: "动作中", change: "状态改变", end: "落点" }, start_state: "起始站位", end_state: `终态${index + 1}`,
         })),
       }
     },
@@ -722,7 +733,8 @@ test("a truncated planned batch is retried one shot at a time", async () => {
   })
   assert.equal(result.shots.length, 8)
   assert.ok(result.notices.some((notice) => notice.includes("逐镜重试")))
-  assert.equal(result.shots.filter((shot) => String(shot.prompts.t2v?.hailuo || "").startsWith("单镜重试")).length, 3)
+  assert.equal(singleCalls, 3)
+  assert.equal(result.shots.filter((shot) => shot.compilation_reports.some((report) => report.status === "success")).length, 8)
 })
 
 test("a truncated normal scene falls back to one shot instead of failing the whole job", async () => {

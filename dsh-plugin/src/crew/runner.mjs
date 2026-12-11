@@ -6,6 +6,7 @@
  * status PARSE_ERROR so the UI can show what the model actually said instead of
  * losing the work.
  */
+import { createHash } from "node:crypto"
 import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
 import { normalizeSelection } from "../ai.mjs"
 import { parseDurationInteger } from "../storyboard/timing.mjs"
@@ -31,11 +32,44 @@ function normalizeCrewDurations(value) {
 }
 
 const VALID_STATUSES = new Set(["DRAFT", "REVIEW", "APPROVED", "LOCKED", "REVISION_REQUIRED", "ARCHIVED"])
+const LLM_AUDIT_ROLES = new Set(["01", "02", "04", "10", "11", "12"])
+
+function postflightStage(roleId) {
+  return roleId === "01" || roleId === "02" ? "screenplay"
+    : roleId === "04" ? "breakdown"
+      : roleId === "10" ? "storyboard_assets"
+        : roleId === "11" ? "storyboard_shots"
+          : "continuity"
+}
 
 function findRole(roleId) {
   const role = ROLES.find((entry) => entry.id === String(roleId) || entry.key === roleId)
   if (!role) throw new LlmBridgeError(`未知剧组岗位：${roleId}`, "BAD_REQUEST")
   return role
+}
+
+function batchEntries(data, preferred = []) {
+  for (const key of preferred) if (Array.isArray(data?.[key])) return { key, entries: data[key] }
+  return null
+}
+
+function mergeBatchData(merged, part, key, targetIds = null) {
+  const result = merged || {}
+  const identity = (item, index) => String(item?.shot_id || item?.scene_block_id || item?.character_id || item?.asset_id || item?.relation_id || item?.id || item?.name || index)
+  for (const [field, value] of Object.entries(part || {})) {
+    if (!Array.isArray(value)) {
+      if (field !== "summary" && result[field] === undefined) result[field] = structuredClone(value)
+      continue
+    }
+    const target = Array.isArray(result[field]) ? result[field] : (result[field] = [])
+    const seen = new Set(target.map(identity))
+    for (const [index, item] of value.entries()) {
+      const keyId = identity(item, index)
+      if (targetIds && field === key && !targetIds.has(keyId)) continue
+      if (!seen.has(keyId)) { target.push(structuredClone(item)); seen.add(keyId) }
+    }
+  }
+  return result
 }
 
 function summaryOf(role, data, raw) {
@@ -78,66 +112,105 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const upstreamText = JSON.stringify({ project, outputs })
   const preflightFindings = detectDeterministicFindings({ stage: "continuity", text: upstreamText, context: { ...project, costumes: project.costumes || [], characters: project.characters || [] } })
   const generationPrompt = `${prompt}\n\n【本次上游生产约束候选】\n${preflightFindings.length ? JSON.stringify(preflightFindings).slice(0, 8000) : "没有本地规则候选；仍请按生成约束核对上游证据。"}\n任何候选必须结合证据/意图决定，不得无依据改写。`
-  let raw = await bridge.complete({
-    selection,
-    system,
-    prompt: generationPrompt,
-    signal,
-    maxTokens: 16384,
-    temperature: 0.15,
-    label: `虚拟剧组 ${role.id} ${role.name}`,
-  })
+  let raw = ""
   let data = null
   let parseError = null
   let compactRetry = false
+  const batchInfo = role.id === "04" || role.id === "05" || role.id === "06" || role.id === "10" || role.id === "11"
+    ? batchEntries(project, role.id === "04" || role.id === "05" || role.id === "06" || role.id === "11" ? ["shots"] : ["characters", "assets", "shots"])
+    : null
+  const inputItems = Array.isArray(batchInfo?.entries) ? batchInfo.entries : []
+  const inputIds = inputItems.map((item, index) => String(item?.shot_id || item?.asset_id || item?.character_id || item?.id || item?.name || `index:${index}`))
+  const batchFingerprint = createHash("sha256").update(JSON.stringify({ schema: 2, role: role.id, key: batchInfo?.key || "", inputIds, model: `${selection.provider}/${selection.model}`, instruction: input, prompt: generationPrompt, screenplay: project.screenplays?.at?.(-1)?.version || null, upstream: role.upstream.map((id) => outputs[id]?.version || null) })).digest("hex")
+  const batchInputIds = new Set(inputIds)
+  const checkpoint = batchInfo ? store.loadCheckpoint?.(projectId, role.id, batchFingerprint) : null
+  const initialMerged = checkpoint?.mergedData ? structuredClone(checkpoint.mergedData) : null
+  const resumeBatchIndex = initialMerged ? Number(checkpoint.completed_batches || 0) : 0
+  let batchesCompleted = resumeBatchIndex
+  let mergedData = initialMerged
+  const items = batchInfo?.entries || []
+  const batchSize = 8
+  const batches = batchInfo && items.length > batchSize ? Array.from({ length: Math.ceil(items.length / batchSize) }, (_, index) => items.slice(index * batchSize, (index + 1) * batchSize)) : [items]
+  const compactRun = async (currentPrompt, label) => {
+    const rawPart = await bridge.complete({ selection, system: `${system}\n\n【分批交付】只处理本批输入，完整闭合JSON；不得省略本批条目，不输出其他批次内容。`, prompt: currentPrompt, signal, maxTokens: 8192, temperature: 0.15, label })
+    try { return { raw: rawPart, data: parseJsonLoose(rawPart) } }
+    catch (error) { error.rawOutput = rawPart; throw error }
+  }
   try {
-    data = parseJsonLoose(raw)
+    for (const [batchIndex, batch] of batches.entries()) {
+      if (batchIndex < resumeBatchIndex) continue
+      const batchPrompt = batchInfo ? `${generationPrompt}\n\n【批次 ${batchIndex + 1}/${batches.length}｜${batchInfo.key}】\n目标ID：${batch.map((item, index) => item?.shot_id || item?.asset_id || item?.character_id || item?.id || item?.name || (batchIndex * batchSize + index)).join("、")}\n${JSON.stringify(batch)}` : generationPrompt
+      let part
+      try {
+        part = await compactRun(batchPrompt, batches.length > 1 ? `虚拟剧组 ${role.id} ${role.name} · ${batchIndex + 1}/${batches.length}` : `虚拟剧组 ${role.id} ${role.name}`)
+      } catch (firstError) {
+        raw = String(firstError?.rawOutput || raw)
+        if (firstError?.code !== "LLM_BAD_JSON") throw firstError
+        compactRetry = true
+        let retryError = firstError
+        for (let retry = 0; retry < 2; retry += 1) {
+          try {
+            part = await compactRun(`${batchPrompt}\n\n【本批压缩重试 ${retry + 1}/2】保持所有本批目标项，不得只挑前5条；输出字段可精简但条目必须齐全。`, `虚拟剧组 ${role.id} ${role.name} · 批次修复 ${batchIndex + 1}`)
+            retryError = null
+            break
+          } catch (error) { raw = String(error?.rawOutput || raw); retryError = error }
+        }
+        if (retryError) throw retryError
+      }
+      raw = part.raw
+      mergedData = mergeBatchData(mergedData, part.data, batchInfo?.key, batchInfo ? batchInputIds : null)
+      batchesCompleted = batchIndex + 1
+      if (batchInfo) store.saveCheckpoint?.(projectId, role.id, batchFingerprint, { mergedData, completed_batches: batchesCompleted, total_batches: batches.length, input_ids: inputIds, updated_at: new Date().toISOString() })
+    }
+    data = mergedData
   } catch (error) {
     parseError = String(error?.message ?? error)
-    // A full-project review can overflow one answer. Retry once with a hard
-    // output budget: a complete smaller delivery beats a truncated big one.
-    try {
-      const retryRaw = await bridge.complete({
-        selection,
-        system: `${system}\n\n【压缩重试】上一次回答过长或被截断。只输出最小可用 JSON：保留最重要的 5 条（或前 5 个镜头），字段精简，完整闭合；不要解释；在 summary 写“本批部分交付，下一批继续”。`,
-        prompt: `${generationPrompt}\n\n【压缩重试】请只交付本批最重要的 5 条/镜头，严格闭合 JSON。`,
-        signal,
-        maxTokens: 8192,
-        label: `虚拟剧组 ${role.id} ${role.name} · 压缩重试`,
-      })
-      data = parseJsonLoose(retryRaw)
-      raw = retryRaw
-      parseError = null
-      compactRetry = true
-    } catch (retryError) {
-      parseError = String(retryError?.message ?? retryError)
+    if (mergedData && batchInfo) {
+      data = mergedData
+      data.partial_delivery = true
+      data.failed_batch = batchesCompleted + 1
+      data.completed_batches = batchesCompleted
+      data.total_batches = batches.length
+      data.status = "REVISION_REQUIRED"
     }
   }
   if (data && typeof data === "object") normalizeCrewDurations(data)
   const declaredStatus = typeof data?.status === "string" && VALID_STATUSES.has(data.status)
     ? data.status
     : null
-  const status = parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
+  const status = data?.partial_delivery ? "REVISION_REQUIRED" : parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
   let postflightAudit = null
   if (data && typeof data === "object" && !parseError) {
+    const stage = postflightStage(role.id)
+    const fingerprint = createHash("sha256").update(`${stage}\n${raw}`).digest("hex")
+    const auditFingerprint = createHash("sha256").update(`${fingerprint}\n${selection.provider}/${selection.model}\n${JSON.stringify(role.upstream.map((id) => outputs[id]?.version || null))}\n${createHash("sha256").update(JSON.stringify({ world_defaults: project.world_defaults, era_env_lock: project.story_development?.bible?.era_env_lock })).digest("hex")}`).digest("hex")
+    const previousRoleOutput = store.get?.(projectId, role.id)
+    const cachedAudit = previousRoleOutput?.data?.production_constraint_audit
     try {
-      postflightAudit = await auditProductionArtifact({
-        bridge: typeof bridge.completeJson === "function" ? bridge : null,
-        stage: role.id === "01" || role.id === "02" ? "screenplay" : role.id === "04" ? "breakdown" : role.id === "10" ? "storyboard_assets" : role.id === "11" ? "storyboard_shots" : "continuity",
-        text: raw,
-        context: { ...project, crew_outputs: outputs, costumes: project.costumes || [] },
-        selection,
-        signal,
-      })
+      if (cachedAudit?.fingerprint === auditFingerprint) {
+        postflightAudit = cachedAudit
+      } else if (LLM_AUDIT_ROLES.has(role.id) && typeof bridge.completeJson === "function") {
+        postflightAudit = await auditProductionArtifact({
+          bridge,
+          stage,
+          text: raw,
+          context: { ...project, crew_outputs: outputs, costumes: project.costumes || [] },
+          selection,
+          signal,
+        })
+        postflightAudit.fingerprint = auditFingerprint
+      } else {
+        const findings = detectDeterministicFindings({ stage, text: raw, context: { ...project, crew_outputs: outputs, costumes: project.costumes || [] } })
+        postflightAudit = { stage, status: findings.some((item) => item.severity === "blocker") ? "blocked" : findings.length ? "needs_review" : "passed", findings, model_checked: false, fingerprint, summary: "仅执行确定性岗位检查。" }
+      }
       data.production_constraint_audit = postflightAudit
     } catch (error) {
-      postflightAudit = { stage: "continuity", status: "partial", findings: [], errors: [String(error?.message || error)] }
+      postflightAudit = { stage, status: "partial", findings: [], errors: [String(error?.message || error)], fingerprint }
     }
     try {
-      const findings = postflightAudit?.findings || detectDeterministicFindings({ stage: "continuity", text: raw, context: { ...project, crew_outputs: outputs } })
+      const findings = postflightAudit?.findings || detectDeterministicFindings({ stage, text: raw, context: { ...project, crew_outputs: outputs, costumes: project.costumes || [] } })
       data.production_constraint_findings = findings
       data.production_constraint_audit = postflightAudit
-      const previousRoleOutput = store.get?.(projectId, role.id)
       const previousAuditId = previousRoleOutput?.data?.production_constraint_audit_record?.id || previousRoleOutput?.data?.production_constraint_audit?.id
       if (previousAuditId && auditStore?.decide) {
         const previousFindings = previousRoleOutput?.data?.production_constraint_audit_record?.findings || previousRoleOutput?.data?.production_constraint_findings || []
@@ -183,7 +256,9 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     raw: String(raw).slice(0, 120_000),
     parse_error: parseError,
     compact_retry: compactRetry,
+    delivery_progress: batchInfo ? { completed_batches: batchesCompleted, total_batches: batches.length, completed_items: Math.min(items.length, batchesCompleted * batchSize), total_items: items.length, complete: batchesCompleted === batches.length && !parseError } : null,
   }
   const saved = await store.save(projectId, role.id, output)
+  if (batchInfo && batchesCompleted === batches.length && !parseError) store.clearCheckpoint?.(projectId, role.id, batchFingerprint)
   return { output: saved, state: store.snapshot(projectId), role: { id: role.id, name: role.name } }
 }

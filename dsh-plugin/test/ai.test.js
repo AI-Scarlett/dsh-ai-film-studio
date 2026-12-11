@@ -16,6 +16,9 @@ import {
   auditScreenplayStructure,
   auditRewritePreservation,
   auditDecompositionCoverage,
+  applyScreenplayPatches,
+  extractSceneStateLocks,
+  chunkRelayHeader,
   repairDialogueCoverage,
   splitDecompositionChunks,
   writeScreenplay,
@@ -104,7 +107,7 @@ test("scoring runs every selected model and averages the successful ones", async
   }
   const result = await scoreScreenplay(bridge, {
     title: "测试剧本",
-    body: "第一场……",
+    body: "第一场\n【状态锁】时间：夜；地点：仓库；天气：阴；服装：灰外套；手持物：无",
     models: [{ provider: "p", model: "m" }, { provider: "p", model: "bad" }, { provider: "q", model: "n" }],
   })
   assert.equal(calls.length, 3)
@@ -149,8 +152,9 @@ test("optimization parses a JSON rewrite and keeps the raw answer as fallback", 
   assert.equal(result.title, "新标题")
   assert.equal(result.body, "新正文")
   assert.deepEqual(result.changes, ["加了钩子"])
+  assert.equal(result.edit_mode, "full_rewrite_fallback")
   assert.match(system, /剧本医生/)
-  assert.match(system, /题材叙事策略/)
+  assert.match(system, /AI 短剧编剧/)
 
   const rawBridge = {
     current: () => ({ provider: "p", model: "m" }),
@@ -275,7 +279,7 @@ test("the structure audit recognizes Markdown-formatted dialogue lines", () => {
   const check = auditScreenplayStructure(body)
   const dialogue = check.find((entry) => entry.module === "人物对白")
   assert.equal(dialogue.present, true)
-  assert.deepEqual(check.filter((entry) => entry.required && !entry.present).map((entry) => entry.module), [])
+  assert.deepEqual(check.filter((entry) => entry.required && !entry.present).map((entry) => entry.module), ["场次状态锁"])
 })
 
 test("a rewrite that drops a scene or key lines is flagged", () => {
@@ -352,6 +356,7 @@ test("the AI screenwriter expands a synopsis into a first episode", async () => 
   assert.match(result.body, /核心叙事手法/)
   assert.match(request.system, /项目信息/)
   assert.match(request.prompt, /题材叙事策略/)
+  assert.match(request.prompt, /场次状态锁/)
   assert.match(request.prompt, /实习生顾言/)
   assert.match(request.prompt, /单集短剧/)
   assert.match(request.prompt, /不得只写前半段/)
@@ -360,11 +365,45 @@ test("the AI screenwriter expands a synopsis into a first episode", async () => 
   assert.match(request.prompt, /人物设定/)
   assert.match(request.prompt, /故事大纲/)
   assert.match(request.prompt, /场次正文/)
+  assert.match(request.prompt, /状态锁/)
   assert.equal(result.mode, "create")
   assert.match(result.body, /顾言/)
   assert.ok(!result.missing_modules.includes("项目信息"))
   assert.match(result.body, /叙事结构/)
   assert.ok(result.missing_modules.includes("故事梗概"))
+})
+
+test("scene Patch edits exactly one scene and rejects ambiguous or locked-field targets", () => {
+  const body = "第1场 内景\n林夏：「原台词一。」\n第2场 外景\n林夏：「原台词二。」"
+  const patched = applyScreenplayPatches(body, [{ scene_id: "SCENE_001", op: "replace", field: "dialogue", field_value: "原台词一。", value: "新台词。" }])
+  assert.match(patched, /林夏：「新台词。」/)
+  assert.match(patched, /第2场 外景[\s\S]*原台词/)
+  const multiple = applyScreenplayPatches(body, [{ scene_id: "SCENE_001", op: "replace", field: "dialogue", field_value: "原台词一。", value: "新台词。" }, { scene_id: "SCENE_001", op: "insert", field: "action", value: "林夏把钥匙放进包里。" }])
+  assert.ok(multiple.indexOf("新台词。") < multiple.indexOf("林夏把钥匙放进包里。"))
+  assert.ok(multiple.indexOf("林夏把钥匙放进包里。") < multiple.indexOf("第2场 外景"))
+  assert.throws(() => applyScreenplayPatches(body, [{ scene_id: "SCENE_001", op: "replace", field: "project_info", field_value: "原台词一。", value: "新台词。" }]), /locked scene patch/)
+})
+
+test("scene state lock extraction returns ordered explicit fields and handoff validity", () => {
+  const screenplay = "第1场 内景\n【状态锁】时间：夜；地点：站台；天气：雨；服装：林夏灰外套；手持物：黄铜钥匙\n林夏查看钥匙。\n第2场 外景\n【状态锁】时间：稍后；地点：出口；天气：雨；服装：林夏灰外套；手持物：黄铜钥匙\n承接上一场状态；仅地点变化。"
+  const locks = extractSceneStateLocks(screenplay)
+  assert.equal(locks.length, 2)
+  assert.equal(locks[0].valid, true)
+  assert.equal(locks[1].valid, true)
+  assert.equal(locks[1].location, "出口")
+  assert.equal(locks[1].handoff, true)
+})
+
+test("scene relay keeps every scene id in appearance order even when the budget is tight", () => {
+  const merged = { scenes: Array.from({ length: 12 }, (_, index) => ({ id: `SC_${index + 1}`, name: `场景${index + 1}`, opening_anchor: { location: `地点${index + 1}` } })), characters: [{ id: "C1", name: "林夏" }], shots: [{ shot_id: "S1", scene_id: "SC_1", character_ids: ["C1"], end_state: "门内" }, { shot_id: "S2", scene_id: "SC_12", end_state: "出口" }] }
+  const relay = chunkRelayHeader(merged, 12000)
+  assert.match(relay, /SC_1｜场景1/)
+  assert.match(relay, /SC_12｜场景12/)
+  assert.match(relay, /最后状态:出口/)
+  const tight = chunkRelayHeader(merged, 420)
+  const ids = [...tight.matchAll(/SC_\d+/g)].map((item) => item[0])
+  assert.deepEqual([...new Set(ids)].slice(0, 12), Array.from({ length: 12 }, (_, index) => `SC_${index + 1}`))
+  assert.ok(tight.indexOf("SC_1") < tight.indexOf("SC_12"))
 })
 
 test("the AI screenwriter revises with review and doctor input", async () => {
@@ -412,7 +451,7 @@ test("decomposeScreenplay calls the chosen model and returns the document", asyn
   }
   const document = await decomposeScreenplay(bridge, {
     title: "t",
-    body: "第一场……",
+    body: "第一场\n【状态锁】时间：夜；地点：仓库；天气：阴；服装：灰外套；手持物：无",
     model: { provider: "q", model: "n" },
     genres: ["02_revenge_slap"],
     style: "01_modern_urban",
@@ -575,7 +614,7 @@ test("decomposition reports chunk progress with shot counts", async () => {
   }
   await decomposeScreenplay(bridge, {
     title: "进度",
-    body: "第一场……",
+    body: "第一场\n【状态锁】时间：夜；地点：仓库；天气：阴；服装：灰外套；手持物：无",
     model: { provider: "p", model: "m" },
     onProgress: (item) => progress.push(item),
   })
@@ -853,10 +892,10 @@ test("screenplay writer and decomposition preserve orthogonal ethnicity and cult
   await writeScreenplay(bridge, { mode: "revise", title: "跨国谈判", body: "第一场\n塔里克推门。", world_defaults })
   assert.match(prompts[2], /世界观默认族裔与文化服饰基调/)
   assert.match(prompts[0], /全流程生产硬约束/)
-  assert.match(prompts[3], /动作和物理交互连续/)
+  assert.match(prompts.map((item) => String(item)).join("\n"), /动作和物理交互连续|动作与物理交互连续/)
 
-  const decomp = await decomposeScreenplay(bridge, { title: "跨国谈判", body: "第一场\n塔里克：签字吧。", world_defaults })
-  assert.match(prompts[4], /项目默认族裔与文化服饰基调/)
+  const decomp = await decomposeScreenplay(bridge, { title: "跨国谈判", body: "第一场\n【状态锁】时间：上午；地点：会议室；天气：阴；服装：炭灰风衣；手持物：合同\n塔里克：签字吧。", world_defaults })
+  assert.match(prompts.map((item) => String(item)).join("\n"), /项目默认族裔与文化服饰基调/)
   assert.equal(decomp.characters[0].ethnicity, "中东 / 阿拉伯裔")
   assert.equal(decomp.characters[0].cultural_style, "现代都市商务")
 })

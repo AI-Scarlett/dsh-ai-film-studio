@@ -72,14 +72,14 @@ test("resolveDshPnpm locates the bundled pnpm script under DSH_HOME", () => {
 })
 
 test("release resolver pins the latest stable tag and treats malformed metadata as blocked", async () => {
-  const pinned = resolvePinnedUpdateSpec({ release: { tag_name: "v0.10.19", draft: false, prerelease: false }, currentVersion: "0.10.18" })
-  assert.deepEqual(pinned, { upToDate: false, version: "0.10.19", tag: "v0.10.19", spec: `${DEFAULT_UPDATE_REPO}#v0.10.19` })
-  const current = resolvePinnedUpdateSpec({ release: { tag_name: "v0.10.19", draft: false, prerelease: false }, currentVersion: "0.10.19" })
+  const pinned = resolvePinnedUpdateSpec({ release: { tag_name: "v0.10.20", draft: false, prerelease: false }, currentVersion: "0.10.18" })
+  assert.deepEqual(pinned, { upToDate: false, version: "0.10.20", tag: "v0.10.20", spec: `${DEFAULT_UPDATE_REPO}#v0.10.20` })
+  const current = resolvePinnedUpdateSpec({ release: { tag_name: "v0.10.20", draft: false, prerelease: false }, currentVersion: "0.10.20" })
   assert.equal(current.upToDate, true)
   assert.throws(() => resolvePinnedUpdateSpec({ release: { tag_name: "main", draft: false } }), /invalid|prerelease/i)
   await assert.rejects(() => resolveLatestUpdate({ fetchImpl: async () => ({ ok: false, status: 503 }) }), /lookup failed/)
-  const latest = await resolveLatestUpdate({ currentVersion: "0.10.18", fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.19", draft: false, prerelease: false, html_url: "https://github.com/example/release" }) }) })
-  assert.equal(latest.spec, `${DEFAULT_UPDATE_REPO}#v0.10.19`)
+  const latest = await resolveLatestUpdate({ currentVersion: "0.10.18", fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.20", draft: false, prerelease: false, html_url: "https://github.com/example/release" }) }) })
+  assert.equal(latest.spec, `${DEFAULT_UPDATE_REPO}#v0.10.20`)
 })
 
 test("executePluginUpdate pins and installs the latest stable release", async () => {
@@ -100,15 +100,15 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
 
     const calls = []
     const result = await executePluginUpdate({
-      currentVersion: "0.10.18",
-      fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.19", draft: false, prerelease: false }) }),
+      currentVersion: "0.10.19",
+      fetchImpl: async () => ({ ok: true, json: async () => ({ tag_name: "v0.10.20", draft: false, prerelease: false }) }),
       dshHome: dir,
       env: {},
       resourcesPath: "",
       platform: "darwin",
       execFileImpl: (command, args, opts, cb) => {
         calls.push({ command, args, opts })
-        writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.10.19" }))
+        writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.10.20" }))
         writeFileSync(
           join(desktop, "pnpm-lock.yaml"),
           "dsh-ai-film-studio@https://codeload.github.com/AI-Scarlett/dsh-ai-film-studio/tar.gz/deadbeef1234567890abcdef:\n",
@@ -119,12 +119,12 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
 
     assert.equal(calls.length, 1)
     assert.equal(calls[0].command, nodeBin)
-    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.19`])
+    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.20`])
     assert.equal(result.success, true)
-    assert.equal(result.targetSpec, `${DEFAULT_UPDATE_REPO}#v0.10.19`)
-    assert.equal(result.release.version, "0.10.19")
+    assert.equal(result.targetSpec, `${DEFAULT_UPDATE_REPO}#v0.10.20`)
+    assert.equal(result.release.version, "0.10.20")
     assert.equal(result.results[0].profile, "desktop")
-    assert.equal(result.results[0].updatedVersion, "0.10.19")
+    assert.equal(result.results[0].updatedVersion, "0.10.20")
     assert.equal(result.results[0].commit, "deadbeef1234567890abcdef")
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -152,14 +152,14 @@ test("default auto-update repairs a floating legacy Profile spec even when the r
       resourcesPath: "",
       execFileImpl: (command, args, _opts, callback) => {
         calls.push({ command, args })
-        writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version: "0.10.19" }))
+        writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version: "0.10.20" }))
         callback(null, "Done", "")
       },
     })
     assert.equal(calls.length, 1)
-    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.19`])
+    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.20`])
     assert.equal(result.success, true)
-    assert.equal(result.release.version, "0.10.19")
+    assert.equal(result.release.version, "0.10.20")
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

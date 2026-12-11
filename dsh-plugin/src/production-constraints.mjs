@@ -9,6 +9,12 @@ const MAX_AUDIT_TEXT = 48_000
 const MAX_FINDINGS = 80
 const SEVERITY = new Set(["blocker", "review", "warning", "info"])
 
+export const STATE_TABLE_SCHEMAS = Object.freeze({
+  costume_locks: ["costume_id", "character_id", "scene_id", "garment", "color", "material", "condition", "wetness", "source_event_id"],
+  prop_locks: ["prop_id", "scene_id", "holder_id", "position", "state", "source_event_id"],
+  environment_locks: ["scene_id", "time", "location", "weather_medium", "key_light_direction", "color_temperature", "core_background_material", "source_event_id"],
+})
+
 export const CONSTRAINT_STAGES = Object.freeze([
   "screenplay",
   "breakdown",
@@ -49,37 +55,98 @@ function stableId(stage, category, evidence) {
 /** Bounded, deterministic tripwires. They report review candidates, never claim semantic certainty. */
 export function detectDeterministicFindings({ stage, text, context = {} }) {
   const source = String(text ?? "").slice(0, MAX_AUDIT_TEXT)
+  const asEntries = (value) => Array.isArray(value) ? value : value && typeof value === "object" ? Object.entries(value).map(([id, item]) => item && typeof item === "object" ? { id: item.id || id, ...item } : { id, name: id, state: item }) : []
+  const stateTables = {
+    costume_locks: [...asEntries(context.costume_locks), ...asEntries(context.costumes), ...asEntries(context.assets?.costumes)],
+    prop_locks: [...asEntries(context.prop_locks), ...asEntries(context.props), ...asEntries(context.assets?.props), ...asEntries(context.items)],
+    environment_locks: [...asEntries(context.environment_locks), ...asEntries(context.locations), ...asEntries(context.scenes), ...asEntries(context.assets?.scenes)],
+  }
   const referencedEntries = [
-    ...(Array.isArray(context.characters) ? context.characters : []),
-    ...(Array.isArray(context.costumes) ? context.costumes : []),
-    ...(Array.isArray(context.assets?.characters) ? context.assets.characters : []),
-    ...(Array.isArray(context.assets?.props) ? context.assets.props : []),
-    ...(Array.isArray(context.analysis_reports) ? context.analysis_reports.flatMap((item) => [...(item.characters || []), ...(item.items || []), ...(item.shots || [])]) : []),
-    ...(Array.isArray(context.shots) ? context.shots : []),
+    ...asEntries(context.characters),
+    ...stateTables.costume_locks,
+    ...asEntries(context.assets?.characters),
+    ...stateTables.prop_locks,
+    ...stateTables.environment_locks,
+    ...(Array.isArray(context.analysis_reports) ? context.analysis_reports.flatMap((item) => [...(item.characters || []), ...(item.items || []), ...(item.shots || []), ...(item.beats || [])]) : []),
+    ...asEntries(context.shots),
   ]
   const contextEntries = referencedEntries.map((entry) => ({ searchable: textOf(entry) })).filter((item) => item.searchable)
   const garmentSource = contextEntries.map((item) => item.searchable).join("\n")
+  const findings = []
+  const push = (category, severity, claim, suggestion, match) => {
+    const evidence = evidenceExcerpt(source, match)
+    findings.push({ id: stableId(stage, category, evidence), stage, category, severity, claim, evidence, suggestion, source: "state-machine", confidence: "candidate" })
+  }
+  const structuredArtifact = text && typeof text === "object" ? text : (() => { try { return JSON.parse(source) } catch { return null } })()
+  const structuredShots = Array.isArray(structuredArtifact?.shots) ? structuredArtifact.shots : Array.isArray(context.shots) ? context.shots : []
+  let previousEndState = null
+  for (const [index, shot] of structuredShots.entries()) {
+    const start = shot?.start_state && typeof shot.start_state === "object" ? shot.start_state : null
+    const end = shot?.end_state && typeof shot.end_state === "object" ? shot.end_state : null
+    const evidence = JSON.stringify(shot)
+    if (previousEndState && start && JSON.stringify(start) !== JSON.stringify(previousEndState)) {
+      findings.push({ id: stableId(stage, "state_transition", evidence), stage, category: "state_transition", severity: "blocker", claim: `第${index + 1}镜start_state未承接前镜end_state`, evidence, suggestion: "恢复上镜终态，或标明引发此状态变化的动作/事件。", source: "state-machine", confidence: "deterministic" })
+    }
+    const stateText = `${JSON.stringify(start || {})} ${JSON.stringify(end || {})} ${String(shot?.action || "")}`
+    const costumeField = (state, identity, field) => {
+      const table = state?.costume_state
+      if (!table || typeof table !== "object") return ""
+      if (table[field]) return String(table[field])
+      const nested = table[identity]
+      return nested && typeof nested === "object" ? String(nested[field] || "") : ""
+    }
+    for (const lock of stateTables.costume_locks) {
+      const identity = String(lock.character_id || lock.character || lock.name || "")
+      if (!identity || !stateText.includes(identity)) continue
+      const lockId = String(lock.costume_id || lock.id || "")
+      for (const field of ["color", "material", "condition", "wetness", "state"]) {
+        const expected = String(lock[field] || "")
+        const actual = costumeField(end, identity, field) || costumeField(start, identity, field)
+        if (actual && expected && actual !== expected && !String(shot?.state_change_event_id || "")) {
+          findings.push({ id: stableId(stage, "costume_lock", `${identity}:${field}:${evidence}`), stage, category: "costume_lock", severity: "blocker", claim: `${identity}服装锁字段${field}发生变化但未绑定事件`, evidence, suggestion: "回填支撑变化的剧情event_id，或恢复锁定值。", source: "state-machine", confidence: "deterministic", lock_id: lockId })
+        }
+      }
+    }
+    const propState = (state, propName) => {
+      const table = state?.props
+      if (!table || typeof table !== "object") return ""
+      const direct = table[propName]
+      if (direct && typeof direct === "object") return String(direct.state || direct.condition || "")
+      if (typeof direct === "string") return direct
+      for (const item of Object.values(table)) {
+        if (item && typeof item === "object" && (item.name === propName || item.prop_id === propName || item.id === propName)) return String(item.state || item.condition || "")
+      }
+      return ""
+    }
+    for (const lock of stateTables.prop_locks) {
+      const propName = String(lock.name || lock.prop_id || lock.id || "")
+      if (!propName || !stateText.includes(propName)) continue
+      const expected = String(lock.state || lock.status || "")
+      const actual = propState(end, propName) || propState(start, propName) || propState(end, String(lock.prop_id || lock.id || "")) || propState(start, String(lock.prop_id || lock.id || ""))
+      const mentionedChange = /损坏|破碎|裂开|丢失|放下|交接|damaged|broken|lost|hand.?off/i.test(String(shot?.action || ""))
+      const changed = Boolean(expected && actual && actual !== expected)
+      if (expected && (changed || mentionedChange) && !String(shot?.state_change_event_id || "")) findings.push({ id: stableId(stage, "prop_lock", evidence), stage, category: "prop_lock", severity: changed ? "blocker" : "review", claim: `道具${propName}${changed ? "状态与道具锁不一致" : "疑似状态变化"}但未关联事件ID`, evidence, suggestion: "记录道具锁状态增量及触发事件；无变化则删除误导动作。", source: "state-machine", confidence: changed ? "deterministic" : "candidate", lock_id: String(lock.prop_id || lock.id || "") })
+    }
+    for (const lock of stateTables.environment_locks) {
+      const sceneId = String(lock.scene_id || lock.id || lock.name || "")
+      const shotScene = String(shot?.scene_id || shot?.scene || "")
+      if (!sceneId || (shotScene && shotScene !== sceneId && !stateText.includes(sceneId))) continue
+      for (const field of ["time", "location", "weather_medium", "key_light_direction", "color_temperature", "core_background_material"]) {
+        const expected = String(lock[field] || "")
+        const actual = String(end?.environment?.[field] || start?.environment?.[field] || shot?.environment?.[field] || "")
+        if (actual && expected && actual !== expected && !String(shot?.state_change_event_id || "")) {
+          findings.push({ id: stableId(stage, "environment_lock", `${sceneId}:${field}:${evidence}`), stage, category: "environment_lock", severity: "blocker", claim: `场景${sceneId}环境锁字段${field}与锁定值不一致且未绑定事件`, evidence, suggestion: "恢复环境锁，或写明切场/时间变化的 event_id。", source: "state-machine", confidence: "deterministic", lock_id: sceneId })
+        }
+      }
+    }
+    previousEndState = end || previousEndState
+  }
   const knownGarments = new Set(contextEntries.flatMap(({ searchable }) => {
     const values = []
     for (const match of searchable.matchAll(/(?:雨衣|外套|衬衫|衣服|风衣|制服|裙子|大衣|袍子|西装)/gu)) values.push(match[0])
     return values
   }))
   if (!source) return []
-  const findings = []
-  const push = (category, severity, claim, suggestion, match) => {
-    const evidence = evidenceExcerpt(source, match)
-    findings.push({
-      id: stableId(stage, category, evidence),
-      stage,
-      category,
-      severity,
-      claim,
-      evidence,
-      suggestion,
-      source: "rule",
-      confidence: "candidate",
-    })
-  }
 
   const garment = /(?:那件|这件|那身|这身|原来那件|同一件)(?:洗得发白的|发白的|湿透的|沾满[^，。；\n]{0,12}的|破旧的|脏污的)?(?:雨衣|外套|衬衫|衣服|风衣|制服|裙子|大衣|袍子|西装)/gu
   for (const match of source.matchAll(garment)) {
@@ -88,33 +155,6 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
     if (!known) push("wardrobe_reference", "review", "出现有明确指代但未能在提供的人物/服装档案中确认来源的服装；检查是否为前文已建立的同一件衣物，并锁定颜色、磨损和归属。", "补充 COSTUME_ID/人物及服装状态来源；如果这是首次出现，改成完整引入，而不是无来源的‘那件’。", match)
   }
 
-  const action = /(?:接过|拿起|收到|捡起)[^，。；\n]{0,24}(?:钱|钞票|纸币)[^，。；\n]{0,18}(?:在|用)(?:袖口|衣袖|袖子)[^，。；\n]{0,12}(?:蹭|擦|抹)(?:了|着|一下|两下|几下)?/gu
-  for (const match of source.matchAll(action)) {
-    push("action_object_affordance", "review", "钱币与衣袖的接触动作可能造成意外污渍/损坏，或动作对象/动机不清；需结合人物意图和道具状态核验，不能直接判定错误。", "明确是在擦手、藏钱还是故意留下痕迹；若钱或袖口状态改变，写入道具/服装状态并在后续镜头保持连续。", match)
-  }
-
-  const abruptState = /(?:转眼|下一秒|随即|突然|立刻)[^，。；\n]{0,30}(?:干爽|干净|一尘不染|恢复如新|毫无痕迹)/gu
-  for (const match of source.matchAll(abruptState)) {
-    push("state_reset", "review", "时间/动作连接词后出现清洁或干燥状态，可能使先前湿、脏、磨损状态无因复原。", "注明换衣/清洁/时间经过等剧情依据；没有依据时保持状态延续。", match)
-  }
-
-  const weather = /(?:暴雨|大雨|倾盆雨|大雪|暴雪|风沙|沙尘暴|严寒|冰天雪地)[^。；\n]{0,100}(?:晴朗|烈日|干燥|衣服干爽|地面干燥|毫无雨痕)/gu
-  for (const match of source.matchAll(weather)) {
-    push("weather_environment", "review", "同一片段同时出现强烈天气和相反的环境/衣物状态，检查是否有明确的时间、空间切换或遮蔽依据。", "统一同一时空的天气、衣物湿润/保暖状态、地面与光照；若切场，明确标出场次或时间变化。", match)
-  }
-
-  const materialState = /(?:洗得发白|褪色|起球|磨毛|发白)的(?:雨衣|塑料|PVC|尼龙|玻璃|金属|漆面)|(?:玻璃|金属|漆面)[^，。；\n]{0,8}(?:起皱|撕裂)|(?:透明玻璃杯|玻璃杯)[^，。；\n]{0,8}掉漆/gu
-  for (const match of source.matchAll(materialState)) {
-    push("material_state", "blocker", "防线一：修饰词与物体材质不匹配。布料可褪色发白，塑料/尼龙/雨衣应写泛黄、发硬、起雾、划痕或开裂；玻璃和金属不能按布料起皱撕裂。", "交给 02 剧本医生打回 01 编剧：按材质替换修饰词。01 不得自审放行。", match)
-  }
-  const indoorWind = /(?:密闭|关上(?:门窗|窗户|门)|室内)[^。；\n]{0,40}(?:衣角|衣摆|头发|裙摆)[^，。；\n]{0,8}(?:狂飘|狂舞|猎猎)/gu
-  for (const match of source.matchAll(indoorWind)) {
-    push("physical_environment", "blocker", "防线一：密闭室内出现无风源的大幅飘动。", "写明风扇、破窗或切到室外；否则去掉狂飘。由 02 独立质检，不由编剧自查。", match)
-  }
-  const dryRain = /(?:暴雨|倾盆大雨)[^。；\n]{0,50}(?:室外|户外|雨中)[^。；\n]{0,30}(?:衣服干爽|衣衫干爽|毫无湿痕)/gu
-  for (const match of source.matchAll(dryRain)) {
-    push("physical_environment", "blocker", "防线一：暴雨室外衣物仍保持干爽，缺少遮蔽或换衣依据。", "改为湿透贴身/滴水，或写明雨棚、车内、换衣。", match)
-  }
 
   const visualDialogue = /\[对白\][^[\n]{0,40}(?:我看见|我看到|你看).{0,12}(?:手里|拿着|站着|坐着|脸色|衣服|这扇门|这盏灯|下着雨)/gu
   for (const match of source.matchAll(visualDialogue)) {

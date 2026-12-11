@@ -166,6 +166,19 @@ export async function generateStoryboard({
   const useLocked = meta.useLockedAssets !== false
   const locked = useLocked ? store.lockedAssetLists() : { ...EMPTY_ASSETS }
   const learned = store.enabledLearned()
+  const outcomeHints = typeof store.outcomeAdjustedHints === "function"
+    ? store.outcomeAdjustedHints({ vendor: axes.vendors.map((item) => item.id).join(","), genre: (meta.genres || []).join(","), modality: axes.modalities.join(",") })
+    : null
+  if (outcomeHints?.genes?.length && Array.isArray(learned)) {
+    const bySample = new Map(outcomeHints.genes.map((item) => [item.sample_id, item]))
+    learned.sort((a, b) => (bySample.get(b.sampleId || b.sample_id)?.weight || 0) - (bySample.get(a.sampleId || a.sample_id)?.weight || 0))
+    for (const category of learned) {
+      const match = bySample.get(category.sampleId || category.sample_id)
+      if (!match) continue
+      category.weight = match.weight
+      category.success_rate = match.success_rate
+    }
+  }
   const scenes = splitScenes(text)
   if (scenes.length === 0) throw httpError("剧本切分后没有场次")
   const plan = planItems(planShots)
@@ -333,9 +346,26 @@ export async function generateStoryboard({
   }
   // normalizeAssets starts ids at char_01 per batch; re-index the merge so
   // refs in the shot stage are globally unique.
-  const assets = covered
+  let assets = covered
     ? (assetBatches.length > 1 ? reindexAssets(covered.assets) : covered.assets)
     : (assetBatches.length > 1 ? reindexAssets(merged) : merged)
+  const assetQualityFailures = []
+  for (const character of assets.characters || []) {
+    if (character.prompt_quality?.valid) continue
+    try {
+      const knownOne = { characters: [{ name: character.name, description: character.description || "", ethnicity: character.ethnicity, cultural_style: character.cultural_style }], scenes: [], props: [] }
+      const repairRequest = buildAssetPrompt({ rules, meta: { ...meta, production_findings: preflightFindings }, learned, existing: locked, known: knownOne, crewBrief, languageBrief, scene: { title: character.name, text } })
+      const repairedRaw = await bridge.completeJson({ selection: assetsModel, system: repairRequest.system, prompt: `${repairRequest.prompt}\n\n【质量修复】上次失败项：${character.prompt_quality.issues.join("；")}。只修复该人物英文资产提示词和五视图layout，必须通过机器校验，不得用中文填prompt_en。`, signal, maxTokens: 4096, label: `资产质量修复 · ${character.name}` })
+      const repaired = normalizeAssets(repairedRaw, locked, { known: knownOne, worldDefaults: axes.worldDefaults }).characters.find((item) => item.name === character.name)
+      if (repaired?.prompt_quality?.valid) Object.assign(character, repaired, { id: character.id })
+      else assetQualityFailures.push({ asset_id: character.id, name: character.name, issues: repaired?.prompt_quality?.issues || character.prompt_quality.issues })
+    } catch (error) { assetQualityFailures.push({ asset_id: character.id, name: character.name, issues: [...character.prompt_quality.issues, String(error?.message || error)] }) }
+  }
+  if (assetQualityFailures.length) {
+    const rejected = new Set(assetQualityFailures.map((item) => item.asset_id))
+    assets.characters = (assets.characters || []).map((item) => rejected.has(item.id) ? { ...item, prompt: "", prompt_quality: { ...(item.prompt_quality || {}), valid: false, deliverable: false } } : item)
+    notices.push(...assetQualityFailures.map((item) => `人物资产「${item.name}」质量复修失败，已移出正式资产，中文提示词不得顶替：${item.issues.join("；")}`))
+  }
   const shots = []
   const persistPartial = async () => {
     try {
@@ -466,6 +496,26 @@ export async function generateStoryboard({
       }
       cursor = normalized.endAt
       notices.push(...normalized.notices)
+      const vendorFailures = normalized.shots.flatMap((shot) => shot.compilation_reports || []).filter((report) => report.retry_required || report.status === "failed")
+      if (vendorFailures.length) {
+        const retryRequest = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: Math.min(maxShotsPerScene, normalized.shots.length * 2), crewBrief, languageBrief })
+        try {
+          const retryPayload = await bridge.completeJson({ selection: shotsModel, system: retryRequest.system, prompt: `${retryRequest.prompt}\n\n【强制超限返工】上一轮发现模型时长硬上限冲突：${JSON.stringify(vendorFailures.map((item) => ({ shot_id: item.shot_id, vendor: item.vendor_id, modality: item.modality, remedies: item.remedies, errors: item.errors })))}。请将超限动作链拆成两个shot_id连续的新镜，分别提供Shot IR（action_sequence起势/物理过程/落点、start_state/end_state）及本次选定slot的提示词。禁止将duration_sec压到模型上限伪装通过。`, signal, maxTokens: 12288, label: `分镜 · ${scene.title} · 时长拆镜返工` })
+          const retried = normalizeShots(retryPayload?.shots ?? retryPayload, { axes, assets, startAt: cursor, shotOffset: shots.length })
+          const stillFailed = retried.shots.flatMap((shot) => shot.compilation_reports || []).some((report) => report.status !== "success")
+          if (stillFailed) {
+            notices.push(`场次「${scene.title}」超限拆镜返工仍未通过，镜头已阻断正式交付`)
+            for (const shot of normalized.shots) shot.generation_status = "blocked"
+          } else {
+            normalized.shots.splice(0, normalized.shots.length, ...retried.shots)
+            normalized.endAt = retried.endAt
+            notices.push("超限镜头已拆镜重试并通过厂商能力检查")
+          }
+        } catch (retryError) {
+          notices.push(`场次「${scene.title}」超限拆镜返工失败：${retryError?.message || retryError}`)
+          for (const shot of normalized.shots) shot.generation_status = "blocked"
+        }
+      }
       for (const shot of normalized.shots) {
         shots.push(shot)
         onEvent({ type: "shot", shot, scene: scene.title, sceneIndex: index, total: scenes.length })
@@ -481,7 +531,7 @@ export async function generateStoryboard({
     id: draftId,
     title: meta.title,
     script: text,
-    meta: { ...meta, partial: false },
+    meta: { ...meta, partial: false, blocked_shots: shots.filter((shot) => shot.generation_status === 'blocked').map((shot) => shot.shot_id_stable || shot.shot_id), compiler_reports: shots.flatMap((shot) => shot.compilation_reports || []), retry_pending: shots.flatMap((shot) => shot.retry_plan || []), asset_quality_failures: assetQualityFailures },
     assets,
     shots,
   })
@@ -499,16 +549,19 @@ export async function generateStoryboard({
     }
   if (audit?.save) await audit.save({ stage: "continuity", text: continuityText, audit: constraintAudit })
   onEvent({ type: "constraint-audit", audit: constraintAudit })
+  const blockedShots = shots.filter((shot) => shot.generation_status === "blocked")
   const result = {
     project,
     assets,
     shots,
+    generation_status: blockedShots.length ? (blockedShots.length === shots.length ? "blocked" : "partial") : "draft",
+    blocked_shots: blockedShots.map((shot) => ({ shot_id: shot.shot_id, stable_id: shot.shot_id_stable, retry_plan: shot.retry_plan })),
     constraint_preflight: preflightFindings,
     constraint_audit: constraintAudit,
     notices: [...new Set(notices)],
     counts: { shots: shots.length, scenes: startScenes.length },
   }
-  onEvent({ type: "done", ...result })
+  onEvent({ type: "done", ...result, outcome_pending: true })
   return result
 }
 
@@ -819,21 +872,40 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       }
       if (path === "/outcome") {
         const allowed = new Set(["success", "face_drift", "artifacts", "stiff_motion", "discarded", "failed"])
-        if (!allowed.has(String(body?.outcome || ""))) throw httpError("outcome must be a recognized production result")
-        const feedbackId = store.recordOutcome({
+        const outcome = String(body?.outcome || (body?.success === true ? "success" : body?.success === false ? "failed" : ""))
+        const promptIds = [...new Set((Array.isArray(body?.prompt_ids) ? body.prompt_ids : [body?.prompt_id || body?.shot_id]).map((value) => String(value || "").trim()).filter(Boolean))]
+        if (!allowed.has(outcome)) throw httpError("outcome must be a recognized production result")
+        if (!promptIds.length || !body?.vendor || !body?.modality) throw httpError("prompt_ids, vendor and modality are required")
+        const ids = promptIds.map((promptId) => store.recordOutcome({
           project_id: body?.project_id || body?.projectId || "",
-          prompt_id: body?.prompt_id || body?.shot_id || "",
-          vendor: body?.vendor || "",
+          prompt_id: promptId,
+          vendor: body.vendor,
           genre: body?.genre || "",
-          modality: body?.modality || "",
-          outcome: body.outcome,
+          modality: body.modality,
+          outcome,
           reason: String(body?.reason || "").slice(0, 1000),
-        })
-        sendJson(res, 200, { ok: true, result: { feedback_id: feedbackId, rates: store.outcomeRates({ vendor: body?.vendor || "", genre: body?.genre || "", modality: body?.modality || "" }) } })
+        }))
+        sendJson(res, 200, { ok: true, result: { feedback_ids: ids, count: ids.length, rates: store.outcomeRates({ vendor: body.vendor, genre: body?.genre || "", modality: body.modality }) } })
+        return
+      }
+      if (path === "/render-result") {
+        const result = body?.render_result || body
+        const success = result?.success
+        if (typeof success !== "boolean") throw httpError("render_result.success boolean is required")
+        const shots = Array.isArray(result?.shots) ? result.shots : [result]
+        const feedbackIds = []
+        for (const shotResult of shots) {
+          const promptIds = [...new Set((Array.isArray(shotResult?.prompt_ids) ? shotResult.prompt_ids : [shotResult?.prompt_id || shotResult?.shot_id]).map((value) => String(value || "").trim()).filter(Boolean))]
+          if (!promptIds.length) throw httpError("each render result requires prompt_ids or shot_id")
+          const outcome = success ? "success" : (shotResult.failure_type || result.failure_type || "failed")
+          for (const promptId of promptIds) feedbackIds.push(store.recordOutcome({ project_id: result?.project_id || result?.projectId || "", prompt_id: promptId, vendor: shotResult.vendor || result.vendor || "", genre: shotResult.genre || result.genre || "", modality: shotResult.modality || result.modality || "", outcome, reason: String(shotResult.reason || result.reason || "").slice(0, 1000) }))
+        }
+        const rates = store.outcomeRates({ vendor: result.vendor || "", genre: result.genre || "", modality: result.modality || "" })
+        sendJson(res, 200, { ok: true, result: { feedback_ids: feedbackIds, count: feedbackIds.length, rates, learning: store.outcomeAdjustedHints({ vendor: result.vendor || "", genre: result.genre || "", modality: result.modality || "" }) } })
         return
       }
       if (path === "/metrics") {
-        sendJson(res, 200, { ok: true, result: { metrics: store.summarizeMetrics({ projectId: body?.project_id || "", vendor: body?.vendor || "", genre: body?.genre || "", modality: body?.modality || "" }), rates: store.outcomeRates({ vendor: body?.vendor || "", genre: body?.genre || "", modality: body?.modality || "" }) } })
+        sendJson(res, 200, { ok: true, result: { metrics: store.summarizeMetrics({ projectId: body?.project_id || "", vendor: body?.vendor || "", genre: body?.genre || "", modality: body?.modality || "" }), rates: store.outcomeRates({ vendor: body?.vendor || "", genre: body?.genre || "", modality: "" }) } })
         return
       }
       if (path === "/learned") {

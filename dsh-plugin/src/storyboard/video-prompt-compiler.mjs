@@ -108,6 +108,7 @@ export function compileShotPrompt(shot, {
   const duration = Number(shot?.duration_sec) || capability?.max_duration_sec || 5
   const actions = actionsOf(shot)
   const intents = deriveIntents(shot)
+  const durationExceeded = Boolean(capability?.max_duration_sec && duration > capability.max_duration_sec)
   if (!capability) {
     return {
       compilation_id: `CMP_${vendor}_${shot?.shot_id || "unknown"}`,
@@ -131,9 +132,9 @@ export function compileShotPrompt(shot, {
   if (!capability.supported_modalities.includes(mode)) {
     errors.push(`${vendor} 不支持模态 ${mode}`)
   }
-  if (duration > capability.max_duration_sec) {
-    warnings.push(`${vendor} 最长 ${capability.max_duration_sec} 秒，本镜 ${duration} 秒`)
-    transformed.push({ field: "duration_sec", from: duration, to: capability.max_duration_sec, reason: "超过模型硬上限，需拆镜或换模型" })
+  if (durationExceeded) {
+    errors.push(`${vendor} 单镜时长超限：${duration}秒，最多${capability.max_duration_sec}秒，超出${duration - capability.max_duration_sec}秒`)
+    transformed.push({ field: "duration_sec", from: duration, to: null, reason: "禁止静默截短；拆成两镜、换模型或缩短动作" })
   }
   if (actions.length > capability.max_actions) {
     warnings.push(`${vendor} 单镜最多 ${capability.max_actions} 个动作`)
@@ -150,6 +151,31 @@ export function compileShotPrompt(shot, {
   const mapping = {}
   refs.forEach((id, index) => { mapping[`@${id}`] = `图${index + 1}` })
   const actionText = stripI2vNoise(actions.join(lang === "en" ? ", " : "，"), mode)
+  if (durationExceeded) {
+    return {
+      compilation_id: `CMP_${createHash("sha1").update(`${vendor}:${mode}:${shot?.shot_id || ""}:duration-failed:${duration}`).digest("hex").slice(0, 10)}`,
+      source_prompt_id: shot?.prompt_id || shot?.shot_id || "",
+      shot_id: shot?.shot_id || shot?.id || "",
+      vendor_id: vendor,
+      vendor,
+      model_id: capability.model_id,
+      status: "failed",
+      compiled_prompt: "",
+      prompt: "",
+      compiled_parameters: { aspect, modality: mode },
+      duration_sec: duration,
+      modality: mode,
+      negative_prompt: capability.negative_field ? capability.negative : "",
+      preserved_intents: [],
+      missing_intents: ["duration_sec"],
+      transformed_fields: transformed,
+      dropped_fields: dropped,
+      warnings,
+      errors,
+      remedies: ["拆成两镜", "换模型", "缩短动作"],
+      retry_required: true,
+    }
+  }
   const bodyParts = [
     shot?.global_env_lock,
     shot?.source_prompt || shot?.prompt || "",
@@ -169,7 +195,7 @@ export function compileShotPrompt(shot, {
   const clipped = clipMiddle(joinParts(bodyParts, lang), limit, lang, reserved)
   const compiledPrompt = mapAssetPlaceholders(`${clipped.text}${lang === "en" ? ", " : "。"}${purity}`, mapping)
   if (clipped.truncated) warnings.push(lang === "en" ? `truncated to ${limit} words, purity lock kept` : `已按厂商上限截中间描述，纯净度尾句保留`)
-  const requiredIntentKeys = ["action", "start_state", "end_state", "camera", "performance", "props", "assets"]
+  const requiredIntentKeys = ["action", "start_state", "end_state", "camera", "performance", "props"]
   const requiredIntents = Object.fromEntries(Object.entries(intents).filter(([key]) => requiredIntentKeys.includes(key)))
   const missingIntents = intentPresent(compiledPrompt, requiredIntents)
   const intentCritical = missingIntents.filter((key) => ["action", "start_state", "end_state", "props", "assets"].includes(key))
@@ -187,12 +213,12 @@ export function compileShotPrompt(shot, {
     compiled_prompt: compiledPrompt,
     prompt: compiledPrompt,
     compiled_parameters: {
-      duration_sec: Math.min(duration, capability.max_duration_sec || duration),
+      duration_sec: duration,
       aspect,
       modality: mode,
       native_audio: Boolean(capability.supports_audio && audioMode === "native_sync" && shot?.dialogue),
     },
-    duration_sec: Math.min(duration, capability.max_duration_sec || duration),
+    duration_sec: duration,
     modality: mode,
     negative_prompt: capability.negative_field ? capability.negative : "",
     preserved_intents: Object.keys(requiredIntents).filter((key) => !missingIntents.includes(key)),

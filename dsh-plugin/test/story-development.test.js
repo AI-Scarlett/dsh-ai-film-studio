@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { developStory, dialogueRoom, estimateStorySeconds, narrativeLengthBand, validateStoryBible } from "../src/story-development.mjs"
+import { STORY_BIBLE_JSON_SCHEMA, developStory, dialogueRoom, estimateStorySeconds, narrativeLengthBand, validateStoryBible } from "../src/story-development.mjs"
 
 const bible = {
   project_setup: { logline: "林夏必须在雨停前找到钥匙。", budget_lock: { max_a_tier_characters: 3, max_core_scenes: 2, max_core_props: 2 } },
@@ -25,6 +25,22 @@ const bible = {
     act_5_resolution: `${"雨停时闸门终于关闭。最后画面停在工牌反光里的另一双眼睛，留下谁还在看的悬念。".repeat(3)}林夏：「还有人。」`,
   },
 }
+
+test("Story Bible request carries a machine-readable JSON Schema alongside a strict prompt contract", async () => {
+  assert.equal(STORY_BIBLE_JSON_SCHEMA.name, "film_story_bible")
+  assert.ok(STORY_BIBLE_JSON_SCHEMA.schema.properties.five_act_narrative.required.includes("act_5_resolution"))
+  const received = []
+  const bridge = { completeJson: async (request) => {
+    received.push(request)
+    if (String(request.label || "").includes("责编")) return { checks: ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"].map((rule_id) => ({ rule_id, field: "five_act_narrative.act_1_setup", status: "PASS", evidence: "雨夜", fix_instruction: "" })), summary_feedback: "通过" }
+    if (String(request.label || "").includes("节拍")) return { beat_sheet: [{ beat_id: "B01", episode_no: 1, involved_scene_id: "LOC_01", involved_prop_ids: ["PROP_01"], cliffhanger: "谁在看" }], episode_outlines: [] }
+    return structuredClone(bible)
+  } }
+  const result = await developStory(bridge, { logline_idea: "雨夜钥匙", episode_count: 1, duration: "60-90 秒" })
+  assert.equal(result.status, "COMPLETED")
+  assert.deepEqual(received[0].responseFormat.json_schema, STORY_BIBLE_JSON_SCHEMA)
+  assert.equal(received[0].temperature, 0.15)
+})
 
 test("story bible precheck blocks screenplay language and illegal budgets", () => {
   assert.equal(validateStoryBible(bible, { episode_count: 1, duration: "60-90 秒" }).ok, true)

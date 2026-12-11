@@ -417,6 +417,7 @@ export class LlmBridge {
       temperature: request.temperature ?? (request.json ? Math.min(this.temperature, 0.2) : this.temperature),
     }
     if (request.system) options.system = request.system
+    if (request.responseFormat && typeof request.responseFormat === "object") options.response_format = request.responseFormat
     if (request.maxTokens) options.maxTokens = request.maxTokens
     if (signal) options.signal = signal
 
@@ -465,7 +466,15 @@ export class LlmBridge {
 
   /** One streamed completion parsed as JSON, recovering prose/Markdown replies automatically. */
   async completeJson(request) {
-    const raw = await this.complete({ ...request, json: true })
+    let raw
+    try {
+      raw = await this.complete({ ...request, json: true })
+    } catch (error) {
+      if (!request.responseFormat || !["LLM_CALL_FAILED", "LLM_UNAVAILABLE"].includes(error?.code)) throw error
+      const fallback = { ...request }
+      delete fallback.responseFormat
+      raw = await this.complete({ ...fallback, json: true })
+    }
     try {
       return parseJsonLoose(raw)
     } catch (error) {
