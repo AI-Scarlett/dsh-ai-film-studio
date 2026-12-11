@@ -1,0 +1,27 @@
+{
+  "distributionVersion": "0.10.21",
+  "artifact": {
+    "file": "dsh-ai-film-studio-0.10.21.zip",
+    "bytes": 566083,
+    "regularFileCount": 78,
+    "sha256": "c19bf0eda6581be457d381505d72b1999e6da84b18386e64882868ad16d28c7a",
+    "sha256File": "dsh-ai-film-studio-0.10.21.zip.sha256",
+    "downloadUrl": "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/dsh-ai-film-studio-0.10.21.zip",
+    "sha256Url": "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/dsh-ai-film-studio-0.10.21.zip.sha256"
+  },
+  "release": {
+    "tag": "v0.10.21",
+    "pageUrl": "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.21",
+    "manifestUrl": "https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.21/release/0.10.21/manifest.json"
+  },
+  "license": {
+    "spdxId": "MIT",
+    "file": "package/dsh-plugin/LICENSE",
+    "url": "https://github.com/AI-Scarlett/dsh-ai-film-studio/blob/v0.10.21/dsh-plugin/LICENSE"
+  },
+  "source": {
+    "repository": "https://github.com/AI-Scarlett/dsh-ai-film-studio",
+    "tag": "v0.10.21",
+    "installSpec": "github:AI-Scarlett/dsh-ai-film-studio#v0.10.21"
+  }
+}

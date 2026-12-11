@@ -1,6 +1,6 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.10.20",
+  "version": "0.10.21",
   "description": "DSH short-drama workbench with evidence-backed end-to-end production constraints, AI screenplay review, breakdown, virtual crew, and Storyboard Studio prompt generation.",
   "icon": "./dsh-plugin/icon.png",
   "license": "MIT",
@@ -48,6 +48,6 @@
   "scripts": {
     "test": "node --test dsh-plugin/test/*.test.js",
     "release:artifact": "node scripts/release-artifact.mjs",
-    "verify:release:artifact": "node scripts/release-artifact.mjs release/0.10.20/artifacts verify"
+    "verify:release:artifact": "node scripts/release-artifact.mjs release/0.10.21/artifacts verify"
   }
 }
