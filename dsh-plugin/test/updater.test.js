@@ -33,7 +33,8 @@ function prepareProfile(dir, name, version, spec = `${DEFAULT_UPDATE_REPO}#v${ve
 }
 
 function prepareDshCli(dir) {
-  const cli = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "cli", "bin", "dsh")
+  const cliName = process.platform === "win32" ? "dsh.exe" : "dsh"
+  const cli = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "cli", "bin", cliName)
   mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "cli", "bin"), { recursive: true })
   writeFileSync(cli, "")
   return cli
@@ -99,7 +100,7 @@ test("resolveDshCli locates the official DSH CLI under DSH_HOME and app resource
     const bundled = prepareDshCli(dir)
     assert.equal(resolveDshCli({ dshHome: dir, env: {}, resourcesPath: "" }), bundled)
     const resources = join(dir, "app-resources")
-    const appCli = join(resources, "runtime", "cli", "bin", "dsh")
+    const appCli = join(resources, "runtime", "cli", "bin", process.platform === "win32" ? "dsh.exe" : "dsh")
     mkdirSync(join(resources, "runtime", "cli", "bin"), { recursive: true })
     writeFileSync(appCli, "")
     assert.equal(resolveDshCli({ dshHome: join(dir, "empty-home"), env: {}, resourcesPath: resources }), appCli)
