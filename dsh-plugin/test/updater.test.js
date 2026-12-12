@@ -195,7 +195,6 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
       dshHome: dir,
       env: {},
       resourcesPath: "",
-      platform: "darwin",
       execFileImpl: (command, args, opts, cb) => {
         calls.push({ command, args, opts })
         writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ version: "0.10.21" }))
