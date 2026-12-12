@@ -6,19 +6,17 @@ import { buildEventCoverageMatrix } from "./event-coverage.mjs"
 import { productionIssue } from "./production-spec.mjs"
 import { checkContinuityStates } from "./continuity-state.mjs"
 
-export const REQUIRED_ROLE_IDS = Object.freeze([
-  "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12",
-])
+import { REQUIRED_ROLE_IDS } from "./crew/roles.mjs"
+import { FRAME_REQUIREMENTS, normalizeModality } from "./storyboard/modalities.mjs"
+import { isCurrentExecutabilityAudit } from "./storyboard/prompt-executability.mjs"
+import { migrationHints } from "./project-migration.mjs"
+export { REQUIRED_ROLE_IDS, FRAME_REQUIREMENTS }
 
-export const FRAME_REQUIREMENTS = Object.freeze({
-  t2v: Object.freeze({ frames: [], video_required: false, ref_images_required: false }),
-  i2v: Object.freeze({ frames: ["start"], video_required: false, ref_images_required: false }),
-  v2v: Object.freeze({ frames: [], video_required: true, ref_images_required: false }),
-  start_end: Object.freeze({ frames: ["start", "end"], video_required: false, ref_images_required: false }),
-  ref_video: Object.freeze({ frames: [], video_required: false, ref_images_required: true }),
-  multi_ref: Object.freeze({ frames: [], video_required: false, ref_images_required: true }),
-  multi_shot: Object.freeze({ frames: [], video_required: false, ref_images_required: false }),
-})
+export function deliveryIdentity(ready, kind) {
+  const submittable = ready && kind === "api_request_package"
+  return { pack_kind: !ready ? "draft_preview" : submittable ? "formal_api_request_package" : "formal_prompt_text",
+    submittable, delivery_kind: kind }
+}
 
 function hasText(value) {
   if (typeof value === "string") return Boolean(value.trim())
@@ -44,6 +42,9 @@ function collectKnownAssetIds(assets) {
 }
 
 export function evaluateDeliveryGate(project = {}, compiled = [], { modality = null, vendorProfile = null, artifacts = null, deliveryKind = "api_request_package" } = {}) {
+  if (!["prompt_text", "api_request_package"].includes(deliveryKind)) {
+    throw Object.assign(new Error(`未知交付类型：${String(deliveryKind)}`), { code: "UNKNOWN_DELIVERY_KIND", status: 400 })
+  }
   const shots = (Array.isArray(project.shots) ? project.shots : []).map((source) => {
     const nested = !source.field_sources && source?.parameters?.storyboard && typeof source.parameters.storyboard === "object"
       ? source.parameters.storyboard
@@ -58,9 +59,10 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   const screenplay = latest(project.screenplays)
   const report = latest(project.analysis_reports)
   const storyStatus = String(story?.status || "").toUpperCase()
-  const effectiveModality = String(modality || project.delivery_modality || shots[0]?.ai_mode || "start_end")
+  const requestedMode = modality ?? project.delivery_modality ?? shots[0]?.ai_mode
+  const effectiveModality = normalizeModality(requestedMode)
   const frameReq = FRAME_REQUIREMENTS[effectiveModality]
-  if (!frameReq) failures.push(`未知生成模式：${effectiveModality}`)
+  if (!frameReq) failures.push(requestedMode ? "未知生成模式：" + requestedMode : "缺少生成模式 modality")
 
   const capability = vendorProfile?.capability || null
   const promptTextAllowed = deliveryKind === "prompt_text" && capability?.deliverables?.includes("prompt_text")
@@ -90,10 +92,10 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   if (screenplay && !isApproved({ status: screenplay.status })) {
     const skipped = (project.skipped_stages || []).find((item) =>
       ["review", "screenplay_review"].includes(item?.stage)
-      && Number(item?.screenplay_version) === Number(screenplay.version)
-      && String(item?.reason || "").trim())
+      && Number(screenplay.version) > 0 && Number(item?.screenplay_version) === Number(screenplay.version)
+      && typeof item?.reason === "string" && item.reason.trim())
     if (skipped) warnings.push(`剧本评审按理由跳过：${skipped.reason}`)
-    failures.push("最新剧本未批准或锁定")
+    else failures.push("最新剧本未批准或锁定")
   }
   if (!report) missing.push("analysis_reports.latest")
   if (report && screenplay && Number(report.screenplay_version ?? report.source?.screenplay_version) !== Number(screenplay.version)) {
@@ -110,7 +112,8 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     scenes: [...(projectAssets.scenes || []), ...(bibleAssets.core_scenes || [])],
     props: [...(projectAssets.props || []), ...(bibleAssets.core_props || [])],
   }
-  const eventCoverage = buildEventCoverageMatrix({ visual_events: visualEvents, shots, knownAssets })
+  const eventCoverage = buildEventCoverageMatrix({ visual_events: visualEvents, shots, knownAssets, compiled })
+  for (const event of visualEvents) if (event?.needs_review || event?.review_status === "needs_review") failures.push("剧情事件 " + event.event_id + " 迁移后待审核")
   if (visualEvents.length) {
     for (const eventId of eventCoverage.missing_events) failures.push(`核心剧情事件 ${eventId} 缺少完整镜头覆盖或必需视觉证据`)
     for (const eventId of eventCoverage.duplicate_event_ids) failures.push(`核心剧情事件 ID 重复：${eventId}`)
@@ -135,6 +138,10 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     if (!id) failures.push("编译产物缺少 shot_id")
     else byShot.set(id, [...(byShot.get(id) || []), item])
     if (item?.status !== "success" || (item?.errors || []).length) failures.push(`镜头 ${id || "unknown"} 编译失败`)
+    if (item?.modality !== effectiveModality || item?.delivery_kind !== deliveryKind) failures.push("镜头 " + id + " 编译模式或交付类型不一致")
+    if (vendorProfile && item?.vendor_id !== vendorProfile.id && !vendorProfile.aliases?.includes(item?.vendor_id)) failures.push("镜头 " + id + " 厂商档案不一致")
+    if (!isCurrentExecutabilityAudit(item) || !item.executability_audit.executable) failures.push("镜头 " + id + " 提示词可执行性审核失败或已过期")
+    if (deliveryKind === "api_request_package" && !Object.keys(item?.request || {}).length) failures.push("镜头 " + id + " 缺少 API 请求")
     if (!item?.structured_review?.passed) failures.push("镜头 "+id+" 结构意图检查未通过")
     if (item?.semantic_review?.status !== "passed") failures.push("镜头 "+id+" 独立语义复审未通过")
     if (deliveryKind !== "prompt_text" && item?.asset_manifest?.length && (!item.asset_delivery?.ready || !item.asset_manifest.every(asset => asset.archive_only ? asset.delivery?.status==="archived" : asset.delivery?.status === "verified" && Date.parse(asset.delivery.expires_at) > Date.now()))) failures.push("镜头 "+id+" 素材未就绪或已过期")
@@ -191,7 +198,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     const isSpecialDuration = shot.duration_sec === -1 || shot.duration_sec === "auto"
     const shotCheck = validateShotForDelivery(shot, {
       durationSec: shot.duration_sec,
-      modality: effectiveModality,
+      modality: effectiveModality, deliveryKind,
       maxActions: vendorProfile?.max_actions || 3,capability:vendorProfile,assets,audioMode:shot.audio_mode,
       isSpecialDuration,
       knownAssetIds: knownAssetIds.size ? knownAssetIds : null,
@@ -245,7 +252,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   if (!mainAuditGate.may_formal_deliver) {
     failures.push(`连续性/生产约束审核未通过：${mainAuditGate.status}（${mainAuditGate.reason || "未通过"}）`)
   } else {
-    if (screenplay && audit?.screenplay_version != null && Number(audit.screenplay_version) !== Number(screenplay.version)) {
+    if (screenplay && (!(Number(audit?.screenplay_version) > 0) || Number(audit.screenplay_version) !== Number(screenplay.version))) {
       failures.push(`审核报告 screenplay_version (${audit.screenplay_version}) 与最新剧本版本 (${screenplay.version}) 不一致`)
     }
     const currentFp = shotsFingerprint({ shots })
@@ -284,15 +291,18 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   const uniqueMissing = [...new Set(missing)]
   const ready = uniqueFailures.length === 0 && uniqueMissing.length === 0
   const issues = [
+    ...compiled.flatMap(item => (item.executability_audit?.blockers || []).map(blocker => productionIssue({
+      code: blocker.type, stage: "prompt_compile", severity: "BLOCKER", field: blocker.field, shot_id: item.shot_id,
+      message: blocker.message, suggested_fix: blocker.repair_instruction || item.executability_audit.repair_instructions?.join("；") }))),
     ...uniqueFailures.map((message) => productionIssue({ code: "DELIVERY_BLOCKER", stage: "delivery", severity: "BLOCKER", message, source: "delivery-gate" })),
     ...uniqueMissing.map((message) => productionIssue({ code: "DELIVERY_MISSING_INPUT", stage: "delivery", severity: "ERROR", message, source: "delivery-gate" })),
     ...warnings.map((message) => productionIssue({ code: "DELIVERY_WARNING", stage: "delivery", severity: "WARNING", message, source: "delivery-gate" })),
   ]
   return {
     status: ready ? "ready" : "blocked",
-    pack_kind: ready ? "formal" : "draft_preview",
+    ...deliveryIdentity(ready, deliveryKind),
+    migration_hints: ready ? [] : migrationHints(project, eventCoverage),
     modality: effectiveModality,
-    delivery_kind: deliveryKind,
     event_coverage: eventCoverage,
     continuity,
     hard_failures: uniqueFailures,
@@ -307,6 +317,6 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
 }
 
 export function markDraftFilename(name, gate) {
-  if (gate?.status === "ready" || gate?.pack_kind === "formal") return name
+  if (gate?.status === "ready") return name
   return name.replace(/(\.[^.]+)$/, ".DRAFT$1")
 }

@@ -12,7 +12,7 @@ export const slotRules = () => [
 ].join("\n")
 const text = value => typeof value === "object" && value ? Object.values(value).map(text).join(" ") : String(value ?? "").trim()
 const norm = value => String(value || "").replace(/^@/,"")
-export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration,capability,audioMode,assets}={}) {
+export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration,capability,audioMode,assets,deliveryKind="api_request_package"}={}) {
   const errors=[],warnings=[]
   const subjects = Array.isArray(shot.subjects) ? shot.subjects.filter(Boolean) : []
   const actions = Array.isArray(shot.actions) ? shot.actions : []
@@ -22,6 +22,9 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
   const targets = new Set([...ids,...(Array.isArray(shot.prop_ids)?shot.prop_ids:[]).map(norm),...(Array.isArray(shot.refs)?shot.refs:[]).map(norm),
     ...(assets?.props || []).flatMap(a=>[a.id,a.prop_id,a.name]).filter(Boolean).map(norm)])
   if (!actions.length) errors.push("actions[] 缺失，静态场景也须指定可观察的环境动作")
+  const sceneText = text([shot.action,shot.image_description,shot.environment_motion])
+  if (/静止不动|静止|没有动作|无主要动作|完全不动|stillness|motionless/iu.test(sceneText)
+    && !text(shot.environment_motion)) errors.push("静止镜头必须补充 environment_motion，不能只写主体不动")
   if (actions.length>actionLimit(durationSec)) errors.push("超出本镜时长动作预算，须拆镜")
   const seen=new Set()
   for (const [i,a] of actions.entries()) {
@@ -46,7 +49,11 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
   const actionFor = (subject) => {
     const key = norm(subject.asset_id || subject.id || subject.name)
     const matched = actions.filter((action) => norm(action?.actor_id) === key).map((action) => text([action.verb, action.body_part, action.target_id]))
-    return human.length === 1 ? [description, ...matched].join(" ") : matched.length ? matched.join(" ") : ""
+    const subjectName = String(subject.name || subject.display_name || "").trim()
+    const clauses = String(shot.image_description || "").split(/[，,。；;\n]/u).map(value=>value.trim()).filter(Boolean)
+    const descriptionForSubject = subjectName ? clauses.filter(value=>value.includes(subjectName)).join(" ")
+      : human.length === 1 ? String(shot.image_description || "") : ""
+    return [descriptionForSubject,...matched].filter(Boolean).join(" ")
   }
   if (/不变|同位置|如前|同上|unchanged|as before|same position/i.test(text([shot.start_state,shot.end_state,actions,phases]))) errors.push("起落状态必须具体，禁止不变、同位置、如前")
   for (const key of ["start_state","end_state"]) {
@@ -81,7 +88,13 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
     const people = new Set(refs.filter(r=>deriveReferenceRole(r).startsWith("identity")).map(r=>norm(r.character_id || r.asset_id)))
     if (human.some(s=>!people.has(norm(s.asset_id || s.id))) || people.size!==human.length) errors.push("主体与人物参考图数量或身份不匹配")
   }
-  for (const ref of refs) if (!["t2v","start_end","i2v"].includes(modality)) errors.push(...referenceErrors(ref))
+  for (const ref of refs) if (!["t2v","start_end","i2v"].includes(modality)) {
+    if (deliveryKind === "prompt_text") {
+      if (!String(ref.asset_id || ref.id || "").trim()) errors.push("提示词文本参考资产缺少 asset_id")
+      if (!String(ref.name || ref.display_name || ref.description || ref.visual_description || ref.appearance || "").trim()) errors.push("提示词文本参考资产缺少语义描述")
+      if (ref.status !== "approved") errors.push("提示词文本参考资产必须已批准")
+    } else errors.push(...referenceErrors(ref))
+  }
   for (const kind of ["videos","audios"]) for (const asset of shot["reference_"+kind] || []) errors.push(...referenceErrors(asset,kind))
   return {errors,warnings}
 }

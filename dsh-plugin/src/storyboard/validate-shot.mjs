@@ -6,20 +6,13 @@ import { validateIntentSlots } from "./intent-rules.mjs"
 import { validateShotIR, countActions } from "./shot-contract.mjs"
 
 export const REQUIRED_DELIVERY_SHOT_FIELDS = Object.freeze([
-  "scene_id",
-  "shot_id",
-  "duration_sec",
-  "shot_size",
-  "angle",
-  "camera",
-  "composition",
-  "image_description",
-  "action",
-  "expression",
-  "dialogue",
-  "sfx",
-  "lighting",
-  "ai_mode",
+  { key: "scene_id", label: "场景ID" }, { key: "shot_id", label: "镜头ID" },
+  { key: "duration_sec", label: "镜头时长" }, { key: "shot_size", label: "景别" },
+  { key: "angle", label: "拍摄角度" }, { key: "camera", label: "运镜方式" },
+  { key: "composition", label: "构图" }, { key: "image_description", label: "画面描述" },
+  { key: "action", label: "人物动作" }, { key: "expression", label: "人物表情" },
+  { key: "dialogue", label: "台词", allowEmpty: true }, { key: "sfx", label: "音效", allowEmpty: true },
+  { key: "lighting", label: "光影" }, { key: "ai_mode", label: "AI生成方式" },
 ])
 
 export function validateActionPhases(phases, duration, { isSpecialDuration = false } = {}) {
@@ -80,8 +73,23 @@ export function timelinePolicyForDuration(durationSec, shot = {}) {
   const duration = Number(durationSec)
   const actions = Array.isArray(shot.actions) ? shot.actions : []
   const subjects = Array.isArray(shot.subjects) ? shot.subjects.filter((subject) => !["environment", "object", "prop", "vehicle", "voice"].includes(subject?.kind)) : []
-  const interactive = subjects.length > 1 && actions.some((action) => action && typeof action === "object" && action.actor_id)
-  const complex = shot?.action_complexity === "complex" || Boolean(shot.handoff) || actions.length > 1 || interactive
+  const subjectIds = new Set(subjects.flatMap(item => [item.asset_id, item.id, item.name]).filter(Boolean).map(value => String(value).replace(/^@/, "")))
+  const interaction = actions.some(action => {
+    if (!action || typeof action !== "object") return false
+    const actor = String(action.actor_id || action.actor || "").replace(/^@/, "")
+    const target = String(action.target_id || action.receiver_id || action.receiver || action.support_id || "").replace(/^@/, "")
+    const contact = Boolean(action.contact || action.contact_points?.length || action.support_relation)
+    const verb = String(action.verb || action.action || "")
+    const physical = /递|交|接|扶|推|拉|抓|握|碰|撞|托|支撑|放下|拿起|hand|pass|receive|hold|push|pull|grab|support|contact/iu.test(verb)
+    return Boolean(actor && target && actor !== target && (subjectIds.has(actor) || subjectIds.has(target)) && (contact || physical))
+      || Boolean(action.receiver_id && actor && String(action.receiver_id).replace(/^@/, "") !== actor)
+      || Boolean(Array.isArray(action.depends_on) && action.depends_on.length)
+  })
+  const multiPersonRelation = subjects.length > 1 && actions.some(action => action && typeof action === "object" && action.actor_id)
+  const phaseContact = (Array.isArray(shot.action_phases) ? shot.action_phases : []).some(phase =>
+    phase?.contact_points?.length || phase?.support || phase?.contact_relation)
+  const complex = shot?.action_complexity === "complex" || Boolean(shot.handoff) || actions.length > 1
+    || interaction || multiPersonRelation || phaseContact
   if (!Number.isFinite(duration) || duration <= 0) return { mode: "optional", minPhases: 0 }
   if (complex) return { mode: "required", minPhases: 2 }
   if (duration <= 3) return { mode: "none", minPhases: 0 }
@@ -104,32 +112,29 @@ export function validateShotForDelivery(shot = {}, {
   require15Fields = true,
   isSpecialDuration = false,
   knownAssetIds = null, capability, audioMode, assets,
+  deliveryKind = "api_request_package",
 } = {}) {
   const errors = []
   const warnings = []
+  const fieldCheck = REQUIRED_DELIVERY_SHOT_FIELDS.map(field => {
+    const value = field.key === "angle" ? (shot.angle ?? shot.camera_angle)
+      : field.key === "camera" ? (shot.camera ?? shot.camera_movement) : shot[field.key]
+    const present = value !== undefined && value !== null && (field.allowEmpty || String(value).trim() !== "")
+    return { key: field.key, label: field.label, required: true, present }
+  })
 
   if (require15Fields) {
-    for (const field of REQUIRED_DELIVERY_SHOT_FIELDS) {
-      const value = field === "angle" ? (shot.angle ?? shot.camera_angle)
-        : field === "camera" ? (shot.camera ?? shot.camera_movement)
-        : field === "dialogue" ? (shot.dialogue !== undefined ? shot.dialogue : "")
-        : shot[field]
-      if (field === "dialogue" || field === "sfx") {
-        if (shot[field] === undefined || shot[field] === null) errors.push(`镜头字段缺失：${field}`)
-      } else if (value === undefined || value === null || String(value).trim() === "") {
-        errors.push(`镜头字段缺失：${field}`)
-      }
-    }
+    for (const field of fieldCheck) if (!field.present) errors.push(`镜头字段缺失：${field.key}`)
   }
 
   if (shot?.transition && /叠化|分屏|蒙太奇|闪回|硬切|淡入淡出/u.test(String(shot.transition))) {
     warnings.push("transition 含剪辑转场，已移至剪辑表，不进单镜提示词")
   }
 
-  const slots=validateIntentSlots(shot,{durationSec,modality,isSpecialDuration,capability,audioMode,assets})
+  const slots=validateIntentSlots(shot,{durationSec,modality,isSpecialDuration,capability,audioMode,assets,deliveryKind})
   errors.push(...slots.errors)
   warnings.push(...slots.warnings)
-  const ir = validateShotIR(shot, { durationSec:isSpecialDuration ? capability?.max_duration_sec : durationSec, maxActions, knownAssetIds })
+  const ir = validateShotIR(shot, { durationSec:isSpecialDuration ? capability?.max_duration_sec : durationSec, maxActions, knownAssetIds, deliveryKind })
   errors.push(...ir.errors)
 
   errors.push(...validateActionPhasesByDuration(shot?.action_phases, durationSec, shot, { isSpecialDuration }))
@@ -138,6 +143,8 @@ export function validateShotForDelivery(shot = {}, {
     shot_id: String(shot?.shot_id || shot?.id || "shot"),
     ok: errors.length === 0,
     errors: [...new Set(errors)],
+    field_check: fieldCheck,
+    missing_fields: fieldCheck.filter(field => field.required && !field.present).map(field => field.label),
     warnings: [...new Set(warnings)],
   }
 }

@@ -115,7 +115,7 @@ test("the embedded backend uploads an asset and returns a normal response", asyn
       path: "/api/projects/{project_id}",
       args: { project_id: project.project_id },
     })
-    assert.equal(loaded.assets[0].kind, "image")
+    assert.equal(loaded.assets.uploads[0].kind, "image")
     await assert.rejects(() => backend.callGatewayRaw({
       path: "/api/projects/{project_id}/assets/upload",
       args: { project_id: "../escape" },

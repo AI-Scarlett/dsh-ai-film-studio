@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AI-Scarlett/dsh-ai-film-studio/blob/main/schemas/prompt-delivery-benchmark.schema.json",
+  "title": "DSH Film Studio Prompt Delivery Benchmark",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "benchmark_id", "cases"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "benchmark_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "description": { "type": "string", "maxLength": 1000 },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["case_id", "vendor_profile_id", "modality", "delivery_kind", "shot", "expectations"],
+        "properties": {
+          "case_id": { "type": "string", "minLength": 1, "maxLength": 120 },
+          "source_ref": { "type": "string", "maxLength": 300 },
+          "vendor_profile_id": { "type": "string", "minLength": 1 },
+          "modality": { "type": "string", "minLength": 1 },
+          "delivery_kind": { "enum": ["prompt_text", "api_request_package"] },
+          "shot": {
+            "type": "object",
+            "required": ["shot_id", "source_version"],
+            "properties": {
+              "shot_id": { "type": "string", "minLength": 1 },
+              "source_version": { "oneOf": [{ "type": "string", "minLength": 1 }, { "type": "integer", "minimum": 1 }] }
+            }
+          },
+          "expectations": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["executable"],
+            "properties": {
+              "executable": { "type": "boolean" },
+              "min_score": { "type": "integer", "minimum": 0, "maximum": 100 },
+              "blocker_types_must_include": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+              "blocker_types_must_not_include": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
+              "required_intents": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+              "forbidden_terms": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        }
+      }
+    }
+  }
+}

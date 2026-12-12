@@ -2,36 +2,17 @@
 import { mapVendorRequest,validateVendorProfile } from "./vendor-preflight.mjs"
 import { readFileSync } from "node:fs"
 
-export const STANDARD_MODALITIES = Object.freeze([
-  { id: "t2v", zh: "文生视频", en: "Text to video" },
-  { id: "i2v", zh: "图生视频", en: "Image to video" },
-  { id: "v2v", zh: "视频生视频", en: "Video to video" },
-  { id: "ref_video", zh: "参考视频", en: "Reference video" },
-  { id: "start_end", zh: "首尾帧", en: "First and last frame" },
-  { id: "multi_ref", zh: "多参考", en: "Multi-reference" },
-  { id: "multi_shot", zh: "多镜头", en: "Multi-shot" },
-])
+import { createHash } from "node:crypto"
+import { isDeepStrictEqual } from "node:util"
+import { STANDARD_MODALITIES } from "./modalities.mjs"
+export { STANDARD_MODALITIES, MODALITY_ALIASES, normalizeModality } from "./modalities.mjs"
 
-export const MODALITY_ALIASES = Object.freeze({
-  t2v: "t2v", text_to_video: "t2v", 文生视频: "t2v",
-  i2v: "i2v", image_to_video: "i2v", 图生视频: "i2v", 参考图生视频: "i2v",
-  v2v: "v2v", video_to_video: "v2v", 视频生视频: "v2v",
-  ref_video: "ref_video", reference_video: "ref_video", 参考视频: "ref_video",
-  start_end: "start_end", first_last: "start_end", 首尾帧: "start_end",
-  multi_ref: "multi_ref", 多参考: "multi_ref", multi_shot: "multi_shot", 多镜头: "multi_shot",
-})
-
+const samples = JSON.parse(readFileSync(new URL("./data/adapter-samples.json", import.meta.url), "utf8"))
 const MODE_IDS = STANDARD_MODALITIES.map((item) => item.id)
 const REQUIRED_PROFILE_FIELDS = ["schema_version", "model_id", "channel", "source_url", "verified_at", "source_verified", "modes", "prompt_limits", "duration", "resolutions", "aspect_ratios", "max_actions", "max_reference_images", "supports_audio", "supports_start_end", "supports_timeline", "supports_multi_shot", "param_names", "references", "mutual_exclusions", "reference_syntax", "prompt_template", "audio"]
 
-function loadVendorCatalog() {
-  return JSON.parse(readFileSync(new URL("./data/vendors.json", import.meta.url), "utf8"))
-}
-
-export function normalizeModality(value) {
-  const key = String(value || "").trim().toLowerCase()
-  return MODALITY_ALIASES[key] || MODALITY_ALIASES[String(value || "").trim()] || ""
-}
+const shippedCatalog = JSON.parse(readFileSync(new URL("./data/vendors.json", import.meta.url), "utf8"))
+function loadVendorCatalog() { return structuredClone(shippedCatalog) }
 
 function validateProfiles(catalog) {
   const profiles = Array.isArray(catalog?.profiles) ? catalog.profiles : []
@@ -62,43 +43,43 @@ function validateProfiles(catalog) {
 // offline adapter check only. It says nothing about successful generation.
 function adapterChecks(profile) {
   const contract = profile?.adapter_contract || {}
-  const registeredModes = new Set(contract.verified_modes || [])
-  const contractMatches = contract.model_id === profile?.model_id && contract.channel === profile?.channel
-    && JSON.stringify(contract.param_names || {}) === JSON.stringify(profile?.param_names || {})
+  const fixture = samples[profile.id]
+  const digest = fixture && createHash("sha256").update(JSON.stringify(fixture)).digest("hex")
+  const validEvidence = fixture && digest === contract.sample_request_hash
+    && contract.evidence_url === profile.source_url && /^https:\/\//.test(contract.evidence_url)
+    && contract.verified_at === profile.verified_at && /^\d{4}-\d{2}-\d{2}$/.test(contract.verified_at)
+  const matches = contract.model_id === profile.model_id && contract.channel === profile.channel
   const checks = {}
   for (const mode of profile.modes || []) {
-    const input={duration_sec:4,aspect_ratio:"9:16",resolution:profile.resolutions?.[0],prompt:"test"}
-    const output={duration:4,aspect_ratio:"9:16",resolution:input.resolution,prompt:"test"}
-    if (["i2v","start_end"].includes(mode)) input.first_frame_image=output.first_frame_image="first.png"
-    if (mode==="start_end") input.last_frame_image=output.last_frame_image="last.png"
-    if (["ref_video","multi_ref"].includes(mode)) input.reference_images=["identity.png"]
-    if (mode==="multi_shot") {
-      delete input.prompt
-      delete output.prompt
-      input.multi_prompt=output.multi_prompt=[{prompt:"test",duration_sec:4}]
+    const example = fixture?.[mode]
+    let adapter = "pending"
+    if (validEvidence && example && contract.verified_modes?.includes(mode)) {
+      const actual = mapVendorRequest(profile, { ...example.input, mode })
+      adapter = matches && !validateVendorProfile(profile).length && isDeepStrictEqual(actual, example.expected) ? "passed" : "failed"
     }
-    const actual=mapVendorRequest(profile,input)
-    const fixtures = { duration_sec:"duration", aspect_ratio:"aspect_ratio", resolution:"resolution", prompt:"prompt", first_frame_image:"first_frame_image", last_frame_image:"last_frame_image", reference_images:"reference_images", multi_prompt:"multi_prompt" }
-    const expectedKeys = Object.entries(fixtures).filter(([source,key]) => profile.param_names?.[key] && input[source] !== undefined).map(([,key]) => profile.param_names[key])
-    const keysMatch = expectedKeys.length === Object.keys(actual).length && expectedKeys.every((key) => Object.hasOwn(actual,key))
-    const verified = registeredModes.has(mode)
-    const ok=verified && contractMatches && keysMatch && !validateVendorProfile(profile).length && expectedKeys.every((key) => actual[key] !== undefined)
-    checks[mode]={adapter:!verified?"not_run":ok?"passed":"failed",limit:profile.prompt_limits?.[mode],counting:profile.prompt_counting}
+    checks[mode] = { adapter, limit: profile.prompt_limits?.[mode], counting: profile.prompt_counting,
+      evidence_url: contract.evidence_url || null, verified_at: contract.verified_at || null,
+      sample_request_hash: contract.sample_request_hash || null, evidence_kind: "offline_request_snapshot" }
   }
   return checks
 }
 
-export function computeDeliverability(profile) {
-  if (profile?.source_verified === true && profile.source_url && vendorEvidence(profile).documentation === "inferred") return {deliverable:false,status_badge:"inferred"}
-  if (profile?.source_verified !== true) return { deliverable: false, status_badge: "unverified" }
-  const modes = Array.isArray(profile?.modes) ? profile.modes : []
-  const hasVerifiedLimit = modes.length && modes.every((m) => Number.isFinite(Number(profile?.prompt_limits?.[m])) && Number(profile.prompt_limits[m]) > 0)
-  if (!hasVerifiedLimit) return { deliverable: false, status_badge: "pending_limits" }
-  if (profile?.prompt_counting === "tokens") return { deliverable: false, status_badge: "pending_tokenizer" }
-  if (!["characters","words"].includes(profile.prompt_counting)) return {deliverable:false,status_badge:"unknown_measure"}
-  const checks=adapterChecks(profile)
-  if (!modes.every(m=>checks[m].adapter==="passed")) return {deliverable:false,status_badge:"pending_adapter"}
-  return { deliverable: true, status_badge: "deliverable" }
+function promptReadiness(profile) {
+  const reasons = []
+  if (profile.source_verified !== true) reasons.push("unverified")
+  if (vendorEvidence(profile).documentation === "inferred") reasons.push("inferred")
+  if (!String(profile.prompt_template || "").trim()) reasons.push("missing_template")
+  if (!profile.modes?.length || !profile.modes.every(mode => Number.isFinite(profile.prompt_limits?.[mode]) && profile.prompt_limits[mode] > 0)) reasons.push("pending_limits")
+  if (profile.prompt_counting === "tokens") reasons.push("pending_tokenizer")
+  else if (!["characters","words"].includes(profile.prompt_counting)) reasons.push("unknown_measure")
+  return reasons
+}
+
+export function computeDeliverability(profile = {}) {
+  const reasons = promptReadiness(profile)
+  const checks = adapterChecks(profile)
+  if (!profile.modes?.every(mode => checks[mode].adapter === "passed")) reasons.push("pending_adapter")
+  return { deliverable: !reasons.length, status_badge: reasons[0] || "deliverable", pending_reasons: reasons }
 }
 
 export function modelCapability(profile, catalog = loadVendorCatalog()) {
@@ -106,13 +87,14 @@ export function modelCapability(profile, catalog = loadVendorCatalog()) {
   const existing = validateProfiles(catalog).find((item) => item.id === id || item.aliases?.includes(id))
   const source = existing ? { ...existing, ...(profile || {}) } : profile || {}
   const modes = Array.isArray(source.modes) ? source.modes : []
-  const textReady = source.source_verified === true && modes.length > 0 && Boolean(String(source.prompt_template || "").trim())
+  const reasons = promptReadiness(source)
+  const textReady = reasons.length === 0
   const adapter = adapterChecks(source)
   const requestReady = textReady && modes.every((mode) => adapter[mode]?.adapter === "passed")
   const provider = source.provider_verification || {}
   const generation = source.generation_verification || {}
-  const providerAccepted = provider.status === "accepted" && Boolean(provider.verified_at && provider.evidence_url)
-  const generationValidated = generation.status === "validated" && Number(generation.sample_count) > 0
+  const providerAccepted = requestReady && provider.status === "accepted" && Boolean(provider.verified_at && provider.evidence_url)
+  const generationValidated = providerAccepted && generation.status === "validated" && Number(generation.sample_count) > 0
     && Boolean(generation.verified_at && generation.evidence_url && generation.quality_standard)
   const level = generationValidated ? "L4" : providerAccepted ? "L3" : requestReady ? "L2" : textReady ? "L1" : "L0"
   const labels = {
@@ -132,6 +114,7 @@ export function modelCapability(profile, catalog = loadVendorCatalog()) {
   return {
     level,
     label: labels[level],
+    pending_reasons: textReady && !requestReady ? ["pending_adapter"] : reasons,
     deliverables: deliverables[level],
     provider_accepted: providerAccepted,
     generation_validated: generationValidated,
@@ -143,6 +126,57 @@ export function modelCapability(profile, catalog = loadVendorCatalog()) {
       generation: generationValidated ? generation : { status: generation.status || "not_run" },
     },
   }
+}
+
+function textOf(value) {
+  if (Array.isArray(value)) return value.map(textOf).join(" ")
+  if (value && typeof value === "object") return Object.values(value).map(textOf).join(" ")
+  return String(value ?? "")
+}
+
+/** Compare a shot's production task with explicit vendor evidence. Missing
+ * claims stay unknown; cost and speed must never turn unknown physics support
+ * into a positive recommendation. */
+export function matchShotTask(profile = {}, shot = {}) {
+  const capabilities = profile.task_capabilities && typeof profile.task_capabilities === "object"
+    ? profile.task_capabilities : {}
+  const people = (Array.isArray(shot.subjects) ? shot.subjects : [])
+    .filter(subject => !["environment", "object", "prop", "vehicle", "voice"].includes(subject?.kind))
+  const actions = Array.isArray(shot.actions) ? shot.actions : []
+  const phases = Array.isArray(shot.action_phases) ? shot.action_phases : []
+  const actionText = textOf([shot.action, shot.image_description, actions, phases, shot.handoff])
+  const handoff = Boolean(shot.handoff) || /(?:递给|交给|交接|接过|传递|hand(?:s|ed)? over|pass(?:es|ed)? to|transfer)/iu.test(actionText)
+  const contact = handoff || actions.some(action => action?.target_id || action?.contact || action?.contact_points?.length)
+    || phases.some(phase => phase?.contact_points?.length)
+  const identity = people.length > 1 && (shot.reference_images?.length || shot.reference_assets?.length)
+  const audioReference = Boolean(shot.reference_audios?.length || shot.voice_profile?.reference_asset_id)
+  const multiAction = actions.length > 1 || phases.length > 1
+  const cameraComplex = Boolean(shot.camera_motion?.secondary || shot.camera_motion?.tertiary
+    || /环绕|无人机|航拍|手持跟拍|orbit|drone|aerial|handheld/iu.test(String(shot.camera || "")))
+  const needs = []
+  if (people.length > 1) needs.push(["multi_person", true, "多人同镜"])
+  if (contact) needs.push(["physical_contact", true, "人物或道具接触"])
+  if (handoff) needs.push(["prop_handoff", true, "道具交接"])
+  if (identity) needs.push(["multi_subject_identity", true, "多人物身份一致性"])
+  if (audioReference) needs.push(["reference_audio", true, "声音参考"])
+  if (multiAction) needs.push(["continuous_actions", true, "连续动作"])
+  if (cameraComplex) needs.push(["complex_camera", true, "复杂运镜"])
+  if (!needs.length) return { status: "not_required", supported: [], unknown: [], incompatible: [] }
+  const supported = [], unknown = [], incompatible = []
+  for (const [key, required, label] of needs) {
+    const value = capabilities[key]
+    if (value === undefined || value === null) unknown.push({ capability: key, task: label })
+    else if (value !== required) incompatible.push({ capability: key, task: label, supported: value === true })
+    else supported.push({ capability: key, task: label })
+  }
+  const maxSubjects = Number(capabilities.max_subjects)
+  if (people.length > 1 && Number.isFinite(maxSubjects)) {
+    if (maxSubjects < people.length) incompatible.push({ capability: "max_subjects", task: "多人同镜", required: people.length, supported: maxSubjects })
+    else supported.push({ capability: "max_subjects", task: "人物数量", supported: maxSubjects })
+  } else if (people.length > 1 && capabilities.max_subjects === undefined) {
+    unknown.push({ capability: "max_subjects", task: "人物数量" })
+  }
+  return { status: incompatible.length ? "incompatible" : unknown.length ? "unknown" : "supported", supported, unknown, incompatible }
 }
 
 export function vendorCapabilities(catalog = loadVendorCatalog()) {
@@ -176,8 +210,9 @@ export function publicVendorCatalog(catalog = loadVendorCatalog()) {
 }
 
 export function vendorEvidence(profile) {
-  const domain = new URL(profile.source_url).hostname
-  const official = ["help.aliyun.com","developers.openai.com"].includes(domain)
+  const source = URL.canParse(profile.source_url) ? new URL(profile.source_url) : null
+  const domain = source?.protocol === "https:" && !source.username && !source.password ? source.hostname : ""
+  const official = ["help.aliyun.com","developers.openai.com","platform.minimax.io"].includes(domain)
   const channel = ["replicate.com","vercel.com","fal.ai","docs.scenario.com","docs.magnific.com"].includes(domain)
   return { source_url:profile.source_url,verified_at:profile.verified_at,channel:profile.channel,
     documentation:official ? "official_documentation" : channel ? "channel_documentation" : "inferred",

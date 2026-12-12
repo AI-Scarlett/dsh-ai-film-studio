@@ -6,14 +6,56 @@ database service is provisioned. Each mutation writes a new JSON revision.
 """
 
 import json
+import os
 import re
 import shutil
+import tempfile
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from .errors import FilmError
 from .ids import file_sha256, new_id, require_id
 from .timeutil import utc_now
 from .workflow import transition
+
+_WRITE_LOCKS = {}
+_WRITE_LOCKS_GUARD = threading.Lock()
+_MAX_REVISION_SNAPSHOTS = 200
+
+
+@contextmanager
+def _project_file_lock(path):
+    """Serialize project writes across threads and worker processes."""
+    key = str(path.resolve())
+    with _WRITE_LOCKS_GUARD:
+        lock = _WRITE_LOCKS.setdefault(key, threading.RLock())
+    with lock:
+        lock_path = path.with_name(path.name + ".lock")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with lock_path.open("a+b") as handle:
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            try:
+                import fcntl
+            except ImportError:
+                fcntl = None
+            if fcntl is None:
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    yield
+                finally:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 class ProjectRepository:
@@ -471,20 +513,48 @@ class ProjectRepository:
         return project
 
     def _write(self, project, event, details=None):
-        project["revision"] = int(project.get("revision") or 0) + 1
-        project["updated_at"] = utc_now()
-        project["events"].append({"event": event, "at": project["updated_at"], "details": details or {}})
         path = self._path(project["project_id"])
         path.parent.mkdir(parents=True, exist_ok=True)
         revisions = path.parent / "revisions"
         revisions.mkdir(exist_ok=True)
-        serial = project["revision"]
-        text = json.dumps(project, ensure_ascii=False, indent=2)
-        (revisions / f"{serial:04d}-{event}.json").write_text(text, encoding="utf-8")
-        temporary = path.with_suffix(".json.tmp")
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(path)
-        return project
+        with _project_file_lock(path):
+            current_revision = 0
+            if path.is_file():
+                current_revision = int(json.loads(path.read_text(encoding="utf-8")).get("revision") or 0)
+            requested_revision = int(project.get("revision") or 0)
+            if current_revision != requested_revision:
+                raise FilmError("revision_conflict", "project changed during this update; reload and retry", status_code=409)
+            project["revision"] = current_revision + 1
+            project["updated_at"] = utc_now()
+            project.setdefault("events", []).append({"event": event, "at": project["updated_at"], "details": details or {}})
+            serial = project["revision"]
+            text = json.dumps(project, ensure_ascii=False, indent=2)
+            snapshot = revisions / f"{serial:04d}-{event}.json"
+            snapshot.write_text(text, encoding="utf-8")
+            fd, temporary_name = tempfile.mkstemp(prefix=".project-", suffix=".json.tmp", dir=path.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as temporary:
+                    temporary.write(text)
+                    temporary.flush()
+                    os.fsync(temporary.fileno())
+                os.replace(temporary_name, path)
+                try:
+                    directory_fd = os.open(path.parent, os.O_RDONLY)
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
+                except OSError:
+                    pass
+            finally:
+                try:
+                    os.unlink(temporary_name)
+                except FileNotFoundError:
+                    pass
+            snapshots = sorted(revisions.glob("*.json"), key=lambda item: item.name)
+            for old in snapshots[:-_MAX_REVISION_SNAPSHOTS]:
+                old.unlink(missing_ok=True)
+            return project
 
 
 def export_project_tree(project, destination):

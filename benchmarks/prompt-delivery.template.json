@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "benchmark_id": "replace-with-reviewed-dataset-id",
+  "description": "Use consented, anonymized short-drama shots with reviewer-approved expected intents and blockers.",
+  "cases": [
+    {
+      "case_id": "replace-with-stable-case-id",
+      "source_ref": "optional internal source version or anonymized reference",
+      "vendor_profile_id": "happywan@replicate",
+      "modality": "t2v",
+      "delivery_kind": "prompt_text",
+      "shot": {
+        "shot_id": "S001",
+        "source_version": 1,
+        "duration_sec": 4,
+        "subjects": [],
+        "actions": [],
+        "start_state": {},
+        "end_state": {}
+      },
+      "expectations": {
+        "executable": false,
+        "min_score": 0,
+        "blocker_types_must_include": ["SUBJECT_UNDEFINED"],
+        "blocker_types_must_not_include": [],
+        "required_intents": [],
+        "forbidden_terms": []
+      }
+    }
+  ]
+}

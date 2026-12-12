@@ -127,9 +127,9 @@ export async function decideRole(store, project, {role_id:id,version,action,fiel
     const audit=out.data?.production_constraint_audit
     if (audit?.status==="needs_review" || audit?.status==="passed_with_warnings" && !audit.human_approval) {
       if (field || !String(reason || "").trim() || audit.errors?.length || audit.findings?.some(f=>f.severity==="blocker")) reject("请核实待确认项，填写依据后批准整个岗位")
-      out.data.production_constraint_audit={...audit,original_status:audit.status,status:"passed_with_warnings",
-        human_approval:{version,reason:String(reason).trim(),at:new Date().toISOString()}}
-      out.audit_status=out.data.audit_status="passed_with_warnings"
+      if (!audit.fingerprint) reject("审核缺少版本指纹，请重新审核")
+      out.data.production_constraint_audit={...audit,
+        human_approval:{version,fingerprint:audit.fingerprint,reason:String(reason).trim(),at:new Date().toISOString()}}
       out.data.gate_reason=null
     }
     if (out.mode !== "formal" || out.source_key !== sourceKey(project,role) || !["REVIEW","APPROVED"].includes(out.status) ||

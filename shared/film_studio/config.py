@@ -24,7 +24,7 @@ DEFAULT_CONFIG = {
         "backup_root": "/data/film-studio/backups",
         "log_root": "/opt/film-studio/logs",
         "ingest_root": "/data/film-studio/ingest",
-        "max_upload_mb": 2048,
+        "max_upload_mb": 200,
     },
     "creative_model": {
         "provider": "pending",

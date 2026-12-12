@@ -8,22 +8,19 @@ import { callGateway, callGatewayRaw, toolCatalog, timeoutForTool } from "./gate
 import { createProxyHandler, ROUTE_PREFIX, readJsonBody } from "./proxy.mjs"
 import { createLocalBackend } from "./local-backend.mjs"
 import { LlmBridge } from "./llm.mjs"
-import { assertScreenplayApprovedForBreakdown, createAiHandler, decomposeScreenplay, optimizeScreenplay, scoreScreenplay, writeScreenplay } from "./ai.mjs"
+import { assertScreenplayApprovedForBreakdown, runProductionAudit, createAiHandler, decomposeScreenplay, optimizeScreenplay, scoreScreenplay, writeScreenplay } from "./ai.mjs"
 import { loadRules } from "./storyboard/engine.mjs"
 import { StorageManager } from "./storyboard/storage.mjs"
 import { createStoryboardHandler, generateStoryboard, learnPromptGenes, redrawStoryboardShot } from "./storyboard-routes.mjs"
 import { CrewStore } from "./crew/store.mjs"
-import { publicRoles } from "./crew/roles.mjs"
+import { publicRoles, STAGE_ROLE_IDS as STAGE_ROLES } from "./crew/roles.mjs"
 import { runCrewRole } from "./crew/runner.mjs"
 import { createCrewHandler } from "./crew-routes.mjs"
-import { ProductionAuditStore, auditProductionArtifact } from "./production-constraints.mjs"
+import { ProductionAuditStore } from "./production-constraints.mjs"
 import { compileImagePrompt } from "./storyboard/image-prompt-compiler.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
-import { runProductionStage } from "./crew/stage-engines.mjs"
 import { currentRoles } from "./crew/workflow.mjs"
-import { persistStagePlan } from "./crew/pipeline.mjs"
 import { validateScreenplayReview } from "./screenplay-review.mjs"
-import { createArtifact } from "./artifact-contracts.mjs"
 
 export const name = "dsh-ai-film-studio"
 export const inject = ["tools"]
@@ -56,24 +53,8 @@ function createProductionConstraintsHandler({ bridge, connection, store, ready, 
         return
       }
       const payload = await readJsonBody(req, 2 * 1024 * 1024)
-      const text = payload?.text ?? payload?.artifact
-      const audit = await auditProductionArtifact({
-        bridge,
-        stage: payload?.stage,
-        text,
-        context: payload?.context || {},
-        selection: payload?.model || payload?.selection,
-      }).catch((error) => {
-        if (error?.code === "LLM_NO_MODEL" || error?.code === "LLM_UNAVAILABLE") {
-          return auditProductionArtifact({ stage: payload?.stage, text, context: payload?.context || {} })
-        }
-        throw error
-      })
-      const record = await store.save({
-        projectId: payload?.project_id || payload?.projectId || "",
-        audit,
-        fingerprint: ProductionAuditStore.fingerprint(audit.stage, text),
-      })
+      const result = await runProductionAudit(bridge, payload, store)
+      const record = result.audit_record || result
       send(res, 200, { ok: true, result: record })
     } catch (error) {
       logger?.warn?.(`production constraints audit failed: ${String(error?.message ?? error)}`)
@@ -125,6 +106,11 @@ export function apply(ctx, config = {}) {
       await Promise.all([crewReady,storyboardReady])
       const currentCrew = () => crewStore?.snapshot(projectId) || {}
       return { crewOutputs:currentCrew(), currentCrew, bridge:review ? llmBridge : null, reviewCache,
+        compilationStore: storyboardStore, maxReviewCostUsd: config.maxReviewCostUsd,
+        onCompile: metric => storyboardStore.recordMetric({ ...metric, compile_failed: metric.status === "failed" }),
+        onAudit: metric => storyboardStore.recordMetric({ ...metric, modality: "audit" }),
+        onGate: metric => storyboardStore.recordMetric(metric),
+        outcomes: (profile, modality) => storyboardStore.outcomeRates({ vendor: profile.profile_id, modality }),
         confirmedReview:fingerprint=>crewStore?.confirmedReview(projectId,fingerprint),
         assetMappings:config.assetMappings,allowUpload:config.allowAssetUpload===true,uploadAsset:config.uploadAsset,
         storyboard:storyboardStore?.getProject(projectId),
@@ -135,7 +121,8 @@ export function apply(ctx, config = {}) {
   const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const tokenEnv = config.gatewayTokenEnv || DEFAULT_TOKEN_ENV
   const timeoutMs = Number(config.requestTimeoutMs || 30000)
-  const longTimeoutMs = Number(config.longRequestTimeoutMs || 180000)
+  const llmTimeoutMs = Number(config.llmTimeoutMs || 180000)
+  const longTimeoutMs = Math.max(llmTimeoutMs + 30_000, Number(config.longRequestTimeoutMs) || 0)
   // Remote gateways are opt-in. Point gatewayBaseUrl at the Ubuntu GPU
   // machine and set allowRemoteGateway plus, ideally, an explicit host list.
   const options = {
@@ -213,6 +200,9 @@ export function apply(ctx, config = {}) {
     if (!id) throw Object.assign(new Error("project_id is required"), { code: "BAD_REQUEST" })
     const { storyboard_shots: storyboardShots, storyboard_frame_images: storyboardFrameImages, ...projectPatch } = body || {}
     if (Array.isArray(storyboardFrameImages)) projectPatch.storyboard_frame_images = storyboardFrameImages
+    const expectedRevision = body?.expected_revision ?? body?.revision
+    if (Number.isFinite(Number(expectedRevision))) projectPatch.expected_revision = Number(expectedRevision)
+    delete projectPatch.revision
     if (localBackend) {
       await localReady
       await localBackend.callGateway({ method: "PUT", path: "/api/projects/{project_id}", args: { project_id: id }, body: projectPatch })
@@ -245,6 +235,14 @@ export function apply(ctx, config = {}) {
           const token = resolveToken(config)
           await callGateway({ baseUrl, token, method: "PUT", path: "/api/projects/{project_id}/shots/{shot_id}", args: { project_id: id, shot_id: shotId }, body: patch, options, timeoutMs })
         }
+      }
+      const board = storyboardStore?.getProject?.(id)
+      if (board) {
+        const updatedShots = board.shots.map((shot) => {
+          const source = storyboardShots.find((item) => String(item?.shot_id || item?.id) === String(shot?.shot_id || shot?.id))
+          return source ? { ...shot, ...source } : shot
+        })
+        await storyboardStore.saveProject({ ...board, shots: updatedShots })
       }
     }
     return await readProjectSnapshot(id)
@@ -376,14 +374,15 @@ export function apply(ctx, config = {}) {
           error.code = "LLM_UNAVAILABLE"
           throw error
         }
-        return run(bridge, args)
+        const projectId = args.project_id || args.projectId || args.project?.project_id || args.meta?.filmProjectId || ""
+        return bridge.withContext({ projectId, stage: name }, () => run(bridge, args))
       },
     })
   }
   registerAiTool(
     "film_score_screenplay",
     "Score one screenplay with one or more DSH models and return per-model scores, dimensions, problems and suggestions.",
-    (bridge, args) => scoreScreenplay(bridge, args),
+    (bridge, args) => scoreScreenplay(bridge, { ...args, readProject: readProjectSnapshot }),
   )
   registerAiTool(
     "film_optimize_screenplay",
@@ -393,7 +392,7 @@ export function apply(ctx, config = {}) {
   registerAiTool(
     "film_write_screenplay",
     "AI screenwriter: mode='create' expands a synopsis into a short-drama screenplay; mode='revise' rewrites the current body using review diagnostics and an optional doctor draft. Returns {title, body, provider, model}.",
-    (bridge, args) => writeScreenplay(bridge, args),
+    (bridge, args) => writeScreenplay(bridge, { ...args, readProject: readProjectSnapshot }),
   )
   registerAiTool(
     "film_list_crew_roles",
@@ -425,33 +424,18 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_run_production_stage",
-    "Run one isolated production pipeline stage: director, camera, or performance. Requires a project snapshot and returns typed output, integrity, audit, and cost metrics.",
+    "Run director, camera or performance against the saved project_id. Uses the same versioned crew review and approval flow as the project page.",
     async (bridge, args = {}) => {
       const stage = String(args.stage || "")
-      if (!["director", "camera", "performance"].includes(stage)) throw Object.assign(new Error("stage must be director, camera, or performance"), { code: "BAD_REQUEST" })
-      if (!args.project || typeof args.project !== "object") throw Object.assign(new Error("project snapshot is required"), { code: "BAD_REQUEST" })
-      const selection = args.model || args.selection || bridge.current()
-      const result = await runProductionStage({ bridge, stage, project: args.project, selection, signal: args.signal })
-      const projectId = String(args.project.project_id || "")
-      if (storyboardStore && projectId && result.output) {
-        const artifact = createArtifact({
-          artifactId: `${stage}:${projectId}`,
-          artifactType: stage === "director" ? "director_plan" : stage === "camera" ? "camera_plan" : "performance_plan",
-          projectId,
-          version: storyboardStore.listArtifacts(projectId).filter((item) => item.artifact_id === `${stage}:${projectId}`).reduce((max, item) => Math.max(max, item.version), 0) + 1,
-          status: result.status === "completed" ? "pending_review" : "blocked",
-          createdBy: stage,
-          dependencies: args.dependencies || [],
-          content: result.output,
-          inputCompleteness: result.input_completeness,
-          quality: { score: null, review_status: result.audit?.status || "pending" },
-        })
-        persistStagePlan(args.project, stage, result.output)
-        storyboardStore.saveArtifactRecord(artifact)
-        storyboardStore.recordMetric({ project_id: projectId, stage, status: result.status, input_chars: result.metrics.input_chars, output_chars: result.metrics.output_chars, elapsed_ms: result.metrics.elapsed_ms })
-        result.artifact = artifact
-      }
-      return result
+      if (!Object.hasOwn(STAGE_ROLES, stage)) throw Object.assign(new Error("Unknown production stage"), { code: "BAD_REQUEST" })
+      const roleId = STAGE_ROLES[stage]
+      await Promise.all([crewReady, productionAuditReady])
+      const project = await readProjectSnapshot(args.project_id || args.project?.project_id)
+      const { output } = await runCrewRole({ bridge, store: crewStore, roleId, project,
+        model: args.model || args.selection, signal: args.signal, input: args.input || "", auditStore: productionAuditStore })
+      return { project_id: project.project_id, stage, role_id: roleId, version: output.version,
+        artifact_id: "crew:" + project.project_id + ":" + roleId, pending_output: output,
+        status: output.status === "REVIEW" ? "needs_review" : "blocked" }
     },
   )
   registerAiTool(
@@ -464,7 +448,7 @@ export function apply(ctx, config = {}) {
       const outputs = crewStore.snapshot(project.project_id)
       const ready = currentRoles(project,outputs)
       const completed_stages = []
-      for (const [stage,id] of [["director","04"],["camera","05"],["performance","06"]]) {
+      for (const [stage,id] of Object.entries(STAGE_ROLES)) {
         const entry = outputs[id]
         if (ready.has(id)) {
           completed_stages.push({stage,version:entry.version,status:entry.status,output:entry.data})
@@ -494,12 +478,13 @@ export function apply(ctx, config = {}) {
         throw error
       }
       await storyboardReady
-      const modality = args.modality || args.shot?.modality || "t2v"
+      const modality = args.modality || args.shot?.modality || args.shot?.ai_mode || ""
       return recommendVendorProfiles(args.shot || {}, {
         modality,
-        aspect: args.aspect_ratio || args.aspect || "9:16",
+        aspect: args.aspect_ratio || args.aspect || args.shot?.aspect_ratio || "9:16",
+        assets: args.assets || args.shot?.assets || {},
         deliveryKind: args.delivery_kind || args.deliveryKind || "api_request_package",
-        audioMode: args.audio_mode || "native_sync",
+        audioMode: args.audio_mode || args.shot?.audio_mode || "native_sync",
         previousProfile: args.previous_profile || "",
         outcomes: (profile) => storyboardStore.outcomeRates({ vendor: profile.profile_id, genre: args.genre || "", modality }),
       })
@@ -589,15 +574,8 @@ export function apply(ctx, config = {}) {
     "Review one screenplay, breakdown, asset set, prompt set or continuity package against production logic rules. Returns evidence-backed findings; model-checked is false when only deterministic rules ran. Does not edit or write source artifacts; repair drafts require an explicit separate request with allowRepair=true.",
     async (bridge, args = {}) => {
       await productionAuditReady
-      const audit = await auditProductionArtifact({
-        bridge,
-        stage: args.stage,
-        text: args.text ?? args.artifact,
-        context: args.context || {},
-        selection: args.model || args.selection,
-      })
-      const fingerprint = ProductionAuditStore.fingerprint(audit.stage, args.text ?? args.artifact)
-      return productionAuditStore.save({ projectId: args.project_id || args.projectId || "", audit, fingerprint, sourceType: "manual", sourceId: args.source_id || "" })
+      const result = await runProductionAudit(bridge, args, productionAuditStore)
+      return result.audit_record || result
     },
   )
   registerAiTool(
@@ -645,7 +623,6 @@ export function apply(ctx, config = {}) {
   // AI stages run on this composition's own llm service, so the page can pick a
   // provider/model per step without ever holding a provider key. `/film-studio/ai`
   // is the longer prefix and wins over the gateway proxy above.
-  const llmTimeoutMs = Number(config.llmTimeoutMs || 180000)
   ctx.inject(["webServer", "connection", "llm"], (aiCtx) => {
     aiCtxDefaultModel = aiCtx.get("agentDefaultModel")
     const bridge = new LlmBridge(
@@ -667,6 +644,8 @@ export function apply(ctx, config = {}) {
           bridge,
           scoreStore: storyboardStore,
           readProject: readProjectSnapshot,
+          readStoryboard: (projectId) => storyboardStore?.getProject(projectId) || null,
+          writeProject: writeProjectSnapshot,
           auditStore: productionAuditStore,
           jobStore: storyboardStore,
           logger: aiCtx.logger ?? ctx.logger,
@@ -699,6 +678,7 @@ export function apply(ctx, config = {}) {
           config,
           logger: aiCtx.logger ?? ctx.logger,
           syncProject: writeProjectSnapshot,
+          readProject: readProjectSnapshot,
         }),
       }),
       "dsh-ai-film-studio: storyboard route",
@@ -740,5 +720,12 @@ export function apply(ctx, config = {}) {
       resolveToken(config) ? "configured" : "missing"
     }`,
   )
+  ctx.on?.("dispose", async () => {
+    await Promise.allSettled([storyboardReady, crewReady, localReady, productionAuditReady])
+    storyboardStore?.close?.()
+    localBackend?.close?.()
+    crewStore?.db?.close()
+    productionAuditStore.close?.()
+  })
   return { name, tools: tools.map((tool) => tool.name) }
 }

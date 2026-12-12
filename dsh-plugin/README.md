@@ -2,7 +2,9 @@
 
 A standalone-by-default short-drama production workbench for DeepSeek Harness (DSH). It combines a visual sidebar, an embedded project backend, DSH-routed AI assistance, 12 virtual production roles, and a storyboard prompt workshop.
 
-**Current release: 0.10.31** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.31) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.31/dsh-ai-film-studio-0.10.31.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.31/dsh-ai-film-studio-0.10.31.zip.sha256) · MIT License
+**Current release: 0.10.32** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.32) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.32/dsh-ai-film-studio-0.10.32.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.32/dsh-ai-film-studio-0.10.32.zip.sha256) · MIT License
+
+**Acceptance boundary:** source checks and release archive checks are separate from DSH Desktop runtime acceptance. Desktop installation and real video-model generation have not been verified; vendor documentation values have not been rechecked online.
 
 
 - Repository: <https://github.com/AI-Scarlett/dsh-ai-film-studio>
@@ -31,13 +33,13 @@ The effective value for a field is character override first, then project defaul
 
 ## Install in DSH
 
-Use the official DSH plugin manager / GitHub bundle installation flow. For the 0.10.31 release, install the immutable version ref:
+Use the official DSH plugin manager / GitHub bundle installation flow. For the 0.10.32 release, install the immutable version ref:
 
 ```text
-github:AI-Scarlett/dsh-ai-film-studio#v0.10.31
+github:AI-Scarlett/dsh-ai-film-studio#v0.10.32
 ```
 
-Release assets and SHA-256 are listed at [the 0.10.31 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.31); the download archive does not itself install or mutate a DSH Profile.
+Release assets and SHA-256 are listed at [the 0.10.32 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.32); the download archive does not itself install or mutate a DSH Profile.
 
 If the installer accepts a URL, use:
 
@@ -81,6 +83,8 @@ The current plugin scope is:
 ```text
 project/story → screenplay → review → breakdown → visual assets → shot prompts → project shot backfill
 ```
+
+Final prompts receive a version-bound eight-dimension executability audit. Event coverage checks structured actions and independent per-shot semantic reviews; continuity validation also checks state changes inside a shot. See the repository's [Prompt Delivery Benchmark guide](../docs/prompt-delivery-benchmark.md) for the maintainer benchmark format.
 
 Video analysis, direct video rendering, ComfyUI operation, and GPU scheduling are not part of the current plugin workflow. Storyboard Studio creates prompts for external generation products; it does not render finished video or generate frame images. The keyframe prompt compiler prepares first/last frame instructions, but real image files must be supplied before those modes pass preflight. See the [user review guide](docs/user-review-judgment-guide.md) for the human review boundary.
 

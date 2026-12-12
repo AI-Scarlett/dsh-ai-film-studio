@@ -1344,7 +1344,14 @@ window.__ModuleLoader__.load({
       const [revisions, setRevisions] = useState([])
       const [revisionLoading, setRevisionLoading] = useState(false)
       const [confirmRevision, setConfirmRevision] = useState(null)
+      const [migrationPreview, setMigrationPreview] = useState(null)
+      const [migrationJson, setMigrationJson] = useState("")
+      const [migrationBusy, setMigrationBusy] = useState(false)
       const projectId = project ? project.project_id : ""
+      useEffect(() => {
+        setMigrationPreview(null)
+        setMigrationJson("")
+      }, [projectId])
       useEffect(() => {
         let cancelled = false
         if (!projectId) {
@@ -1417,6 +1424,41 @@ window.__ModuleLoader__.load({
         if (result.ok) {
           setConfirmRevision(null)
           await refresh({ silent: true })
+        }
+      }
+
+      const previewLegacyMigration = async () => {
+        if (!projectId) return
+        setMigrationBusy(true)
+        try {
+          const result = await apiMigration({ action: "preview", project_id: projectId })
+          setMigrationPreview(result)
+          setMigrationJson(JSON.stringify(result.preview || {}, null, 2))
+          if (result.preview?.complete) studio.notify("ok", "该项目已完成结构化迁移。")
+        } catch (error) {
+          studio.notify("error", error.message)
+        } finally {
+          setMigrationBusy(false)
+        }
+      }
+
+      const applyLegacyMigration = async () => {
+        if (!projectId || !migrationPreview) return
+        let review
+        try { review = JSON.parse(migrationJson) } catch { studio.notify("error", "迁移 JSON 格式无效，请修正后再确认。"); return }
+        setMigrationBusy(true)
+        try {
+          const result = await apiMigration({ action: "apply", project_id: projectId,
+            revision: migrationPreview.revision, review })
+          studio.notify("ok", result?.migration?.pending ? "迁移草稿已保存，仍需核对并再次确认。" : "旧项目迁移已完成。")
+          setMigrationPreview(null)
+          setMigrationJson("")
+          await refresh({ silent: true })
+        } catch (error) {
+          studio.notify("error", error.message)
+          if (["REVISION_CONFLICT", "revision_conflict"].includes(error.code)) setMigrationPreview(null)
+        } finally {
+          setMigrationBusy(false)
         }
       }
 
@@ -1510,6 +1552,19 @@ window.__ModuleLoader__.load({
           h("span", { className: "fs-section-label" }, t("projects.stageLine")),
           h("div", { className: "fs-stages" }, stageChips),
           h("div", { className: "fs-stats" }, countsRow)))
+        : null
+
+      const migrationCard = project
+        ? h(Card, { title: "旧项目结构化迁移", subtitle: "将旧版起落状态、资产引用和剧情事件整理为可审核草稿。请核对 JSON 后确认；迁移不会自动批准推测内容。",
+          actions: h(Btn, { disabled: migrationBusy, onClick: previewLegacyMigration }, migrationBusy ? "处理中…" : "预览迁移") },
+          migrationPreview ? h("div", { className: "fs-col" },
+            h("p", { className: "fs-muted" }, migrationPreview.preview?.complete ? "该项目已有完成记录。" : `基于项目修订 ${migrationPreview.revision} 生成预览。资产 ${migrationPreview.preview?.assets?.length || 0} 项，状态 ${migrationPreview.preview?.states?.length || 0} 镜，事件 ${migrationPreview.preview?.visual_events?.length || 0} 项。${migrationPreview.preview?.pending ? "上次迁移仍有待补信息，请继续完善。" : ""}`),
+            !migrationPreview.preview?.complete ? h("textarea", { className: "fs-textarea", rows: 16, value: migrationJson,
+              "aria-label": "迁移预览 JSON", onChange: event => setMigrationJson(event.target.value) }) : null,
+            !migrationPreview.preview?.complete ? h("div", { className: "fs-row fs-row-end" },
+              h(Btn, { disabled: migrationBusy, onClick: previewLegacyMigration }, "重新预览"),
+              h(Btn, { variant: "primary", disabled: migrationBusy || !migrationJson.trim(), onClick: applyLegacyMigration }, migrationBusy ? "保存中…" : "确认迁移")) : null)
+            : h("p", { className: "fs-muted" }, "迁移前先生成预览，确认所有解析出的状态和资产。"))
         : null
 
       const skipCard = project && showSkip
@@ -1625,6 +1680,7 @@ window.__ModuleLoader__.load({
         newProjectCard,
         projectsCard,
         summaryCard,
+        migrationCard,
         skipCard,
         assetsCard,
         revisionsCard,
@@ -2961,7 +3017,7 @@ window.__ModuleLoader__.load({
             project_id: projectId,
             shot,
             assets: assets || {},
-            modality: shot.ai_mode || meta?.modalities?.[0] || "t2v",
+            modality: shot.ai_mode || meta?.modalities?.[0] || "",
             aspect: meta?.aspect_ratio || "9:16",
             audio_mode: shot.audio_mode || meta?.audio_mode || "native_sync",
             genre: (meta?.genres || []).join(","),
@@ -3671,11 +3727,15 @@ window.__ModuleLoader__.load({
           h(Btn, { className: "sm", disabled: recommending === shotKey, onClick: () => recommendShot(shot) }, recommending === shotKey ? t("workbench.recommending") : t("workbench.recommendModel")),
           shot.selected_vendor_profile ? h(Badge, { tone: "ok" }, shot.selected_vendor_profile) : null),
         recommendation ? h("div", { className: "fs-col" },
+          (recommendation.prompt_text_available || []).length ? h("p", { className: "fs-muted" },
+            "提示词文本可交付：" + recommendation.prompt_text_available.map(item => item.profile + " (" + item.level + ")").join("、")) : null,
           recommendation.recommended
             ? h("section", { className: "fs-item" },
               h("strong", null, t("workbench.recommended")),
               chooseProfile(recommendation.recommended))
-            : h("p", { className: "fs-error" }, "没有厂商通过全部 Shot IR 与静态预检。请先补齐缺失字段或真实参考素材。"),
+            : h("p", { className: "fs-error" }, recommendation.decision_required
+              ? "候选已通过静态兼容检查，但镜头任务能力或真实效果证据不足，请查看候选依据后手动选择。"
+              : "没有厂商通过全部 Shot IR 与静态预检。请先补齐缺失字段或真实参考素材。"),
           (recommendation.alternatives || []).length
             ? h("details", { className: "fs-details" },
               h("summary", null, t("workbench.alternatives")),

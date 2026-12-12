@@ -25,35 +25,71 @@ if (outputDir !== expectedOutputDir && !outputDir.startsWith(`${expectedOutputDi
 
 function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex") }
 function zipEntries(bytes) {
+  const ensureRange = (start, length, label) => {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || start < 0 || length < 0 || start + length > bytes.length) {
+      throw new Error(`ZIP ${label} is outside the archive`)
+    }
+  }
+  if (bytes.length < 22) throw new Error("ZIP is too short")
   let end = -1
   for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 65_557); offset -= 1) {
     if (bytes.readUInt32LE(offset) === 0x06054b50) { end = offset; break }
   }
   if (end < 0) throw new Error("ZIP end-of-central-directory record is missing")
+  ensureRange(end, 22, "end record")
+  const disk = bytes.readUInt16LE(end + 4)
+  const directoryDisk = bytes.readUInt16LE(end + 6)
+  const diskCount = bytes.readUInt16LE(end + 8)
   const count = bytes.readUInt16LE(end + 10)
+  const directorySize = bytes.readUInt32LE(end + 12)
   let cursor = bytes.readUInt32LE(end + 16)
+  if (disk || directoryDisk || diskCount !== count) throw new Error("multi-disk ZIP archives are unsupported")
+  if (count === 0xffff || directorySize === 0xffffffff || cursor === 0xffffffff) throw new Error("ZIP64 archives are unsupported")
+  ensureRange(cursor, directorySize, "central directory")
+  if (cursor + directorySize > end) throw new Error("ZIP central directory overlaps its end record")
   const entries = new Map()
   for (let index = 0; index < count; index += 1) {
+    ensureRange(cursor, 46, `central entry ${index}`)
     if (bytes.readUInt32LE(cursor) !== 0x02014b50) throw new Error(`invalid ZIP central directory entry ${index}`)
+    const flags = bytes.readUInt16LE(cursor + 8)
     const method = bytes.readUInt16LE(cursor + 10)
+    const expectedCrc = bytes.readUInt32LE(cursor + 16)
     const compressedSize = bytes.readUInt32LE(cursor + 20)
     const uncompressedSize = bytes.readUInt32LE(cursor + 24)
     const nameLength = bytes.readUInt16LE(cursor + 28)
     const extraLength = bytes.readUInt16LE(cursor + 30)
     const commentLength = bytes.readUInt16LE(cursor + 32)
     const localOffset = bytes.readUInt32LE(cursor + 42)
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) throw new Error("ZIP64 entries are unsupported")
+    ensureRange(cursor + 46, nameLength + extraLength + commentLength, `central entry ${index} payload`)
     const name = bytes.subarray(cursor + 46, cursor + 46 + nameLength).toString("utf8")
+    if (!name || entries.has(name)) throw new Error(`ZIP has an empty or duplicate path: ${name}`)
+    ensureRange(localOffset, 30, `local header for ${name}`)
     if (bytes.readUInt32LE(localOffset) !== 0x04034b50) throw new Error(`invalid ZIP local header for ${name}`)
+    const localFlags = bytes.readUInt16LE(localOffset + 6)
+    const localMethod = bytes.readUInt16LE(localOffset + 8)
+    const localCrc = bytes.readUInt32LE(localOffset + 14)
+    const localCompressedSize = bytes.readUInt32LE(localOffset + 18)
+    const localUncompressedSize = bytes.readUInt32LE(localOffset + 22)
     const localNameLength = bytes.readUInt16LE(localOffset + 26)
     const localExtraLength = bytes.readUInt16LE(localOffset + 28)
     const dataStart = localOffset + 30 + localNameLength + localExtraLength
+    ensureRange(localOffset + 30, localNameLength + localExtraLength, `local header payload for ${name}`)
+    const localName = bytes.subarray(localOffset + 30, localOffset + 30 + localNameLength).toString("utf8")
+    if (localName !== name || localFlags !== flags || localMethod !== method || localCrc !== expectedCrc
+      || localCompressedSize !== compressedSize || localUncompressedSize !== uncompressedSize) {
+      throw new Error(`ZIP local and central headers disagree for ${name}`)
+    }
+    ensureRange(dataStart, compressedSize, `compressed data for ${name}`)
     const compressed = bytes.subarray(dataStart, dataStart + compressedSize)
     const data = method === 0 ? Buffer.from(compressed) : method === 8 ? inflateRawSync(compressed) : null
     if (!data) throw new Error(`unsupported ZIP compression method ${method} for ${name}`)
     if (data.length !== uncompressedSize) throw new Error(`ZIP size mismatch for ${name}`)
+    if (crc32(data) !== expectedCrc) throw new Error(`ZIP CRC-32 mismatch for ${name}`)
     entries.set(name, data)
     cursor += 46 + nameLength + extraLength + commentLength
   }
+  if (cursor !== bytes.readUInt32LE(end + 16) + directorySize) throw new Error("ZIP central directory size mismatch")
   return entries
 }
 function dosDateTime(date = new Date("2026-01-01T00:00:00Z")) {

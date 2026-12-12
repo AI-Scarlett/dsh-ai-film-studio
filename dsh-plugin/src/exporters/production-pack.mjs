@@ -239,8 +239,10 @@ function requiredSection(label, value, field) {
   return `## ${label}\n\n\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``
 }
 
-export function buildProductionPack(inputProject = {}, vendor = "happywan@replicate", options = {}) {
-  const deliveryKind = options.deliveryKind === "prompt_text" ? "prompt_text" : "api_request_package"
+export function buildProductionPack(inputProject = {}, vendor = "", options = {}) {
+  if (!String(vendor || "").trim()) throw Object.assign(new Error("导出前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
+  const deliveryKind = options.deliveryKind ?? "api_request_package"
+  if (!["prompt_text", "api_request_package"].includes(deliveryKind)) throw Object.assign(new Error(`未知交付类型：${String(deliveryKind)}`), { code: "UNKNOWN_DELIVERY_KIND", status: 400 })
   const inherited = inheritProject(mergeStoryboard(inputProject, options.storyboard),options.crewOutputs,options.originalProject || inputProject)
   const prompts = compileProjectPrompts(inherited, vendor, { ...options, deliveryKind })
   const reportRows = prompts.map(({shot_id,vendor_id,status,errors,warnings,preflight}) => ({shot_id,vendor_id,status,errors,warnings,preflight}))
@@ -265,7 +267,9 @@ export function buildProductionPack(inputProject = {}, vendor = "happywan@replic
     schema_version: "dsh-film-studio-pack/4.0",
     exported_at: new Date().toISOString(),
     pack_kind: gate.pack_kind,
+    submittable: gate.submittable === true,
     delivery_kind: deliveryKind,
+    vendor_selection: options.vendorSelection || null,
     draft: !formal,
     delivery_gate: gate,
     model_capability: capability,
@@ -335,7 +339,8 @@ async function writeJson(path, value) {
   await writeFile(path, `${JSON.stringify(value ?? null, null, 2)}\n`, "utf8")
 }
 
-export async function writeProductionPack(project, destination, vendor = "happywan@replicate", options = {}) {
+export async function writeProductionPack(project, destination, vendor = "", options = {}) {
+  if (!String(vendor || "").trim()) throw Object.assign(new Error("导出前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const base = join(destination, "Production_Package")
   await Promise.all(PACKAGE_DIRS.map((directory) => mkdir(join(base, directory), { recursive: true })))
   const merged = mergeStoryboard(project,options.storyboard)
@@ -348,16 +353,18 @@ export async function writeProductionPack(project, destination, vendor = "happyw
   finalProject.constraint_audit = await reviewDelivery(finalProject,pack.prompts,options)
   if (options.currentCrew && JSON.stringify(options.currentCrew()) !== JSON.stringify(options.crewOutputs))
     finalProject.inheritance_issues.push("导出期间岗位版本已变化，请重新审核")
-  const deliveryKind = options.deliveryKind === "prompt_text" ? "prompt_text" : "api_request_package"
+  const deliveryKind = options.deliveryKind ?? "api_request_package"
+  if (!["prompt_text", "api_request_package"].includes(deliveryKind)) throw Object.assign(new Error(`未知交付类型：${String(deliveryKind)}`), { code: "UNKNOWN_DELIVERY_KIND", status: 400 })
   const gate = evaluateDeliveryGate(finalProject,pack.prompts,{modality:options.modality,vendorProfile:capabilityFor(vendor),artifacts:options.artifacts || finalProject.artifacts || [],deliveryKind})
   pack.delivery_gate = gate
   pack.constraint_audit = finalProject.constraint_audit
   pack.draft = gate.status !== "ready"
   pack.pack_kind = gate.pack_kind
+  pack.submittable = gate.submittable === true && deliveryKind === "api_request_package"
   pack.artifacts[0].status = pack.draft ? "draft":"approved"
   pack.artifacts[0].content.gate_status = gate.status
   for (const item of pack.prompts) {
-    item.submittable = !pack.draft
+    item.submittable = !pack.draft && deliveryKind === "api_request_package"
     if (pack.draft || deliveryKind === "prompt_text") item.request = {}
   }
   const name = (file) => markDraftFilename(file, pack.delivery_gate)

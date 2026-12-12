@@ -5,17 +5,15 @@
  * standalone Storyboard Studio bundle uses; this module owns the HTTP route,
  * the per-stage model selection and the shared data directory.
  */
-import { createHash } from "node:crypto"
 import { LlmBridgeError } from "./llm.mjs"
-import { normalizeSelection } from "./ai.mjs"
+import { normalizeSelection, runProductionAudit } from "./ai.mjs"
 import { readJsonBody } from "./proxy.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore } from "./production-constraints.mjs"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
-import { compileShotPrompt } from "./storyboard/video-prompt-compiler.mjs"
-import { capabilityFor } from "./storyboard/vendor-capabilities.mjs"
-import { contentHash, PROMPT_COMPILER_VERSION, PRODUCTION_RULES_VERSION } from "./production-spec.mjs"
+import { compileCachedShot } from "./storyboard/video-prompt-compiler.mjs"
+import { previewMigration, migrateProject } from "./project-migration.mjs"
 import { generateFrameImage } from "./storyboard/frame-image-generator.mjs"
 import {
   buildAssetPrompt,
@@ -658,7 +656,7 @@ export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, s
 }
 
 /** HTTP route `/film-studio/storyboard/*`. */
-export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null }) {
+export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null, readProject = null }) {
   const maxScriptChars = Number(config.maxScriptChars ?? 24_000)
   const maxShotsPerScene = Number(config.maxShotsPerScene ?? 24)
   return async function handle(req, res) {
@@ -672,7 +670,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       return
     }
   const requestedPath = String(req.url || "").slice(PREFIX.length).split("?")[0]
-  const localOnly = ["/recommend", "/choose-vendor", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision", "/keyframes/reference"].includes(requestedPath)
+  const localOnly = ["/recommend", "/choose-vendor", "/project/migration", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision", "/keyframes/reference"].includes(requestedPath)
   if (!bridge && !String(req.url || "").startsWith(`${PREFIX}/audit`) && !localOnly) {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
@@ -721,7 +719,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         const body = await readJsonBody(req, MAX_BODY_BYTES)
         if (!body?.shot || typeof body.shot !== "object") throw httpError("shot is required")
         const genre = String(body.genre || body.taxonomy?.genre || "")
-        const modality = body.modality || body.shot.ai_mode || "t2v"
+        const modality = body.modality || body.shot.ai_mode || body.shot.modality || ""
         const result = recommendVendorProfiles(body.shot, {
           modality,
           aspect: body.aspect || body.shot.aspect_ratio || "9:16",
@@ -742,6 +740,16 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           return
         }
         sendJson(res, 200, { ok: true, result: { project } })
+        return
+      }
+      if (req.method === "GET" && path === "/project/migration") {
+        const projectId = String(url.searchParams.get("project_id") || "")
+        if (!projectId || typeof readProject !== "function") throw httpError("project_id is required and project storage must be available")
+        const project = await readProject(projectId)
+        const boardMeta = store.snapshot().projects?.find(item => item.filmProjectId === projectId)
+        const board = boardMeta ? store.getProject(boardMeta.id) : null
+        const source = { ...project, shots: Array.isArray(project.shots) && project.shots.length ? project.shots : board?.shots || [] }
+        sendJson(res, 200, { ok: true, result: { revision: source.revision, preview: previewMigration(source, board), project_id: projectId } })
         return
       }
       if (req.method === "GET" && path === "/keyframes/image") {
@@ -798,6 +806,28 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return
       }
       const body = await readJsonBody(req, path==="/keyframes/reference" ? 12*1024*1024 : MAX_BODY_BYTES)
+      if (path === "/project/migration") {
+        const projectId = String(body?.project_id || "")
+        if (!projectId || typeof readProject !== "function") throw httpError("project_id is required and project storage must be available")
+        if (body?.confirm !== true || !body?.review || typeof body.review !== "object") throw httpError("请检查并提交完整迁移清单后再确认")
+        const project = await readProject(projectId)
+        const boardMeta = store.snapshot().projects?.find(item => item.filmProjectId === projectId)
+        const board = boardMeta ? store.getProject(boardMeta.id) : null
+        const source = { ...project, shots: Array.isArray(project.shots) && project.shots.length ? project.shots : board?.shots || [] }
+        const preview = previewMigration(source, board)
+        if (Number(body.revision) !== Number(source.revision)) throw Object.assign(new Error("项目已变化，请刷新迁移预览"), { status: 409, code: "revision_conflict" })
+        const migrated = structuredClone(source)
+        migrateProject(migrated, preview, body.review)
+        let updatedBoard = board
+        if (board) {
+          const byId = new Map(migrated.shots.map(shot => [String(shot.shot_id || shot.id), shot]))
+          const shots = (board.shots || []).map(shot => ({ ...shot, ...(byId.get(String(shot.shot_id || shot.id)) || {}) }))
+          updatedBoard = await store.saveProject({ ...board, shots, assets: migrated.assets })
+        }
+        if (typeof syncProject === "function") await syncProject(projectId, { ...migrated, ...(updatedBoard ? { storyboard_shots: updatedBoard.shots } : {}) })
+        sendJson(res, 200, { ok: true, result: { project: migrated, preview, migration: migrated.delivery_migration } })
+        return
+      }
       if (path==="/keyframes/reference") {
         const updated=await store.approveReference(body)
         const filmId=updated.meta?.filmProjectId || updated.meta?.projectId
@@ -890,19 +920,9 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service for the requested semantic model." } })
           return
         }
-        const runAudit = () => auditProductionArtifact({
-          bridge,
-          stage: body?.stage || "continuity",
-          text: body?.text ?? body?.artifact,
-          context: body?.context || {},
-          selection: body?.selection || body?.model || audit?.selection?.(),
-          signal: controller.signal,
-        })
-        const projectId = body?.projectId || body?.project_id || ""
-        const auditResult = typeof bridge?.withContext === "function"
-          ? await bridge.withContext({ projectId, stage: body?.stage || "continuity", budgetChars: body?.budget_chars }, runAudit)
-          : await runAudit()
-        const saved = audit?.save ? await audit.save({ stage: auditResult.stage, text: body?.text ?? body?.artifact, audit: auditResult, projectId, fingerprint: ProductionAuditStore.fingerprint(auditResult.stage, body?.text ?? body?.artifact), sourceType: "manual", sourceId: body?.source_id || "" }) : auditResult
+        const result = await runProductionAudit(bridge, { ...body, stage: body?.stage || "continuity",
+          selection: body?.selection || body?.model || audit?.selection?.(), signal: controller.signal }, audit)
+        const saved = result.audit_record || result
         sendJson(res, 200, { ok: true, result: saved })
         return
       }
@@ -1011,46 +1031,21 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         if (!shot) throw httpError(`shot ${shotId} not found`, "NOT_FOUND", 404)
         const compileOptions = {
           vendor: profileId,
-          modality: body.modality || shot.ai_mode || "t2v",
+          modality: body.modality || shot.ai_mode || shot.modality || "",
           aspect: body.aspect || project.meta?.aspect_ratio || "9:16",
           audioMode: body.audio_mode || shot.audio_mode || "native_sync",
           assets: project.assets || EMPTY_ASSETS,
         }
-        const profile = capabilityFor(profileId)
-        const hasLocalReferences = [
-          ...(Array.isArray(shot.reference_images) ? shot.reference_images : []),
-          shot.first_frame_image, shot.last_frame_image, shot.source_video, shot.input_video,
-        ].some((ref) => typeof ref === "string" ? ref.length > 0 : Boolean(ref?.file || ref?.path))
-        const cacheDescriptor = {
-          project_id: projectId,
-          shot_id: shotId,
-          shot_version: shot.source_version || shot.version || contentHash(shot),
-          vendor_profile_id: profileId,
-          vendor_profile_version: contentHash(profile),
-          modality: compileOptions.modality,
-          aspect: compileOptions.aspect,
-          audio_mode: compileOptions.audioMode,
-          assets_hash: contentHash(project.assets || EMPTY_ASSETS),
-          compiler_version: PROMPT_COMPILER_VERSION,
-          rules_version: PRODUCTION_RULES_VERSION,
-        }
-        const cacheKey = createHash("sha256").update(JSON.stringify(cacheDescriptor)).digest("hex")
-        let compilation = !hasLocalReferences ? store.cachedCompilation?.(cacheKey) : null
-        const cacheHit = Boolean(compilation)
-        if (!compilation) {
-          compilation = compileShotPrompt(shot, compileOptions)
-          compilation = { ...compilation, compiler_version: PROMPT_COMPILER_VERSION, rules_version: PRODUCTION_RULES_VERSION }
-          if (!hasLocalReferences && compilation.status === "success" && compilation.preflight?.ok === true) {
-            store.cacheCompilation?.({ cacheKey, projectId, shotId, payload: compilation })
-          }
-        }
-        if (compilation.status !== "success" || compilation.preflight?.ok !== true) {
+        const deliveryKind = body.delivery_kind ?? "api_request_package"
+        const compilation = compileCachedShot(shot, { ...compileOptions, projectId, deliveryKind, frameImages: project.frame_images,
+          compilationStore: store, onCompile: metric => store.recordMetric?.({ ...metric, compile_failed: metric.status === "failed" }) })
+        if (compilation.status !== "success" || (deliveryKind !== "prompt_text" && compilation.preflight?.ok !== true)) {
           sendJson(res, 409, { ok: false, error: { code: "VENDOR_PREFLIGHT_FAILED", message: "所选模型未通过静态预检", details: compilation.errors } })
           return
         }
         const choices = [...(project.meta?.vendor_decisions || []), {
           shot_id: shotId,
-          profile_id: profileId,
+          profile_id: profileId, delivery_kind: deliveryKind,
           decision,
           reason: decision === "override" ? reason : "",
           decided_at: new Date().toISOString(),
@@ -1058,14 +1053,14 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         const nextShots = (project.shots || []).map((item) => String(item.shot_id || item.id) === shotId
           ? {
             ...item,
-            selected_vendor_profile: profileId,
+            selected_vendor_profile: profileId, selected_delivery_kind: deliveryKind,
             vendor_choice_reason: decision === "override" ? reason : "recommended",
             compilation_reports: [...(item.compilation_reports || []).filter((entry) => entry.vendor_id !== profileId || entry.modality !== compilation.modality), compilation],
             compiled_prompts: { ...(item.compiled_prompts || {}), [compilation.modality]: { ...(item.compiled_prompts?.[compilation.modality] || {}), [profileId]: compilation } },
           }
           : item)
         const saved = await store.saveProject({ ...project, meta: { ...(project.meta || {}), vendor_decisions: choices }, shots: nextShots })
-        sendJson(res, 200, { ok: true, result: { project: saved, shot: nextShots.find((item) => String(item.shot_id || item.id) === shotId), compilation, cache: { hit: cacheHit, key: cacheKey, descriptor: cacheDescriptor } } })
+        sendJson(res, 200, { ok: true, result: { project: saved, shot: nextShots.find((item) => String(item.shot_id || item.id) === shotId), compilation, cache: { hit: compilation.cache_hit, key: compilation.cache_key, descriptor: compilation.cache_descriptor } } })
         return
       }
       if (path === "/project") {

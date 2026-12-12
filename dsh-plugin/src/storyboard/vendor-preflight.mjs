@@ -1,7 +1,9 @@
 import { existsSync } from "node:fs"
 import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
 
-const MODES = ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref", "multi_shot"]
+import { STANDARD_MODALITIES } from "./modalities.mjs"
+
+const MODES = STANDARD_MODALITIES.map(mode => mode.id)
 
 export function validateVendorProfile(profile) {
   const errors = []
@@ -171,7 +173,7 @@ export function preflight(profile, request = {}) {
 export function mapVendorRequest(profile, values = {}) {
   const params = profile?.param_names || {}
   const result = {}
-  for (const key of ["duration", "resolution", "aspect_ratio", "prompt", "negative_prompt", "seed", "task_type", "prompt_extend", "cfg_scale", "fps", "ingredients_mode", "reference_images", "reference_videos", "reference_audios", "first_frame_image", "last_frame_image", "multi_prompt"]) {
+  for (const key of ["duration", "resolution", "aspect_ratio", "prompt", "negative_prompt", "seed", "task_type", "prompt_extend", "cfg_scale", "fps", "ingredients_mode", "generate_audio", "reference_images", "reference_videos", "reference_audios", "first_frame_image", "last_frame_image", "multi_prompt"]) {
     const source = key === "duration" ? "duration_sec" : key
     const target = params[key]
     if (target && (!Array.isArray(values[source]) || values[source].length) && values[source] !== undefined && !(typeof values[source] === "string" && !values[source].trim())) result[target] = values[source]
@@ -182,6 +184,14 @@ export function mapVendorRequest(profile, values = {}) {
       const key = `${values.aspect_ratio}|${values.resolution}`
       if (sizes[key]) result[target] = sizes[key]
     }
+  }
+  if (profile.adapter_format === "dashscope_video") {
+    const { prompt, negative_prompt, first_frame_image, last_frame_image, aspect_ratio, ...parameters } = result
+    const input = { prompt }
+    if (negative_prompt) input.negative_prompt = negative_prompt
+    if (first_frame_image) input.media = [{ type: "first_frame", url: first_frame_image }]
+    if (last_frame_image) (input.media ??= []).push({ type: "last_frame", url: last_frame_image })
+    return { input, parameters: { ...parameters, ratio: aspect_ratio } }
   }
   return result
 }

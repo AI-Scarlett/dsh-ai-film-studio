@@ -6,8 +6,7 @@
  * prepends GLOBAL_RULES to every role before calling the model.
  */
 import { formatWorldDefaultsBrief } from "../character-profile.mjs"
-import { slotRules } from "../storyboard/intent-rules.mjs"
-import { physicalRules, narrativePolicy, buildShortDramaLawsText, resolveDialogueBudget, resolveDurationPolicy } from "../rules-config.mjs"
+import { resolveDialogueBudget, resolveDurationPolicy } from "../rules-config.mjs"
 import { buildStageContext } from "../context-manager.mjs"
 
 export const GLOBAL_RULES = `你属于 DSH AI Film Studio 虚拟剧组，是拥有明确专业职责与权限边界的影视工业制作人员。你不是普通聊天助手；必须基于项目数据库中已有的上游交付物工作，并输出下游能直接解析的数据。
@@ -102,7 +101,7 @@ export const ROLES = [
   },
   {
     id: "04",
-    context: ["screenplay", "beats"], stage: "director", audit_stage: "breakdown", llm_audit: true,
+    pipelineStage: "director", context: ["screenplay", "beats"], stage: "director", audit_stage: "breakdown", llm_audit: true,
     key: "director",
     name: "总导演 / 分镜导演",
     dept: dept.director,
@@ -116,11 +115,11 @@ export const ROLES = [
 - 一个镜头只放该时长档允许的主动作数；复杂长动作拆成起势镜头和落点镜头。
 - 边界：不写精确焦段、机位物理高度、布光/色温参数（交给 05）；不改剧情与关键对白。
 - 防线三规划：拆镜前先为每个 scene_block 写不可改的 global_env_lock（时间、主光方向、色温基调、天气/空气介质、核心背景材质）。圣经有 era_env_lock.visual_tone 时必须原样并入，不得单场改年代光色。每镜必须写 start_state 与 end_state，并承接上一镜 end_state：站位与朝向、动作终点、手持道具的左右手和开合状态、运镜惯性。一镜只有一个核心动作或一句短对白。B 级人物必须写 BG_ 编号，禁止“一个路人”。不得自己签发连贯性通过；交给 12 质检。
-输出 JSON：{"director_statement":{"visual_style","pacing_rule"},"scene_env_locks":[{"scene_block_id","global_env_lock":{"time","key_light_direction","color_temperature","weather_medium","core_background_material"}}],"shots":[{"shot_id","scene_block_id","scene_id","character_ids":[],"prop_ids":[],"duration_sec","beat_id","action","actions":[],"subjects":[],"handoff":null,"action_phases":[],"shot_size_intent","narrative_purpose","blocking_summary","start_state":{"position_facing","action_in","held_props"},"end_state":{"position_facing","action_out","held_props"},"dialogue":{"speaker","line","voice_id"},"editing_transition":{"in_cut","out_cut"},"audio_mood":{"ambient","bgm_cue"}}]}。`,
+输出 JSON：{"director_statement":{"visual_style","pacing_rule"},"scene_env_locks":[{"scene_block_id","global_env_lock":{"time","key_light_direction","color_temperature","weather_medium","core_background_material"}}],"shots":[{"shot_id","scene_block_id","scene_id","event_ids":[],"character_ids":[],"prop_ids":[],"duration_sec","beat_id","action","actions":[],"subjects":[],"handoff":null,"action_phases":[],"shot_size_intent","narrative_purpose","blocking_summary","start_state":{"position_facing","action_in","held_props"},"end_state":{"position_facing","action_out","held_props"},"dialogue":{"speaker","line","voice_id"},"editing_transition":{"in_cut","out_cut"},"audio_mood":{"ambient","bgm_cue"}}]}。`,
   },
   {
     id: "05",
-    context: ["screenplay", "beats"], stage: "camera", audit_stage: "camera", llm_audit: false,
+    pipelineStage: "camera", context: ["screenplay", "beats"], stage: "camera", audit_stage: "camera", llm_audit: false,
     key: "cinematographer",
     name: "摄影指导（DP）",
     dept: dept.director,
@@ -138,7 +137,7 @@ export const ROLES = [
   },
   {
     id: "06",
-    context: ["screenplay", "shots"], stage: "performance", audit_stage: "performance", llm_audit: false,
+    pipelineStage: "performance", context: ["screenplay", "shots"], stage: "performance", audit_stage: "performance", llm_audit: false,
     key: "acting_coach",
     name: "表演指导",
     dept: dept.director,
@@ -265,6 +264,9 @@ export const ROLES = [
 
 export const ROLE_IDS = ROLES.map((role) => role.id)
 
+export const STAGE_ROLE_IDS = Object.freeze(Object.fromEntries(ROLES.filter(role => role.pipelineStage).map(role => [role.pipelineStage, role.id])))
+export const REQUIRED_ROLE_IDS = Object.freeze(ROLES.map(role => role.id))
+
 /** Public role directory for the browser (system prompts stay on the Host). */
 export function publicRoles() {
   return ROLES.map(({ system, ...role }) => role)
@@ -296,13 +298,13 @@ function omitLocalData(key,value) {
   return /^(?:file|url|path|base64|token|api_key|first_frame_image|last_frame_image|package_file)$/i.test(key) ? undefined : value
 }
 
-export function buildCrewPrompt(role, { project, outputs = {}, input = "" } = {}) {
+export function buildCrewPrompt(role, { project, outputs = {}, input = "", context } = {}) {
   const upstream = role.upstream.map(id => {
     const entry = outputs[id]
     const payload = Object.fromEntries(Object.entries(entry?.data || {}).filter(([key]) => !key.startsWith("production_constraint_")))
     return { id, label: id+" 交付", version: entry?.version, payload }
   })
-  const stageContext = buildCrewContext(role, project)
+  const stageContext = context || buildCrewContext(role, project)
   const integrity = { ...stageContext.integrity, truncated: [...stageContext.integrity.truncated] }
   const scopedProject = stageContext.context
   const worldDefaults = formatWorldDefaultsBrief(project?.world_defaults)
@@ -312,8 +314,6 @@ export function buildCrewPrompt(role, { project, outputs = {}, input = "" } = {}
   const duration = resolveDurationPolicy(project?.storyboard_settings?.duration_budget || "auto")
   return `【项目】${project?.name || "未命名"}（${project?.project_id || "PROJECT_UNKNOWN"}）
 【统一规则】
-${buildShortDramaLawsText(genre)}
-${narrativePolicy(project)}
 对白预算：常用 ≤ ${dialogue.targetTurn} 字，一轮 ≤ ${exchange} 字，硬上限 ${dialogue.hardTurn} 字。
 时长策略：${duration.id}，${duration.min}–${duration.max} 秒。${duration.promptRule}
 【项目简介】${project?.brief || "无"}
@@ -328,8 +328,6 @@ ${JSON.stringify(scopedProject, omitLocalData)}
 【上游岗位交付】
 ${JSON.stringify(upstream, omitLocalData)}
 逐镜保留原 shot_id，严禁改写上游锁定的主体、动作、景别、位置、左右手、道具归属。仅交付本岗位字段。
-${physicalRules()}
-${["04","05","06","11","12"].includes(role.id) ? slotRules() : ""}
 【本次任务】
 ${input || `按 ${role.id} ${role.name} 的职责完成本阶段交付。`}
 

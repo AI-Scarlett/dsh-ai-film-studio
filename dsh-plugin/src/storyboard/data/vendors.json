@@ -6,37 +6,70 @@
     {
       "id": "t2v",
       "zh": "文生视频",
-      "en": "Text to video"
+      "en": "Text to video",
+      "aliases": [
+        "text_to_video"
+      ],
+      "frames": []
     },
     {
       "id": "i2v",
       "zh": "图生视频",
-      "en": "Image to video"
+      "en": "Image to video",
+      "aliases": [
+        "image_to_video",
+        "参考图生视频"
+      ],
+      "frames": [
+        "start"
+      ]
     },
     {
       "id": "v2v",
       "zh": "视频生视频",
-      "en": "Video to video"
+      "en": "Video to video",
+      "aliases": [
+        "video_to_video"
+      ],
+      "frames": [],
+      "video_required": true
     },
     {
       "id": "ref_video",
       "zh": "参考视频",
-      "en": "Reference video"
+      "en": "Reference video",
+      "aliases": [
+        "reference_video"
+      ],
+      "frames": [],
+      "ref_images_required": true
     },
     {
       "id": "start_end",
       "zh": "首尾帧",
-      "en": "First and last frame"
+      "en": "First and last frame",
+      "aliases": [
+        "first_last"
+      ],
+      "frames": [
+        "start",
+        "end"
+      ]
     },
     {
       "id": "multi_ref",
       "zh": "多参考",
-      "en": "Multi-reference"
+      "en": "Multi-reference",
+      "aliases": [],
+      "frames": [],
+      "ref_images_required": true
     },
     {
       "id": "multi_shot",
       "zh": "多镜头",
-      "en": "Multi-shot"
+      "en": "Multi-shot",
+      "aliases": [],
+      "frames": []
     }
   ],
   "profiles": [
@@ -44,8 +77,8 @@
       "id": "happywan@replicate",
       "model_id": "alibaba/happywan",
       "channel": "replicate",
-      "source_url": "https://replicate.com/alibaba/happywan",
-      "verified_at": "2026-12-11",
+      "source_url": "https://replicate.com/alibaba/happywan/api/schema",
+      "verified_at": "2026-12-12",
       "lang": "zh",
       "aliases": [
         "happywan"
@@ -160,12 +193,13 @@
         "aspect_ratio": "aspect_ratio",
         "prompt": "prompt",
         "negative_prompt": null,
-        "reference_images": "reference_image_urls",
-        "reference_videos": "reference_video_urls",
-        "reference_audios": "reference_audio_urls",
+        "reference_images": "reference_images",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
         "first_frame_image": "first_frame_image",
         "last_frame_image": "last_frame_image",
-        "task_type": "task_type"
+        "task_type": "task_type",
+        "generate_audio": "generate_audio"
       },
       "schema_version": 2,
       "zh": "HappyWan",
@@ -183,25 +217,16 @@
       "adapter_contract": {
         "model_id": "alibaba/happywan",
         "channel": "replicate",
-        "param_names": {
-          "duration": "duration",
-          "resolution": "resolution",
-          "aspect_ratio": "aspect_ratio",
-          "prompt": "prompt",
-          "negative_prompt": null,
-          "reference_images": "reference_image_urls",
-          "reference_videos": "reference_video_urls",
-          "reference_audios": "reference_audio_urls",
-          "first_frame_image": "first_frame_image",
-          "last_frame_image": "last_frame_image",
-          "task_type": "task_type"
-        },
         "verified_modes": [
           "t2v",
           "i2v",
           "ref_video",
           "start_end"
-        ]
+        ],
+        "evidence_url": "https://replicate.com/alibaba/happywan/api/schema",
+        "verified_at": "2026-12-12",
+        "evidence_kind": "offline_request_snapshot",
+        "sample_request_hash": "cce64d121680ad2a739472b85a857a618f8e55628be2a1f254b71900e007d5e5"
       }
     },
     {
@@ -331,25 +356,21 @@
       "adapter_contract": {
         "model_id": "wan2.7",
         "channel": "aliyun-bailian",
-        "param_names": {
-          "duration": "duration",
-          "resolution": "resolution",
-          "aspect_ratio": "aspect_ratio",
-          "prompt": "prompt",
-          "negative_prompt": "negative_prompt",
-          "reference_images": "reference_images",
-          "reference_videos": "reference_videos",
-          "reference_audios": "reference_audios",
-          "first_frame_image": "first_frame_image",
-          "last_frame_image": "last_frame_image",
-          "prompt_extend": "prompt_extend",
-          "fps": "fps"
-        },
         "verified_modes": [
           "t2v",
           "i2v",
           "start_end"
-        ]
+        ],
+        "evidence_url": "https://help.aliyun.com/zh/model-studio/text-to-video-api-reference",
+        "verified_at": "2026-12-11",
+        "evidence_kind": "offline_request_snapshot",
+        "sample_request_hash": "1da6c163ba89495dc4dcfd7df7a95d6f7f048fdf48b1391684346aac3a412ab7"
+      },
+      "adapter_format": "dashscope_video",
+      "mode_models": {
+        "t2v": "wan2.7-t2v",
+        "i2v": "wan2.7-i2v",
+        "start_end": "wan2.7-i2v"
       }
     },
     {
@@ -488,7 +509,7 @@
       },
       "reference_syntax": "<Subject N> / <Picture N> / <Video N> / <Audio N>",
       "prompt_template": "h3_six_section",
-      "source_verified": true,
+      "source_verified": false,
       "requirements": [
         {
           "requires_any": [
@@ -743,26 +764,16 @@
       "adapter_contract": {
         "model_id": "kling-video-v3",
         "channel": "fal",
-        "param_names": {
-          "duration": "duration",
-          "resolution": "resolution",
-          "aspect_ratio": "aspect_ratio",
-          "prompt": "prompt",
-          "negative_prompt": "negative_prompt",
-          "reference_images": "reference_images",
-          "reference_videos": "reference_videos",
-          "reference_audios": "reference_audios",
-          "first_frame_image": "first_frame_image",
-          "last_frame_image": "last_frame_image",
-          "cfg_scale": "cfg_scale",
-          "multi_prompt": "multi_prompt"
-        },
         "verified_modes": [
           "t2v",
           "i2v",
           "multi_ref",
           "multi_shot"
-        ]
+        ],
+        "evidence_url": "https://fal.ai/models/fal-ai/kling-video/v3/standard/image-to-video/api",
+        "verified_at": "2026-12-11",
+        "evidence_kind": "offline_request_snapshot",
+        "sample_request_hash": "7677883b74f4aff73956e1a430997337934d96c2df8dec89273fba70924a1acf"
       }
     },
     {

@@ -1,8 +1,9 @@
 import { auditGate } from "../audit-status.mjs"
 import { digest } from "./workflow.mjs"
+import { STAGE_ROLE_IDS } from "./roles.mjs"
 import { runProductionStage } from "./stage-engines.mjs"
 
-const ORDER = ["director", "camera", "performance"]
+const ORDER = Object.keys(STAGE_ROLE_IDS)
 
 export function persistStagePlan(working, stage, output) {
   if (!working || !output) return working
@@ -54,8 +55,8 @@ export async function runProductionPipeline({
     }
     result.output=output
     result.status="completed"
-    result.audit={...result.audit,original_status:gate.status,status:gate.status==="needs_review"?"passed_with_warnings":gate.status,
-      human_approval:{...approval,approved_at:new Date().toISOString()}}
+    result.audit={...result.audit,
+      human_approval:{...approval, stage_fingerprint:fingerprint, fingerprint:result.audit.fingerprint, approved_at:new Date().toISOString()}}
     delete working.pending_stage
     working.stage_reviews ||= {}
     working.stage_reviews[stage] = {approved:true, source, fingerprint:digest(result.output),audit:result.audit}

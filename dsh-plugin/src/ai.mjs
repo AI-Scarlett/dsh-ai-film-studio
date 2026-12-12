@@ -18,11 +18,37 @@ import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-pr
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "./production-constraints.mjs"
 import { developStory } from "./story-development.mjs"
 import { narrativePolicy, buildShortDramaLawsText } from "./rules-config.mjs"
-import { buildEventCoverageMatrix } from "./event-coverage.mjs"
+import { buildEventCoverageMatrix, EVENT_AUDIT_INSTRUCTION } from "./event-coverage.mjs"
+import { migrateProject, previewMigration } from "./project-migration.mjs"
 export { buildEventCoverageMatrix } from "./event-coverage.mjs"
 
 /** Default review dimensions when the caller does not supply criteria. */
 export const DEFAULT_CRITERIA = "商业定位、故事结构、开篇钩子、单集节奏、戏剧冲突、人物动机、情绪设计、反转悬念、对白、可拍摄性、逻辑连续性、合规原创、AI 可生成性"
+
+/** Shared audit entry point for every tool, browser route and automatic review. */
+export async function runProductionAudit(bridge, payload = {}, store = null) {
+  const source = payload.text ?? payload.artifact ?? payload.body ?? ""
+  const text = typeof source === "string" ? source : JSON.stringify(source)
+  if (!text.trim()) throw new LlmBridgeError("待检查内容为空", "BAD_REQUEST")
+  const projectId = String(payload.project_id || payload.projectId || "")
+  const stage = String(payload.stage || "production")
+  const context = { ...(payload.project || {}), ...(payload.context || {}) }
+  const startedAt = Date.now()
+  const audit = typeof bridge?.completeJson === "function"
+    ? await auditProductionArtifact({ bridge, stage, text, context, selection: payload.selection || payload.model, signal: payload.signal })
+    : { stage, status: "partial", findings: detectDeterministicFindings({ stage, text, context }), model_checked: false, errors: ["LLM_AUDIT_UNAVAILABLE"] }
+  const fingerprint = ProductionAuditStore.fingerprint(stage, text)
+  let auditRecord = null
+  if (store?.save) auditRecord = await store.save({ projectId, audit, fingerprint, sourceType: payload.source_type || payload.sourceType || "manual", sourceId: payload.source_id || "" })
+  try {
+    const status = String(audit.status || "partial")
+    bridge?.usageStore?.recordMetric?.({ project_id: projectId, stage: "audit_result:" + stage, vendor: "", modality: "audit", status,
+      input_chars: text.length, output_chars: JSON.stringify(audit).length, elapsed_ms: Date.now() - startedAt, retries: 0,
+      audit_blocked: ["blocked", "needs_review"].includes(status), observed_tokens: 0, token_count_status: "observed",
+      observed_cost_usd: 0, cost_status: "observed" })
+  } catch { /* audit telemetry must not hide its result */ }
+  return { ...audit, audit_record: auditRecord }
+}
 
 /**
  * The standard short-drama screenplay modules. Generation must produce every
@@ -312,7 +338,7 @@ function normalizeStructureCheck(value) {
 }
 
 /** Normalize one model answer into the scoring contract the page renders. */
-export function normalizeScore(payload) {
+export function normalizeScore(payload, { passThreshold = 80 } = {}) {
   const source = payload && typeof payload === "object" ? payload : {}
   const dimensionsRaw = source.dimensions && typeof source.dimensions === "object" ? source.dimensions : {}
   const dimensions = {}
@@ -339,7 +365,8 @@ export function normalizeScore(payload) {
       if (aiRaw[key] !== undefined) aiCheck[key] = aiRaw[key] === true || aiRaw[key] === "true" || aiRaw[key] === "通过" || aiRaw[key] === "pass"
     }
   }
-  const threshold = 80
+  const threshold = Number.isFinite(Number(passThreshold)) && Number(passThreshold) >= 0 && Number(passThreshold) <= 100
+    ? Number(passThreshold) : 80
   const dimensionsMissing = SCREENPLAY_QUALITY_STANDARDS
     .filter((item) => typeof dimensions[item.key] !== "number")
     .map((item) => item.name)
@@ -365,6 +392,11 @@ export function normalizeScore(payload) {
     passed: contentOk && missingModules.length === 0 && aiCheckComplete,
     strengths: asList(source.strengths ?? source["优点"] ?? source["亮点"]),
     problems: asList(source.problems ?? source.issues ?? source["问题"] ?? source["缺点"]),
+    problem_issues: asList(source.problems ?? source.issues ?? source["问题"] ?? source["缺点"]).map((item, index) =>
+      item && typeof item === "object"
+        ? { code: String(item.code || "SCREENPLAY_QUALITY"), severity: String(item.severity || "review"),
+          field: String(item.field || ""), evidence: String(item.evidence || ""), message: String(item.message || item.text || "").slice(0, 1000) }
+        : { code: "SCREENPLAY_QUALITY_" + (index + 1), severity: "review", field: "", evidence: "", message: String(item || "").slice(0, 1000) }),
     suggestions: asList(source.suggestions ?? source["建议"] ?? source["优化建议"]),
     summary: typeof source.summary === "string" ? source.summary : "",
   }
@@ -434,7 +466,9 @@ export async function scoreScreenplay(bridge, request = {}) {
     eraLock: request.era_env_lock || request.story_development?.bible?.era_env_lock,
     narrative: request.narrative,
   })
-  const runFingerprint = createHash("sha256").update(JSON.stringify({ body, title: request.title || "", criteria: request.criteria || "", genre: request.genre || "", eraLock: request.era_env_lock || request.story_development?.bible?.era_env_lock || null, narrative: request.narrative || null, models })).digest("hex")
+  const requestedThreshold = Number(request.passThreshold ?? request.quality_thresholds?.screenplay_pass ?? request.project?.quality_thresholds?.screenplay_pass ?? 80)
+  const passThreshold = Number.isFinite(requestedThreshold) && requestedThreshold >= 0 && requestedThreshold <= 100 ? requestedThreshold : 80
+  const runFingerprint = createHash("sha256").update(JSON.stringify({ body, title: request.title || "", criteria: request.criteria || "", genre: request.genre || "", eraLock: request.era_env_lock || request.story_development?.bible?.era_env_lock || null, narrative: request.narrative || null, models, passThreshold })).digest("hex")
   const cached = request.scoreStore?.cachedScore?.(runFingerprint)
   if (cached) return { ...cached, cached: true }
   const results = await Promise.all(models.map(async (selection) => {
@@ -453,7 +487,7 @@ export async function scoreScreenplay(bridge, request = {}) {
         label: `评分 ${label}`,
         retryOnSyntaxError: true,
       })
-      const normalized = normalizeScore(payload)
+      const normalized = normalizeScore(payload, { passThreshold })
       if (normalized.structure_check.length === 0) {
         // The model ignored the structure checklist; still run a local text
         // audit so the page never silently loses the required-module check.
@@ -493,7 +527,7 @@ export async function scoreScreenplay(bridge, request = {}) {
       return values.length > 1 && Math.max(...values) - Math.min(...values) > 15
     }) : [],
     average: average(successful.map((item) => item.score)),
-    pass_threshold: 80,
+    pass_threshold: passThreshold,
     compliance_veto: successful.some((item) => item.compliance_veto),
     format_ok: successful.length > 0 && successful.every((item) => item.format_ok),
     ai_check_complete: successful.length > 0 && successful.every((item) => item.ai_check_complete),
@@ -815,10 +849,28 @@ ${seed}
 }
 
 export async function writeScreenplay(bridge, request = {}) {
+  request = { ...request }
   const mode = request.mode === "revise" ? "revise" : "create"
   const selection = normalizeSelection(request.model) || bridge.current()
   if (!selection) throw new LlmBridgeError("没有可用的 AI 编剧模型", "LLM_NO_MODEL")
-  if (request.story_development && request.story_development.status !== "COMPLETED") {
+  const suppliedHandoff = request.story_handoff || request.story_development?.handoff?.screenwriter
+  const projectId = String(request.project_id || request.projectId || request.project?.project_id || "")
+  if ((suppliedHandoff || projectId && request.readProject) && (!projectId || typeof request.readProject !== "function")) {
+    throw new LlmBridgeError("编剧交接必须通过 project_id 回读已保存故事状态，不能只提交 handoff 文本", "STORY_HANDOFF_LOOKUP_REQUIRED")
+  }
+  if (projectId && typeof request.readProject === "function") {
+    const savedProject = await request.readProject(projectId)
+    const savedStory = savedProject?.story_development || null
+    if ((suppliedHandoff || savedStory) && String(savedStory?.status || "").toUpperCase() !== "COMPLETED") {
+      throw new LlmBridgeError("项目中保存的故事开发状态尚未 COMPLETED，不能进入编剧", "STORY_DEVELOPMENT_INCOMPLETE")
+    }
+    if (suppliedHandoff || savedStory) {
+      if (!savedStory?.handoff?.screenwriter) throw new LlmBridgeError("已保存故事缺少编剧交接包", "STORY_HANDOFF_MISSING")
+      request.story_development = savedStory
+      request.story_handoff = savedStory.handoff.screenwriter
+    }
+  }
+  if (request.story_development && String(request.story_development.status || "").toUpperCase() !== "COMPLETED") {
     throw new LlmBridgeError("故事开发未完成，不能进入编剧", "STORY_DEVELOPMENT_INCOMPLETE")
   }
   assertEraLockRequest(request)
@@ -1266,6 +1318,8 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
       state_lock_id: stateLock?.scene_id || "",
       state_lock_valid: Boolean(stateLock?.valid),
       beat_id: String(item?.beat_id || ""),
+      event_id: String(item?.event_id || ""),
+      event_ids: Array.isArray(item?.event_ids) ? [...new Set(item.event_ids.map(String).filter(Boolean))] : [],
       beat_type: beatType,
       narrative_purpose: String(item?.narrative_purpose || item?.purpose || ""),
       blocking_summary: String(item?.blocking_summary || ""),
@@ -1300,6 +1354,7 @@ export function normalizeDecomposition(payload, { title, body, model } = {}) {
     items,
     scenes,
     beats,
+    visual_events: Array.isArray(source.visual_events) ? source.visual_events : [],
     shots,
     decomposition: {
       screenplay: { title: screenplay.title, body_chars: screenplay.body.length },
@@ -1375,7 +1430,7 @@ const DECOMPOSE_SHOT_RANGES = {
   "8-10s+": "8-10 秒+：长台词/情绪释放/复杂动作",
 }
 
-function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, languageBrief = "", durationBudget = "auto", worldBrief = "", prefindings = [] }) {
+function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, languageBrief = "", durationBudget = "auto", worldBrief = "", prefindings = [], visualEvents = [] }) {
   const rules = compact
     ? `1. 台词只保留 speaker、at、text；对白、独白、旁白、画外音都要拆，独白/旁白 speaker 写「独白」或角色名；
 2. characters/items/scenes 只保留 name（characters 可选填简短 ethnicity 与 cultural_style），description 留空字符串；
@@ -1394,6 +1449,7 @@ function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, langua
 按这个区间拆镜头（duration_sec 必须是秒的整数，禁止小数点）。台词/独白放不下时，优先延长到区间上限；仍放不下再拆镜，不要为了套时长删台词。
 【全流程生产硬约束】只依赖源剧本和已批准资产；服装与人物外貌连续；动作、道具和环境状态连续；不得新增无依据事实。缺少依据时标待确认。
 ${prefindings.length ? `【上游逻辑候选（不能静默丢弃；拆镜须保留 source anchor，必要时标待确认）】\n${JSON.stringify(prefindings).slice(0, 4000)}\n` : ""}
+${visualEvents.length ? `【已批准故事视觉事件（逐条保留 event_id，按剧情顺序分配到一个或多个镜头；不得改写事件意义）】\n${EVENT_AUDIT_INSTRUCTION}\n${JSON.stringify(visualEvents).slice(0, 12000)}\n` : ""}
 ${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}${index === 1 ? "【开场硬约束】承接剧本第一个叙事节拍，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
 {
   "dialogues": [{"speaker": "人物1", "at": "00:00", "text": "台词"}],
@@ -1569,7 +1625,11 @@ export function buildSceneRegistry(merged) {
   const byId = new Map((merged.scenes || []).map((scene) => [String(scene.id || scene.scene_id || ""), scene]))
   for (const shot of merged.shots || []) {
     const sceneId = String(shot.scene_id || shot.scene || "")
-    const scene = byId.get(sceneId) || (merged.scenes || []).find((item) => item.name === sceneId)
+    const nameMatches = byId.has(sceneId) ? [] : (merged.scenes || []).filter((item) => String(item.name || "").trim() === sceneId)
+    if (nameMatches.length > 1) {
+      throw new LlmBridgeError(`场景名称“${sceneId}”对应多个 scene_id，请在分镜中显式指定 scene_id`, "AMBIGUOUS_SCENE_NAME")
+    }
+    const scene = byId.get(sceneId) || nameMatches[0]
     const id = String(scene?.id || scene?.scene_id || sceneId)
     if (!id) continue
     if (!registry.has(id)) registry.set(id, { scene_id: id, scene_name: scene?.name || sceneId, opening_anchor: scene?.opening_anchor || {}, characters: [], last_end_state: "" })
@@ -1707,6 +1767,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
   if (!selection) throw new LlmBridgeError("没有可用的拆解模型", "LLM_NO_MODEL")
   const title = String(request.title || "未命名剧本")
   const durationBudget = DECOMPOSE_SHOT_RANGES[request.duration_budget] ? request.duration_budget : "auto"
+  const visualEvents = Array.isArray(request.visual_events) ? request.visual_events.filter(item => item && typeof item === "object") : []
   const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
   const languageBrief = buildLanguageBrief({
     genreIds: Array.isArray(request.genres) ? request.genres : [],
@@ -1730,7 +1791,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
   })
   const checkpointPath = decomposeCheckpointPath(request, body)
   const checkpointId = createHash("sha256").update(`${request.projectId || ""}:${body}`).digest("hex").slice(0, 32)
-  const checkpointInputHash = createHash("sha256").update(JSON.stringify({ body, model: selection, durationBudget, genres: request.genres || [], style: request.style || "" })).digest("hex")
+  const checkpointInputHash = createHash("sha256").update(JSON.stringify({ body, model: selection, durationBudget, genres: request.genres || [], style: request.style || "", visualEvents })).digest("hex")
   const checkpoint = request.resume ? loadDecomposeCheckpoint(checkpointPath, request.checkpointStore, checkpointId, checkpointInputHash) : null
   const resumable = checkpoint && checkpoint.chunks.length === chunks.length ? checkpoint : null
   const merged = resumable
@@ -1806,7 +1867,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
     const call = (compact) => bridge.completeJson({
       selection,
       system: DECOMPOSE_SYSTEM,
-      prompt: `${relay}${productionPromptContext}${buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, worldBrief, prefindings: upstreamFindings })}`,
+      prompt: `${relay}${productionPromptContext}${buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, worldBrief, prefindings: upstreamFindings, visualEvents })}`,
       signal: request.signal,
       maxTokens: compact ? 8192 : 16384,
       label,
@@ -1883,8 +1944,51 @@ export async function decomposeScreenplay(bridge, request = {}) {
   if (document.shots.length === 0 && document.dialogues.length === 0 && document.characters.length === 0) {
     throw new LlmBridgeError("剧本拆解没有返回可用内容", "LLM_EMPTY")
   }
+  document.visual_events = visualEvents
+  const knownAssets = request.knownAssets || request.known_assets || request.assets || {
+    characters: request.characters || [], scenes: request.locations || [], props: request.props || [],
+  }
+  const inspectEventCoverage = () => buildEventCoverageMatrix({ visual_events: visualEvents, shots: document.shots, knownAssets })
+  const eventFailures = matrix => [
+    ...matrix.missing_events.map(id => `missing_event:${id}`),
+    ...matrix.duplicate_event_ids.map(id => `duplicate_event:${id}`),
+    ...matrix.unknown_event_refs.map(row => `unknown_event:${row.event_id}@${row.shot_id}`),
+    ...matrix.unknown_asset_refs.map(row => `unknown_asset:${row.asset_kind}/${row.asset_id}@${row.shot_id}`),
+    ...matrix.unmapped_shots.map(id => `unmapped_shot:${id}`),
+    ...matrix.out_of_order_events.map(row => `event_order:${row.event_id}@${row.shot_id}`),
+  ]
+  let eventCoverage = inspectEventCoverage()
+  let coverageFailures = eventFailures(eventCoverage)
+  let repairAttempted = false
+  if (visualEvents.length && coverageFailures.length && typeof bridge.completeJson === "function") {
+    repairAttempted = true
+    report({ stage: "eventCoverageRepair", message: `拆解阶段发现 ${coverageFailures.length} 个剧情事件/资产映射问题，进行一次定向修复` })
+    try {
+      const repaired = await bridge.completeJson({ selection,
+        system: "你是分镜覆盖修复器。只能修复现有 shots 的 event_id/event_ids、scene_id、beat_id、action、image_description、start_state、end_state 与 narrative_purpose。必须保留镜头数量、剧本原文和人物/道具 ID；不能编造未知资产或剧情。只返回 {shots:[...]}，每项包含 shot_id 与本次修复字段。",
+        prompt: `批准故事事件：\n${JSON.stringify(visualEvents).slice(0,12000)}\n\n已知资产：\n${JSON.stringify(knownAssets).slice(0,8000)}\n\n现有镜头：\n${JSON.stringify(document.shots).slice(0,24000)}\n\n覆盖失败：\n${JSON.stringify(coverageFailures)}\n\n${EVENT_AUDIT_INSTRUCTION}`,
+        signal: request.signal, maxTokens: 8192, temperature: 0.1, label: "拆解 · 事件覆盖定向修复" })
+      const patchRows = Array.isArray(repaired?.shots) ? repaired.shots : []
+      const byId = new Map(patchRows.filter(row => row && typeof row === "object").map(row => [String(row.shot_id || row.id || ""), row]))
+      document.shots = document.shots.map(shot => {
+        const update = byId.get(String(shot.id || shot.shot_id || ""))
+        return update ? { ...shot, ...update, id: shot.id, shot_id: shot.shot_id || shot.id } : shot
+      })
+      eventCoverage = inspectEventCoverage()
+      coverageFailures = eventFailures(eventCoverage)
+    } catch (error) {
+      coverageFailures.push(`repair_failed:${error.code || error.message}`)
+    }
+  }
+  document.event_coverage = { ...eventCoverage, repair_attempted: repairAttempted, failures: coverageFailures }
+  document.coverage_failures = coverageFailures
+  report({ stage: "eventCoverage", matrix: document.event_coverage, message: coverageFailures.length ? `事件覆盖仍有 ${coverageFailures.length} 项失败` : "拆解阶段事件覆盖通过" })
+  if (coverageFailures.length) {
+    document.analysis.status = "blocked"
+    document.analysis.summary += `；剧情事件覆盖未通过 ${coverageFailures.length} 项`
+  }
   if (document.delivery_blocked) {
-    document.coverage = auditDecompositionCoverage(document)
+    document.coverage = { ...auditDecompositionCoverage(document), event_coverage: document.event_coverage, failures: coverageFailures }
     const stateLockMessage = `场次状态锁不合格，已打回编剧：${(document.state_lock_errors || []).map((item) => item.scene_id).filter(Boolean).join("、") || "缺少时间/地点/天气/服装/手持物或承接上一场状态"}`
     document.analysis.status = "blocked"
     document.analysis.summary = `${document.analysis.summary}；${stateLockMessage}`
@@ -1892,7 +1996,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
     clearDecomposeCheckpoint(checkpointPath)
     return document
   }
-  document.coverage = repairDialogueCoverage(document)
+  document.coverage = { ...repairDialogueCoverage(document), event_coverage: document.event_coverage, failures: coverageFailures }
   document.constraint_preflight = { stage: "breakdown", findings: upstreamFindings }
   document.constraint_audit = typeof bridge.completeJson === "function"
     ? await auditProductionArtifact({
@@ -1918,7 +2022,8 @@ export async function decomposeScreenplay(bridge, request = {}) {
   return document
 }
 
-export function createAiHandler({ connection, bridge, logger, auditStore = null, jobStore = null, scoreStore = null, readProject = null }) {
+export function createAiHandler({ connection, bridge, logger, auditStore = null, jobStore = null, scoreStore = null,
+  readProject = null, readStoryboard = null, writeProject = null }) {
   // Jobs are indexed durably when the caller provides the storyboard SQLite store.
   const jobs = new Map()
   const JOB_TTL_MS = 2 * 60 * 60 * 1000
@@ -1945,42 +2050,7 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null,
     jobs.set(id, job)
     persistJob(job)
     const runTask = () => kind === "audit"
-      ? (async () => {
-        const project = payload?.project && typeof payload.project === "object" ? payload.project : null
-        const text = String(payload?.text ?? payload?.body ?? "")
-        if (!text.trim()) throw new LlmBridgeError("待检查内容为空", "BAD_REQUEST")
-        const context = { ...(project || {}), ...(payload?.context || {}) }
-        const baseAudit = typeof bridge.completeJson === "function"
-          ? await auditProductionArtifact({ bridge, stage: payload?.stage || "screenplay", text, context, selection: payload?.model || payload?.selection })
-          : { stage: payload?.stage || "screenplay", status: "partial", findings: detectDeterministicFindings({ stage: payload?.stage || "screenplay", text, context }), model_checked: false, errors: ["LLM_AUDIT_UNAVAILABLE"] }
-        const auditedSource = payload?.source_id || payload?.sourceType || "manual"
-        let postflight = null
-        if (text && payload?.disableRepair !== true && payload?.allowRepair === true && (baseAudit.status === "blocked" || (baseAudit.findings || []).some((item) => item.severity === "review")) && normalizeSelection(payload?.repairModel || payload?.model)) {
-          const repair = await bridge.completeJson({
-            selection: normalizeSelection(payload.repairModel || payload.model),
-            system: `${PRODUCTION_CONSTRAINTS}\\n你是最小编辑修复器。只能修正 findings 中被逐字 evidence 证实的问题；不得删剧情、台词、人物、场次或新增无依据事实。拿不准时原样保留。输出 JSON：{\\"text\\":\\"修复后的完整原文\\",\\"changes\\":[\\"修改说明\\"]}`,
-            prompt: `阶段：${payload.stage || "screenplay"}\\n原文：\\n${text}\\n\\n有证据的问题：\\n${JSON.stringify(baseAudit.findings)}\\n\\n上游上下文：\\n${JSON.stringify(payload.context || project || {}).slice(0, 12000)}`,
-            signal: payload.signal,
-            maxTokens: 8192,
-            label: "生产逻辑约束 · 最小修复",
-          })
-          const repairedText = String(repair?.text || "")
-          if (repairedText && repairedText !== text) {
-            postflight = await auditProductionArtifact({
-              bridge,
-              stage: payload.stage || "screenplay",
-              text: repairedText,
-              context: { ...(project || {}), ...(payload.context || {}) },
-              selection: payload.model || payload.repairModel,
-              signal: payload.signal,
-            })
-            const record = auditStore?.save ? await auditStore.save({ projectId: payload?.project_id || payload?.projectId || "", audit: baseAudit, fingerprint: ProductionAuditStore.fingerprint(baseAudit.stage, text), sourceType: auditedSource, sourceId: payload?.source_id || "" }) : null
-           return { ...baseAudit, audit_record: record, repair: { changed: true, changes: Array.isArray(repair.changes) ? repair.changes.slice(0, 20) : [], text: repairedText, postflight } }
-          }
-        }
-        const record = auditStore?.save ? await auditStore.save({ projectId: payload?.project_id || payload?.projectId || "", audit: baseAudit, fingerprint: ProductionAuditStore.fingerprint(baseAudit.stage, text), sourceType: auditedSource, sourceId: payload?.source_id || "" }) : null
-        return { ...baseAudit, audit_record: record, repair: { changed: false, reason: "无可安全自动修复的问题，或未提供修复模型。", postflight } }
-      })()
+      ? runProductionAudit(bridge, { ...payload, stage: payload?.stage || "screenplay" }, auditStore)
       : kind === "synopsis"
         ? writeStorySynopsis(bridge, payload)
       : kind === "story_development"
@@ -1996,6 +2066,10 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null,
           return decomposeScreenplay(bridge, {
             ...payload,
             ...gate,
+            visual_events: project.story_development?.bible?.visual_events || payload.visual_events || [],
+            knownAssets: { characters: [...(project.assets?.characters || []), ...(project.characters || [])],
+              scenes: [...(project.assets?.scenes || []), ...(project.locations || [])],
+              props: [...(project.assets?.props || []), ...(project.items || [])] },
             onProgress: (progress) => { job.progress = { ...progress, at: Date.now() }; persistJob(job) },
             projectId,
             checkpointStore: jobStore,
@@ -2008,6 +2082,7 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null,
             ? writeScreenplay(bridge, {
           ...payload,
           projectId: payload?.project_id || payload?.projectId || "",
+          readProject,
           saveAudit: async ({ audit, stage, text, projectId, sourceId }) => auditStore?.save ? auditStore.save({ projectId, audit, fingerprint: ProductionAuditStore.fingerprint(stage, text), sourceType: "auto", sourceId: sourceId || `writer:${payload?.mode || "create"}` }) : null,
         })
             : optimizeScreenplay(bridge, payload)
@@ -2079,6 +2154,35 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null,
         send(res, 200, { ok: true, result: { document, coverage } })
         return
       }
+      if (req.method === "POST" && path === "/migration") {
+        const payload = await readJsonBody(req, 4 * 1024 * 1024)
+        const projectId = String(payload?.project_id || "")
+        if (!projectId || typeof readProject !== "function") {
+          send(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "必须提供可读取的 project_id" } })
+          return
+        }
+        const project = await readProject(projectId)
+        if (String(project.project_id) !== projectId) throw Object.assign(new Error("项目标识不匹配"), { code: "PROJECT_MISMATCH", status: 409 })
+        const board = typeof readStoryboard === "function" ? await readStoryboard(projectId) : null
+        if (Array.isArray(board?.shots)) project.storyboard_shots = board.shots
+        const preview = previewMigration(project, board)
+        if (payload.action === "preview") {
+          send(res, 200, { ok: true, result: { preview, project_revision: project.revision, complete: preview.complete === true } })
+          return
+        }
+        if (payload.action !== "apply" || typeof writeProject !== "function") {
+          send(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "action 必须是 preview 或 apply，且项目写入接口可用" } })
+          return
+        }
+        if (Number(payload.base_revision) !== Number(project.revision)) {
+          send(res, 409, { ok: false, error: { code: "REVISION_CONFLICT", message: "项目在预览后发生变化，请重新预览" } })
+          return
+        }
+        const migration = migrateProject(project, preview, payload.review || null)
+        await writeProject(projectId, { ...project, expected_revision: project.revision })
+        send(res, 200, { ok: true, result: { migration, project_revision: Number(project.revision) + 1 } })
+        return
+      }
       if (req.method === "GET" && path === "/audits") {
         const projectId = url.searchParams.get("project_id") || ""
         send(res, 200, { ok: true, result: { audits: auditStore?.list?.(projectId) || [] } })
@@ -2122,13 +2226,7 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null,
       if (req.method === "POST" && path === "/audit-sync") {
         const payload = await readJsonBody(req, 2 * 1024 * 1024)
         if (!bridge) { send(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } }); return }
-        const text = String(payload?.text ?? payload?.body ?? "")
-        const runAudit = () => auditProductionArtifact({ bridge, stage: payload?.stage, text, context: payload?.context || {}, selection: payload?.model || payload?.selection })
-        const projectId = String(payload?.project_id || payload?.projectId || "")
-        const audit = typeof bridge.withContext === "function"
-          ? await bridge.withContext({ projectId, stage: payload?.stage || "audit-sync", budgetChars: payload?.budget_chars }, runAudit)
-          : await runAudit()
-        const result = await auditStore.save({ projectId, audit, fingerprint: ProductionAuditStore.fingerprint(audit.stage, text), sourceType: payload?.source_type || "manual", sourceId: payload?.source_id || "" })
+        const result = await runProductionAudit(bridge, { ...payload, stage: payload?.stage || "audit-sync" }, auditStore)
         send(res, 200, { ok: true, result }); return
       }
       if (req.method === "GET" && path === "/models") {
@@ -2172,7 +2270,7 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null,
           return
         }
         if (path === "/writer") {
-          send(res, 200, { ok: true, result: await writeScreenplay(bridge, payload) })
+          send(res, 200, { ok: true, result: await writeScreenplay(bridge, { ...payload, readProject }) })
           return
         }
         send(res, 200, { ok: true, result: await optimizeScreenplay(bridge, payload) })

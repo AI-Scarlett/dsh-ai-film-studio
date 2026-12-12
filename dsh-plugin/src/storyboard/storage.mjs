@@ -1,23 +1,14 @@
-/**
- * Storyboard Studio local persistence.
- *
- * Three JSON documents under one plugin data directory: the project library
- * (scripts, assets and shots per project), the feed-learning library, and the
- * cross-project locked asset library. Writes are atomic (temporary file plus
- * rename) so an interrupted save cannot leave a half-written library behind,
- * and every read repairs a missing or malformed document to its initial shape
- * instead of failing the page.
- */
+/** SQLite owns storyboard projects and libraries. Old JSON documents are imported once. */
 
 import { inspectReferencePng } from "./reference-png.mjs"
 import { deriveReferenceRole,referenceErrors } from "./reference-policy.mjs"
 import { createHash, randomUUID } from 'node:crypto'
-import { DatabaseSync } from 'node:sqlite'
-import { access, copyFile, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createArtifact } from '../artifact-contracts.mjs'
-import { PROJECT_DB_SCHEMA, recordOutcomeFeedback, outcomeRates, recordRunMetric, summarizeRunMetrics, getScoreCache, saveScoreCache, recordScoreCalibration, scoreCalibrationSummary, getPromptCompileCache, savePromptCompileCache } from '../project-db.mjs'
+import { openProjectDb, normalizeProjectAssets, transaction, saveArtifact, saveJobRecord, markInterruptedJobs, cleanupJobs, listArtifacts, saveCheckpoint, loadCheckpoint, recordOutcomeFeedback, outcomeRates, recordRunMetric, summarizeRunMetrics, getScoreCache, saveScoreCache, recordScoreCalibration, scoreCalibrationSummary, getPromptCompileCache, savePromptCompileCache } from '../project-db.mjs'
 
 const INITIAL = {
   projects: { version: 1, schema_version: 2, items: {} },
@@ -49,6 +40,26 @@ export function categoryKey(taxonomy = {}) {
   ].join(' · ')
 }
 
+function bindFrameReviews(project) {
+  const latest = new Map()
+  for (const frame of project.frame_images || []) {
+    const key = frame.shot_id + "/" + frame.boundary
+    const previous = latest.get(key)
+    if (!Number.isInteger(frame.version) || frame.version < 1) frame.version = (previous?.version || 0) + 1
+    if (!previous || previous.version <= frame.version) latest.set(key, frame)
+  }
+  for (const shot of project.shots || []) {
+    for (const [side, field] of [["start", "first"], ["end", "last"]]) {
+      const frame = latest.get((shot.shot_id || shot.id) + "/" + side)
+      if (!frame) continue
+      const matches = !frame.invalidated_at && shot[field + "_frame_sha256"] === frame.sha256
+      shot[field + "_frame_review_status"] = matches ? frame.review_status : "pending"
+      shot[field + "_frame_version"] = frame.version
+    }
+  }
+  return project
+}
+
 export class StorageManager {
   /** @param {object} config plugin config (`dataDir`). */
   constructor(config = {}) {
@@ -56,151 +67,108 @@ export class StorageManager {
     this.referenceRoots = [...new Set([this.dir, ...(Array.isArray(config.referenceRoots) ? config.referenceRoots : []).map((item) => resolve(String(item)))])]
     this.legacyDir = String(config.legacyDataDir || '')
     this.goldenThreshold = 15
-    this.state = JSON.parse(JSON.stringify(INITIAL))
-    this.pending = new Map()
     this.db = null
   }
 
-  /** Path of one document inside the data directory. */
-  #path(name) {
-    return join(this.dir, `${name}.json`)
-  }
-
-  /** Create the directory and load every document, repairing what is broken. */
   async open() {
+    if (this.db) return this
+    if (!this.opening) this.opening = this.#openDatabase().finally(() => { this.opening = null })
+    return this.opening
+  }
+
+  async #openDatabase() {
     await mkdir(this.dir, { recursive: true })
-    if (this.legacyDir && this.legacyDir !== this.dir) {
-      for (const name of ['projects.json', 'learned.json', 'assets.json']) {
-        try { await access(this.#path(name.replace(/\.json$/, ''))) } catch {
-          try { await copyFile(join(this.legacyDir, name), join(this.dir, name)) } catch { /* no legacy document */ }
+    const db = openProjectDb(this.dir)
+    try {
+      if (!db.prepare("SELECT 1 FROM meta WHERE key='storyboard_sqlite_import_v1'").get()) {
+        const [projects, learned, assets] = await Promise.all(
+          ["projects", "learned", "assets"].map(name => this.#readLegacy(name)))
+        const legacy = this.legacyDir && join(this.legacyDir, "film-studio.sqlite")
+        const attach = legacy && resolve(this.legacyDir) !== resolve(this.dir) && existsSync(legacy)
+        if (attach) db.prepare("ATTACH DATABASE ? AS legacy_storyboard").run(legacy)
+        try {
+          transaction(db, () => {
+            if (db.prepare("SELECT 1 FROM meta WHERE key='storyboard_sqlite_import_v1'").get()) return
+            if (attach) this.#importTables(db)
+            const upsert = db.prepare(`INSERT INTO projects_index(id,document,updated_at) VALUES(?,?,?)
+              ON CONFLICT(id) DO UPDATE SET document=excluded.document,updated_at=excluded.updated_at
+              WHERE COALESCE(json_extract(excluded.document,'$.version'),0)>COALESCE(json_extract(projects_index.document,'$.version'),0)
+                 OR (COALESCE(json_extract(excluded.document,'$.version'),0)=COALESCE(json_extract(projects_index.document,'$.version'),0)
+                    AND excluded.updated_at>projects_index.updated_at)`)
+            for (const [key, project] of Object.entries(projects.items)) {
+              if (!project || typeof project !== 'object') throw new Error('invalid storyboard project in legacy library')
+              project.id ||= key
+              project.assets = normalizeProjectAssets(project.assets)
+              upsert.run(project.id, JSON.stringify(project), project.updatedAt || '')
+            }
+            const insert = db.prepare("INSERT OR IGNORE INTO storyboard_libraries(name,document) VALUES(?,?)")
+            for (const [key, value] of Object.entries({ learned, assets })) insert.run(key, JSON.stringify(value))
+            db.exec("INSERT OR REPLACE INTO meta(key,value) VALUES('storyboard_sqlite_import_v1','1')")
+          })
+        } finally { if (attach) db.exec("DETACH DATABASE legacy_storyboard") }
+      }
+      this.db = db
+      this.goldenThreshold = Number(this.#library('learned').goldenThreshold) || 15
+      markInterruptedJobs(db)
+      cleanupJobs(db)
+      this.cleanupTimer = setInterval(() => {
+        if (this.db && this.db.isOpen !== false) {
+          try { cleanupJobs(this.db) } catch (error) { this.cleanupError = error.message }
         }
-      }
-    }
-    if (!this.db) {
-      this.db = new DatabaseSync(join(this.dir, 'film-studio.sqlite'))
-      this.db.exec(PROJECT_DB_SCHEMA)
-      const metricColumns = this.db.prepare("PRAGMA table_info(run_metrics)").all().map((row) => row.name)
-      for (const [column, definition] of [
-        ['observed_tokens', 'INTEGER'], ['estimated_tokens', 'INTEGER'], ['token_count_status', "TEXT NOT NULL DEFAULT 'unknown'"],
-        ['tokenizer_id', "TEXT NOT NULL DEFAULT ''"], ['observed_cost_usd', 'REAL'], ['estimated_cost_usd', 'REAL'],
-        ['cost_status', "TEXT NOT NULL DEFAULT 'unknown'"], ['pricing_id', "TEXT NOT NULL DEFAULT ''"],
-      ]) if (!metricColumns.includes(column)) this.db.exec(`ALTER TABLE run_metrics ADD COLUMN ${column} ${definition}`)
-      this.#migrateLegacyDatabase()
-      const schema = this.db.prepare("SELECT value FROM meta WHERE key='storyboard_schema_version'").get()
-      if (!schema) this.db.prepare("INSERT INTO meta(key,value) VALUES('storyboard_schema_version','2')").run()
-      else if (Number(schema.value) < 2) this.db.prepare("UPDATE meta SET value='2' WHERE key='storyboard_schema_version'").run()
-      const upsert = this.db.prepare(`INSERT OR IGNORE INTO projects_index(id,document,updated_at) VALUES(?,?,?)`)
-      for (const project of Object.values(this.state.projects.items || {})) {
-        upsert.run(project.id, JSON.stringify(project), project.updatedAt || '')
-      }
-    }
-    const [projects, learned, assets] = await Promise.all([
-      this.#read('projects'),
-      this.#read('learned'),
-      this.#read('assets'),
-    ])
-    this.state = { projects, learned, assets }
-    this.goldenThreshold = Number(learned.goldenThreshold) > 0 ? Number(learned.goldenThreshold) : 15
-    return this
-  }
-
-  async #read(name) {
-    const initial = INITIAL[name]
-    try {
-      const text = await readFile(this.#path(name), 'utf8')
-      const parsed = JSON.parse(text)
-      if (!parsed || typeof parsed !== 'object') return JSON.parse(JSON.stringify(initial))
-      const merged = { ...JSON.parse(JSON.stringify(initial)), ...parsed, schema_version: 2 }
-      return merged
-    } catch {
-      return JSON.parse(JSON.stringify(initial))
-    }
-  }
-
-  #migrateLegacyDatabase() {
-    if (!this.legacyDir || this.legacyDir === this.dir) return
-    const legacy = join(this.legacyDir, 'film-studio.sqlite')
-    try {
-      const escaped = legacy.replaceAll("'", "''")
-      this.db.exec(`ATTACH DATABASE '${escaped}' AS legacy_storyboard`)
-      for (const table of ['projects_index', 'jobs', 'artifacts', 'artifact_dependencies', 'checkpoints', 'outcome_feedback', 'learned_prompt_links', 'run_metrics', 'score_cache', 'learned_genes', 'score_calibration']) {
-        try { this.db.exec(`INSERT OR IGNORE INTO main.${table} SELECT * FROM legacy_storyboard.${table}`) }
-        catch (error) { if (!/no such table/i.test(String(error?.message || error))) throw error }
-      }
-      this.db.exec('DETACH DATABASE legacy_storyboard')
+      }, 86400_000)
+      this.cleanupTimer.unref()
+      return this
     } catch (error) {
-      try { this.db.exec('DETACH DATABASE legacy_storyboard') } catch { /* not attached */ }
-      if (!/unable to open database file/i.test(String(error?.message || error))) throw error
+      this.db = null
+      db.close()
+      throw error
     }
   }
 
-  async #flush(name) {
-    const document = this.state[name]
-    const target = this.#path(name)
-    const temporary = `${target}.${process.pid}.tmp`
-    await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
-    await rename(temporary, target)
-    const readBack = JSON.parse(await readFile(target, 'utf8'))
-    if (Number(readBack.schema_version) !== 2) throw new Error(`storyboard ${name} JSON readback schema mismatch`)
-    if (name === 'projects' && this.db) {
-      const upsert = this.db.prepare(`INSERT INTO projects_index (id, document, updated_at) VALUES (?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET document=excluded.document, updated_at=excluded.updated_at`)
-      this.db.exec('BEGIN')
+  close() {
+    clearInterval(this.cleanupTimer)
+    if (this.db && this.db.isOpen !== false) this.db.close()
+    this.db = null
+  }
+
+  async #readLegacy(name) {
+    for (const dir of new Set([this.dir, this.legacyDir].filter(Boolean))) {
       try {
-        for (const project of Object.values(document.items || {})) {
-          upsert.run(project.id, JSON.stringify(project), project.updatedAt || '')
-          const row = this.db.prepare('SELECT document FROM projects_index WHERE id=?').get(project.id)
-          if (!row || JSON.stringify(JSON.parse(row.document)) !== JSON.stringify(project)) throw new Error(`storyboard JSON/SQLite mirror mismatch for ${project.id}`)
-        }
-        this.db.exec('COMMIT')
-      } catch (error) {
-        this.db.exec('ROLLBACK')
-        throw error
-      }
+        const parsed = JSON.parse(await readFile(join(dir, name + '.json'), 'utf8'))
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('invalid legacy ' + name + ' document')
+        return { ...structuredClone(INITIAL[name]), ...parsed, schema_version: 2 }
+      } catch (error) { if (error.code !== 'ENOENT') throw error }
     }
+    return structuredClone(INITIAL[name])
+  }
+
+  #importTables(db) {
+    for (const table of ['projects_index', 'jobs', 'artifacts', 'artifact_dependencies', 'checkpoints', 'outcome_feedback', 'learned_prompt_links', 'run_metrics', 'score_cache', 'learned_genes', 'score_calibration']) {
+      const current = db.prepare(`PRAGMA main.table_info(${table})`).all().map(row => row.name)
+      const old = new Set(db.prepare(`PRAGMA legacy_storyboard.table_info(${table})`).all().map(row => row.name))
+      const columns = current.filter(name => old.has(name)).join(',')
+      if (columns) db.exec(`INSERT OR IGNORE INTO main.${table}(${columns}) SELECT ${columns} FROM legacy_storyboard.${table}`)
+    }
+    db.exec("UPDATE run_metrics SET project_id='__unattributed__' WHERE project_id='' AND modality='text'")
+  }
+
+  #library(name) {
+    const row = this.db?.prepare('SELECT document FROM storyboard_libraries WHERE name=?').get(name)
+    return row ? JSON.parse(row.document) : structuredClone(INITIAL[name])
+  }
+
+  #editLibrary(name, edit) {
+    return transaction(this.db, () => {
+      const library = this.#library(name)
+      const result = edit(library)
+      this.db.prepare('UPDATE storyboard_libraries SET document=? WHERE name=?').run(JSON.stringify(library), name)
+      return result
+    })
   }
 
   #saveArtifactRecord(artifact) {
-    if (!this.db) throw new Error('artifact database is not open')
-    const projectId = String(artifact.project_id || '')
-    const artifactId = String(artifact.artifact_id || '')
-    const version = Number(artifact.version || 1)
-    const hash = createHash('sha256').update(JSON.stringify(artifact.content || {})).digest('hex')
-    this.db.prepare(`INSERT INTO artifacts (artifact_id,project_id,artifact_type,version,status,document,input_hash,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?)`).run(artifactId, projectId, artifact.artifact_type, version, artifact.status, JSON.stringify(artifact), hash, artifact.created_at, artifact.updated_at)
-    const insertDependency = this.db.prepare(`INSERT OR IGNORE INTO artifact_dependencies
-      (project_id,artifact_id,version,depends_on_id,depends_on_version,status) VALUES (?,?,?,?,?,'valid')`)
-    for (const dependency of artifact.dependencies || []) {
-      if (dependency?.artifact_id && Number.isInteger(Number(dependency.version))) insertDependency.run(projectId, artifactId, version, dependency.artifact_id, Number(dependency.version))
-    }
-    this.#invalidateDependentArtifacts(projectId, artifactId, version)
-    return { ...artifact, input_hash: hash }
-  }
-
-  #invalidateDependentArtifacts(projectId, upstreamId, newVersion) {
-    const queue = [{ artifactId: upstreamId, maxVersion: newVersion }]
-    const visited = new Set()
-    const selectDependents = this.db.prepare(`SELECT DISTINCT a.artifact_id,a.version,a.document,d.depends_on_id,d.depends_on_version FROM artifacts a
-      JOIN artifact_dependencies d ON d.project_id=a.project_id AND d.artifact_id=a.artifact_id AND d.version=a.version
-      WHERE a.project_id=? AND d.depends_on_id=? AND d.status='valid' AND a.status!='superseded' AND (? < 0 OR d.depends_on_version < ?)`)
-    const updateArtifact = this.db.prepare('UPDATE artifacts SET status=?,document=?,updated_at=? WHERE project_id=? AND artifact_id=? AND version=?')
-    const staleEdges = this.db.prepare("UPDATE artifact_dependencies SET status='stale' WHERE project_id=? AND depends_on_id=? AND depends_on_version=? AND status='valid'")
-    while (queue.length) {
-      const current = queue.shift()
-      const rows = selectDependents.all(projectId, current.artifactId, current.maxVersion, current.maxVersion)
-      for (const row of rows) {
-        const key = `${row.artifact_id}:${row.version}`
-        if (visited.has(key)) continue
-        visited.add(key)
-        const artifact = JSON.parse(row.document)
-        artifact.status = 'blocked'
-        artifact.updated_at = new Date().toISOString()
-        artifact.quality = { ...(artifact.quality || {}), review_status: 'stale', invalidated_by: current.artifactId }
-        updateArtifact.run(artifact.status, JSON.stringify(artifact), artifact.updated_at, projectId, row.artifact_id, row.version)
-        staleEdges.run(projectId, row.depends_on_id, row.depends_on_version)
-        queue.push({ artifactId: row.artifact_id, maxVersion: -1 })
-      }
-    }
+    const result = saveArtifact(this.db, artifact)
+    return { ...artifact, input_hash: result.input_hash }
   }
 
   #nextArtifactVersion(projectId, artifactId) {
@@ -208,19 +176,11 @@ export class StorageManager {
     return Number(row?.version || 0) + 1
   }
 
-  /** Serialize writes per document so two page actions cannot interleave. */
-  #write(name) {
-    const previous = this.pending.get(name) ?? Promise.resolve()
-    const next = previous.then(() => this.#flush(name), () => this.#flush(name))
-    this.pending.set(name, next.catch(() => {}))
-    return next
-  }
-
   // ------------------------------------------------------------- projects ---
 
   /** Every saved project, newest first. */
   listProjects() {
-    return Object.values(this.state.projects.items)
+    return this.db.prepare('SELECT document FROM projects_index ORDER BY updated_at DESC').all().map(row => JSON.parse(row.document))
       .map((project) => ({
         id: project.id,
         title: project.title ?? '未命名项目',
@@ -239,7 +199,11 @@ export class StorageManager {
 
   /** One whole project document, or undefined. */
   getProject(id) {
-    return this.state.projects.items[id]
+    const row = this.db?.prepare('SELECT document FROM projects_index WHERE id=?').get(String(id || ''))
+    if (!row) return undefined
+    const project = JSON.parse(row.document)
+    project.assets = normalizeProjectAssets(project.assets)
+    return bindFrameReviews(project)
   }
 
   saveArtifactRecord(artifact) {
@@ -248,9 +212,7 @@ export class StorageManager {
 
   listArtifacts(projectId, options = {}) {
     if (!this.db) return []
-    const rows = this.db.prepare(`SELECT document FROM artifacts WHERE project_id=? AND (?='' OR artifact_type=?) AND (?='' OR status=?) ORDER BY artifact_type, artifact_id, version DESC`)
-      .all(projectId, options.type || '', options.type || '', options.status || '', options.status || '')
-    return rows.map((row) => JSON.parse(row.document))
+    return listArtifacts(this.db, projectId, options)
   }
 
   /** Persist one generated PNG frame and bind it to a saved Shot IR. */
@@ -260,7 +222,7 @@ export class StorageManager {
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(id) || !/^[A-Za-z0-9_.-]{1,120}$/.test(shotKey)) throw new Error('项目或镜头 ID 格式无效')
     if (!['start', 'end'].includes(boundary)) throw new Error('boundary 必须是 start 或 end')
     if (mimeType !== 'image/png') throw new Error('首尾帧仅接受 PNG 图片')
-    const project = this.state.projects.items[id]
+    const project = this.getProject(id)
     if (!project) throw new Error('分镜项目不存在')
     if (!(project.shots || []).some((shot) => String(shot.shot_id || shot.id) === shotKey)) throw new Error('分镜项目中找不到该镜头')
     const image = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || [])
@@ -278,6 +240,8 @@ export class StorageManager {
     await writeFile(target, image, { flag: 'wx' })
     const record = {
       frame_id: frameId,
+      version: 1 + (project.frame_images || []).reduce((latest, item) =>
+        item.boundary === boundary && item.shot_id === shotKey ? Math.max(latest, Number(item.version || 1)) : latest, 0),
       project_id: id,
       shot_id: shotKey,
       boundary,
@@ -309,7 +273,7 @@ export class StorageManager {
   /** Read a frame only through its project-bound record, never a caller path. */
   async readFrameImage(projectId, frameId) {
     const id = String(projectId || '')
-    const project = this.state.projects.items[id]
+    const project = this.getProject(id)
     const frame = (project?.frame_images || []).find((item) => item.frame_id === frameId)
     if (!frame || frame.project_id !== id || !/^frame-images\/[A-Za-z0-9_-]+\/frame_[A-Fa-f0-9]+\.png$/u.test(String(frame.relative_path || ''))) return null
     const bytes = await readFile(join(this.dir, frame.relative_path))
@@ -345,7 +309,7 @@ export class StorageManager {
     asset.file=join(folder,randomUUID()+".png")
     await writeFile(asset.file,bytes,{flag:"wx"})
     try {
-      if (this.getProject(id)!==project) reject("分镜已变化，请刷新")
+      if (this.getProject(id)?.version!==project.version) reject("分镜已变化，请刷新")
       const refs=[...(shot.reference_images || []).filter(r=>!matches(r)),asset]
       const updated={...shot,reference_images:refs,prompts:{},compiled_prompts:{},compilation_reports:[],retry_plan:[],generation_status:"draft"}
       const assets={...project.assets}
@@ -360,20 +324,21 @@ export class StorageManager {
     const shotKey = String(shotId || '')
     const assetKey = String(assetId || '').replace(/^@/,'')
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(projectKey) || !/^[A-Za-z0-9_.-]{1,120}$/.test(shotKey) || !/^[A-Za-z0-9_.:-]{1,160}$/.test(assetKey)) return null
-    const project = this.state.projects.items[projectKey]
+    const project = this.getProject(projectKey)
     const shot = (project?.shots || []).find((item) => String(item.shot_id || item.id) === shotKey)
     if (!shot) return null
     const references = Array.isArray(shot.reference_images) ? shot.reference_images : Array.isArray(shot.reference_assets) ? shot.reference_assets : []
     const reference = references.find((item) => String(typeof item === 'string' ? item : item?.asset_id || item?.id || '').replace(/^@/,'') === assetKey)
     if (!reference) return null
     const flatten = (value) => Array.isArray(value) ? value : Object.values(value || {})
+    const locked = this.lockedAssets()
     const savedAssets = [
       ...flatten(project.assets?.characters),
       ...flatten(project.assets?.scenes),
       ...flatten(project.assets?.props),
-      ...flatten(this.state.assets?.characters),
-      ...flatten(this.state.assets?.scenes),
-      ...flatten(this.state.assets?.props),
+      ...flatten(locked?.characters),
+      ...flatten(locked?.scenes),
+      ...flatten(locked?.props),
     ]
     const storedAsset = savedAssets.find((item) => String(item?.asset_id || item?.id || '').replace(/^@/,'') === assetKey) || {}
     const source = typeof reference === 'object' ? reference : storedAsset
@@ -404,14 +369,17 @@ export class StorageManager {
   }
 
   /** Store the human's final decision for the current pair of frame images. */
-  async decideFramePair({ projectId, shotId, decision, note = '' } = {}) {
+  async decideFramePair({ projectId, shotId, decision, modality, note = '' } = {}) {
     if (!['approved', 'needs_revision'].includes(decision)) throw new Error('首尾帧判定必须是 approved 或 needs_revision')
-    const project = this.state.projects.items[String(projectId || '')]
+    const project = this.getProject(projectId)
     if (!project) throw new Error('分镜项目不存在')
     const records = (project.frame_images || []).filter((item) => String(item.shot_id) === String(shotId))
-    const latest = (boundary) => records.filter((item) => item.boundary === boundary).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0]
+    const latest = (boundary) => records.filter((item) => item.boundary === boundary).sort((a, b) => b.version - a.version)[0]
     const start = latest('start')
-    const end = latest('end')
+    const shot = project.shots.find(item => String(item.shot_id || item.id) === String(shotId))
+    const onlyFirst = (modality || shot?.ai_mode || project.meta?.modalities?.[0]) === 'i2v'
+    const end = onlyFirst ? start : latest('end')
+    if (start?.invalidated_at || end?.invalidated_at) throw new Error('镜头已变化，请重新生成对应帧')
     if (!start || !end) throw new Error('首帧和尾帧都生成后才能提交检查结论')
     const [startImage, endImage] = await Promise.all([this.readFrameImage(project.id, start.frame_id), this.readFrameImage(project.id, end.frame_id)])
     if (!startImage || !endImage) throw new Error('首尾帧文件缺失或 SHA-256 校验失败，请重新生成')
@@ -444,11 +412,8 @@ export class StorageManager {
     return { valid: stale.length === 0, stale_dependencies: stale }
   }
 
-  async saveCheckpoint({ checkpointId, projectId = '', kind, inputHash, document }) {
-    if (!this.db) throw new Error('artifact database is not open')
-    this.db.prepare(`INSERT INTO checkpoints(checkpoint_id,project_id,kind,input_hash,document,updated_at) VALUES(?,?,?,?,?,?)
-      ON CONFLICT(checkpoint_id) DO UPDATE SET document=excluded.document,updated_at=excluded.updated_at`)
-      .run(checkpointId, projectId, kind, inputHash, JSON.stringify(document), new Date().toISOString())
+  async saveCheckpoint(input) {
+    return saveCheckpoint(this.db, { projectId: '', ...input })
   }
 
   async saveArtifactFile({ artifactId, projectId, artifactType, version, status = 'draft', content, dependencies = [], inputCompleteness, quality } = {}) {
@@ -457,12 +422,8 @@ export class StorageManager {
     return { ...artifact, input_hash: saved.input_hash }
   }
 
-  async saveJob(job) {
-    if (!this.db) throw new Error('artifact database is not open')
-    const updatedAt = job.updated_at || new Date().toISOString()
-    this.db.prepare(`INSERT INTO jobs(job_id,project_id,kind,status,payload,updated_at) VALUES(?,?,?,?,?,?)
-      ON CONFLICT(job_id) DO UPDATE SET status=excluded.status,payload=excluded.payload,updated_at=excluded.updated_at`)
-      .run(job.job_id, job.project_id || '', job.kind || '', job.status || '', JSON.stringify(job), updatedAt)
+  saveJob(job) {
+    return saveJobRecord(this.db, job)
   }
 
   getJob(jobId) {
@@ -478,10 +439,7 @@ export class StorageManager {
 
 
   loadCheckpoint(checkpointId, inputHash = '') {
-    if (!this.db) return null
-    const row = this.db.prepare('SELECT document,input_hash FROM checkpoints WHERE checkpoint_id=?').get(checkpointId)
-    if (!row || (inputHash && row.input_hash !== inputHash)) return null
-    return JSON.parse(row.document)
+    return this.db ? loadCheckpoint(this.db, checkpointId, inputHash) : null
   }
 
   linkLearnedPrompt(sampleId, promptId) {
@@ -547,9 +505,16 @@ export class StorageManager {
    * @returns {Promise<object>} the stored document.
    */
   async saveProject(input) {
+    return transaction(this.db, () => this.#storeProject(input))
+  }
+
+  #storeProject(input) {
     const now = new Date().toISOString()
     const id = typeof input?.id === 'string' && input.id.trim() ? input.id.trim() : `proj_${randomUUID().slice(0, 8)}`
-    const existing = this.state.projects.items[id]
+    const existing = this.getProject(id)
+    if (input?.version != null && existing && Number(input.version) !== Number(existing.version)) {
+      throw Object.assign(new Error("分镜项目版本已变化，请刷新后重试"), { code: "revision_conflict", status: 409 })
+    }
     const version = Number(existing?.version ?? 0) + 1
     const incomingShots = Array.isArray(input?.shots) ? input.shots : existing?.shots ?? []
     const previousShots = Array.isArray(existing?.shots) ? existing.shots : []
@@ -588,12 +553,12 @@ export class StorageManager {
       : incomingFrameImages
     const document = {
       id,
-      project_id: input?.meta?.filmProjectId || input?.meta?.project_id || id,
+      project_id: input?.meta?.filmProjectId || input?.meta?.project_id || existing?.project_id || id,
       version,
       title: String(input?.title ?? existing?.title ?? '未命名项目').slice(0, 120),
       script: String(input?.script ?? existing?.script ?? ''),
       meta: input?.meta ?? existing?.meta ?? {},
-      assets: input?.assets ?? existing?.assets ?? { characters: [], scenes: [], props: [] },
+      assets: normalizeProjectAssets(input?.assets ?? existing?.assets),
       shots,
       frame_images: frameImages,
       learnedHints: input?.learnedHints ?? existing?.learnedHints ?? [],
@@ -615,8 +580,10 @@ export class StorageManager {
         },
       ].slice(-20),
     }
-    this.state.projects.items[id] = document
-    await this.#write('projects')
+    bindFrameReviews(document)
+    this.db.prepare(`INSERT INTO projects_index(id,document,updated_at) VALUES(?,?,?)
+      ON CONFLICT(id) DO UPDATE SET document=excluded.document,updated_at=excluded.updated_at`)
+      .run(id, JSON.stringify(document), now)
     const artifactId = `storyboard:${id}`
     const artifactVersion = this.#nextArtifactVersion(document.project_id, artifactId)
     const artifact = createArtifact({
@@ -638,17 +605,14 @@ export class StorageManager {
 
   /** Remove one project. */
   async deleteProject(id) {
-    if (!this.state.projects.items[id]) return false
-    delete this.state.projects.items[id]
-    await this.#write('projects')
-    return true
+    return Boolean(this.db.prepare('DELETE FROM projects_index WHERE id=?').run(id).changes)
   }
 
   // --------------------------------------------------------------- assets ---
 
   /** The whole locked asset library. */
   lockedAssets() {
-    return this.state.assets
+    return this.#library('assets')
   }
 
   /**
@@ -668,26 +632,30 @@ export class StorageManager {
       sourceProjectId: projectId ?? null,
       lockedAt: new Date().toISOString(),
     }
-    this.state.assets[table][name] = document
-    await this.#write('assets')
-    return document
+    return this.#editLibrary('assets', library => {
+      library[table] = { ...library[table], [name]: document }
+      return document
+    })
   }
 
   /** Unlock one asset by name. */
   async unlockAsset({ kind, name }) {
     const table = KIND_TABLE[kind]
-    if (!table || !this.state.assets[table][name]) return false
-    delete this.state.assets[table][name]
-    await this.#write('assets')
-    return true
+    if (!table) return false
+    return this.#editLibrary('assets', library => {
+      if (!Object.hasOwn(library[table], name)) return false
+      delete library[table][name]
+      return true
+    })
   }
 
   /** The locked library as the three flat arrays the engine consumes. */
   lockedAssetLists() {
+    const library = this.lockedAssets()
     return {
-      characters: Object.values(this.state.assets.characters),
-      scenes: Object.values(this.state.assets.scenes),
-      props: Object.values(this.state.assets.props),
+      characters: Object.values(library.characters),
+      scenes: Object.values(library.scenes),
+      props: Object.values(library.props),
     }
   }
 
@@ -695,7 +663,7 @@ export class StorageManager {
 
   /** Every learned category, for the page. */
   learnedCategories() {
-    return Object.values(this.state.learned.categories).map((category) => ({
+    return Object.values(this.#library('learned').categories).map((category) => ({
       key: category.key,
       label: category.label ?? category.key,
       taxonomy: category.taxonomy ?? {},
@@ -725,71 +693,74 @@ export class StorageManager {
 
   /** Add one distilled sample; returns the category and its new size. */
   async addLearned({ taxonomy, genes, skeleton, tags }) {
-    const key = categoryKey(taxonomy)
-    const category = this.state.learned.categories[key] ?? {
-      key,
-      label: key,
-      taxonomy,
-      golden: [],
-      samples: [],
-      createdAt: new Date().toISOString(),
-    }
-    const sample = {
-      id: `learn_${randomUUID().slice(0, 8)}`,
-      genes: Array.isArray(genes) ? genes.map((gene) => String(gene).trim()).filter(Boolean) : [],
-      skeleton: String(skeleton ?? '').trim(),
-      tags: Array.isArray(tags) ? tags.map((tag) => String(tag).trim()).filter(Boolean) : [],
-      enabled: true,
-      createdAt: new Date().toISOString(),
-    }
-    const normalizedTaxonomy = { ...taxonomy, vendor: taxonomy.vendor || 'any-vendor', genre: (taxonomy.genres || []).join('+') || 'any-genre', modality: taxonomy.modality || 'any-modality' }
-    sample.taxonomy = normalizedTaxonomy
-    category.samples.push(sample)
-    category.taxonomy = taxonomy
-    this.state.learned.categories[key] = category
-    await this.#write('learned')
-    if (this.db) this.db.prepare(`INSERT OR REPLACE INTO learned_genes(sample_id,vendor,genre,modality,genes,created_at) VALUES(?,?,?,?,?,?)`).run(sample.id, normalizedTaxonomy.vendor, normalizedTaxonomy.genre, normalizedTaxonomy.modality, JSON.stringify(sample.genes), sample.createdAt)
-    for (const promptId of taxonomy.prompt_ids || []) this.linkLearnedPrompt(sample.id, promptId)
-    return { key, sampleId: sample.id, count: category.samples.length, threshold: this.goldenThreshold }
+    return this.#editLibrary('learned', library => {
+      const key = categoryKey(taxonomy)
+      const category = library.categories[key] ?? {
+        key,
+        label: key,
+        taxonomy,
+        golden: [],
+        samples: [],
+        createdAt: new Date().toISOString(),
+      }
+      const sample = {
+        id: `learn_${randomUUID().slice(0, 8)}`,
+        genes: Array.isArray(genes) ? genes.map((gene) => String(gene).trim()).filter(Boolean) : [],
+        skeleton: String(skeleton ?? '').trim(),
+        tags: Array.isArray(tags) ? tags.map((tag) => String(tag).trim()).filter(Boolean) : [],
+        enabled: true,
+        createdAt: new Date().toISOString(),
+      }
+      const normalizedTaxonomy = { ...taxonomy, vendor: taxonomy.vendor || 'any-vendor', genre: (taxonomy.genres || []).join('+') || 'any-genre', modality: taxonomy.modality || 'any-modality' }
+      sample.taxonomy = normalizedTaxonomy
+      category.samples.push(sample)
+      category.taxonomy = taxonomy
+      library.categories[key] = category
+      if (this.db) this.db.prepare(`INSERT OR REPLACE INTO learned_genes(sample_id,vendor,genre,modality,genes,created_at) VALUES(?,?,?,?,?,?)`).run(sample.id, normalizedTaxonomy.vendor, normalizedTaxonomy.genre, normalizedTaxonomy.modality, JSON.stringify(sample.genes), sample.createdAt)
+      for (const promptId of taxonomy.prompt_ids || []) this.linkLearnedPrompt(sample.id, promptId)
+      return { key, sampleId: sample.id, count: category.samples.length, threshold: this.goldenThreshold }
+    })
   }
 
   /** Patch one sample (`enabled`, `genes`, `skeleton`, `tags`) or delete it. */
   async updateLearned({ key, sampleId, patch, remove }) {
-    const category = this.state.learned.categories[key]
-    if (!category) throw new Error('分类不存在')
-    const index = (category.samples ?? []).findIndex((sample) => sample.id === sampleId)
-    if (index < 0) throw new Error('样本不存在')
-    if (remove) {
-      category.samples.splice(index, 1)
-      this.db?.prepare('DELETE FROM learned_genes WHERE sample_id=?').run(sampleId)
-      if (category.samples.length === 0) delete this.state.learned.categories[key]
-    } else {
-      const sample = category.samples[index]
-      if (patch && typeof patch === 'object') {
-        if (typeof patch.enabled === 'boolean') sample.enabled = patch.enabled
-        if (Array.isArray(patch.genes)) sample.genes = patch.genes.map((gene) => String(gene).trim()).filter(Boolean)
-        if (typeof patch.skeleton === 'string') sample.skeleton = patch.skeleton.trim()
-        if (Array.isArray(patch.tags)) sample.tags = patch.tags.map((tag) => String(tag).trim()).filter(Boolean)
-        sample.updatedAt = new Date().toISOString()
-        this.db?.prepare('UPDATE learned_genes SET genes=? WHERE sample_id=?').run(JSON.stringify(sample.genes || []), sampleId)
+    return this.#editLibrary('learned', library => {
+      const category = library.categories[key]
+      if (!category) throw new Error('分类不存在')
+      const index = (category.samples ?? []).findIndex((sample) => sample.id === sampleId)
+      if (index < 0) throw new Error('样本不存在')
+      if (remove) {
+        category.samples.splice(index, 1)
+        this.db?.prepare('DELETE FROM learned_genes WHERE sample_id=?').run(sampleId)
+        if (category.samples.length === 0) delete library.categories[key]
+      } else {
+        const sample = category.samples[index]
+        if (patch && typeof patch === 'object') {
+          if (typeof patch.enabled === 'boolean') sample.enabled = patch.enabled
+          if (Array.isArray(patch.genes)) sample.genes = patch.genes.map((gene) => String(gene).trim()).filter(Boolean)
+          if (typeof patch.skeleton === 'string') sample.skeleton = patch.skeleton.trim()
+          if (Array.isArray(patch.tags)) sample.tags = patch.tags.map((tag) => String(tag).trim()).filter(Boolean)
+          sample.updatedAt = new Date().toISOString()
+          this.db?.prepare('UPDATE learned_genes SET genes=? WHERE sample_id=?').run(JSON.stringify(sample.genes || []), sampleId)
+        }
       }
-    }
-    await this.#write('learned')
-    return this.state.learned.categories[key] ?? null
+      return library.categories[key] ?? null
+    })
   }
 
   /** Store the distilled Top 5 golden rules for one category. */
   async setGolden(key, golden) {
-    const category = this.state.learned.categories[key]
-    if (!category) return null
-    category.golden = (Array.isArray(golden) ? golden : []).map((rule) => String(rule).trim()).filter(Boolean).slice(0, 5)
-    await this.#write('learned')
-    return category.golden
+    return this.#editLibrary('learned', library => {
+      const category = library.categories[key]
+      if (!category) return null
+      category.golden = (Array.isArray(golden) ? golden : []).map((rule) => String(rule).trim()).filter(Boolean).slice(0, 5)
+      return category.golden
+    })
   }
 
   /** All genes of one category, for golden-rule distillation. */
   categoryGenes(key) {
-    const category = this.state.learned.categories[key]
+    const category = this.#library('learned').categories[key]
     if (!category) return []
     return (category.samples ?? []).flatMap((sample) => sample.genes ?? [])
   }

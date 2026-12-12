@@ -43,11 +43,15 @@ export function createNotRunAudit({ stage = "unknown", reason = "未执行审核
 
 export function auditGate(review) {
   const status = normalizeAuditStatus(review)
+  const approval = review?.human_approval
+  const confirmed = status === "needs_review" && Boolean(approval?.reason?.trim?.() && approval?.fingerprint &&
+    approval.fingerprint === review.fingerprint && (approval.at || approval.approved_at)) &&
+    !review.errors?.length && !review.findings?.some(item => item.severity === "blocker")
   return {
     status,
-    may_proceed: !AUDIT_POLICY.hard_stop.has(status) && !AUDIT_POLICY.wait_human.has(status),
-    may_formal_deliver: AUDIT_POLICY.formal_delivery.has(status),
-    reason: status === "not_run" ? "未执行审核"
+    may_proceed: confirmed || !AUDIT_POLICY.hard_stop.has(status) && !AUDIT_POLICY.wait_human.has(status),
+    may_formal_deliver: confirmed || AUDIT_POLICY.formal_delivery.has(status),
+    reason: confirmed ? null : status === "not_run" ? "未执行审核"
       : status === "partial" ? "审核未跑完"
       : status === "blocked" ? "审核存在 blocker"
       : status === "needs_review" ? "审核存在待人工确认项"

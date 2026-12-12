@@ -81,6 +81,32 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
       return envelope.result
     }
 
+    async function apiMigration(payload = {}) {
+      const projectId = String(payload.project_id || payload.projectId || "")
+      if (!projectId) throw new Error("缺少项目 ID，无法迁移旧项目")
+      const endpoint = "/film-studio/storyboard/project/migration?project_id=" + encodeURIComponent(projectId)
+      const previewOnly = payload.action === "preview"
+      const response = previewOnly
+        ? await fetch(endpoint, { headers: { accept: "application/json" } })
+        : await fetch("/film-studio/storyboard/project/migration", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            project_id: projectId,
+            confirm: true,
+            revision: payload.revision,
+            review: payload.review,
+          }),
+        })
+      const envelope = await readEnvelope(response)
+      if (!response.ok || !envelope || envelope.ok !== true) {
+        const error = new Error(envelope?.error?.message || `Project migration failed (${response.status})`)
+        error.code = envelope?.error?.code || "MIGRATION_FAILED"
+        throw error
+      }
+      return envelope.result
+    }
+
     async function startAiJob(kind, payload) {
       const response = await fetch("/film-studio/ai/jobs", {
         method: "POST",
@@ -420,6 +446,7 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
       apiCreateUpdatePlan,
       apiUpdatePlugin,
       apiAiModels,
+      apiMigration,
       startAiJob,
       getAiJob,
       loadAiJobRecord,

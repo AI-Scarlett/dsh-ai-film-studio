@@ -15,6 +15,7 @@ import { parseDurationInteger } from "../storyboard/timing.mjs"
 import { buildCrewContext, buildCrewPrompt, GLOBAL_RULES, ROLES } from "./roles.mjs"
 import { assertContextReady } from "../context-manager.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore } from "../production-constraints.mjs"
+import { buildSystemPrompt } from "./system-prompt.mjs"
 import { auditGate } from "../audit-status.mjs"
 
 function normalizeCrewDurations(value) {
@@ -127,12 +128,12 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (role.id !== "04" && shotLists[role.id] && outputs["04"]?.data?.shots?.length) {
     scoped.shots = scoped.shots.map(s => ({...s,...outputs["04"].data.shots.find(row => shotId(row) === shotId(s))}))
   }
-  const system = GLOBAL_RULES+"\n【你的岗位】"+role.id+role.name+"\n"+role.system
+  const system = buildSystemPrompt({ role, project })
   const promptFor = batch => {
     const scope = batchScope(scoped,permitted,batch)
     const context = buildCrewContext(role,scope.project)
     assertContextReady(context,{allowPartial:!formal})
-    const prompt = buildCrewPrompt(role,{...scope,input})
+    const prompt = buildCrewPrompt(role,{...scope,input,context})
     const findings = detectDeterministicFindings({ stage:role.stage, text:prompt, context:scope.project })
     const repair = target ? "\n只修改指定字段，其他内容保持原样。只输出 JSON 对象 {value:替换值}，类型不变。"+JSON.stringify({
       field:target,reason:request.reason,original:targetRow || prior.data[target],locked
@@ -265,6 +266,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
         const findings = detectDeterministicFindings({ stage, text: raw, context: { ...project, crew_outputs: permitted, costumes: project.costumes || [] } })
         postflightAudit = { stage, status: findings.some((item) => item.severity === "blocker") ? "blocked" : findings.length ? "needs_review" : "passed", findings, model_checked: false, fingerprint, summary: "仅执行确定性岗位检查。" }
       }
+      postflightAudit.screenplay_version = project.screenplays?.at(-1)?.version ?? null
       data.production_constraint_audit = postflightAudit
     } catch (error) {
       postflightAudit = { stage, status: "partial", findings: [], errors: [String(error?.message || error)], fingerprint }
@@ -315,6 +317,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const reports = Array.isArray(project.analysis_reports) ? project.analysis_reports : []
   const report = reports.length ? reports[reports.length - 1] : null
   const output = {
+    generation_status: !parseError && (!batchInfo || batchesCompleted === batches.length) ? "completed" : "partial",
     history:prior?.history || [],
     ...(target ? { rework:{field:target,from_version:prior.version,reason:request.reason},field_decisions:Object.fromEntries(Object.entries(prior.field_decisions || {}).filter(([field]) => field !== target)) } : {}),
     mode: formal ? "formal" : "draft", skip_upstream_reason: skip || (formal ? "" : "非正式生成"),
@@ -343,6 +346,9 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   }
   signal?.throwIfAborted()
   if (JSON.stringify(dependencies(role,store.snapshot(projectId))) !== JSON.stringify(upstream)) throw new Error("生成期间上游已变化，请重试")
+  if (output.generation_status !== "completed") {
+    return { output, state: store.snapshot(projectId), role: { id: role.id, name: role.name } }
+  }
   const saved = await store.save(projectId, role.id, output, prior?.version || 0)
   if (batchInfo && batchesCompleted === batches.length && !parseError) store.clearCheckpoint?.(projectId, role.id, batchFingerprint)
   return { output: saved, state: store.snapshot(projectId), role: { id: role.id, name: role.name } }

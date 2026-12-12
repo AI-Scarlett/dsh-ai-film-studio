@@ -6,6 +6,7 @@ __pycache__/
 logs/
 *.tmp
 pytest-of-*/
+release/*/artifacts/*.zip
 config/film-studio.local.yaml
 config/film-studio.ubuntu.yaml
 config/film-studio.env

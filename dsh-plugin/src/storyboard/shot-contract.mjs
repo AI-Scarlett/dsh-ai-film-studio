@@ -14,16 +14,15 @@ export const CAMERA_MOVEMENTS = Object.freeze([
   ["push", /(缓推|推镜|(?<!缓慢)(?<!快速)(?<!急)推近|推进|dolly\s*in|push\s*in)/iu],
   ["pull", /(拉远|后拉|dolly\s*out|pull\s*out)/iu],
   ["pan", /(横摇|摇摄|\bpan(?:\s+(?:left|right))?\b)/iu],
-  ["handheld_track", /(手持跟拍|handheld\s+tracking)/iu],
+  ["track", /(手持跟拍|handheld\s+tracking)/iu],
   ["slider", /(滑轨|slider)/iu],
-  ["dolly", /(轨道车|dolly)/iu],
+  ["dolly", /(轨道车|\bdolly(?!\s*(?:in|out)\b))/iu],
   ["track", /(横移|跟移|tracking|truck\s*(?:left|right)?)/iu],
   ["tilt", /(上摇|下摇|\btilt(?:\s+(?:up|down))?\b)/iu],
   ["orbit", /(环绕|绕拍|\borbit\b|arc\s*around)/iu],
   ["follow", /(跟拍|跟随|\bfollow(?:\s+shot)?\b)/iu],
   ["crane", /(升降|摇臂|\bcrane(?:\s+(?:up|down))?\b|\bjib\b)/iu],
-  ["drone", /(无人机|\bdrone\b)/iu],
-  ["aerial", /(航拍|空中俯拍|\baerial\b)/iu],
+  ["aerial", /(无人机|\bdrone\b|航拍|空中俯拍|\baerial\b)/iu],
   ["zoom", /(变焦|推焦|拉焦|\bzoom(?:\s+(?:in|out))?\b)/iu],
   ["dutch", /(荷兰角|倾斜角|dutch\s*(?:angle|tilt)?)/iu],
   ["whip", /(甩镜|快摇|whip\s*pan)/iu],
@@ -87,7 +86,8 @@ export function validateCameraMotion(shot = {}) {
   if (!["simultaneous","sequential"].includes(relation)) errors.push("camera_motion.relation 必须为 simultaneous 或 sequential")
   const camera = textOf(shot.camera || shot.camera_movement).replace(STABILIZER_PATTERN," ")
   const moves=CAMERA_MOVEMENTS.filter(([,pattern])=>pattern.test(camera)).map(([key])=>key)
-  const normalized=key=>key==="follow" ? "track":["slow_push","fast_push"].includes(key) ? "push":key
+  const normalized=key=>["follow","handheld_track"].includes(key) ? "track"
+    : ["slow_push","fast_push"].includes(key) ? "push" : key
   const all=new Set([...moves,primary,secondary].filter(Boolean).map(normalized))
   if (all.has("static") && all.size>1) errors.push("固定机位不能与移动运镜并用")
   if (all.size>2 || motion.tertiary || moves.some(key=>![primary,secondary].map(normalized).includes(normalized(key)))) errors.push("camera must contain one primary movement and at most one declared secondary move")

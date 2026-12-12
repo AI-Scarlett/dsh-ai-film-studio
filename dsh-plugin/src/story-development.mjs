@@ -117,9 +117,35 @@ function stringList(value) { return Array.isArray(value) ? value.map((item) => S
 export function validateStoryBible(bible, input = {}) {
   const errors = [], budget = bible?.project_setup?.budget_lock || storyBudget(input), assets = bible?.world_and_assets || {}
   const characters = Array.isArray(assets.characters) ? assets.characters : [], scenes = Array.isArray(assets.core_scenes) ? assets.core_scenes : [], props = Array.isArray(assets.core_props) ? assets.core_props : [], acts = bible?.five_act_narrative || {}
-  for (const [index, event] of (Array.isArray(bible?.visual_events) ? bible.visual_events : []).entries()) {
+  const visualEvents = Array.isArray(bible?.visual_events) ? bible.visual_events : []
+  if (!visualEvents.length) errors.push({ code: "SCHEMA", field: "visual_events", message: "visual_events 必须至少包含一个剧情事件" })
+  for (const [kind, rows, idFields] of [
+    ["characters", characters, ["character_id", "char_id", "id"]],
+    ["core_scenes", scenes, ["scene_id", "id"]],
+    ["core_props", props, ["prop_id", "asset_id", "id"]],
+  ]) {
+    const seen = new Set()
+    for (const [index, item] of rows.entries()) {
+      const field = "world_and_assets." + kind + "[" + index + "]"
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        errors.push({ code: "SCHEMA", field, message: kind + " 条目必须为对象" })
+        continue
+      }
+      const id = idFields.map(key => String(item[key] || "").trim()).find(Boolean)
+      if (!id) errors.push({ code: "SCHEMA", field: field + ".id", message: kind + " 条目缺少稳定 ID" })
+      else if (seen.has(id)) errors.push({ code: "SCHEMA", field: field + ".id", message: kind + " ID 重复：" + id })
+      else seen.add(id)
+      if (!String(item.name || item.display_name || "").trim()) errors.push({ code: "SCHEMA", field: field + ".name", message: kind + " 条目缺少名称" })
+    }
+  }
+  const eventIds = new Set()
+  for (const [index, event] of visualEvents.entries()) {
     const field = `visual_events[${index}]`
     for (const key of ["event_id", "description", "scene_id", "importance"]) if (!String(event?.[key] || "").trim()) errors.push({ code: "SCHEMA", field: `${field}.${key}`, message: `剧情事件缺少 ${key}` })
+    if (!["core", "major", "supporting"].includes(event?.importance)) errors.push({ code: "SCHEMA", field: field + ".importance", message: "importance 必须是 core、major 或 supporting" })
+    const eventId = String(event?.event_id || "").trim()
+    if (eventId && eventIds.has(eventId)) errors.push({ code: "SCHEMA", field: field + ".event_id", message: "剧情事件 ID 重复：" + eventId })
+    if (eventId) eventIds.add(eventId)
     if (!Array.isArray(event?.required_visual_evidence) || !event.required_visual_evidence.some((item) => String(item || "").trim())) errors.push({ code: "SCHEMA", field: `${field}.required_visual_evidence`, message: "核心剧情事件必须列出可见证据" })
     for (const key of ["required_characters", "required_props", "required_actions"]) if (!Array.isArray(event?.[key])) errors.push({ code: "SCHEMA", field: `${field}.${key}`, message: `${key} 必须为数组` })
     for (const key of ["preconditions", "end_state"]) if (!event?.[key] || typeof event[key] !== "object" || Array.isArray(event[key])) errors.push({ code: "SCHEMA", field: `${field}.${key}`, message: `${key} 必须为结构化对象` })

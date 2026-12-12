@@ -14,12 +14,16 @@ function walk(dir, out = []) {
 }
 
 execFileSync(process.execPath, ["scripts/build-client.mjs", "--check"], { stdio: "inherit" })
+execFileSync(process.execPath, ["scripts/verify-package-contract.mjs"], { stdio: "inherit" })
 
 const files = [
   ...walk("dsh-plugin/src"),
   ...walk("dsh-plugin/client-src"),
+  ...walk("dsh-plugin/test"),
+  ...walk("scripts"),
+  ...walk("src"),
 ]
 for (const file of files) {
   execFileSync(process.execPath, ["--check", file], { stdio: "inherit" })
 }
-console.log(`lint ok: ${files.length} files syntax-checked`)
+console.log(`lint ok: ${files.length} source, build, and test files syntax-checked`)

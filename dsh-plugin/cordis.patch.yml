@@ -21,6 +21,12 @@
         requestTimeoutMs: 30000
         longRequestTimeoutMs: 180000
         projectBudgetChars: 500000
+        projectBudgetTokens: 0
+        dailyBudgetTokens: 0
+        projectBudgetUsd: 0
+        dailyBudgetUsd: 0
+        qualityAuditMaxCostUsd: 0
+        modelPricing: {}
         imageApiBaseUrl: null
         imageModel: null
         imageApiKeyEnv: FILM_STUDIO_IMAGE_API_KEY

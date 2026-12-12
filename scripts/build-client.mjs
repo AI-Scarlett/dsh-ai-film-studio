@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { createClientTransport } from "../dsh-plugin/client-src/client-transport.mjs"
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const sourceDir = resolve(root, "dsh-plugin/client-src")
@@ -24,14 +25,13 @@ let output = lf(readFileSync(templatePath, "utf8"))
 output = replaceExactlyOnce(output,"    /*__DELIVERY_CENTER__*/",lf(readFileSync(resolve(sourceDir,"delivery-center.js"),"utf8")).trimEnd(),"delivery center")
 const copySource = readFileSync(copyPath, "utf8").replace(/^([ \t]*)export\s+/gmu, "$1")
 const transportSource = readFileSync(transportPath, "utf8").replace(/^export\s+/mu, "")
-const transportNames = [
-  "readEnvelope", "apiCall", "apiState", "apiCreateUpdatePlan", "apiUpdatePlugin", "apiAiModels", "startAiJob", "getAiJob",
-  "loadAiJobRecord", "saveAiJobRecord", "clearAiJobRecord", "loadWriterJobRecord", "saveWriterJobRecord", "clearWriterJobRecord",
-  "loadDecomposeJobRecord", "saveDecomposeJobRecord", "clearDecomposeJobRecord", "apiStoryboardBootstrap", "apiCrewState", "apiCrewRun",
-  "streamStoryboard", "postStoryboard", "auditProductionArtifact", "decideProductionAudit", "loadProductionAudits", "getStoryboard", "downloadText",
-  "loadWorkbenchMeta", "saveWorkbenchMeta", "loadDefaultSelection", "saveDefaultSelection", "preferredRuleId", "loadModelSettings",
-  "saveModelSettings", "selectionKey", "allModelOptions", "uploadFile", "DEFAULT_GENRE_KEY", "DEFAULT_STYLE_KEY",
-]
+const transportNames = Object.keys(createClientTransport({
+  fetchImpl: async () => ({ ok: true, status: 200, text: async () => "{}" }),
+  storage: { getItem() { return null }, setItem() {}, removeItem() {} },
+}))
+if (!transportNames.length || new Set(transportNames).size !== transportNames.length) {
+  throw new Error("Client transport registration is empty or contains duplicate names.")
+}
 const mount = `${transportSource}
     const {
 ${transportNames.map((name) => `      ${name},`).join("\n")}

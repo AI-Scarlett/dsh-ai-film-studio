@@ -44,10 +44,13 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
       await ready
       const url = new URL(String(req.url), "http://film-studio.invalid")
       const path = url.pathname.replace(/^\/film-studio\/crew/, "") || "/"
+      if (typeof readProject !== "function") {
+        return sendJson(res, 503, { ok: false, error: { code: "PROJECT_READER_UNAVAILABLE", message: "剧组需要已保存项目，无法读取时禁止运行或审批。" } })
+      }
       if (req.method === "GET" && path === "/state") {
         const projectId = String(url.searchParams.get("project_id") || "")
         const outputs = projectId ? store.snapshot(projectId) : {}
-        const readyRoles = projectId && readProject ? currentRoles(await readProject(projectId),outputs) : new Set()
+        const readyRoles = projectId ? currentRoles(await readProject(projectId),outputs) : new Set()
         for (const [id,out] of Object.entries(outputs)) {
           out.current = readyRoles.has(id)
           out.review_fields = reviewFields(out.data)
@@ -56,7 +59,7 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
           ok: true,
           result: {
             roles: publicRoles(),
-            storage: {lock_wait_ms:store.lockWaitMs || 0, contention:store.lockContention || 0},
+            storage: {migration:store.migration,lock_wait_ms:store.lockWaitMs || 0, contention:store.lockContention || 0},
             outputs,
           },
         })
@@ -84,14 +87,15 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
           sendJson(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "project_id is required" } })
           return
         }
-        const snapshot = readProject ? await readProject(projectId) : project
+        const snapshot = await readProject(projectId)
+        if (!snapshot || String(snapshot.project_id) !== projectId) throw Object.assign(new Error("项目不存在或标识不匹配"), { status: 409, code: "PROJECT_MISMATCH" })
         const controller = new AbortController()
         res.once?.("close", () => { if (!res.writableEnded) controller.abort() })
         const run = () => runCrewRole({
           bridge,
           store,
           roleId: body?.role_id,
-          project: snapshot, enforceUpstream:Boolean(readProject), signal: controller.signal, skip_upstream_reason:body.skip_upstream_reason,
+          project: snapshot, enforceUpstream:true, signal: controller.signal, skip_upstream_reason:body.skip_upstream_reason,
           model: body?.model,
           input: typeof body?.input === "string" ? body.input : "",
           auditStore,

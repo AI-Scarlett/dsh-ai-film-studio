@@ -3,7 +3,7 @@
  *
  * The DSH plugin is a single install: no separate FastAPI gateway, no token and
  * no second service to start. This module implements the small project API the
- * workbench needs, backed by JSON files under the plugin's own data directory.
+ * workbench needs, persisted atomically in the plugin's SQLite database.
  *
  * Remote mode still exists for people who deliberately point at another
  * gateway; `gatewayBaseUrl` + `mode: "remote"` keeps the old HTTP path.
@@ -19,10 +19,10 @@ import { homedir } from "node:os"
 import { join, resolve, relative, isAbsolute } from "node:path"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { normalizeWorldDefaults } from "./character-profile.mjs"
-import { openProjectDb, saveProjectRecord, markInterruptedJobs, listArtifacts } from "./project-db.mjs"
+import { openProjectDb, saveProjectRecord, listArtifacts, normalizeProjectAssets, listGenerationFeedback } from "./project-db.mjs"
 import { writeProductionPack } from "./exporters/production-pack.mjs"
-import { recordOutcomeFeedback } from "./project-db.mjs"
 import { SHOT_REVIEW_ISSUES, repairHintForReviewIssue } from "./storyboard/shot-contract.mjs"
+import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 
 const now = () => new Date().toISOString()
 const newId = (prefix) => `${prefix}_${randomUUID().replaceAll("-", "").slice(0, 12)}`
@@ -40,6 +40,48 @@ function normalizeImportedShotDurations(shot) {
       const num = Number(shot[key])
       if (Number.isFinite(num)) shot[key] = Math.max(0, Math.round(num))
     }
+  }
+}
+
+function chooseExportVendor(project, { requestedVendor = "", modality = "", deliveryKind = "api_request_package", overrideReason = "" } = {}) {
+  const shots = Array.isArray(project.shots) ? project.shots : []
+  const normalized = shots.map((source) => {
+    const nested = source?.parameters?.storyboard && typeof source.parameters.storyboard === "object" ? source.parameters.storyboard : {}
+    return { ...source, ...nested, shot_id: source?.shot_id || source?.id || nested.shot_id }
+  })
+  if (!normalized.length) throw localError("vendor_recommendation_unavailable", "项目还没有分镜，无法计算导出模型推荐", 409)
+  const perShot = normalized.map((shot) => {
+    const mode = String(shot.ai_mode || shot.modality || modality || "").trim()
+    if (!mode) throw localError("modality_required", `镜头 ${shot.shot_id} 缺少生成模式，请为镜头指定 modality 后再导出`, 409)
+    const recommendation = recommendVendorProfiles(shot, { modality: mode, deliveryKind, assets: project.assets || {} })
+    return { shot_id: shot.shot_id, modality: mode, recommendation }
+  })
+  const manual = [...new Set(normalized.map((shot) => String(shot.selected_vendor_profile || "").trim()).filter(Boolean))]
+  const recommendations = perShot.map((item) => item.recommendation.recommended?.profile || "")
+  const recommendedVendor = recommendations.length && recommendations.every(Boolean) && recommendations.every(id => id === recommendations[0])
+    ? recommendations[0] : ""
+  const chosen = requestedVendor || (manual.length === 1 && normalized.every(shot => shot.selected_vendor_profile) ? manual[0] : recommendedVendor)
+  if (!chosen) {
+    throw localError("vendor_recommendation_requires_choice", "各镜头没有共同且有证据的模型推荐，请先在分镜模型选择器中为全部镜头选定同一厂商，或提交明确的 vendor", 409)
+  }
+  const differences = perShot.filter(item => item.recommendation.recommended?.profile && item.recommendation.recommended.profile !== chosen)
+    .map(item => ({ shot_id: item.shot_id, recommended: item.recommendation.recommended.profile, selected: chosen }))
+  if (differences.length && requestedVendor && !String(overrideReason || "").trim()) {
+    throw localError("vendor_override_reason_required", "导出厂商与镜头推荐不一致，请提供 override_reason 并记录选择依据", 409)
+  }
+  return {
+    vendor: chosen,
+    vendorSelection: { recommended_vendor: recommendedVendor || null, selected_vendor: chosen,
+      source: requestedVendor ? "explicit_override" : manual.length ? "saved_shot_selection" : "project_recommendation",
+      override_reason: differences.length ? String(overrideReason).trim() : "",
+      differences, per_shot: perShot.map(({ shot_id, modality: mode, recommendation }) => ({
+        shot_id, modality: mode, recommended: recommendation.recommended?.profile || null,
+        decision_required: recommendation.decision_required === true,
+        candidates: (recommendation.recommended ? [recommendation.recommended, ...(recommendation.alternatives || [])] : recommendation.alternatives || [])
+          .map(item => ({ profile: item.profile, score: item.score, score_basis: item.score_basis, task_match: item.task_match, reasons: item.reasons })),
+        task_match: recommendation.recommended?.task_match || null,
+        score_basis: recommendation.recommended?.score_basis || null,
+      })) },
   }
 }
 
@@ -64,7 +106,7 @@ function clone(value) {
 
 function projectCounts(project) {
   return {
-    assets: Array.isArray(project.assets) ? project.assets.length : 0,
+    assets: ["characters", "scenes", "props", "uploads"].reduce((total, key) => total + (project.assets?.[key]?.length || 0), 0),
     shots: Array.isArray(project.shots) ? project.shots.length : 0,
     screenplays: Array.isArray(project.screenplays) ? project.screenplays.length : 0,
     reports: Array.isArray(project.analysis_reports) ? project.analysis_reports.length : 0,
@@ -166,7 +208,6 @@ export function createLocalBackend(config = {}) {
   const projectsRoot = join(dataDir, "projects")
 
   const projectDir = (projectId) => join(projectsRoot, assertProjectId(projectId))
-  const projectFile = (projectId) => join(projectDir(projectId), "project.json")
   const revisionsDir = (projectId) => join(projectDir(projectId), "revisions")
   const projectHash = (project) => createHash("sha256").update(JSON.stringify(project)).digest("hex")
 
@@ -196,7 +237,13 @@ export function createLocalBackend(config = {}) {
         if (Number(snapshot.revision) !== Number(journal.revision) || projectHash(snapshot.project) !== journal.content_hash) {
           throw new Error("revision snapshot revision/content hash mismatch")
         }
-        saveProjectRecord(db, project)
+        if (project.project_id !== entry.name || (journal.project_id && journal.project_id !== entry.name)) throw new Error("legacy project_id mismatch")
+        const current = db.prepare("SELECT json_extract(document,'$.revision') AS revision FROM projects WHERE project_id=?").get(entry.name)
+        if (Number(current?.revision || 0) <= Number(project.revision) &&
+            !db.prepare("SELECT 1 FROM project_revisions WHERE project_id=? AND revision=?").get(entry.name, project.revision)) {
+          project.assets = normalizeProjectAssets(project.assets)
+          saveProjectRecord(db, project, { event: snapshot.event || "legacy_recovery", counts: projectCounts(project), expectedRevision: current?.revision || 0 })
+        }
         await unlink(jPath).catch(() => {})
       } catch (error) {
         try {
@@ -215,7 +262,6 @@ export function createLocalBackend(config = {}) {
     if (!opened) {
       opened = (async () => {
         await mkdir(projectsRoot, { recursive: true })
-        try { markInterruptedJobs(db) } catch { /* best-effort recovery */ }
         await recoverPreparedJournals()
         return dataDir
       })()
@@ -224,22 +270,12 @@ export function createLocalBackend(config = {}) {
   }
 
   async function readProject(projectId) {
-    try {
-      const project = JSON.parse(await readFile(projectFile(projectId), "utf8"))
-      if (!Number.isInteger(Number(project.revision))) {
-        let names = []
-        try { names = await readdir(revisionsDir(projectId)) } catch { /* first write */ }
-        const serials = names.map((name) => name.match(/^(\d+)(?:-[^.]+)?\.json$/)?.[1]).filter(Boolean).map(Number)
-        project.revision = Math.max(0, ...serials)
-      }
-      return project
-    } catch {
-      throw localError("not_found", `project ${projectId} not found`, 404)
-    }
+    const row = db.prepare("SELECT document FROM projects WHERE project_id=?").get(assertProjectId(projectId))
+    if (!row) throw localError("not_found", `project ${projectId} not found`, 404)
+    return JSON.parse(row.document)
   }
 
   const writeQueues = new Map()
-  const MAX_REVISIONS = 50
   async function withProjectWrite(projectId, task) {
     const key = String(projectId || "_global")
     const previous = writeQueues.get(key) || Promise.resolve()
@@ -258,75 +294,27 @@ export function createLocalBackend(config = {}) {
     await rename(temporary, target)
   }
 
-  async function pruneRevisions(projectId) {
-    const directory = revisionsDir(projectId)
-    let names = []
-    try {
-      names = (await readdir(directory)).filter((name) => /^\d+(?:-[A-Za-z0-9_-]+)?\.json$/.test(name))
-    } catch {
-      return
-    }
-    const ordered = names.sort((left, right) => Number.parseInt(left, 10) - Number.parseInt(right, 10))
-    for (const stale of ordered.slice(0, Math.max(0, ordered.length - MAX_REVISIONS))) {
-      await unlink(join(directory, stale)).catch(() => {})
-    }
-  }
-
   async function persist(project, event) {
-      await open()
-      const revision = Number(project.revision || 0) + 1
-      project.revision = revision
-      project.updated_at = now()
-      await mkdir(projectDir(project.project_id), { recursive: true })
-      const journalPath = join(projectDir(project.project_id), ".journal.json")
-      const contentHash = projectHash(project)
-      await atomicWrite(journalPath, JSON.stringify({ state: "prepared", project_id: project.project_id, revision, content_hash: contentHash, at: project.updated_at }))
-      await atomicWrite(projectFile(project.project_id), JSON.stringify(project, null, 2))
-      await mkdir(revisionsDir(project.project_id), { recursive: true })
-      const snapshot = { revision, event, at: project.updated_at, counts: projectCounts(project), project: clone(project) }
-      const eventName = String(event || "update").replace(/[^A-Za-z0-9_-]/g, "_")
-      await atomicWrite(join(revisionsDir(project.project_id), `${String(revision).padStart(4, "0")}-${eventName}.json`), JSON.stringify(snapshot, null, 2))
-      await pruneRevisions(project.project_id)
-      saveProjectRecord(db, project)
-      await atomicWrite(journalPath, JSON.stringify({ state: "committed", project_id: project.project_id, revision, content_hash: contentHash, at: now() }))
-      await unlink(journalPath).catch(() => {})
-      return project
+    await open()
+    const expectedRevision = Number(project.revision || 0)
+    project.revision = expectedRevision + 1
+    project.updated_at = now()
+    project.assets = normalizeProjectAssets(project.assets)
+    saveProjectRecord(db, project, { expectedRevision, event, counts: projectCounts(project) })
+    return project
   }
 
   async function listProjects() {
     await open()
-    let entries = []
-    try {
-      entries = await readdir(projectsRoot, { withFileTypes: true })
-    } catch {
-      return []
-    }
-    const result = []
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue
-      try {
-        result.push(summary(await readProject(entry.name)))
-      } catch { /* ignore a half-written project */ }
-    }
-    return result.sort((left, right) => String(right.updated_at).localeCompare(String(left.updated_at)))
+    return db.prepare("SELECT document FROM projects ORDER BY updated_at DESC").all()
+      .map(row => summary(JSON.parse(row.document)))
   }
 
   async function listRevisions(projectId) {
     await open()
-    let names = []
-    try {
-      names = (await readdir(revisionsDir(projectId))).filter((name) => /^\d+(?:-[A-Za-z0-9_-]+)?\.json$/.test(name))
-    } catch {
-      throw localError("not_found", `project ${projectId} not found`, 404)
-    }
-    const revisions = []
-    for (const name of names) {
-      try {
-        const item = JSON.parse(await readFile(join(revisionsDir(projectId), name), "utf8"))
-        revisions.push({ revision: Number(item.revision), event: item.event, at: item.at, counts: item.counts || {} })
-      } catch { /* skip malformed */ }
-    }
-    return revisions.sort((left, right) => Number(left.revision) - Number(right.revision))
+    await readProject(projectId)
+    return db.prepare("SELECT revision,event,created_at AS at,counts FROM project_revisions WHERE project_id=? ORDER BY revision")
+      .all(projectId).map(row => ({ ...row, counts: JSON.parse(row.counts) }))
   }
 
   function route(path) {
@@ -369,7 +357,7 @@ export function createLocalBackend(config = {}) {
         stage: "created",
         created_at: now(),
         updated_at: now(),
-        assets: [],
+        assets: normalizeProjectAssets(),
         analysis_reports: [],
         characters: [],
         locations: [],
@@ -380,6 +368,7 @@ export function createLocalBackend(config = {}) {
         exports: [],
         events: [],
         skipped_stages: [],
+        quality_thresholds: { screenplay_pass: 80 },
         revision: 0,
       }
       await persist(project, "project_created")
@@ -395,13 +384,34 @@ export function createLocalBackend(config = {}) {
     }
     if (url.pathname === `/api/projects/${projectId}` && methodName === "PUT") {
       return mutateProject(projectId, "project_updated", async (project) => {
+      if (body?.expected_revision !== undefined && Number(body.expected_revision) !== Number(project.revision)) {
+        throw localError("revision_conflict", "project revision changed; refresh before saving", 409)
+      }
       if (body?.name !== undefined) {
         if (!String(body.name).trim()) throw localError("invalid_payload", "project name is required", 400)
         project.name = String(body.name).trim()
       }
       if (body?.brief !== undefined) project.brief = String(body.brief)
+      if (body?.quality_thresholds !== undefined) {
+        const threshold = Number(body.quality_thresholds?.screenplay_pass)
+        if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) throw localError("invalid_threshold", "screenplay_pass must be between 0 and 100", 400)
+        project.quality_thresholds = { ...(project.quality_thresholds || {}), screenplay_pass: threshold }
+      }
+      if (body?.assets !== undefined) project.assets = normalizeProjectAssets(body.assets)
+      if (body?.shots !== undefined) {
+        if (!Array.isArray(body.shots)) throw localError("invalid_payload", "shots must be an array", 400)
+        project.shots = clone(body.shots)
+      }
+      if (body?.delivery_migration !== undefined) {
+        if (!body.delivery_migration || typeof body.delivery_migration !== "object" || body.delivery_migration.version !== 1) throw localError("invalid_payload", "delivery_migration must be a versioned migration record", 400)
+        project.delivery_migration = clone(body.delivery_migration)
+      }
       for (const key of ["director_plan", "camera_plan", "performance_plan", "storyboard_meta", "constraint_audit"]) {
         if (body?.[key] !== undefined) {
+          if (key === "constraint_audit" && body[key] === null) {
+            project[key] = null
+            continue
+          }
           if (!body[key] || typeof body[key] !== "object" || Array.isArray(body[key])) throw localError("invalid_payload", `${key} must be an object`, 400)
           project[key] = body[key]
         }
@@ -446,6 +456,14 @@ export function createLocalBackend(config = {}) {
       if (skippedReview) project.events.push({ event: "screenplay_review_skipped", at: now(), details: { reason: skippedReview.reason, screenplay_version: latest.version } })
       if (!body || typeof body !== "object") throw localError("invalid_payload", "analysis document is required", 400)
       const document = clone(body)
+      const eventFailures = Array.isArray(document.coverage_failures)
+        ? document.coverage_failures
+        : Array.isArray(document.event_coverage?.failures) ? document.event_coverage.failures : []
+      if (document.analysis?.status === "blocked" || eventFailures.length) {
+        throw Object.assign(localError("breakdown_coverage_failed", "拆解覆盖未通过，修复前不能导入项目。", 409), {
+          details: { failures: eventFailures, event_coverage: document.event_coverage || null },
+        })
+      }
       document.project_id = projectId
       document.analysis_version = Number(document.analysis_version || project.analysis_reports.length + 1)
       document.status = document.status || "draft"
@@ -581,6 +599,7 @@ export function createLocalBackend(config = {}) {
           screenplayVersion: body?.screenplay_version,
           expectedVersion: screenplay.version,
           reviewerNotes: body?.notes,
+          passThreshold: Number(project.quality_thresholds?.screenplay_pass) || 80,
         })
       }
       const review = {
@@ -645,6 +664,10 @@ export function createLocalBackend(config = {}) {
       return { action, actor, allowed: true, effect: spec.effect }
     }
 
+    if (url.pathname === `/api/projects/${projectId}/generation-feedback` && methodName === "GET") {
+      await readProject(projectId)
+      return { feedback: listGenerationFeedback(db, { projectId, roleId: query.get("role_id") || "", vendor: query.get("vendor") || "" }) }
+    }
     if (url.pathname === `/api/projects/${projectId}/revisions` && methodName === "GET") {
       return { revisions: await listRevisions(projectId) }
     }
@@ -652,40 +675,39 @@ export function createLocalBackend(config = {}) {
     if (restoreMatch && methodName === "POST") {
       const serial = Number(decodeURIComponent(restoreMatch[1]))
       if (!Number.isInteger(serial) || serial < 1) throw localError("invalid_revision", "revision must be a number", 400)
-      let snapshot
-      try {
-        const directory = revisionsDir(projectId)
-        const names = await readdir(directory)
-        const filename = names.find((name) => {
-          const match = name.match(/^(\d+)(?:-[A-Za-z0-9_-]+)?\.json$/)
-          return match && Number(match[1]) === serial
-        })
-        if (!filename) throw new Error("revision not found")
-        snapshot = JSON.parse(await readFile(join(directory, filename), "utf8"))
-      } catch {
-        throw localError("not_found", "revision not found", 404)
-      }
-      const restored = clone(snapshot.project)
-      restored.revision = Number((await readProject(projectId)).revision || 0)
-      await persist(restored, "revision_restored")
-      return restored
+      return withProjectWrite(projectId, async () => {
+        const row = db.prepare("SELECT document FROM project_revisions WHERE project_id=? AND revision=?").get(assertProjectId(projectId), serial)
+        if (!row) throw localError("not_found", "revision not found", 404)
+        const restored = JSON.parse(row.document)
+        if (restored.project_id !== projectId) throw localError("project_mismatch", "revision belongs to another project", 409)
+        restored.revision = Number((await readProject(projectId)).revision || 0)
+        return persist(restored, "revision_restored")
+      })
     }
 
     if (url.pathname === `/api/projects/${projectId}/export` && methodName === "POST") {
       return mutateProject(projectId, "project_exported", async (project) => {
       const exportId = newId("export")
       const destination = join(dataDir, "exports", projectId, exportId)
+      const deliveryKind = body?.delivery_kind ?? body?.deliveryKind ?? "api_request_package"
+      if (!["prompt_text", "api_request_package"].includes(deliveryKind)) throw localError("invalid_delivery_kind", `未知交付类型：${String(deliveryKind)}`, 400)
+      const selection = chooseExportVendor(project, { requestedVendor: String(body?.vendor || "").trim(),
+        modality: body?.modality || "", deliveryKind, overrideReason: body?.override_reason })
       const runtime = await config.deliveryRuntime?.(projectId,body?.review_intent === true)
       const artifacts = listArtifacts(db, projectId)
-      const written = await writeProductionPack(project, destination, body?.vendor || "happywan@replicate", {
+      const written = await writeProductionPack(project, destination, selection.vendor, {
         ...runtime,signal,
-        modality: body?.modality || "t2v",
-        deliveryKind: body?.delivery_kind === "prompt_text" ? "prompt_text" : "api_request_package",
+        modality: body?.modality || null,
+        deliveryKind,
+        vendorSelection: selection.vendorSelection,
         frameImageRoot,
         artifacts,
       })
+      runtime?.onGate?.({ project_id: projectId, stage: "delivery_gate", modality: "video",
+        status: written.gate?.status || "blocked", formal_passed: written.gate?.status === "ready" })
       await runtime?.recordCases?.(project,written.pack,exportId)
-      const record = { export_id: exportId, path: written.files.json, files: written.files, status: written.gate?.pack_kind === "formal" ? "completed" : "draft_preview", gate: written.gate, created_at: now() }
+      const record = { export_id: exportId, path: written.files.json, files: written.files, status: written.gate?.status === "ready" ? "completed" : "draft_preview", gate: written.gate, created_at: now() }
+      record.vendor_selection = selection.vendorSelection
       project.delivery_gate_result = written.gate
       project.production_pack_manifest = { export_id: record.export_id, path: written.files.json, pack_kind: written.gate?.pack_kind || "draft_preview" }
       project.exports.push(record)
@@ -731,7 +753,7 @@ export function createLocalBackend(config = {}) {
       throw error
     }
     const asset = { asset_id: newId("asset"), path: target, kind, source: "upload", bytes: size, created_at: now() }
-    project.assets.push(asset)
+    project.assets.uploads.push(asset)
     return new Response(JSON.stringify(asset), { status: 200, headers: { "content-type": "application/json", ...headers } })
     })
   }
@@ -739,6 +761,7 @@ export function createLocalBackend(config = {}) {
   return {
     dataDir,
     open,
+    close: () => db.close(),
     callGateway,
     callGatewayRaw,
     state: () => ({

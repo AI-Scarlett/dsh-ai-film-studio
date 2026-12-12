@@ -4,7 +4,20 @@ import { PHYSICAL_FIELDS } from "../rules-config.mjs"
 const internal = /@R\d+|@?(?:CH|CHAR|BG|PROP|SCENE|SC|SHOT|ACT|ASSET|CHARACTER|OBJ|BEAT|VOICE)_[a-z\d_-]+|@(?:char|prop|scene)\d+|\b[A-Z]\d+\b/iu
 const cleanId = id => String(id || "").replace(/^@/,"")
 const flat = value => value == null ? "" : typeof value === "object" ? Object.values(value).map(flat).filter(Boolean).join("，") : String(value).trim()
-const lexicon = {pick_up:"拿起",put_down:"放下",turn_around:"转身",right_hand:"右手",left_hand:"左手",walk_to:"走到",hand_over:"递给",open:"打开",close:"合上",hold:"扶住"}
+const lexicon = {
+  pick_up:"拿起", put_down:"放下", turn_around:"转身", right_hand:"右手", left_hand:"左手",
+  walk_to:"走到", run_to:"跑向", step_back:"后退一步", step_forward:"向前一步", hand_over:"递给",
+  receive:"接住", take_from:"从……接过", release:"松开", grip:"握紧", hold:"扶住", support:"支撑",
+  reach_for:"伸手去拿", touch:"触碰", point_at:"指向", push:"推", pull:"拉", open:"打开", close:"合上",
+  sit_down:"坐下", stand_up:"站起", kneel_down:"跪下", crouch_down:"蹲下", lie_down:"躺下",
+  look_at:"看向", look_away:"移开视线", glance_at:"瞥向", nod:"点头", shake_head:"摇头",
+  turn_head:"转头", raise_hand:"抬手", lower_hand:"放下手", lift:"抬起", lower:"放低", carry:"抱着移动",
+  put_on:"穿上", take_off:"脱下", enter:"进入", exit:"离开", approach:"靠近", retreat:"退开",
+  lean_forward:"向前倾", lean_back:"向后仰", fall_down:"摔倒", get_up:"起身", catch:"接住",
+  stumble:"踉跄", collide:"碰撞", embrace:"拥抱", resist:"挣扎抵抗", follow:"跟随", lead:"带领",
+  right_to_left:"从右向左", left_to_right:"从左向右", clockwise:"顺时针", counterclockwise:"逆时针",
+  slow_motion:"慢动作", fast_motion:"快速动作", stillness:"静止状态", environment_motion:"环境动态",
+}
 export function resolver(shot,assets,lang) {
   const labels = new Map()
   for (const row of [...(assets.characters || []),...(assets.scenes || []),...(assets.props || []),...(shot.cast || []),...(shot.subjects || []),...(shot.reference_images || []),...(shot.prop_states || [])]) {
@@ -20,7 +33,13 @@ export function resolver(shot,assets,lang) {
       const safe=key.replace(/[.*+?^$()|[\]\\]/g,"\\$&")
       result=result.replace(new RegExp("(?<![a-zA-Z0-9_])@?"+safe+"(?![a-zA-Z0-9_])","gu"),()=>label)
     }
-    if (lang==="zh") result=Object.hasOwn(lexicon,result) ? lexicon[result] : result
+    if (lang==="zh") {
+      result=result.replace(/\b([a-z]+(?:_[a-z]+)+)\b/giu,token=>{
+        const normalized=token.toLowerCase()
+        if (Object.hasOwn(lexicon,normalized)) return lexicon[normalized]
+        return token.replaceAll("_"," ")
+      })
+    }
     return result.replace(/\b([a-z]+(?:_[a-z]+)+)\b/g,token=>token.replaceAll("_"," "))
   }
 }
@@ -47,8 +66,21 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
     locks.push(zh ? label+"在画面中只出现"+(subject.count===1?"一次":subject.count+"次")+"，不出现分身、镜像或重复主体" :
       "Exactly "+subject.count+" instance"+(subject.count===1?"":"s")+" of "+label+", no duplicate or mirror copy")
   }
+  const referenceDetails = references.map(reference => {
+    const label = String(reference.label || "").trim()
+    const assetName = String(reference.name || reference.display_name || "").trim()
+    const semantic = String(reference.description || reference.visual_description || reference.appearance || "").trim()
+    const version = Number.isInteger(Number(reference.version)) && Number(reference.version) > 0 ? `v${reference.version}` : ""
+    const status = String(reference.status || "").trim()
+    const role = String(reference.role || "").trim()
+    return [label,assetName,semantic,role,version,status].filter(Boolean).join(zh ? "：" : ": ")
+  }).filter(Boolean)
+  if (referenceDetails.length) defs.push((zh ? "参考资产语义 " : "Reference asset semantics ") + referenceDetails.join(zh ? "；" : "; "))
   const actions = (shot.actions || []).map(a=>{
     if (!a || typeof a!=="object") return render(a)
+    if (zh && typeof a.verb === "string" && /^[a-z]+(?:_[a-z]+)+$/iu.test(a.verb) && !Object.hasOwn(lexicon,a.verb.toLowerCase())) {
+      errors.push(`中文提示词动作词缺少词条翻译：${a.verb}`)
+    }
     const core=[a.actor_id,a.body_part,a.verb,a.target_id].map(render).join(zh && /[\u4e00-\u9fff]/u.test(render(a.verb))?"":" ")
     return join([core,(zh?"从":"From ")+render(a.source_position)+(zh?"到":" to ")+render(a.target_position),
       render(a.state_before)+(zh?"变为":" becomes ")+render(a.state_after),...PHYSICAL_FIELDS.map(k=>a[k]),a.contact_points])

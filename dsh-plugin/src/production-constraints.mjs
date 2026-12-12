@@ -283,6 +283,7 @@ export async function auditProductionArtifact({ bridge, stage, text, context = {
       signal,
       maxTokens: 4096,
       label: `生产约束检查 · ${validStage}`,
+      ...(Number(bridge.qualityAuditMaxCostUsd) > 0 ? { maxCostUsd: Number(bridge.qualityAuditMaxCostUsd) } : {}),
     })
   } catch (error) {
     return normalizeModelFindings(

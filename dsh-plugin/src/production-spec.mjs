@@ -5,8 +5,8 @@
 import { createHash } from "node:crypto"
 
 export const PRODUCTION_SPEC_VERSION = "1.0.0"
-export const PRODUCTION_RULES_VERSION = "1.0.0"
-export const PROMPT_COMPILER_VERSION = "2.1.0"
+export const PRODUCTION_RULES_VERSION = "1.1.0"
+export const PROMPT_COMPILER_VERSION = "2.2.0"
 
 export const PRODUCTION_STAGES = Object.freeze({
   story: Object.freeze({ id: "P01", inputs: ["brief"], outputs: ["story"], review: true }),

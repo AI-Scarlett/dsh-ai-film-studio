@@ -112,7 +112,7 @@ test("real PNG registration rejects relabeled panels and stores only the confirm
   const ref=saved.shots[0].reference_images[0]
   assert.equal(ref.sha256,createHash("sha256").update(bytes).digest("hex"))
   assert.deepEqual((await store.readReferenceImage({projectId:"board",shotId:"S1",assetId:"C1"})).bytes,bytes)
-  const compiled=compileShotPrompt(saved.shots[0],{modality:"ref_video",assets:saved.assets})
+  const compiled=compileShotPrompt(saved.shots[0],{vendor:"happywan@replicate",modality:"ref_video",assets:saved.assets})
   assert.equal(compiled.status,"success",JSON.stringify(compiled.errors))
   assert.equal(compiled.asset_manifest[0].version,1)
   assert.equal(compiled.asset_manifest[0].role,"identity_face")

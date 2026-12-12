@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
-import { mkdirSync, readdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { roleForReviewIssue } from "./storyboard/shot-contract.mjs"
 import { artifactContractMetadata } from "./production-spec.mjs"
@@ -13,6 +13,15 @@ CREATE TABLE IF NOT EXISTS projects (
   document TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_revisions (
+  project_id TEXT NOT NULL, revision INTEGER NOT NULL, event TEXT NOT NULL,
+  created_at TEXT NOT NULL, counts TEXT NOT NULL, document TEXT NOT NULL,
+  PRIMARY KEY(project_id,revision)
+);
+CREATE TABLE IF NOT EXISTS storyboard_libraries (
+  name TEXT PRIMARY KEY, document TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS projects_recency ON projects(updated_at DESC);
 CREATE TABLE IF NOT EXISTS projects_index (id TEXT PRIMARY KEY, document TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS jobs (
   job_id TEXT PRIMARY KEY,
@@ -22,6 +31,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   payload TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS jobs_status_time ON jobs(status,updated_at);
+CREATE INDEX IF NOT EXISTS jobs_project_time ON jobs(project_id,updated_at DESC);
 CREATE TABLE IF NOT EXISTS artifacts (
   artifact_id TEXT NOT NULL,
   project_id TEXT NOT NULL,
@@ -64,18 +75,6 @@ CREATE TABLE IF NOT EXISTS outcome_feedback (
   reason TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS generation_feedback (
-  feedback_id TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL,
-  shot_id TEXT NOT NULL,
-  vendor TEXT NOT NULL,
-  modality TEXT NOT NULL,
-  issue_type TEXT NOT NULL,
-  responsible_role TEXT NOT NULL,
-  notes TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS generation_feedback_project_role ON generation_feedback(project_id, responsible_role, created_at DESC);
 CREATE TABLE IF NOT EXISTS run_metrics (
   metric_id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
@@ -88,22 +87,7 @@ CREATE TABLE IF NOT EXISTS run_metrics (
   output_chars INTEGER NOT NULL,
   elapsed_ms INTEGER NOT NULL,
   retries INTEGER NOT NULL,
-  tokens_used INTEGER NOT NULL DEFAULT 0,
-  cost_usd REAL NOT NULL DEFAULT 0,
-  compile_ms INTEGER NOT NULL DEFAULT 0,
-  compression_ratio REAL NOT NULL DEFAULT 0,
-  compile_failed INTEGER NOT NULL DEFAULT 0,
-  audit_blocked INTEGER NOT NULL DEFAULT 0,
-  formal_passed INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL,
-  observed_tokens INTEGER,
-  estimated_tokens INTEGER,
-  token_count_status TEXT NOT NULL DEFAULT 'unknown',
-  tokenizer_id TEXT NOT NULL DEFAULT '',
-  observed_cost_usd REAL,
-  estimated_cost_usd REAL,
-  cost_status TEXT NOT NULL DEFAULT 'unknown',
-  pricing_id TEXT NOT NULL DEFAULT ''
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS score_cache (
   fingerprint TEXT PRIMARY KEY,
@@ -142,7 +126,7 @@ CREATE TABLE IF NOT EXISTS prompt_compile_cache (
 CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at);
 `
 
-const LATEST_SCHEMA_VERSION = 5
+const LATEST_SCHEMA_VERSION = 6
 const MAX_ARTIFACT_VERSIONS = 20
 
 function ensureColumn(db, table, column, definition) {
@@ -159,99 +143,157 @@ const MIGRATIONS = {
   3: (db) => {
     db.exec("CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at)")
   },
-  4: (db) => {
-    ensureColumn(db, "run_metrics", "tokens_used", "INTEGER NOT NULL DEFAULT 0")
-    ensureColumn(db, "run_metrics", "cost_usd", "REAL NOT NULL DEFAULT 0")
-    ensureColumn(db, "run_metrics", "compile_ms", "INTEGER NOT NULL DEFAULT 0")
-    ensureColumn(db, "run_metrics", "compression_ratio", "REAL NOT NULL DEFAULT 0")
-    ensureColumn(db, "run_metrics", "compile_failed", "INTEGER NOT NULL DEFAULT 0")
-    ensureColumn(db, "run_metrics", "audit_blocked", "INTEGER NOT NULL DEFAULT 0")
-    ensureColumn(db, "run_metrics", "formal_passed", "INTEGER NOT NULL DEFAULT 0")
-    db.exec(`CREATE TABLE IF NOT EXISTS generation_feedback (
-      feedback_id TEXT PRIMARY KEY,
-      project_id TEXT NOT NULL,
-      shot_id TEXT NOT NULL,
-      vendor TEXT NOT NULL,
-      modality TEXT NOT NULL,
-      issue_type TEXT NOT NULL,
-      responsible_role TEXT NOT NULL,
-      notes TEXT NOT NULL,
-      created_at TEXT NOT NULL
-    )`)
-    db.exec("CREATE INDEX IF NOT EXISTS generation_feedback_project_role ON generation_feedback(project_id, responsible_role, created_at DESC)")
+  // Version 6 also upgrades databases that skipped one of the v4/v5 additions.
+  6: (db) => {
+    for (const [column, definition] of Object.entries({
+      tokens_used: "INTEGER NOT NULL DEFAULT 0", cost_usd: "REAL NOT NULL DEFAULT 0",
+      compile_ms: "REAL NOT NULL DEFAULT 0", compression_ratio: "REAL NOT NULL DEFAULT 0",
+      compile_failed: "INTEGER NOT NULL DEFAULT 0", audit_blocked: "INTEGER NOT NULL DEFAULT 0",
+      formal_passed: "INTEGER NOT NULL DEFAULT 0", observed_tokens: "INTEGER", estimated_tokens: "INTEGER",
+      token_count_status: "TEXT NOT NULL DEFAULT 'unknown'", tokenizer_id: "TEXT NOT NULL DEFAULT ''",
+      observed_cost_usd: "REAL", estimated_cost_usd: "REAL",
+      cost_status: "TEXT NOT NULL DEFAULT 'unknown'", pricing_id: "TEXT NOT NULL DEFAULT ''",
+    })) ensureColumn(db, "run_metrics", column, definition)
+    for (const name of ["shot_id", "issue_type", "responsible_role"]) ensureColumn(db, "outcome_feedback", name, "TEXT NOT NULL DEFAULT ''")
+    db.exec("CREATE INDEX IF NOT EXISTS feedback_project_role ON outcome_feedback(project_id,responsible_role,created_at DESC)")
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='generation_feedback'").get()) {
+      db.exec(`INSERT INTO outcome_feedback(feedback_id,project_id,prompt_id,vendor,genre,modality,outcome,reason,created_at,shot_id,issue_type,responsible_role)
+        SELECT feedback_id,project_id,'',vendor,'',modality,'',notes,created_at,shot_id,issue_type,responsible_role FROM generation_feedback;
+        DROP TABLE generation_feedback;`)
+    }
+    db.exec(`UPDATE run_metrics SET project_id='__unattributed__' WHERE project_id='' AND modality='text';
+      UPDATE run_metrics SET observed_tokens=tokens_used,token_count_status='observed' WHERE tokens_used>0 AND token_count_status='unknown';
+      UPDATE run_metrics SET observed_cost_usd=cost_usd,cost_status='observed' WHERE cost_usd>0 AND cost_status='unknown'`)
+    const normalize = db.prepare("UPDATE projects SET document=? WHERE project_id=?")
+    for (const row of db.prepare("SELECT project_id,document FROM projects").all()) {
+      const project = JSON.parse(row.document)
+      project.assets = normalizeProjectAssets(project.assets)
+      normalize.run(JSON.stringify(project), row.project_id)
+    }
   },
-  5: (db) => {
-    ensureColumn(db, "run_metrics", "observed_tokens", "INTEGER")
-    ensureColumn(db, "run_metrics", "estimated_tokens", "INTEGER")
-    ensureColumn(db, "run_metrics", "token_count_status", "TEXT NOT NULL DEFAULT 'unknown'")
-    ensureColumn(db, "run_metrics", "tokenizer_id", "TEXT NOT NULL DEFAULT ''")
-    ensureColumn(db, "run_metrics", "observed_cost_usd", "REAL")
-    ensureColumn(db, "run_metrics", "estimated_cost_usd", "REAL")
-    ensureColumn(db, "run_metrics", "cost_status", "TEXT NOT NULL DEFAULT 'unknown'")
-    ensureColumn(db, "run_metrics", "pricing_id", "TEXT NOT NULL DEFAULT ''")
-  },
+}
+
+export function normalizeProjectAssets(value) {
+  const base = value && typeof value === "object" && !Array.isArray(value) ? value : {}
+  const result = { ...base }
+  for (const key of ["characters", "scenes", "props", "uploads"]) {
+    result[key] = Array.isArray(base[key]) ? base[key] : []
+  }
+  if (Array.isArray(value)) {
+    for (const asset of value) {
+      const kind = String(asset?.kind || asset?.asset_type || "").toLowerCase()
+      const group = /^(char|character|characters)$/.test(kind) ? "characters" : /^(scene|scenes|location)$/.test(kind) ? "scenes" : /^props?$/.test(kind) ? "props" : "uploads"
+      result[group].push(asset)
+    }
+  }
+  return result
+}
+
+export function transaction(db, apply) {
+  if (db.isTransaction) return apply()
+  db.exec("BEGIN IMMEDIATE")
+  try {
+    const result = apply()
+    db.exec("COMMIT")
+    return result
+  } catch (error) {
+    db.exec("ROLLBACK")
+    throw error
+  }
 }
 
 export function openProjectDb(dataDir) {
   mkdirSync(dataDir, { recursive: true })
   const db = new DatabaseSync(join(dataDir, "film-studio.sqlite"))
-  db.exec(PROJECT_DB_SCHEMA)
-  const version = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()
-  if (!version) db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '1')").run()
-  const currentVersion = Number(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value || 1)
-  if (!Number.isInteger(currentVersion) || currentVersion > LATEST_SCHEMA_VERSION) {
-    throw new Error(`unsupported project database schema version ${currentVersion}`)
-  }
-  for (let next = currentVersion + 1; next <= LATEST_SCHEMA_VERSION; next += 1) {
-    db.exec("BEGIN IMMEDIATE")
-    try {
-      if (typeof MIGRATIONS[next] === "function") MIGRATIONS[next](db)
-      db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(next))
-      db.exec("COMMIT")
-    } catch (error) {
-      db.exec("ROLLBACK")
-      throw error
-    }
-  }
-  importJsonProjects(db, join(dataDir, "projects"))
-  return db
-}
-
-function importJsonProjects(db, projectsRoot) {
-  let entries = []
-  try { entries = readdirSync(projectsRoot, { withFileTypes: true }) } catch { return }
-  const insert = db.prepare(`INSERT INTO projects (project_id, name, document, updated_at)
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT(project_id) DO UPDATE SET document = excluded.document, name = excluded.name, updated_at = excluded.updated_at
-    WHERE excluded.updated_at >= projects.updated_at`)
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    try {
-      const project = JSON.parse(readFileSync(join(projectsRoot, entry.name, "project.json"), "utf8"))
-      insert.run(project.project_id, project.name || entry.name, JSON.stringify(project), project.updated_at || "")
-    } catch { /* a partial directory stays in JSON until it is readable */ }
-  }
-}
-
-export function saveProjectRecord(db, project) {
-  const serialized = JSON.stringify(project)
-  db.exec("BEGIN IMMEDIATE")
   try {
-    db.prepare(`INSERT INTO projects (project_id, name, document, updated_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(project_id) DO UPDATE SET name = excluded.name, document = excluded.document, updated_at = excluded.updated_at`)
-      .run(project.project_id, project.name || "", serialized, project.updated_at || "")
-    const row = db.prepare("SELECT document FROM projects WHERE project_id=?").get(project.project_id)
-    const mirrored = row ? JSON.parse(row.document) : null
-    if (!mirrored || Number(mirrored.revision || 0) !== Number(project.revision || 0) || JSON.stringify(mirrored) !== serialized) {
-      throw new Error(`project JSON/SQLite mirror mismatch for ${project.project_id}`)
-    }
-    persistProjectArtifacts(db, project)
-    db.exec("COMMIT")
+    db.exec("PRAGMA busy_timeout=5000")
+    transaction(db, () => {
+      db.exec(PROJECT_DB_SCHEMA)
+      const current = Number(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value || 1)
+      if (!Number.isInteger(current) || current < 1 || current > LATEST_SCHEMA_VERSION) {
+        throw new Error(`unsupported project database schema version ${current}`)
+      }
+      for (let next = current + 1; next <= LATEST_SCHEMA_VERSION; next++) MIGRATIONS[next]?.(db)
+      db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)").run(String(LATEST_SCHEMA_VERSION))
+      if (!db.prepare("SELECT 1 FROM meta WHERE key='project_json_import_v1'").get()) {
+        importJsonProjects(db, join(dataDir, "projects"))
+        db.prepare("INSERT INTO meta(key,value) VALUES('project_json_import_v1','1')").run()
+      }
+    })
+    return db
   } catch (error) {
-    try { db.exec("ROLLBACK") } catch { /* ignore rollback error */ }
+    db.close()
     throw error
   }
+}
+
+const MAX_REVISIONS = 50
+function importJsonProjects(db, projectsRoot) {
+  if (!existsSync(projectsRoot)) return
+  const insert = db.prepare("INSERT OR IGNORE INTO projects(project_id,name,document,updated_at) VALUES(?,?,?,?)")
+  const addRevision = db.prepare("INSERT OR IGNORE INTO project_revisions(project_id,revision,event,created_at,counts,document) VALUES(?,?,?,?,?,?)")
+  for (const entry of readdirSync(projectsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[A-Za-z0-9_-]{1,80}$/.test(entry.name)) continue
+    const dir = join(projectsRoot, entry.name)
+    const file = join(dir, "project.json")
+    const revisions = join(dir, "revisions")
+    const pending = existsSync(join(dir, ".journal.json"))
+    if (!existsSync(file)) continue
+    // An interrupted legacy transaction must still go through journal verification.
+    const current = db.prepare("SELECT document FROM projects WHERE project_id=?").get(entry.name)
+    const project = current ? JSON.parse(current.document) : pending ? null : JSON.parse(readFileSync(file, "utf8"))
+    if (project && project.project_id !== entry.name) throw new Error("legacy project directory and project_id disagree")
+    const snapshots = existsSync(revisions) ? readdirSync(revisions)
+      .filter(name => /^\d+(?:-[A-Za-z0-9_-]+)?\.json$/.test(name))
+      .sort((a, b) => parseInt(b, 10) - parseInt(a, 10)) : []
+    if (project) {
+      project.assets = normalizeProjectAssets(project.assets)
+      if (!Number.isInteger(project.revision)) project.revision = snapshots.length ? parseInt(snapshots[0], 10) : 0
+      if (current) db.prepare("UPDATE projects SET document=? WHERE project_id=?").run(JSON.stringify(project), entry.name)
+      else insert.run(entry.name, project.name || entry.name, JSON.stringify(project), project.updated_at || "")
+    }
+    for (const name of snapshots.slice(0, MAX_REVISIONS)) {
+      const revision = parseInt(name, 10)
+      if (pending && revision >= Number(project?.revision || 0)) continue
+      const item = JSON.parse(readFileSync(join(revisions, name), "utf8"))
+      const doc = item.project || item
+      if (doc.project_id !== entry.name || Number(item.revision ?? revision) !== revision) continue
+      addRevision.run(entry.name, revision, item.event || "legacy", item.at || doc.updated_at || "", JSON.stringify(item.counts || {}), JSON.stringify(doc))
+    }
+  }
+}
+
+export function saveProjectRecord(db, project, { expectedRevision, event, counts } = {}) {
+  const serialized = JSON.stringify(project)
+  return transaction(db, () => {
+    if (expectedRevision !== undefined) {
+      const prior = db.prepare("SELECT json_extract(document,'$.revision') AS revision FROM projects WHERE project_id=?").get(project.project_id)
+      if (Number(prior?.revision || 0) !== Number(expectedRevision)) {
+        throw Object.assign(new Error("项目版本已变化，请刷新后重试"), { status: 409, code: "revision_conflict" })
+      }
+    }
+    db.prepare(`INSERT INTO projects (project_id, name, document, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(project_id) DO UPDATE SET name=excluded.name, document=excluded.document, updated_at=excluded.updated_at`)
+      .run(project.project_id, project.name || "", serialized, project.updated_at || "")
+    if (event) {
+      db.prepare(`INSERT INTO project_revisions(project_id,revision,event,created_at,counts,document) VALUES(?,?,?,?,?,?)`)
+        .run(project.project_id, project.revision, event, project.updated_at || "", JSON.stringify(counts || {}), serialized)
+      db.prepare(`DELETE FROM project_revisions WHERE project_id=? AND revision NOT IN
+        (SELECT revision FROM project_revisions WHERE project_id=? ORDER BY revision DESC LIMIT ?)`)
+        .run(project.project_id, project.project_id, MAX_REVISIONS)
+    }
+    if (event === "review_recorded") {
+      const review = project.reviews?.at(-1)
+      if (review?.target_type === "shot" && review.issue_type) {
+        const shot = project.shots.find(item => (item.shot_id || item.id) === review.target_id)
+        recordGenerationFeedback(db, { feedback_id: review.review_id, project_id: project.project_id,
+          shot_id: review.target_id, vendor: shot?.vendor_id || "", modality: shot?.ai_mode || "",
+          issue_type: review.issue_type, notes: review.notes, created_at: review.created_at })
+      }
+    }
+    persistProjectArtifacts(db, project)
+  })
 }
 
 function latestArtifactVersion(db, projectId, artifactId) {
@@ -293,13 +335,25 @@ export function persistProjectArtifacts(db, project) {
   if (storyContent) {
     add("story_bible", "story_bible", storyContent, story?.status === "COMPLETED" ? "approved" : "draft")
   }
+  const storyReview = project.story_review || story?.review
+  if (storyReview) add("story_review", "story_review", storyReview, storyReview.passed ? "approved" : "draft", depIfPresent(db, projectId, "story_bible"))
+  const outlines = project.episode_outlines || story?.structure?.episode_outlines || project.analysis_reports?.at(-1)?.episode_outlines
+  if (outlines?.length) add("episode_outlines", "episode_outlines", outlines, "draft", depIfPresent(db, projectId, "story_bible"))
   if (project.narrative_design) {
     add("narrative_design", "narrative_design", project.narrative_design, "draft", depIfPresent(db, projectId, "story_bible"))
   }
   const screenplay = project.screenplays?.at?.(-1)
   if (screenplay) {
-    add("screenplay", "screenplay", screenplay, screenplay.status === "approved" || screenplay.status === "locked" ? "approved" : "draft", depIfPresent(db, projectId, "narrative_design"))
+    add("screenplay", "screenplay", screenplay, screenplay.status === "approved" || screenplay.status === "locked" ? "approved" : "draft", [...depIfPresent(db, projectId, "story_bible"), ...depIfPresent(db, projectId, "narrative_design"), ...depIfPresent(db, projectId, "episode_outlines")])
   }
+  const screenplayReview = project.screenplay_review || project.reviews?.findLast?.(entry =>
+    entry.target_type === "screenplay" && entry.target_id === screenplay?.screenplay_id) || project.latest_review
+  if (screenplayReview && Number(screenplayReview.screenplay_version ?? screenplay?.version) === Number(screenplay?.version)) {
+    add("screenplay_review", "screenplay_review", screenplayReview,
+      screenplayReview.decision === "approved" ? "approved" : "draft", depIfPresent(db, projectId, "screenplay"))
+  }
+  const performanceBible = project.performance_bible || project.performance_plan?.performance_bible || project.performance_plan?.character_profiles
+  if (performanceBible) add("performance_bible", "performance_bible", performanceBible, "draft", depIfPresent(db, projectId, "screenplay"))
   const report = project.analysis_reports?.at?.(-1)
   if (report) {
     add("beat_sheet", "beat_sheet", { beats: report.beats || [], episode_outlines: report.episode_outlines || [] }, report.status === "approved" ? "approved" : "draft", depIfPresent(db, projectId, "screenplay"))
@@ -322,7 +376,7 @@ export function persistProjectArtifacts(db, project) {
     add("camera_plan", "camera_plan", project.camera_plan, "draft", depIfPresent(db, projectId, "storyboard"))
   }
   if (project.performance_plan) {
-    add("performance_plan", "performance_plan", project.performance_plan, "draft", depIfPresent(db, projectId, "storyboard"))
+    add("performance_plan", "performance_plan", project.performance_plan, "draft", [...depIfPresent(db, projectId, "storyboard"), ...depIfPresent(db, projectId, "performance_bible")])
   }
   if (project.audio_plan) {
     add("audio_plan", "audio_plan", project.audio_plan, "draft", depIfPresent(db, projectId, "storyboard"))
@@ -366,8 +420,10 @@ export function invalidateDependents(db, projectId, artifactId, newVersion, { di
 
   while (queue.length > 0) {
     const current = queue.shift()
-    const rows = db.prepare(`SELECT DISTINCT artifact_id, version FROM artifact_dependencies
-      WHERE project_id=? AND depends_on_id=? AND (? IS NULL OR depends_on_version < ?)`).all(
+    const rows = db.prepare(`SELECT DISTINCT d.artifact_id, d.version FROM artifact_dependencies d
+      WHERE d.project_id=? AND d.depends_on_id=? AND (? IS NULL OR d.depends_on_version < ?)
+        AND d.status='valid' AND d.version=(SELECT MAX(a.version) FROM artifacts a
+          WHERE a.project_id=d.project_id AND a.artifact_id=d.artifact_id)`).all(
       projectId,
       current.id,
       current.version ?? null,
@@ -383,6 +439,7 @@ export function invalidateDependents(db, projectId, artifactId, newVersion, { di
       if (latestRow) {
         const doc = JSON.parse(latestRow.document)
         doc.status = "stale"
+        doc.quality = { ...doc.quality, review_status: "stale", invalidated_by: current.id }
         doc.updated_at = new Date().toISOString()
         db.prepare("UPDATE artifacts SET status='stale', document=?, updated_at=? WHERE project_id=? AND artifact_id=? AND version=?")
           .run(JSON.stringify(doc), doc.updated_at, projectId, row.artifact_id, latestRow.version)
@@ -395,10 +452,6 @@ export function invalidateDependents(db, projectId, artifactId, newVersion, { di
     }
   }
   return invalidated
-}
-
-export function markDependentsStale(db, projectId, artifactId, newVersion, options = {}) {
-  return invalidateDependents(db, projectId, artifactId, newVersion, options).length
 }
 
 function pruneOldArtifactVersions(db, projectId, artifactId) {
@@ -414,11 +467,18 @@ function pruneOldArtifactVersions(db, projectId, artifactId) {
   return toDelete.length
 }
 
-export function saveJobRecord(db, job) {
+export function saveJobRecord(db, source) {
+  const jobId = String(source.job_id || source.id || "")
+  if (!jobId) throw new Error("job_id is required")
+  const projectId = String(source.project_id || source.projectId || "")
+  const job = { ...source, job_id: jobId, id: jobId, project_id: projectId, projectId,
+    kind: String(source.kind || ""), status: String(source.status || "queued"),
+    updated_at: source.updated_at || new Date().toISOString() }
+  const status = ({ done: "completed", error: "failed" })[job.status] || job.status
   db.prepare(`INSERT INTO jobs (job_id, project_id, kind, status, payload, updated_at)
     VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(job_id) DO UPDATE SET status = excluded.status, payload = excluded.payload, updated_at = excluded.updated_at`)
-    .run(job.job_id, job.project_id || "", job.kind || "", job.status || "", JSON.stringify(job), job.updated_at || new Date().toISOString())
+    ON CONFLICT(job_id) DO UPDATE SET project_id=excluded.project_id, kind=excluded.kind, status = excluded.status, payload = excluded.payload, updated_at = excluded.updated_at`)
+    .run(job.job_id, job.project_id, job.kind, status, JSON.stringify(job), job.updated_at)
 }
 
 export function markInterruptedJobs(db) {
@@ -437,11 +497,15 @@ export function markInterruptedJobs(db) {
 
 export function cleanupJobs(db, { olderThanDays = 30 } = {}) {
   const cutoff = new Date(Date.now() - olderThanDays * 86400_000).toISOString()
-  const res = db.prepare("DELETE FROM jobs WHERE status IN ('completed', 'failed', 'cancelled', 'interrupted') AND updated_at < ?").run(cutoff)
+  const res = db.prepare("DELETE FROM jobs WHERE status IN ('completed', 'failed', 'cancelled', 'interrupted', 'done', 'error') AND updated_at < ?").run(cutoff)
   return res.changes
 }
 
-export function saveArtifact(db, artifact, { dialogueOnly = false } = {}) {
+export function saveArtifact(db, artifact, options = {}) {
+  return transaction(db, () => insertArtifact(db, artifact, options))
+}
+
+function insertArtifact(db, artifact, { dialogueOnly = false } = {}) {
   const projectId = String(artifact?.project_id || "")
   const artifactId = String(artifact?.artifact_id || "")
   const version = Number(artifact?.version || 1)
@@ -508,7 +572,7 @@ export function recordOutcomeFeedback(db, feedback) {
 
 export function outcomeRates(db, { vendor = "", genre = "", modality = "" } = {}) {
   const rows = db.prepare(`SELECT outcome, COUNT(*) AS count FROM outcome_feedback
-    WHERE (?='' OR vendor=?) AND (?='' OR genre=?) AND (?='' OR modality=?) GROUP BY outcome`)
+    WHERE outcome<>'' AND (?='' OR vendor=?) AND (?='' OR genre=?) AND (?='' OR modality=?) GROUP BY outcome`)
     .all(vendor, vendor, genre, genre, modality, modality)
   const counts = Object.fromEntries(rows.map((row) => [row.outcome, row.count]))
   const total = Object.values(counts).reduce((sum, value) => sum + value, 0)
@@ -520,8 +584,8 @@ export function recordGenerationFeedback(db, feedback = {}) {
   const issueType = String(feedback.issue_type || "silent_failure")
   const responsibleRole = String(feedback.responsible_role || roleForReviewIssue(issueType))
   const createdAt = feedback.created_at || new Date().toISOString()
-  db.prepare(`INSERT INTO generation_feedback (feedback_id, project_id, shot_id, vendor, modality, issue_type, responsible_role, notes, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  db.prepare(`INSERT INTO outcome_feedback (feedback_id, project_id, shot_id, vendor, modality, issue_type, responsible_role, reason, created_at, prompt_id, genre, outcome)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', '')`)
     .run(feedbackId, feedback.project_id || "", feedback.shot_id || "", feedback.vendor || "", feedback.modality || "", issueType, responsibleRole, feedback.notes || "", createdAt)
   return {
     feedback_id: feedbackId,
@@ -537,8 +601,8 @@ export function recordGenerationFeedback(db, feedback = {}) {
 }
 
 export function listGenerationFeedback(db, { projectId = "", roleId = "", vendor = "" } = {}) {
-  return db.prepare(`SELECT * FROM generation_feedback
-    WHERE (?='' OR project_id=?) AND (?='' OR responsible_role=?) AND (?='' OR vendor=?)
+  return db.prepare(`SELECT feedback_id,project_id,shot_id,vendor,modality,issue_type,responsible_role,reason AS notes,created_at FROM outcome_feedback
+    WHERE issue_type<>'' AND (?='' OR project_id=?) AND (?='' OR responsible_role=?) AND (?='' OR vendor=?)
     ORDER BY created_at DESC`).all(projectId, projectId, roleId, roleId, vendor, vendor)
 }
 
@@ -568,13 +632,16 @@ export function scoreCalibrationSummary(db, modelId = "") {
 
 export function recordRunMetric(db, metric) {
   const id = String(metric.metric_id || randomUUID())
-  const tokenCountStatus = ["observed", "estimated", "unknown"].includes(metric.token_count_status)
+  let tokenCountStatus = ["observed", "estimated", "unknown"].includes(metric.token_count_status)
     ? metric.token_count_status
-    : Number.isFinite(Number(metric.tokens_used)) && metric.tokens_used != null ? "observed" : Number.isFinite(Number(metric.estimated_tokens)) ? "estimated" : "unknown"
-  const costStatus = ["observed", "estimated", "unknown"].includes(metric.cost_status)
+    : Number.isFinite(Number(metric.observed_tokens ?? metric.tokens_used)) && (metric.observed_tokens ?? metric.tokens_used) != null ? "observed" : metric.estimated_tokens != null && Number.isFinite(Number(metric.estimated_tokens)) ? "estimated" : "unknown"
+  let costStatus = ["observed", "estimated", "unknown"].includes(metric.cost_status)
     ? metric.cost_status
     : Number.isFinite(Number(metric.observed_cost_usd ?? metric.cost_usd)) && (metric.observed_cost_usd != null || metric.cost_usd != null) ? "observed"
-      : Number.isFinite(Number(metric.estimated_cost_usd)) ? "estimated" : "unknown"
+      : metric.estimated_cost_usd != null && Number.isFinite(Number(metric.estimated_cost_usd)) ? "estimated" : "unknown"
+  const validNumber = value => typeof value === "number" && Number.isFinite(value) && value >= 0
+  if (!validNumber(tokenCountStatus === "observed" ? metric.observed_tokens ?? metric.tokens_used : metric.estimated_tokens)) tokenCountStatus = "unknown"
+  if (!validNumber(costStatus === "observed" ? metric.observed_cost_usd ?? metric.cost_usd : metric.estimated_cost_usd)) costStatus = "unknown"
   const observedTokens = tokenCountStatus === "observed" ? Number(metric.observed_tokens ?? metric.tokens_used) : null
   const estimatedTokens = tokenCountStatus === "estimated" ? Number(metric.estimated_tokens) : null
   const observedCost = costStatus === "observed" ? Number(metric.observed_cost_usd ?? metric.cost_usd) : null
@@ -583,7 +650,7 @@ export function recordRunMetric(db, metric) {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       id,
-      metric.project_id || "",
+      metric.project_id || "__unattributed__",
       metric.stage || "",
       metric.vendor || "",
       metric.genre || "",
@@ -593,8 +660,8 @@ export function recordRunMetric(db, metric) {
       Number(metric.output_chars || 0),
       Number(metric.elapsed_ms || 0),
       Number(metric.retries || 0),
-      Number(metric.tokens_used || 0),
-      Number(metric.cost_usd || 0),
+      observedTokens ?? estimatedTokens ?? 0,
+      observedCost ?? estimatedCost ?? 0,
       Number(metric.compile_ms || 0),
       Number(metric.compression_ratio || 0),
       metric.compile_failed ? 1 : 0,
@@ -613,17 +680,17 @@ export function recordRunMetric(db, metric) {
   return id
 }
 
-export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "", modality = "" } = {}) {
+export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "", modality = "", since = "" } = {}) {
   const rows = db.prepare(`SELECT stage, status, COUNT(*) AS count,
     AVG(input_chars) AS avg_input_chars,
     AVG(output_chars) AS avg_output_chars,
     AVG(elapsed_ms) AS avg_elapsed_ms,
     SUM(retries) AS retries,
-    SUM(tokens_used) AS total_tokens,
+    SUM(COALESCE(observed_tokens,estimated_tokens)) AS total_tokens,
     SUM(observed_tokens) AS observed_tokens,
     SUM(estimated_tokens) AS estimated_tokens,
     SUM(CASE WHEN token_count_status='unknown' THEN 1 ELSE 0 END) AS unknown_token_runs,
-    SUM(cost_usd) AS total_cost_usd,
+    SUM(COALESCE(observed_cost_usd,estimated_cost_usd)) AS total_cost_usd,
     SUM(observed_cost_usd) AS observed_cost_usd,
     SUM(estimated_cost_usd) AS estimated_cost_usd,
     SUM(CASE WHEN cost_status='unknown' THEN 1 ELSE 0 END) AS unknown_cost_runs,
@@ -633,7 +700,8 @@ export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "
     AVG(audit_blocked) AS audit_block_rate,
     AVG(formal_passed) AS formal_delivery_pass_rate
     FROM run_metrics WHERE (?='' OR project_id=?) AND (?='' OR vendor=?) AND (?='' OR genre=?) AND (?='' OR modality=?)
-    GROUP BY stage, status`).all(projectId, projectId, vendor, vendor, genre, genre, modality, modality)
+      AND created_at>=?
+    GROUP BY stage, status`).all(projectId, projectId, vendor, vendor, genre, genre, modality, modality, since)
   return rows
 }
 

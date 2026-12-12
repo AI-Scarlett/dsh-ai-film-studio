@@ -234,6 +234,48 @@ export function resolvePinnedUpdateSpec({ release, currentVersion = readPluginVe
   return { upToDate: version === currentVersion, version, tag: pinnedTag, spec: `${repo}#${pinnedTag}` }
 }
 
+async function verifyReleaseArchive(release, version, fetchImpl) {
+  const assets = Array.isArray(release?.assets) ? release.assets : null
+  if (!assets || assets.length === 0) return { verified: false, reason: "legacy_release_without_asset_metadata" }
+  const archiveName = `dsh-ai-film-studio-${version}.zip`
+  const checksumName = `${archiveName}.sha256`
+  const manifestName = "manifest.json"
+  const findAsset = name => assets.find(asset => asset.name === name && Number(asset.size || 0) > 0)
+  const archive = findAsset(archiveName)
+  const checksum = findAsset(checksumName)
+  const manifestAsset = findAsset(manifestName)
+  if (!archive || !checksum || !manifestAsset) throw Object.assign(new Error("Release is missing its ZIP, SHA-256 file, or manifest asset."), { code: "RELEASE_ASSET_MISSING" })
+  const getUrl = asset => {
+    const url = new URL(asset.browser_download_url || "")
+    if (url.protocol !== "https:" || !["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"].includes(url.hostname)) {
+      throw Object.assign(new Error("Release asset URL is outside GitHub's HTTPS hosts."), { code: "RELEASE_ASSET_URL_INVALID" })
+    }
+    return url.toString()
+  }
+  const readAsset = async (asset, maxBytes) => {
+    const response = await fetchImpl(getUrl(asset), { headers: { accept: "application/octet-stream", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(60_000) })
+    if (!response?.ok) throw Object.assign(new Error(`Release asset download failed (${response?.status || "network"}).`), { code: "RELEASE_ASSET_DOWNLOAD_FAILED" })
+    const data = Buffer.from(await response.arrayBuffer())
+    if (data.length > maxBytes || Number(asset.size) !== data.length) throw Object.assign(new Error("Release asset size does not match GitHub metadata."), { code: "RELEASE_ASSET_SIZE_MISMATCH" })
+    return data
+  }
+  const [zip, shaText, manifestText] = await Promise.all([
+    readAsset(archive, 100 * 1024 * 1024),
+    readAsset(checksum, 4096).then(bytes => bytes.toString("utf8")),
+    readAsset(manifestAsset, 1024 * 1024).then(bytes => bytes.toString("utf8")),
+  ])
+  const actualHash = sha256(zip)
+  const expectedSidecar = String(shaText).trim().match(/^([a-f0-9]{64})\s+([^\s]+)$/iu)
+  let manifest
+  try { manifest = JSON.parse(manifestText) } catch { throw Object.assign(new Error("Release manifest is invalid JSON."), { code: "RELEASE_MANIFEST_INVALID" }) }
+  if (!expectedSidecar || expectedSidecar[1].toLowerCase() !== actualHash || expectedSidecar[2] !== archiveName
+    || manifest?.distributionVersion !== version || manifest?.artifact?.file !== archiveName
+    || manifest?.artifact?.sha256 !== actualHash || Number(manifest?.artifact?.bytes) !== zip.length) {
+    throw Object.assign(new Error("Release ZIP hash does not match its checksum and manifest."), { code: "RELEASE_HASH_MISMATCH" })
+  }
+  return { verified: true, file: archiveName, bytes: zip.length, sha256: actualHash }
+}
+
 export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, execFileImpl = execFile, apiUrl = DEFAULT_UPDATE_API, currentVersion = readPluginVersion(), repo = DEFAULT_UPDATE_REPO } = {}) {
   if (typeof fetchImpl !== "function") throw Object.assign(new Error("Fetch is unavailable for release lookup."), { code: "RELEASE_LOOKUP_UNAVAILABLE" })
   let release
@@ -251,8 +293,9 @@ export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, execFi
     }
   }
   const pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
+  const artifact = await verifyReleaseArchive(release, pinned.version, fetchImpl)
   const commit = pinned.upToDate ? "" : await resolvePinnedCommit(pinned.spec, fetchImpl, execFileImpl)
-  return { ...pinned, commit, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
+  return { ...pinned, commit, artifact, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
 }
 
 export function readPluginVersion(packageUrl = new URL("../../package.json", import.meta.url)) {

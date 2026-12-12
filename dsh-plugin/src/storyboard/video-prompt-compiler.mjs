@@ -12,10 +12,17 @@ import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
 import { validateShotForDelivery } from "./validate-shot.mjs"
 import { assembleBody, forbiddenBody, resolver } from "./prompt-body.mjs"
 import { deriveReferenceRole } from "./reference-policy.mjs"
+import { auditPromptExecutability } from "./prompt-executability.mjs"
+import { contentHash, PROMPT_COMPILER_VERSION, PRODUCTION_RULES_VERSION } from "../production-spec.mjs"
 
 function actionsOf(shot) {
   if (Array.isArray(shot?.actions) && shot.actions.length) return shot.actions.map((item) => typeof item === "string" ? item : describeAction(item)).filter(Boolean)
   return String(shot?.action || "").split(/[；;。]/).map((part) => part.trim()).filter(Boolean)
+}
+
+function withExecutability(result, shot) {
+  result.executability_audit = auditPromptExecutability(result, shot)
+  return result
 }
 
 export function checkIntentPreservation(shot,compiledPrompt,assets={},lang="zh") {
@@ -81,14 +88,16 @@ function filterEmptySceneRefs(shot, modality) {
 }
 
 export function compileShotPrompt(shot, {
-  vendor = "happywan@replicate",
-  modality = "t2v",
+  vendor = "",
+  modality = "",
   audioMode = "native_sync",
   catalog,
   aspect = "9:16",
   assets = {},
   deliveryKind = "api_request_package",
+  frameImages = [],
 } = {}) {
+  if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const capability = capabilityFor(vendor, catalog)
   const warnings = []
   const errors = []
@@ -102,7 +111,10 @@ export function compileShotPrompt(shot, {
   }
   const transformed = []
   const dropped = []
-  const mode = normalizeModality(modality) || "t2v"
+  const normalizedMode = normalizeModality(modality)
+  const mode = normalizedMode || ""
+  if (!normalizedMode) errors.push(`未知生成模态：${String(modality || "<empty>")}`)
+  if (!["prompt_text", "api_request_package"].includes(deliveryKind)) errors.push(`未知交付类型：${String(deliveryKind || "<empty>")}`)
   const capabilityTier = capability?.capability?.level || ""
   const promptTextOnly = deliveryKind === "prompt_text" && capability?.capability?.deliverables?.includes("prompt_text")
   if (deliveryKind === "prompt_text" && !promptTextOnly) errors.push("该模型等级不允许正式交付提示词文本")
@@ -118,7 +130,7 @@ export function compileShotPrompt(shot, {
   const intents = deriveIntents(shot)
   const durationExceeded = !isSpecialDuration && Number.isFinite(duration) && Boolean(capability?.max_duration_sec && duration > capability.max_duration_sec)
   if (!capability) {
-    return {
+    return withExecutability({
       compilation_id: `CMP_${vendor}_${shot?.shot_id || "unknown"}`,
       source_prompt_id: shot?.prompt_id || shot?.shot_id || "",
       shot_id: shot?.shot_id || shot?.id || "", source_version:shot?.source_version,
@@ -135,7 +147,7 @@ export function compileShotPrompt(shot, {
       negative_prompt: "",
       duration_sec: duration,
       modality: mode,
-    }
+    }, shot)
   }
   if (capability.unknown) errors.push(`${vendor} 能力未知，禁止默认支持`)
   if (!capability.supported_modalities.includes(mode)) {
@@ -148,7 +160,7 @@ export function compileShotPrompt(shot, {
   if (actionCount > capability.max_actions) {
     errors.push(`${vendor} 单镜动作数 ${actionCount} 超过上限 ${capability.max_actions}，须拆镜`)
   }
-  const shotContract = validateShotForDelivery(shot,{durationSec:duration,maxActions:capability.max_actions,modality:mode,isSpecialDuration,capability,audioMode,assets})
+  const shotContract = validateShotForDelivery(shot,{durationSec:duration,maxActions:capability.max_actions,modality:mode,isSpecialDuration,capability,audioMode,assets,deliveryKind})
   errors.push(...shotContract.errors)
   warnings.push(...shotContract.warnings)
   if (!normalizeModality(modality)) errors.push("未知生成模式")
@@ -167,16 +179,33 @@ export function compileShotPrompt(shot, {
   const mapping = {}
   const requestedMedia = [...(shot.reference_images || []),...(shot.reference_assets || [])]
   const frameOnly = ["t2v","start_end"].includes(mode) || (mode === "i2v" && shot.first_frame_image)
-  if (frameOnly && requestedMedia.length) {
+  if (frameOnly && requestedMedia.length && !promptTextOnly) {
     if (mode !== "t2v") errors.push("mutually exclusive fields: reference_images 与首尾帧不能混用")
     dropped.push({field:"reference_images", reason:"选择的模式只提交正文或指定首尾帧，参考图保留在分镜资料"})
     warnings.push("此模式不附加参考图，需图像参考时请选择参考生成模式")
   }
-  const referenceAssets = frameOnly ? [] : Array.isArray(shot?.reference_images) ? shot.reference_images : Array.isArray(shot?.reference_assets) ? shot.reference_assets : refs.map((assetId) => {
+  const referenceAssets = frameOnly && !promptTextOnly ? [] : Array.isArray(shot?.reference_images) ? shot.reference_images : Array.isArray(shot?.reference_assets) ? shot.reference_assets : refs.map((assetId) => {
     const found = ["characters", "scenes", "props"].flatMap((key) => assets?.[key] || []).find((item) => String(item.id || item.asset_id) === String(assetId))
     return found ? { ...found, asset_id: assetId } : { asset_id: assetId }
   })
-  const labeledReferenceAssets = referenceAssets.map((source, index) => {
+  const promptFrameAssets = promptTextOnly && ["i2v", "start_end"].includes(mode)
+    ? (mode === "start_end" ? ["start", "end"] : ["start"]).map(boundary => {
+      const side = boundary === "start" ? "first" : "last"
+      const frame = listLatestFrame(frameImages, shot, boundary)
+      const direct = shot[side + "_frame_image"] && typeof shot[side + "_frame_image"] === "object" ? shot[side + "_frame_image"] : null
+      const recorded = frame || direct || shot[side + "_frame_asset"] || null
+      return recorded ? {
+        ...recorded,
+        asset_id: recorded.asset_id || recorded.frame_id || shot[side + "_frame_asset_id"] || "",
+        name: recorded.name || recorded.label || (boundary === "start" ? "首帧" : "尾帧"),
+        description: recorded.description || recorded.visual_description || shot[side + "_frame_description"] || "",
+        status: recorded.review_status || recorded.status || shot[side + "_frame_review_status"] || "",
+        version: recorded.version || shot[side + "_frame_version"],
+        role: boundary === "start" ? "start_frame" : "end_frame",
+      } : null
+    }).filter(Boolean)
+    : []
+  const labeledReferenceAssets = [...referenceAssets, ...promptFrameAssets].map((source, index) => {
     const item = typeof source === "string" ? { file: source } : source || {}
     const label = capability.prompt_template === "multi_prompt"
       ? `Element ${index + 1}`
@@ -187,7 +216,7 @@ export function compileShotPrompt(shot, {
   })
   const actionText = actions.join(language?.listSeparator || "，")
   if (durationExceeded) {
-    return {
+    return withExecutability({
       compilation_id: `CMP_${createHash("sha1").update(`${vendor}:${mode}:${shot?.shot_id || ""}:duration-failed:${duration}`).digest("hex").slice(0, 10)}`,
       source_prompt_id: shot?.prompt_id || shot?.shot_id || "",
       shot_id: shot?.shot_id || shot?.id || "", source_version:shot?.source_version,
@@ -209,11 +238,13 @@ export function compileShotPrompt(shot, {
       errors,
       remedies: ["拆成两镜", "换模型", "缩短动作"],
       retry_required: true,
-    }
+    }, shot)
   }
   const referenceRecords = labeledReferenceAssets.map((item, index) => ({
     label: capability.prompt_template === "reference_list" ? "@Image"+(index+1) : capability.prompt_template === "h3_six_section" ? `<Picture ${index + 1}>` : language?.referenceLabel(index + 1) || `Picture ${index + 1}`,
     asset_id: item.asset_id || item.id || "",
+    name: item.name || item.display_name || "",
+    description: item.description || item.visual_description || item.appearance || item.prompt || "",
     file: item.file || item.path || "", width:item.width, height:item.height,
     url: item.url || "",
     url_verified: item.url_verified === true,
@@ -225,7 +256,12 @@ export function compileShotPrompt(shot, {
     duration_sec: item.duration_sec,
     asset_type: item.asset_type || "",
   }))
-  if (refs.length && referenceRecords.some((item) => !item.file && !item.url)) errors.push("参考资产缺少可提交的真实文件或可访问 URL")
+  if (promptTextOnly) for (const item of referenceRecords) {
+    if (!String(item.asset_id || "").trim()) errors.push("提示词文本参考资产缺少 asset_id")
+    if (!String(item.name || item.description || "").trim()) errors.push("提示词文本参考资产缺少语义描述")
+    if (item.status !== "approved") errors.push("提示词文本参考资产必须已批准")
+  }
+  if (!promptTextOnly && refs.length && referenceRecords.some((item) => !item.file && !item.url)) errors.push("参考资产缺少可提交的真实文件或可访问 URL")
   const silent = audioMode === "silent_for_dubbing" || shot.native_audio === false && Boolean(shot.dialogue)
   const dialogue=shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
   const nativeAudio=Boolean(!silent && dialogue && capability.supports_audio)
@@ -297,17 +333,37 @@ export function compileShotPrompt(shot, {
   if (mode === "i2v" && !requestValues.first_frame_image && !referenceRecords.length) errors.push("i2v 缺少首帧或参考图")
   if (mode === "v2v" && !requestValues.reference_videos.length) errors.push("v2v 缺少来源视频")
   const status = errors.length ? "failed" : "success"
-  const deliverablePrompt = status === "success" ? compiledPrompt : ""
-  const deliverableRequest = status === "success" && !promptTextOnly ? compiledRequest : {}
-  const request = status === "success" && !promptTextOnly ? { model: capability.model_id, ...deliverableRequest } : {}
-  return {
+  const requiredBoundaries = mode === "start_end" ? ["start", "end"] : mode === "i2v" ? ["start"] : []
+  for (const boundary of requiredBoundaries) {
+    const side = boundary === "start" ? "first" : "last"
+    const frame = listLatestFrame(frameImages, shot, boundary)
+    const direct = shot[side + "_frame_image"] && typeof shot[side + "_frame_image"] === "object" ? shot[side + "_frame_image"] : null
+    const evidence = frame || direct
+    const hash = evidence?.sha256 || shot[side + "_frame_sha256"]
+    const approved = (evidence?.review_status || evidence?.status || shot[side + "_frame_review_status"]) === "approved"
+    const version = Number(evidence?.version || shot[side + "_frame_version"])
+    if (promptTextOnly) {
+      if (!evidence || !approved || !Number.isSafeInteger(version) || version < 1 || evidence?.invalidated_at) {
+        errors.push((boundary === "start" ? "首帧" : "尾帧") + "编译要求引用已批准且未失效的帧版本")
+      }
+    } else if (!evidence || !approved || !/^([a-f0-9]{64})$/iu.test(String(hash || ""))
+      || evidence.file_verified === false || Number(evidence.bytes || evidence.size_bytes || (typeof shot[side + "_frame_image"] === "string" ? 1 : 0)) <= 0
+      || !Number.isSafeInteger(version) || version < 1 || evidence.invalidated_at) {
+      errors.push((boundary === "start" ? "首帧" : "尾帧") + "必须有已批准且通过 SHA-256 完整性校验的版本")
+    }
+  }
+  const finalStatus = errors.length ? "failed" : status
+  const deliverablePrompt = finalStatus === "success" ? compiledPrompt : ""
+  const deliverableRequest = finalStatus === "success" && !promptTextOnly ? compiledRequest : {}
+  const request = finalStatus === "success" && !promptTextOnly ? { model: capability.model_id, ...deliverableRequest } : {}
+  const result = {
     compilation_id: `CMP_${createHash("sha1").update(`${vendor}:${mode}:${shot?.shot_id || ""}:${compiledPrompt}`).digest("hex").slice(0, 10)}`,
     source_prompt_id: shot?.prompt_id || shot?.shot_id || "",
     shot_id: shot?.shot_id || shot?.id || "",
     vendor_id: vendor,
     vendor,
     model_id: capability.model_id,
-    status,
+    status: finalStatus,
     compile_success:compileSuccess,preflight_success:compileSuccess && status==="success",generation_success:false,
     channel:capability.channel,verified_at:capability.verified_at,deliverable:capability.deliverable,
     compiled_prompt: deliverablePrompt,
@@ -335,7 +391,7 @@ export function compileShotPrompt(shot, {
       ...(requestValues.first_frame_image ? [{ label: "First frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.first_frame_image === "string" ? shot.first_frame_image : shot.first_frame_image.file, role: "start_frame", sha256: shot.first_frame_sha256 || "" }] : []),
       ...(requestValues.last_frame_image ? [{ label: "Last frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.last_frame_image === "string" ? shot.last_frame_image : shot.last_frame_image.file, role: "end_frame", sha256: shot.last_frame_sha256 || "" }] : []),
     ],
-    preflight: { ...preflightResult, ok: promptTextOnly ? status === "success" : errors.length === 0, status: promptTextOnly ? preflightResult.status : errors.length ? "failed" : "success", errors: [...new Set(promptTextOnly ? errors : [...(preflightResult.errors || []), ...errors])] },
+    preflight: { ...preflightResult, ok: promptTextOnly ? finalStatus === "success" : errors.length === 0, status: promptTextOnly ? preflightResult.status : errors.length ? "failed" : "success", errors: [...new Set(promptTextOnly ? errors : [...(preflightResult.errors || []), ...errors])] },
     shot_contract: shotContract,
     prompt_measure: { ...promptMeasure,...stats },
     vendor_evidence: capability.evidence,
@@ -350,10 +406,56 @@ export function compileShotPrompt(shot, {
     errors,
     remedies: errors.length ? ["拆分镜头", "调整动作", "更换模型", "调整生成模式"] : [],
   }
+  return withExecutability(result, shot)
 }
 
-export function compileProjectPrompts(project, vendor = "happywan@replicate", options = {}) {
-  const modality = normalizeModality(options.modality) || "t2v"
+function listLatestFrame(frames, shot, boundary) {
+  return (Array.isArray(frames) ? frames : []).filter(frame => String(frame?.shot_id) === String(shot?.shot_id || shot?.id)
+    && frame?.boundary === boundary).sort((a,b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0] || null
+}
+
+/** Shared per-shot compiler/cache used by single-shot and batch export paths. */
+export function compileCachedShot(shot, options = {}) {
+  const started = Date.now()
+  const profile = capabilityFor(options.vendor, options.catalog)
+  const descriptor = {
+    project_id: String(options.projectId || ""),
+    shot_id: String(shot?.shot_id || shot?.id || ""),
+    shot_version: shot?.source_version ?? contentHash(shot || {}),
+    vendor_profile_id: String(options.vendor || ""),
+    vendor_profile_hash: contentHash(profile || {}),
+    modality: normalizeModality(options.modality) || String(options.modality || ""),
+    delivery_kind: options.deliveryKind || "api_request_package",
+    aspect: options.aspect || "9:16",
+    audio_mode: options.audioMode || "native_sync",
+    assets_hash: contentHash(options.assets || {}),
+    compiler_version: PROMPT_COMPILER_VERSION,
+    rules_version: PRODUCTION_RULES_VERSION,
+  }
+  const cacheKey = createHash("sha256").update(JSON.stringify(descriptor)).digest("hex")
+  const hasLocalReferences = [...(shot?.reference_images || []), ...(shot?.reference_assets || []), shot?.first_frame_image, shot?.last_frame_image]
+    .some(ref => typeof ref === "string" ? Boolean(ref) : Boolean(ref?.file || ref?.path))
+  let compiled = !hasLocalReferences ? options.compilationStore?.cachedCompilation?.(cacheKey) || null : null
+  const cacheHit = Boolean(compiled)
+  if (!compiled) {
+    compiled = compileShotPrompt(shot, { ...options, frameImages: options.frameImages || [] })
+    compiled = { ...compiled, compiler_version: PROMPT_COMPILER_VERSION, rules_version: PRODUCTION_RULES_VERSION }
+    if (!hasLocalReferences && compiled.status === "success"
+      && (compiled.preflight?.ok === true || compiled.delivery_kind === "prompt_text")) {
+      options.compilationStore?.cacheCompilation?.({ cacheKey, projectId: descriptor.project_id, shotId: descriptor.shot_id, payload: compiled })
+    }
+  }
+  const elapsed = Date.now() - started
+  const output = { ...compiled, cache_hit: cacheHit, cache_key: cacheKey, cache_descriptor: descriptor, compile_ms: elapsed }
+  options.onCompile?.({ project_id: descriptor.project_id, shot_id: descriptor.shot_id, stage: "compile", vendor: descriptor.vendor_profile_id,
+    modality: descriptor.modality, status: output.status, compile_ms: elapsed, input_chars: JSON.stringify(shot || {}).length,
+    output_chars: String(output.compiled_prompt || "").length, compile_failed: output.status !== "success", cache_hit: cacheHit })
+  return output
+}
+
+export function compileProjectPrompts(project, vendor = "", options = {}) {
+  if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
+  const modalityFallback = options.modality === undefined || options.modality === null ? "" : options.modality
   return (project?.shots || []).map((source) => {
     const nested = !source.field_sources && source?.parameters?.storyboard && typeof source.parameters.storyboard === "object"
       ? source.parameters.storyboard
@@ -364,13 +466,18 @@ export function compileProjectPrompts(project, vendor = "happywan@replicate", op
       shot_id: source?.shot_id || source?.id || nested.shot_id,
       duration_sec: source?.duration_sec ?? source?.duration_seconds ?? nested.duration_sec,
     }
-    return compileShotPrompt(shot, {
+    const modality = shot.ai_mode || shot.modality || modalityFallback
+    return compileCachedShot(shot, {
     vendor,
     modality,
     audioMode: options.audioMode || shot.audio_mode || project?.storyboard_settings?.audio_mode || "native_sync",
     aspect: options.aspect || project?.storyboard_settings?.aspect_ratio || "9:16",
     assets: project?.assets || {},
     deliveryKind: options.deliveryKind || "api_request_package",
+    projectId: options.projectId || project?.project_id || "",
+    frameImages: options.frameImages || project?.storyboard_frame_images || [],
+    compilationStore: options.compilationStore,
+    onCompile: options.onCompile,
     })
   })
 }

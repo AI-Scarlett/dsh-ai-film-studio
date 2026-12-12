@@ -1,5 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 
+// A UTF-8 byte count is a conservative upper bound for token counts in
+// byte-based tokenizers. Keep its identity in metrics so it is never reported
+// as provider-observed usage.
+function estimateTokenUpperBound(text) {
+  return Buffer.byteLength(String(text), "utf8")
+}
+estimateTokenUpperBound.id = "utf8-byte-upper-bound-v1"
+
 /**
  * DSH model bridge for the Film Studio workbench.
  *
@@ -363,11 +371,18 @@ export class LlmBridge {
     this.usageReady = deps.usageReady || null
     this.projectBudgetChars = Number(config.projectBudgetChars ?? 500_000)
     this.projectBudgetTokens = Number(config.projectBudgetTokens ?? 0)
-    this.tokenizer = typeof deps.tokenizer === "function" ? deps.tokenizer : typeof config.tokenizer === "function" ? config.tokenizer : null
+    this.dailyBudgetTokens = Number(config.dailyBudgetTokens ?? 0)
+    this.projectBudgetUsd = Number(config.projectBudgetUsd ?? 0)
+    this.dailyBudgetUsd = Number(config.dailyBudgetUsd ?? 0)
+    this.qualityAuditMaxCostUsd = Number(config.qualityAuditMaxCostUsd ?? 0)
+    this.modelPricing = config.modelPricing && typeof config.modelPricing === "object" ? config.modelPricing : {}
+    this.tokenizer = typeof deps.tokenizer === "function" ? deps.tokenizer : typeof config.tokenizer === "function" ? config.tokenizer : estimateTokenUpperBound
     this.reservedTokens = new Map()
+    this.reservedDailyTokens = new Map()
+    this.reservedCosts = new Map()
+    this.reservedDailyCosts = new Map()
     this.contextStorage = new AsyncLocalStorage()
     this.reservedChars = new Map()
-    this._unattributedUsedChars = 0
   }
 
   /** Carry a project and pipeline-stage label through nested streamed calls. */
@@ -454,19 +469,28 @@ export class LlmBridge {
       : configuredBudget
     let reservation = 0
     let tokenReservation = 0
+    let costReservation = 0
     let charsReservedAfterChecks = 0
     let tokensReservedAfterChecks = 0
+    let dailyTokenReservation = 0
+    let dailyCostReservation = 0
     const budgetKey = projectId || "__unattributed__"
-    if (budget !== null) {
-      let used = this._unattributedUsedChars
-      if (projectId) {
-        if (this.usageReady) await this.usageReady
-        if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
-          throw Object.assign(new Error("项目用量记账不可用，已停止本次模型调用"), { code: "USAGE_STORE_UNAVAILABLE" })
-        }
-        const rows = this.usageStore.summarizeMetrics({ projectId })
-        used = rows.reduce((sum, row) => sum + Number(row.count || 0) * (Number(row.avg_input_chars || 0) + Number(row.avg_output_chars || 0)), 0)
+    const dailyKey = new Date().toISOString().slice(0, 10)
+    let usageRows = null
+    const callCostLimit = Number(request.maxCostUsd ?? 0)
+    const hasCallCostLimit = Number.isFinite(callCostLimit) && callCostLimit > 0
+    const needsUsageLedger = budget !== null || this.projectBudgetTokens > 0 || this.dailyBudgetTokens > 0
+      || this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit
+    if (needsUsageLedger) {
+      if (this.usageReady) await this.usageReady
+      if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
+        throw Object.assign(new Error("模型用量账本不可用，已停止本次模型调用"), { code: "USAGE_STORE_UNAVAILABLE" })
       }
+      const ledgerProjectId = projectId || "__unattributed__"
+      usageRows = this.usageStore.summarizeMetrics({ projectId: ledgerProjectId, modality: "text" })
+    }
+    if (budget !== null) {
+      const used = usageRows.reduce((sum, row) => sum + Number(row.count || 0) * (Number(row.avg_input_chars || 0) + Number(row.avg_output_chars || 0)), 0)
       reservation = inputChars + Math.max(0, Number(request.maxTokens || 0)) * 4
       const reserved = this.reservedChars.get(budgetKey) || 0
       if (used + reserved + reservation > budget) {
@@ -478,24 +502,58 @@ export class LlmBridge {
       charsReservedAfterChecks = reserved + reservation
     }
 
-    if (this.projectBudgetTokens > 0 && projectId) {
+    if (this.projectBudgetTokens > 0 || this.dailyBudgetTokens > 0 || this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit) {
       if (!this.tokenizer) throw Object.assign(new Error("已配置 Token 预算，但没有配置可验证的 tokenizer；本次模型调用已停止"), { code: "TOKENIZER_UNAVAILABLE" })
-      if (this.usageReady) await this.usageReady
-      if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
-        throw Object.assign(new Error("Token 预算账本不可用，已停止本次模型调用"), { code: "USAGE_STORE_UNAVAILABLE" })
-      }
-      const rows = this.usageStore.summarizeMetrics({ projectId })
+      const ledgerProjectId = projectId || "__unattributed__"
+      const rows = usageRows || this.usageStore.summarizeMetrics({ projectId: ledgerProjectId })
       const unknownRuns = rows.reduce((sum, row) => sum + Number(row.unknown_token_runs || 0), 0)
-      if (unknownRuns > 0) throw Object.assign(new Error("历史模型调用缺少可靠 Token 用量，无法保证 Token 预算；请继续使用字符预算或先补齐账本"), { code: "TOKEN_USAGE_UNKNOWN" })
-      const used = rows.reduce((sum, row) => sum + Number(row.observed_tokens || 0), 0)
+      if (unknownRuns > 0) throw Object.assign(new Error("历史模型调用缺少可靠 Token 用量，无法保证预算；请先补齐账本"), { code: "TOKEN_USAGE_UNKNOWN" })
+      const used = rows.reduce((sum, row) => sum + Number(row.total_tokens ?? (Number(row.observed_tokens || 0) + Number(row.estimated_tokens || 0)), 0), 0)
       tokenReservation = Math.ceil(Number(this.tokenizer(String(request.system || "") + String(request.prompt || "")))) + Math.max(0, Number(request.maxTokens || 0))
       if (!Number.isFinite(tokenReservation) || tokenReservation <= 0) throw Object.assign(new Error("Tokenizer 未能返回有效计数，已停止本次模型调用"), { code: "TOKENIZER_INVALID" })
       const reserved = this.reservedTokens?.get(budgetKey) || 0
-      if (used + reserved + tokenReservation > this.projectBudgetTokens) throw Object.assign(new Error(`项目 Token 预算将超限：已用 ${used}，本次预留 ${tokenReservation}，预算 ${this.projectBudgetTokens}`), { code: "TOKEN_BUDGET_EXCEEDED" })
+      const dailySince = new Date(); dailySince.setUTCHours(0,0,0,0)
+      const dailyRows = this.dailyBudgetTokens > 0 || this.dailyBudgetUsd > 0
+        ? this.usageStore.summarizeMetrics({ projectId: ledgerProjectId, modality: "text", since: dailySince.toISOString() }) : []
+      const dailyUnknownTokens = dailyRows.reduce((sum,row)=>sum+Number(row.unknown_token_runs || 0),0)
+      if (dailyUnknownTokens > 0) throw Object.assign(new Error("今日存在 Token 用量未知的调用，无法保证日预算；已停止本次模型调用"), { code: "TOKEN_USAGE_UNKNOWN" })
+      const dailyTokens = dailyRows.reduce((sum,row)=>sum+Number(row.total_tokens ?? (Number(row.observed_tokens || 0)+Number(row.estimated_tokens || 0)),0),0)
+      const reservedDailyTokens = this.reservedDailyTokens.get(dailyKey) || 0
+      if (this.projectBudgetTokens > 0 && used + reserved + tokenReservation > this.projectBudgetTokens) throw Object.assign(new Error(`项目 Token 预算将超限：已用 ${used}，本次预留 ${tokenReservation}，预算 ${this.projectBudgetTokens}`), { code: "TOKEN_BUDGET_EXCEEDED" })
+      if (this.dailyBudgetTokens > 0 && dailyTokens + reservedDailyTokens + tokenReservation > this.dailyBudgetTokens) throw Object.assign(new Error(`今日 Token 预算将超限：已用 ${dailyTokens}，本次预留 ${tokenReservation}，预算 ${this.dailyBudgetTokens}`), { code: "DAILY_TOKEN_BUDGET_EXCEEDED" })
+      if (this.dailyBudgetTokens > 0) dailyTokenReservation = tokenReservation
+
+      const price = this.modelPricing[`${route.provider}/${route.model}`] || this.modelPricing[route.model]
+      const inputRate = Number(price?.input_per_million_usd)
+      const outputRate = Number(price?.output_per_million_usd)
+      if ((this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit) &&
+        (!Number.isFinite(inputRate) || inputRate < 0 || !Number.isFinite(outputRate) || outputRate < 0)) {
+        throw Object.assign(new Error(`模型 ${route.provider}/${route.model} 缺少可核验的单价，金额预算无法保证；已停止本次模型调用`), { code: "MODEL_PRICING_UNAVAILABLE" })
+      }
+      if (this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit) {
+        const unknownCost = rows.reduce((sum,row)=>sum+Number(row.unknown_cost_runs || 0),0)
+        const dailyUnknownCost = dailyRows.reduce((sum,row)=>sum+Number(row.unknown_cost_runs || 0),0)
+        if (unknownCost > 0 || dailyUnknownCost > 0) throw Object.assign(new Error("历史调用金额未知，无法保证金额预算；已停止本次模型调用"), { code: "COST_USAGE_UNKNOWN" })
+        const projectSpent = rows.reduce((sum,row)=>sum+Number(row.total_cost_usd || 0),0)
+        const dailySpent = dailyRows.reduce((sum,row)=>sum+Number(row.total_cost_usd || 0),0)
+        const conservativeRate = Math.max(inputRate,outputRate)
+        costReservation = tokenReservation * conservativeRate / 1_000_000
+        const reservedUsd = this.reservedCosts?.get(budgetKey) || 0
+        const reservedDailyUsd = this.reservedDailyCosts.get(dailyKey) || 0
+        if (hasCallCostLimit && costReservation > callCostLimit) throw Object.assign(new Error(`本次调用预估成本 ${costReservation.toFixed(6)} USD，超过单次上限 ${callCostLimit} USD`), { code: "CALL_COST_LIMIT_EXCEEDED" })
+        if (this.projectBudgetUsd > 0 && projectSpent + reservedUsd + costReservation > this.projectBudgetUsd) throw Object.assign(new Error("项目金额预算将超限，已停止本次模型调用"), { code: "COST_BUDGET_EXCEEDED" })
+        if (this.dailyBudgetUsd > 0 && dailySpent + reservedDailyUsd + costReservation > this.dailyBudgetUsd) throw Object.assign(new Error("今日金额预算将超限，已停止本次模型调用"), { code: "DAILY_COST_BUDGET_EXCEEDED" })
+        this.reservedCosts.set(budgetKey,reservedUsd + costReservation)
+        if (this.dailyBudgetUsd > 0) {
+          dailyCostReservation = costReservation
+          this.reservedDailyCosts.set(dailyKey,reservedDailyUsd + costReservation)
+        }
+      }
       tokensReservedAfterChecks = reserved + tokenReservation
     }
     if (charsReservedAfterChecks) this.reservedChars.set(budgetKey, charsReservedAfterChecks)
     if (tokensReservedAfterChecks) this.reservedTokens.set(budgetKey, tokensReservedAfterChecks)
+    if (dailyTokenReservation) this.reservedDailyTokens.set(dailyKey, (this.reservedDailyTokens.get(dailyKey) || 0) + dailyTokenReservation)
 
     const startedAt = Date.now()
     let text = ""
@@ -510,7 +568,7 @@ export class LlmBridge {
           const usage = chunk.usage || chunk.totalUsage || chunk.response?.usage
           const totalTokens = Number(usage?.totalTokens ?? usage?.total_tokens ?? usage?.totalTokenCount)
           if (Number.isFinite(totalTokens) && totalTokens >= 0) providerUsage = { totalTokens, tokenizerId: String(usage?.tokenizer || usage?.provider || route.provider) }
-          else if (chunk.type === "finish") {
+          if (chunk.type === "finish") {
             if (chunk.reason?.kind === "error") failure = chunk.reason.failure ?? { message: "模型调用失败", code: "error" }
             else if (chunk.reason?.kind === "aborted") failure = chunk.reason.failure ?? { message: "模型调用已中断", code: "aborted" }
           }
@@ -536,6 +594,21 @@ export class LlmBridge {
     } finally {
       try {
         if (this.usageReady) await this.usageReady
+        let estimatedTokens = null
+        if (!providerUsage && this.tokenizer) {
+          const inputTokens = Number(this.tokenizer(String(request.system || "") + String(request.prompt || "")))
+          const outputTokens = status === "success" ? Number(this.tokenizer(text)) : Number(request.maxTokens)
+          if (Number.isFinite(inputTokens) && inputTokens >= 0 && Number.isFinite(outputTokens) && outputTokens >= 0) {
+            estimatedTokens = Math.ceil(inputTokens + outputTokens)
+          }
+        }
+        const accountedTokens = providerUsage?.totalTokens ?? estimatedTokens
+        const price = this.modelPricing[`${route.provider}/${route.model}`] || this.modelPricing[route.model]
+        const inputRate = Number(price?.input_per_million_usd)
+        const outputRate = Number(price?.output_per_million_usd)
+        const estimatedCost = Number.isFinite(accountedTokens) && Number.isFinite(inputRate) && inputRate >= 0
+          && Number.isFinite(outputRate) && outputRate >= 0
+          ? accountedTokens * Math.max(inputRate, outputRate) / 1_000_000 : null
         this.usageStore?.recordMetric?.({
           project_id: projectId,
           stage,
@@ -546,17 +619,17 @@ export class LlmBridge {
           output_chars: text.length,
           elapsed_ms: Date.now() - startedAt,
           retries: 0,
-          ...(providerUsage ? { tokens_used: providerUsage.totalTokens, token_count_status: "observed", tokenizer_id: providerUsage.tokenizerId } : this.tokenizer ? {
-            estimated_tokens: Math.max(0, Math.ceil(Number(this.tokenizer(String(request.system || "") + String(request.prompt || "") + text)))),
+          ...(providerUsage ? { tokens_used: providerUsage.totalTokens, token_count_status: "observed", tokenizer_id: providerUsage.tokenizerId } : estimatedTokens !== null ? {
+            estimated_tokens: estimatedTokens,
             token_count_status: "estimated",
             tokenizer_id: String(this.tokenizer.id || this.tokenizer.name || "configured"),
           } : { token_count_status: "unknown" }),
+          ...(estimatedCost === null ? {} : { estimated_cost_usd: estimatedCost, cost_status: "estimated", pricing_id: String(price.id || `${route.provider}/${route.model}`) }),
         })
       } catch {
         // Usage persistence must not hide a successful provider response. A
         // budgeted call fails closed before generation if the store is absent.
       }
-      if (!projectId) this._unattributedUsedChars += inputChars + text.length
       if (reservation) {
         const remaining = Math.max(0, (this.reservedChars.get(budgetKey) || 0) - reservation)
         if (remaining) this.reservedChars.set(budgetKey, remaining)
@@ -567,6 +640,15 @@ export class LlmBridge {
         if (remaining) this.reservedTokens.set(budgetKey, remaining)
         else this.reservedTokens.delete(budgetKey)
       }
+      const releaseReservation = (map, key, amount) => {
+        if (!amount) return
+        const remaining = Math.max(0, (map.get(key) || 0) - amount)
+        if (remaining) map.set(key, remaining)
+        else map.delete(key)
+      }
+      releaseReservation(this.reservedDailyTokens, dailyKey, dailyTokenReservation)
+      releaseReservation(this.reservedCosts, budgetKey, costReservation)
+      releaseReservation(this.reservedDailyCosts, dailyKey, dailyCostReservation)
     }
   }
 

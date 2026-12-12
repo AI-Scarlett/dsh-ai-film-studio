@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.32
+
+- Add an eight-dimension prompt executability audit bound to the shot version, vendor profile, and prompt fingerprint; add a maintainer benchmark runner and dataset schema.
+- Validate structured event actors, actions, targets, contact, receivers, and state results; require independent per-shot event reviews and repair event coverage during screenplay decomposition.
+- Check state changes inside each shot and require scoped, reasoned exceptions; support a reviewable migration path for legacy states, visual events, and unregistered assets.
+- Reconcile partial Crew JSON imports by project/role/version, preserve higher versions, and allocate generation attempts in SQLite.
+- Make vendor recommendations account for task capability evidence; require human choice when evidence cannot support a ranking, and record candidates with the export decision.
+- Harden prompt-text/API package identity, approved keyframe checks, delivery skips, model budgets, compile/audit/delivery metrics, release hash/CRC verification, and lockfile authority.
+- Keep model documentation and real-generation evidence separate; vendor values and DSH Desktop runtime were not externally verified in this release preparation.
+
 ## 0.10.31
 
 - Make prompt-text delivery independent of API upload/preflight evidence while retaining the prompt compilation, semantic, review, and project gates; reject unknown modalities and delivery kinds explicitly.

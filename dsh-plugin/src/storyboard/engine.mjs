@@ -34,43 +34,18 @@ import {
 import { deriveReferenceRole } from "./reference-policy.mjs"
 export { deriveReferenceRole, inspectReferenceAsset } from "./reference-policy.mjs"
 import { slotRules, actionLimit as durationActionLimit } from "./intent-rules.mjs"
+import { REQUIRED_DELIVERY_SHOT_FIELDS, validateShotForDelivery } from "./validate-shot.mjs"
 
-export const SHOT_FIELDS = [
-  { key: 'scene_id', label: '场景ID', required: true },
-  { key: 'shot_id', label: '镜头ID', required: true },
-  { key: 'duration_sec', label: '镜头时长', required: true },
-  { key: 'shot_size', label: '景别', required: true },
-  { key: 'angle', label: '拍摄角度', required: true },
-  { key: 'camera', label: '运镜方式', required: true },
-  { key: 'composition', label: '构图', required: true },
-  { key: 'image_description', label: '画面描述', required: true },
-  { key: 'action', label: '人物动作', required: true },
-  { key: 'expression', label: '人物表情', required: true },
-  { key: 'dialogue', label: '台词', required: true, allowEmpty: true },
-  { key: 'sfx', label: '音效', required: true, allowEmpty: true },
-  { key: 'lighting', label: '光影', required: true },
-  { key: 'transition', label: '转场', required: false },
-  { key: 'ai_mode', label: 'AI生成方式', required: true },
-]
-
-function fieldPresent(shot, field) {
-  if (!shot || shot[field.key] === undefined || shot[field.key] === null) return false
-  if (field.allowEmpty) return true
-  if (field.key === 'duration_sec') return Number.isInteger(shot.duration_sec) && shot.duration_sec > 0
-  return String(shot[field.key]).trim().length > 0
-}
+export const SHOT_FIELDS = REQUIRED_DELIVERY_SHOT_FIELDS
 
 /** Deterministic 15-field completeness check for one normalized shot. */
 export function checkShotFields(shot) {
-  const check = SHOT_FIELDS.map((field) => ({
-    key: field.key,
-    label: field.label,
-    required: field.required,
-    present: fieldPresent(shot, field),
-  }))
+  const result = validateShotForDelivery(shot, { modality: shot?.ai_mode || shot?.modality || "", isSpecialDuration: shot?.duration_sec === "auto" || shot?.duration_sec === -1 })
+  const check = result.field_check || []
   return {
     field_check: check,
-    missing_fields: check.filter((entry) => entry.required && !entry.present).map((entry) => entry.label),
+    missing_fields: result.missing_fields || [],
+    errors: result.errors,
   }
 }
 
@@ -146,16 +121,6 @@ export const AUDIO_MODES = {
 
 /** Purity clauses, per output language. Red line 6. */
 const PURITY = { zh: '无字幕，无画面文字，无水印', en: 'no subtitles, no on-screen text, no watermark' }
-const SILENT_LOCK = {
-  zh: '无背景音乐，无对白，全程闭口表演',
-  en: 'no background music, no dialogue, mouth closed throughout',
-}
-
-/** Camera vocabulary, used only to enforce red line 4 on V2V output. */
-const CAMERA_WORDS = /(推近|推进|推镜|拉远|拉镜|摇镜|摇摄|横移|平移|跟拍|跟随|环绕|旋转|升格|甩镜|俯冲|变焦|dolly|zoom|pan|tilt|track|orbit|crane|truck|push in|pull out|handheld)/i
-
-const ABSTRACT_WORDS = /(很感动|非常霸气|充满张力|气氛压抑|极其震撼|十分温馨|情绪饱满|气势磅礴|氛围感拉满|很高级)/g
-
 /** Read the shipped rule libraries, resolved against this module. */
 export function loadRules() {
   const read = (name) => JSON.parse(readFileSync(new URL(`./data/${name}`, import.meta.url), 'utf8'))
@@ -870,97 +835,6 @@ ${genes.map((gene, index) => `${index + 1}. ${gene}`).join('\n')}
   }
 }
 
-// --------------------------------------------------------------- enforcement ---
-
-/** Abstract emotion words are flagged, never silently rewritten. */
-function flagAbstract(text) {
-  const value = String(text ?? '')
-  return ABSTRACT_WORDS.test(value)
-}
-
-/** Red line 4: V2V carries replacement variables, never a new camera instruction. */
-function dropCameraClauses(text) {
-  return String(text ?? '')
-    .split(/(?<=[。；;，,])/)
-    .filter((clause) => !CAMERA_WORDS.test(clause))
-    .join('')
-}
-
-/** Strip the tail punctuation one appended clause would otherwise double up. */
-function trimTail(value) {
-  return String(value ?? '').replace(/[\s。.,，;；、]+$/u, '')
-}
-
-/** One join mark per output language, then duplicate separators collapsed. */
-function joinClause(value, clause, language) {
-  const joined = `${trimTail(value)}${language === 'en' ? ', ' : '，'}${clause}`
-  return joined
-    .replace(/([,，])\s*[,，]/g, '$1')
-    .replace(/，{2,}/g, '，')
-    .replace(/,\s{2,}/g, ', ')
-    .trim()
-}
-
-/**
- * Enforce red lines 4 and 6 on one prompt string.
- * @returns {{text: string, notices: string[]}} the usable text and what changed.
- */
-export function enforcePrompt(text, { vendor, modality, audioMode, shot } = {}) {
-  const notices = []
-  if (shot) {
-    const compiled = compileShotPrompt(shot, {
-      vendor: vendor?.id || 'happywan@replicate',
-      modality,
-      audioMode,
-    })
-    notices.push(...(compiled.warnings || []))
-    notices.push(...(compiled.errors || []))
-    return { text: compiled.compiled_prompt || '', notices, compilation: compiled, status: compiled.status, retry_required: Boolean(compiled.retry_required) }
-  }
-  const language = vendor?.lang === 'en' ? 'en' : 'zh'
-  let value = String(text ?? '').replace(/\s+/g, ' ').trim()
-  if (!value) return { text: '', notices: ['空提示词'] }
-  if (flagAbstract(value)) notices.push('抽象情绪词未改写，需定向重写')
-
-  if (modality === 'v2v') {
-    const stripped = dropCameraClauses(value)
-    if (stripped !== value && stripped.trim()) {
-      value = stripped.trim()
-      notices.push('V2V 已移除运镜指令')
-    }
-  }
-
-  if (audioMode === 'silent_for_dubbing') {
-    const noDialogue = value.replace(/[“"「『][^”"」』]{0,60}[”"」』]/g, '').trim()
-    if (noDialogue !== value) {
-      value = noDialogue
-      notices.push('静音模式已剔除台词')
-    }
-    const lock = SILENT_LOCK[language]
-    if (!(language === 'en' ? /no (background )?music|no dialogue/i : /无背景音乐|无对白/).test(value)) {
-      value = joinClause(value, lock, language)
-      notices.push('静音模式已锁定无对白')
-    }
-  }
-
-  const purity = PURITY[language]
-  const hasPurity = language === 'en'
-    ? /no subtitles|no on-screen text/i.test(value)
-    : /无字幕|无画面文字/.test(value)
-  const limit = vendor?.limits?.[modality]
-  const unit = language === 'en' ? wordsForLimit(value) : value.length
-  const reserved = language === 'en' ? wordsForLimit(purity) + 2 : purity.length + 2
-  if (limit && unit + (hasPurity ? 0 : reserved) > limit) {
-    return { text:"", notices:[...notices,"提示词超限，请精简或拆镜，未截断动作"], status:"failed", retry_required:true }
-  }
-  if (!hasPurity) value = joinClause(value,purity,language)
-  return { text: value, notices }
-}
-
-function wordsForLimit(text) {
-  return String(text || '').trim().split(/\s+/).filter(Boolean).length
-}
-
 function clampDuration(value, budget) {
   return normalizeShotDuration(value, { min: budget?.min, max: budget?.max })
 }
@@ -1011,12 +885,6 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
     if (zh.length < 250 || zh.length > 350) errors.push("中文提示词不在 250–350 字")
     if (enWords < 40 || enWords > 90) errors.push("英文提示词不在 40–90 词")
     if (!zh || !en) errors.push("中英提示词必须同时提供")
-    if (kind === "character") {
-      if (!asset.ethnicity) errors.push("缺 ethnicity 锚点")
-      if (!asset.cultural_style) errors.push("缺 cultural_style 锚点")
-      if (asset.reference_views?.length !== 1) errors.push("只允许一个视角")
-      if (/纯白底|white background/i.test(zh + en) && /白衣|white (?:clothes|dress|shirt|garment)/i.test(zh + en)) errors.push("白衣融底：须改浅灰底或棋盘格底")
-    }
     if (["scene", "prop"].includes(kind) && !asset.background_mode) errors.push(`${kind}缺 background_mode`)
     if (kind === "prop" && asset.state && asset.state !== "pristine" && !asset.master_image_id) errors.push("非完好状态道具缺 master_image_id")
     if (kind === "prop" && asset.state && asset.state !== "pristine" && !asset.state_delta) errors.push("非完好状态道具缺 state_delta")

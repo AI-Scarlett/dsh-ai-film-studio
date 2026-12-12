@@ -6,12 +6,17 @@ export function deriveReferenceRole(asset={},kind="") {
   return roles[view] || (Object.values(roles).includes(explicit) || ["composition","voice","first_frame","last_frame"].includes(explicit) ? explicit : roles[kind] || "")
 }
 export function inspectReferenceAsset(asset={}) {
-  const views = asset.reference_views || asset.views || []
-  const wide = Number(asset.width)/Number(asset.height) >= 2.2
-  const count = Math.max(1, Number(asset.view_count || 0),views.length || 0, Number(asset.layout_panels || 0))
-  const multiview = count>1 || wide || Number(asset.face_count)>1 ||
-    /contact_sheet|multiview|setting_sheet|collage|五视图|四视图|拼图|剧照|film_still/iu.test([asset.asset_type,asset.layout_type,asset.name,asset.filename].join(" "))
-  return {is_multiview:multiview,view_count:count,split_items:[]}
+  const views = [asset.reference_views, asset.views].find(Array.isArray) || []
+  const numericCount = value => Number.isInteger(Number(value)) && Number(value) > 1 ? Number(value) : 1
+  const count = Math.max(1, numericCount(asset.view_count), views.filter(value => String(value || "").trim()).length,
+    numericCount(asset.layout_panels), numericCount(asset.panel_count), numericCount(asset.face_count))
+  const evidenceText = [asset.asset_type,asset.layout_type,asset.layout,asset.name,asset.filename]
+    .map(value => typeof value === "string" ? value : "").join(" ")
+  const explicitSheet = /contact[_ -]?sheet|multi[_ -]?view|setting[_ -]?sheet|turnaround|character[_ -]?sheet|collage|五视图|四视图|多视图|拼图|设定图|剧照|film[_ -]?still/iu.test(evidenceText)
+  const ratio = Number(asset.width) > 0 && Number(asset.height) > 0 ? Number(asset.width) / Number(asset.height) : 0
+  const wideLayoutHint = ratio >= 2.2 && (Number(asset.layout_panels) > 1 || Number(asset.panel_count) > 1 || views.length > 1)
+  const multiview = count > 1 || explicitSheet || wideLayoutHint
+  return {is_multiview:multiview,view_count:count,split_items:views.map(value => String(value || "").trim()).filter(Boolean)}
 }
 export function referenceErrors(asset,kind="images") {
   const errors = []

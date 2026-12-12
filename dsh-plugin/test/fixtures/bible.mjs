@@ -30,8 +30,8 @@ export function validBible() {
       act_5_resolution: `${pad}老陈低头将抹布叠整齐放在木台面上，长长吐出一口气，没有再做任何辩解。周沉沉默两秒，伸手小心收起老照片放进外套内袋，朝林晚微微点头后转身拉开门走入雨夜巷口，背影很快融进湿漉漉的街灯里。木门轻轻合拢，林晚将铜壶盖回原位，站在暖灯下望向窗外渐弱的雨幕。「结束了。」`,
     },
     visual_events: [
-      { event_id: "EV_01", description: "Lin points at the closed door", scene_id: "SCENE_01", importance: "core", required_visual_evidence: ["points toward the closed door"], required_characters: ["C1"], required_props: [], required_actions: ["points toward the closed door"], preconditions: {}, end_state: {} },
-      { event_id: "EV_02", description: "Lin points at the closed door in the second scene", scene_id: "SCENE_02", importance: "major", required_visual_evidence: ["points toward the closed door"], required_characters: ["C1"], required_props: [], required_actions: ["points toward the closed door"], preconditions: {}, end_state: {} },
+      { event_id: "EV_01", description: "Lin points at the closed door", scene_id: "SCENE_01", importance: "core", required_visual_evidence: ["points toward the closed door"], required_characters: ["C1"], required_props: [], required_actions: ["points toward the closed door"], preconditions: { door: "closed" }, end_state: { door: "closed" } },
+      { event_id: "EV_02", description: "Lin points at the closed door in the second scene", scene_id: "SCENE_02", importance: "major", required_visual_evidence: ["points toward the closed door"], required_characters: ["C1"], required_props: [], required_actions: ["points toward the closed door"], preconditions: { door: "closed" }, end_state: { door: "closed" } },
     ],
   }
 }

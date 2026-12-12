@@ -1,15 +1,17 @@
 import { currentRoles, digest, shotId, coverageIssues, scopedProject } from "./workflow.mjs"
 import { ROLES } from "./roles.mjs"
 
-const equal = (a,b) => JSON.stringify(a) === JSON.stringify(b)
+import { isDeepStrictEqual as equal } from "node:util"
 const describe = value => typeof value === "object" ? JSON.stringify(value) : value
 const clean = id => String(id || "").replace(/^@/,"")
-const directorFields = ["scene_id","beat_id","scene_block_id","narrative_purpose","blocking_summary","duration_sec","character_ids",
+const directorFields = ["event_id","event_ids","scene_id","beat_id","scene_block_id","narrative_purpose","blocking_summary","duration_sec","character_ids",
   "prop_ids","subjects","action","actions","action_phases","handoff","start_state","end_state","dialogue","audio_mood","editing_transition"]
 const cameraFields = ["composition","focal_length","depth_of_field","lighting"]
 export function inheritProject(project, records = {}, source = project) {
   const ready = currentRoles(source,records)
   const issues = []
+  const conflicts = []
+  const conflict = message => { issues.push(message); conflicts.push(message) }
   const valid = Object.fromEntries(Object.entries(records).filter(([id]) => ready.has(id)))
   const data = id => valid[id]?.data || {}
   const assets = scopedProject(project,valid).assets
@@ -36,14 +38,14 @@ export function inheritProject(project, records = {}, source = project) {
       if (value == null || (value === "" && field !== "dialogue") || (Array.isArray(value) && !value.length && !["character_ids","prop_ids"].includes(field))) return
       const prev = sources[field]
       if (prev?.lock_level === "locked" && prev.source_role !== role && !equal(value,shot[field])) {
-        issues.push(id+" "+role+" 不得改写 "+field)
+        conflict(id+" "+role+" 不得改写 "+field)
         return
       }
       const record = valid[role]
       const history = prev?.transformation_history || []
       if (prev && !equal(shot[field],value)) history.push({from:prev.source_artifact_id,previous_hash:digest(shot[field]),operation:"inherit",field:from})
       shot[field] = value
-      sources[field] = { source_role:role, source_artifact_id:role+":"+project.project_id+":"+id, source_version:record?.version ?? base.version ?? base.versions?.length ?? 1,
+      sources[field] = { source_role:role, source_artifact_id:"crew:"+project.project_id+":"+role, source_version:record?.version ?? base.version ?? base.versions?.length ?? 1,
         lock_level:record || base.review_status === "locked" ? "locked" : "editable", transformation_history:history }
     }
     for (const [field,value] of Object.entries(shot)) {
@@ -55,7 +57,7 @@ export function inheritProject(project, records = {}, source = project) {
     if (director.dialogue && typeof director.dialogue === "object") {
       assign("dialogue_speaker",director.dialogue.speaker,"04","dialogue.speaker")
     }
-    if (camera.shot_size && director.shot_size_intent && camera.shot_size !== director.shot_size_intent) issues.push(id+" 05 景别与 04 冲突")
+    if (camera.shot_size && director.shot_size_intent && camera.shot_size !== director.shot_size_intent) conflict(id+" 05 景别与 04 冲突")
     for (const field of cameraFields) assign(field,camera[field],"05")
     assign("camera_motion",camera.camera_motion,"05")
     assign("camera",camera.camera_motion?.primary,"05","camera_motion.primary")
@@ -74,12 +76,13 @@ export function inheritProject(project, records = {}, source = project) {
     for (const item of items) {
       const state = item.state_timeline?.find(s => shotId(s) === id)
       if (!state) issues.push(id+" 09 道具缺少逐镜状态 "+item.prop_id)
-      if (state?.holder && shot.end_state?.holder && state.holder !== shot.end_state.holder) issues.push(id+" 09 道具归属冲突 "+item.prop_id)
+      const holder = shot.end_state?.props?.[item.prop_id]?.holder ?? shot.end_state?.holder
+      if (state?.holder && holder && clean(state.holder) !== clean(holder)) conflict(id+" 09 道具归属冲突 "+item.prop_id)
     }
     for (const char of characters) {
       const profile = cast.find(c=>clean(c.character_id)===char)
       const visual = visuals.find(c=>clean(c.character_id)===char)?.visual_dna_locked
-      if (visual?.ethnicity && profile?.ethnicity && visual.ethnicity !== profile.ethnicity) issues.push(id+" 07 人物身份与 03 不一致 "+char)
+      if (visual?.ethnicity && profile?.ethnicity && visual.ethnicity !== profile.ethnicity) conflict(id+" 07 人物身份与 03 不一致 "+char)
     }
     const scene = data("08").scenes?.find(row => clean(row.scene_id) === clean(shot.scene_id))
     if (ready.has("08") && !scene) issues.push(id+" 场景未绑定 08")
@@ -99,18 +102,18 @@ export function inheritProject(project, records = {}, source = project) {
     for (const field of [...directorFields,...cameraFields,"shot_size","camera","angle","performance","global_env_lock"]) {
       if (!Object.hasOwn(script,field) || script[field] == null) continue
       const expected = field === "dialogue" ? shot.dialogue : shot[field]
-      if (!equal(script[field],expected)) issues.push(id+" 11 试图改写 "+field)
+      if (!equal(script[field],expected)) conflict(id+" 11 试图改写 "+field)
     }
     assign("expression_plan",script.action_sequence,"11","action_sequence")
     assign("review",rows("12","reviews")[0],"12","reviews")
-    if (director.action && script.duration_sec != null && Number(script.duration_sec) !== Number(director.duration_sec)) issues.push(id+" 11 时长冲突")
+    if (director.action && script.duration_sec != null && Number(script.duration_sec) !== Number(director.duration_sec)) conflict(id+" 11 时长冲突")
     const prev = shots.at(-1)
     if (prev && prev.scene_id === shot.scene_id && !shot.discontinuity_reason) {
       for (const field of ["held_props","holder","position_facing","object_state","costume","weather"]) {
         const before = prev.end_state?.[field], after = shot.start_state?.[field]
-        if (before != null && after != null && !equal(before,after)) issues.push(id+" 与前镜不连续 "+field)
+        if (before != null && after != null && !equal(before,after)) conflict(id+" 与前镜不连续 "+field)
       }
-      if (prev.handoff && shot.start_state?.holder && prev.handoff.final_holder !== shot.start_state.holder) issues.push(id+" 道具交接归属不连续")
+      if (prev.handoff && shot.start_state?.holder && prev.handoff.final_holder !== shot.start_state.holder) conflict(id+" 道具交接归属不连续")
     }
     shot.field_sources = sources
     const stable = { ...shot }
@@ -118,7 +121,7 @@ export function inheritProject(project, records = {}, source = project) {
     shot.source_version = digest({id,versions,stable})
     shots.push(shot)
   }
-  return { ...project, shots, assets, crew_audits, crew_versions:versions, inheritance_issues:issues,
+  return { ...project, shots, assets, crew_audits, crew_versions:versions, inheritance_issues:issues, inheritance_conflicts:conflicts,
     director_plan:valid["04"]?.data || project.director_plan, camera_plan:valid["05"]?.data || project.camera_plan,
     performance_plan:valid["06"]?.data || project.performance_plan }
 }
