@@ -1,16 +1,14 @@
 /**
  * Per-project crew output store.
  *
- * One JSON document under the plugin data directory:
- * { version: 1, projects: { [project_id]: { roles: { [role_id]: output } } } }
- * Writes are serialized and atomic so a long crew run cannot leave a
- * half-written document.
+ * SQLite is the source of truth. crew.json is read once for migration only.
+ * Writes are serialized and committed with artifact registration in one transaction.
  */
-import { access, copyFile, mkdir, readFile } from "node:fs/promises"
+import { access, copyFile, mkdir } from "node:fs/promises"
+import { readFileSync } from "node:fs"
 import { DIMENSIONS,score } from "../exporters/quality.mjs"
 import { createArtifact } from "../artifact-contracts.mjs"
 import { PROJECT_DB_SCHEMA, saveArtifact } from "../project-db.mjs"
-import { renameSync, writeFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { homedir } from "node:os"
 import { join } from "node:path"
@@ -30,7 +28,6 @@ export class CrewStore {
     this.dir = resolveCrewDir(config)
     this.legacyDir = String(config.legacyDataDir || "")
     this.path = join(this.dir, "crew.json")
-    this.state = JSON.parse(JSON.stringify(INITIAL))
     this.pending = Promise.resolve()
   }
 
@@ -56,25 +53,36 @@ export class CrewStore {
       CREATE TABLE IF NOT EXISTS delivery_results(
       project_id TEXT, case_id TEXT, attempt INTEGER, document TEXT, PRIMARY KEY(project_id,case_id,attempt));`)
     this.db.exec(`CREATE TABLE IF NOT EXISTS crew_outputs(project_id TEXT NOT NULL,role_id TEXT NOT NULL,version INTEGER NOT NULL,document TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,role_id,version)); CREATE TABLE IF NOT EXISTS crew_checkpoints(project_id TEXT NOT NULL,role_id TEXT NOT NULL,input_fingerprint TEXT NOT NULL,payload TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(project_id,role_id,input_fingerprint)); CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);`)
-    try {
-      const parsed = JSON.parse(await readFile(this.path, "utf8"))
-      if (parsed && typeof parsed === "object" && parsed.projects && typeof parsed.projects === "object") {
-        this.state = migrateCrewState(parsed)
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw new Error(`crew JSON is unreadable: ${error.message}`)
-      this.state = JSON.parse(JSON.stringify(INITIAL))
-    }
     if (this.legacyDir && this.legacyDir !== this.dir) this.#migrateLegacyDatabase()
-    const insert = this.db.prepare(`INSERT OR IGNORE INTO crew_outputs(project_id,role_id,version,document,updated_at) VALUES(?,?,?,?,?)`)
-    for (const [projectId, project] of Object.entries(this.state.projects || {})) {
-      for (const [roleId, output] of Object.entries(project.roles || {})) insert.run(projectId, roleId, Number(output.version || 1), JSON.stringify(output), output.updated_at || new Date().toISOString())
-    }
     const schema = this.db.prepare("SELECT value FROM meta WHERE key='crew_schema_version'").get()
     if (!schema) this.db.prepare("INSERT INTO meta(key,value) VALUES('crew_schema_version','2')").run()
     else if (Number(schema.value) < 2) this.db.prepare("UPDATE meta SET value='2' WHERE key='crew_schema_version'").run()
-    this.#verifyMirror()
+    this.#migrateJsonOnce()
     return this
+  }
+
+  #migrateJsonOnce() {
+    const migrated = this.db.prepare("SELECT value FROM meta WHERE key='crew_json_migrated'").get()
+    if (migrated) return
+    const count = Number(this.db.prepare("SELECT COUNT(*) AS count FROM crew_outputs").get().count)
+    if (count === 0) {
+      let parsed
+      try { parsed = JSON.parse(readFileSync(this.path, "utf8")) }
+      catch (error) { if (error?.code !== "ENOENT") throw new Error(`crew JSON is unreadable: ${error.message}`) }
+      if (parsed && typeof parsed === "object" && parsed.projects && typeof parsed.projects === "object") {
+        const state = migrateCrewState(parsed)
+        const insert = this.db.prepare("INSERT OR IGNORE INTO crew_outputs(project_id,role_id,version,document,updated_at) VALUES(?,?,?,?,?)")
+        this.db.exec("BEGIN IMMEDIATE")
+        try {
+          for (const [projectId, project] of Object.entries(state.projects)) for (const [roleId, output] of Object.entries(project.roles || {}))
+            insert.run(projectId, roleId, Number(output.version || 1), JSON.stringify(output), output.updated_at || new Date().toISOString())
+          this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('crew_json_migrated','1')").run()
+          this.db.exec("COMMIT")
+        } catch (error) { this.db.exec("ROLLBACK"); throw error }
+        return
+      }
+    }
+    this.db.prepare("INSERT OR REPLACE INTO meta(key,value) VALUES('crew_json_migrated','1')").run()
   }
 
   #migrateLegacyDatabase() {
@@ -93,31 +101,13 @@ export class CrewStore {
     }
   }
 
-  #verifyMirror() {
-    const row = this.db.prepare("SELECT project_id,role_id,version,document FROM crew_outputs ORDER BY project_id,role_id,version DESC").all()
-    const latest = new Map()
-    for (const entry of row) {
-      const key = `${entry.project_id}\n${entry.role_id}`
-      if (!latest.has(key)) latest.set(key, entry.document)
-    }
-    for (const [projectId, project] of Object.entries(this.state.projects || {})) {
-      for (const [roleId, output] of Object.entries(project.roles || {})) {
-        const mirrored = latest.get(`${projectId}\n${roleId}`)
-        if (!mirrored || JSON.stringify(JSON.parse(mirrored)) !== JSON.stringify(output)) throw new Error(`crew JSON/SQLite mismatch for ${projectId}/${roleId}`)
-      }
-    }
-  }
-
-  #flush(state) {
-    const temporary = `${this.path}.${process.pid}.tmp`
-    writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, "utf8")
-    renameSync(temporary, this.path)
-  }
-
   /** All role outputs of one project, newest fields last. */
   snapshot(projectId) {
-    const project = this.state.projects[projectId]
-    return project ? JSON.parse(JSON.stringify(project.roles ?? {})) : {}
+    if (!this.db) return {}
+    const rows = this.db.prepare("SELECT role_id,document FROM crew_outputs WHERE project_id=? ORDER BY role_id,version DESC").all(projectId)
+    const outputs = {}
+    for (const row of rows) if (!Object.hasOwn(outputs, row.role_id)) outputs[row.role_id] = JSON.parse(row.document)
+    return outputs
   }
 
   recordCases(project,pack,exportId) {
@@ -208,21 +198,18 @@ export class CrewStore {
 
   /** Return the exact saved role record. */
   get(projectId, roleId) {
-    const value = this.state.projects?.[projectId]?.roles?.[roleId]
-    return value ? JSON.parse(JSON.stringify(value)) : null
+    const row = this.db?.prepare("SELECT document FROM crew_outputs WHERE project_id=? AND role_id=? ORDER BY version DESC LIMIT 1").get(projectId, roleId)
+    return row ? JSON.parse(row.document) : null
   }
 
   /** Save one role output and bump its version. */
   save(projectId, roleId, output, expectedVersion) {
     const write = async () => {
-      const prior = this.state.projects[projectId]?.roles?.[roleId]
+      const prior = this.get(projectId, roleId)
       const current = Number(prior?.version || 0)
       if (expectedVersion !== undefined && expectedVersion !== current) throw Object.assign(new Error("岗位版本已变化，刷新后重试"), {status:409})
       const version = current + 1
       const entry = structuredClone({ ...output, role_id:roleId, project_id:projectId, version })
-      const before = this.state
-      const project = before.projects[projectId] || {}
-      const next = { ...before, projects: { ...before.projects, [projectId]: { ...project, roles: { ...project.roles, [roleId]:entry } } } }
       const start = Date.now()
       try { this.db.exec("BEGIN IMMEDIATE") } finally {
         this.lockWaitMs = Date.now()-start
@@ -233,19 +220,16 @@ export class CrewStore {
           .run(projectId,roleId,version,JSON.stringify(entry),entry.updated_at || new Date().toISOString())
         const artifactId = `crew:${projectId}:${roleId}`
         const dependencies = (Array.isArray(entry.source_ids?.upstream) ? entry.source_ids.upstream : []).flatMap((upstreamRole) => {
-          const upstream = project.roles?.[upstreamRole]
+          const upstream = this.get(projectId, upstreamRole)
           return upstream ? [{ artifact_id: `crew:${projectId}:${upstreamRole}`, version: Number(upstream.version || 1) }] : []
         })
         const status = ({ DRAFT: "draft", REVIEW: "pending_review", APPROVED: "approved", LOCKED: "locked", REVISION_REQUIRED: "revised", ARCHIVED: "superseded" })[String(entry.status || "DRAFT").toUpperCase()] || "draft"
         const artifact = createArtifact({ artifactId, artifactType: "crew_role_output", projectId, version, status, createdBy: `crew-role-${roleId}`, dependencies, content: entry, quality: { score: null, review_status: status } })
         saveArtifact(this.db, artifact)
-        this.#flush(next)
         this.db.exec("COMMIT")
-        this.state = next
         return structuredClone(entry)
       } catch (error) {
         this.db.exec("ROLLBACK")
-        this.#flush(before)
         throw error
       }
     }

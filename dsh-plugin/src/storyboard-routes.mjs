@@ -725,6 +725,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         const result = recommendVendorProfiles(body.shot, {
           modality,
           aspect: body.aspect || body.shot.aspect_ratio || "9:16",
+          deliveryKind: body.delivery_kind || body.deliveryKind || "api_request_package",
           audioMode: body.audio_mode || body.shot.audio_mode || "native_sync",
           previousProfile: body.previous_profile || "",
           assets: body.assets || EMPTY_ASSETS,

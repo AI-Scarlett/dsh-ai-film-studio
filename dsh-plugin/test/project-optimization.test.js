@@ -20,6 +20,7 @@ import { CrewStore } from "../src/crew/store.mjs"
 import { compileShotPrompt } from "../src/storyboard/video-prompt-compiler.mjs"
 import { validShotIR } from "./fixtures/shot-ir.mjs"
 import { buildProductionPack } from "../src/exporters/production-pack.mjs"
+import { recommendVendorProfiles } from "../src/storyboard/vendor-selector.mjs"
 
 test("artifacts carry a versioned spec contract and content hash", () => {
   const content = { logline: "A child finds a letter" }
@@ -73,6 +74,35 @@ test("structured continuity compares explicit character and prop state and honor
   assert.equal(report.ok, false)
   assert.deepEqual(report.issues.map((item) => item.field), ["posture", "holder"])
   assert.equal(checkContinuityStates([{ ...shots[0], scene_id: "A" }, { ...shots[1], scene_id: "B" }]).ok, true)
+  assert.equal(checkContinuityStates([
+    { end_state: { characters: { C1: { posture: "sitting", position: "left" } } } },
+    { start_state: { characters: { C1: { position: "left", posture: "sitting" } } } },
+  ]).ok, true)
+})
+
+test("delivery gate rejects unknown modality instead of requiring start/end frames", () => {
+  const result = evaluateDeliveryGate({ project_id: "p1", name: "x", brief: "x", shots: [{ shot_id: "S1" }] }, [], { modality: "mystery_mode" })
+  assert.ok(result.hard_failures.some((item) => item.includes("未知生成模式")))
+})
+
+test("prompt text delivery does not require API frame upload evidence", () => {
+  const project = { project_id: "p1", name: "x", brief: "x", shots: [{ shot_id: "S1" }] }
+  const profile = { id: "h3", capability: { deliverables: ["prompt_text"] } }
+  const textGate = evaluateDeliveryGate(project, [], { modality: "i2v", vendorProfile: profile, deliveryKind: "prompt_text" })
+  const apiGate = evaluateDeliveryGate(project, [], { modality: "i2v", vendorProfile: profile })
+  assert.equal(textGate.hard_failures.some((item) => item.includes("首帧")), false)
+  assert.ok(apiGate.hard_failures.some((item) => item.includes("首帧")))
+})
+
+test("vendor recommendations can return prompt-only L1 profiles", () => {
+  const base = vendorCapabilities().find((item) => item.id === "minimax-h3@api")
+  const profile = { ...base, source_verified: true, prompt_template: "H3 prompt template" }
+  const result = recommendVendorProfiles({ ...validShotIR(), first_frame_image: "/tmp/start.png", last_frame_image: "/tmp/end.png" }, { modality: "start_end", deliveryKind: "prompt_text", catalog: { version: 2, profiles: [profile] } })
+  assert.equal(result.compatible_count, 1, JSON.stringify(result.rejected))
+  assert.equal(result.recommended.delivery_kind, "prompt_text")
+  assert.deepEqual(result.recommended.request, {})
+  assert.equal(recommendVendorProfiles({ ...validShotIR(), first_frame_image: "/tmp/start.png", last_frame_image: "/tmp/end.png" }, { modality: "start_end", catalog: { version: 2, profiles: [profile] } }).compatible_count, 0)
+  assert.equal(recommendVendorProfiles(validShotIR(), { modality: "t2v", deliveryKind: "mystery" }).compatible_count, 0)
 })
 
 test("continuity rejects string states and missing entities", () => {
@@ -158,6 +188,26 @@ test("crew outputs are registered in the shared artifact table", async () => {
     const row = store.db.prepare("SELECT artifact_type,status,version FROM artifacts WHERE project_id=? AND artifact_id=?").get("p1", "crew:p1:01")
     assert.deepEqual({ ...row }, { artifact_type: "crew_role_output", status: "pending_review", version: 1 })
     store.db.close()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("crew SQLite is authoritative after one-time JSON migration", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "film-crew-json-migration-"))
+  try {
+    const fs = await import("node:fs/promises")
+    const legacy = { version: 1, projects: { p1: { roles: { "01": { version: 2, status: "DRAFT", data: { summary: "migrated" } } } } } }
+    await fs.writeFile(join(dir, "crew.json"), JSON.stringify(legacy))
+    const store = await new CrewStore({ dataDir: dir }).open()
+    assert.equal(store.get("p1", "01").data.summary, "migrated")
+    await fs.writeFile(join(dir, "crew.json"), JSON.stringify({ version: 2, projects: {} }))
+    assert.equal(store.get("p1", "01").data.summary, "migrated")
+    await store.save("p1", "01", { status: "DRAFT", data: { summary: "sqlite" } }, 2)
+    store.db.close()
+    const reopened = await new CrewStore({ dataDir: dir }).open()
+    assert.equal(reopened.get("p1", "01").data.summary, "sqlite")
+    reopened.db.close()
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

@@ -17,13 +17,22 @@ export function recommendVendorProfiles(shot, {
   outcomes = {},
   assets = shot?.assets || {},
   catalog,
+  deliveryKind = "api_request_package",
 } = {}) {
   const mode = normalizeModality(modality)
   const profiles = vendorCapabilities(catalog)
   const candidates = []
   const rejected = []
+  if (!["prompt_text", "api_request_package"].includes(deliveryKind)) {
+    return { modality: mode, delivery_kind: deliveryKind, decision_required: false, recommended: null, alternatives: [],
+      rejected: profiles.map((profile) => ({ profile: profile.profile_id, reasons: [`未知交付类型：${deliveryKind}`] })),
+      compatible_count: 0, checked_at: new Date().toISOString() }
+  }
   for (const profile of profiles) {
-    if (!profile.deliverable) { rejected.push({profile:profile.id,reasons:[profile.status_badge]}); continue }
+    const supportedDeliverables = profile.capability?.deliverables || []
+    if (deliveryKind === "prompt_text" ? !supportedDeliverables.includes("prompt_text") : !profile.deliverable || !supportedDeliverables.includes("api_request_package")) {
+      rejected.push({profile:profile.id,reasons:[profile.status_badge || "不支持所需交付类型"]}); continue
+    }
     const compiled = compileShotPrompt(shot, {
       vendor: profile.profile_id,
       modality: mode,
@@ -31,8 +40,9 @@ export function recommendVendorProfiles(shot, {
       audioMode,
       catalog,
       assets,
+      deliveryKind,
     })
-    if (compiled.status !== "success" || compiled.preflight?.ok !== true) {
+    if (compiled.status !== "success" || (deliveryKind !== "prompt_text" && compiled.preflight?.ok !== true)) {
       rejected.push({ profile: profile.profile_id, reasons: compiled.errors || ["静态预检未通过"] })
       continue
     }
@@ -77,6 +87,7 @@ export function recommendVendorProfiles(shot, {
     }
     candidates.push({
       profile: profile.profile_id,
+      delivery_kind: deliveryKind,
       model_id: profile.model_id,
       channel: profile.channel,
       score: weights ? Number((weighted / weights).toFixed(3)) : null,
@@ -95,6 +106,7 @@ export function recommendVendorProfiles(shot, {
   const recommended = candidates[0] || null
   return {
     modality: mode,
+    delivery_kind: deliveryKind,
     decision_required: candidates.length > 1 && candidates.every((item) => item.score_basis === "compatibility_only"),
     recommended,
     alternatives: candidates.slice(1),

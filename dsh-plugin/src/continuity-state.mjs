@@ -1,5 +1,7 @@
 const text = (value) => String(value ?? "").trim()
 const entries = (value) => value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : []
+const canonical = (value) => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value
+const sameState = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 
 /** Compare explicitly modeled end/start state without guessing from prose. */
 export function checkContinuityStates(shots = []) {
@@ -35,7 +37,7 @@ export function checkContinuityStates(shots = []) {
       if (!Object.hasOwn(after, field)) { add("", field, expected, "<missing>"); continue }
       const actual = after[field]
       if (actual == null || actual === "") continue
-      if (JSON.stringify(expected) !== JSON.stringify(actual)) add("", field, expected, actual)
+      if (!sameState(expected, actual)) add("", field, expected, actual)
     }
     for (const kind of ["characters", "props", "scenes", "camera"]) {
       const oldMap = before[kind]
@@ -47,7 +49,7 @@ export function checkContinuityStates(shots = []) {
           const actual = newState[field]
           if (expected == null || expected === "") continue
           if (actual == null || actual === "") { add(`${kind}.${entityId}`, field, expected, "<missing>"); continue }
-          if (JSON.stringify(expected) !== JSON.stringify(actual)) add(`${kind}.${entityId}`, field, expected, actual)
+          if (!sameState(expected, actual)) add(`${kind}.${entityId}`, field, expected, actual)
         }
       }
     }

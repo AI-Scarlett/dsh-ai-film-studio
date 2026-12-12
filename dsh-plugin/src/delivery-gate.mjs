@@ -53,12 +53,14 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   const failures = [...(project.inheritance_issues || [])]
   const missing = []
   const warnings = []
+  if (!["prompt_text", "api_request_package"].includes(deliveryKind)) failures.push(`未知交付类型：${deliveryKind}`)
   const story = project.story_development
   const screenplay = latest(project.screenplays)
   const report = latest(project.analysis_reports)
   const storyStatus = String(story?.status || "").toUpperCase()
   const effectiveModality = String(modality || project.delivery_modality || shots[0]?.ai_mode || "start_end")
-  const frameReq = FRAME_REQUIREMENTS[effectiveModality] || FRAME_REQUIREMENTS.start_end
+  const frameReq = FRAME_REQUIREMENTS[effectiveModality]
+  if (!frameReq) failures.push(`未知生成模式：${effectiveModality}`)
 
   const capability = vendorProfile?.capability || null
   const promptTextAllowed = deliveryKind === "prompt_text" && capability?.deliverables?.includes("prompt_text")
@@ -135,7 +137,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     if (item?.status !== "success" || (item?.errors || []).length) failures.push(`镜头 ${id || "unknown"} 编译失败`)
     if (!item?.structured_review?.passed) failures.push("镜头 "+id+" 结构意图检查未通过")
     if (item?.semantic_review?.status !== "passed") failures.push("镜头 "+id+" 独立语义复审未通过")
-    if (item?.asset_manifest?.length && (!item.asset_delivery?.ready || !item.asset_manifest.every(asset => asset.archive_only ? asset.delivery?.status==="archived" : asset.delivery?.status === "verified" && Date.parse(asset.delivery.expires_at) > Date.now()))) failures.push("镜头 "+id+" 素材未就绪或已过期")
+    if (deliveryKind !== "prompt_text" && item?.asset_manifest?.length && (!item.asset_delivery?.ready || !item.asset_manifest.every(asset => asset.archive_only ? asset.delivery?.status==="archived" : asset.delivery?.status === "verified" && Date.parse(asset.delivery.expires_at) > Date.now()))) failures.push("镜头 "+id+" 素材未就绪或已过期")
     if (deliveryKind !== "prompt_text" && item?.preflight?.ok !== true) failures.push(`镜头 ${id || "unknown"} 厂商预检未通过`)
     if (deliveryKind === "prompt_text" && !String(item?.compiled_prompt || item?.prompt || "").trim()) failures.push(`镜头 ${id || "unknown"} 缺少可交付提示词文本`)
   }
@@ -206,7 +208,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
       .filter((frame) => frame.boundary === boundary)
       .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0]
 
-    for (const boundary of frameReq.frames) {
+    for (const boundary of deliveryKind === "prompt_text" ? [] : frameReq?.frames || []) {
       const label = boundary === "start" ? "首帧" : "尾帧"
       const frame = latestFrame(boundary)
       if (!frame) {
@@ -219,21 +221,21 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
       if (frame.file_verified === false) failures.push(`镜头 ${id} ${label} 文件缺失或完整性校验失败`)
       if (frame.review_status !== "approved") failures.push(`镜头 ${id} ${label} 尚未通过人工检查`)
     }
-    if (effectiveModality === "i2v") {
+    if (deliveryKind !== "prompt_text" && effectiveModality === "i2v") {
       const first = latestFrame("start")
       if (!first || first.review_status !== "approved") failures.push(`镜头 ${id} i2v 首帧必须存在且已批准`)
     }
-    if (frameReq.frames.includes("start") && frameReq.frames.includes("end")) {
+    if (deliveryKind !== "prompt_text" && frameReq?.frames.includes("start") && frameReq?.frames.includes("end")) {
       const start = latestFrame("start")
       const end = latestFrame("end")
       if (start && end && (Number(start.width) !== Number(end.width) || Number(start.height) !== Number(end.height))) {
         failures.push(`镜头 ${id} 首尾帧分辨率不一致`)
       }
     }
-    if (frameReq.video_required && !hasText(shot.source_video || shot.input_video)) {
+    if (deliveryKind !== "prompt_text" && frameReq?.video_required && !hasText(shot.source_video || shot.input_video)) {
       missing.push(`镜头 ${id} 参考视频 (v2v)`)
     }
-    if (frameReq.ref_images_required && (!Array.isArray(shot.reference_images) || !shot.reference_images.length)) {
+    if (deliveryKind !== "prompt_text" && frameReq?.ref_images_required && (!Array.isArray(shot.reference_images) || !shot.reference_images.length)) {
       missing.push(`镜头 ${id} 参考图 (${effectiveModality})`)
     }
   }

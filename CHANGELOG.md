@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.31
+
+- Make prompt-text delivery independent of API upload/preflight evidence while retaining the prompt compilation, semantic, review, and project gates; reject unknown modalities and delivery kinds explicitly.
+- Include L1 prompt-ready models in recommendations when callers request `prompt_text`, and return the selected delivery kind with each recommendation.
+- Compare structured continuity values independent of object key order.
+- Make SQLite the source of truth for crew outputs; migrate `crew.json` once and transact crew artifact registration without maintaining a second JSON write path.
+- Add regressions for prompt-only L1 recommendation, API frame evidence separation, unknown modality, continuity key order, and one-time crew JSON migration.
+
 ## 0.10.30
 
 - Separate formal prompt text from API request package eligibility using model capability levels; L1 can export text-only prompts and carries no API request payload.

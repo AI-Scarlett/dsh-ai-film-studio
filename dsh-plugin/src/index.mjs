@@ -498,6 +498,7 @@ export function apply(ctx, config = {}) {
       return recommendVendorProfiles(args.shot || {}, {
         modality,
         aspect: args.aspect_ratio || args.aspect || "9:16",
+        deliveryKind: args.delivery_kind || args.deliveryKind || "api_request_package",
         audioMode: args.audio_mode || "native_sync",
         previousProfile: args.previous_profile || "",
         outcomes: (profile) => storyboardStore.outcomeRates({ vendor: profile.profile_id, genre: args.genre || "", modality }),
