@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.24
+
+- Enforce unified 6-state production audit gate (`auditGate`) across stage engines, pipeline, crew runner, and delivery gate; pause on `needs_review` and block on `not_run`/`partial`/`blocked`.
+- Update delivery gate to support modality-aware formal delivery (`t2v`/`i2v`/`start_end`), verify `shots_fingerprint` / `screenplay_version` freshness, and reject stale artifacts.
+- Unify Shot IR validation (`validateShotForDelivery`), duration-tiered `action_phases`, expanded camera motion checks, unpunctuated action counting, structured intent preservation, prompt measurement (`measurePrompt`/`resolveDuration`), and special vendor durations (`happywan@replicate` `-1`, `seedance20@vercel-gateway` `auto`).
+- Expand SQLite artifact lineage (19 artifact types), recursive invalidation with `dialogueOnly` exemption, interrupted job recovery, generation feedback loop, extended run metrics, atomic journaled persistence, and `AbortSignal.timeout(30_000)` in the updater.
+- Add `scripts/lint-all.mjs` and `dsh-plugin/test/v0-10-23-patch-regression.test.js`.
+
 ## 0.10.23
 
 - Fall back to the canonical GitHub latest-release redirect and `git ls-remote` when the GitHub Releases API cannot be reached; surface both network causes if fallback also fails.
