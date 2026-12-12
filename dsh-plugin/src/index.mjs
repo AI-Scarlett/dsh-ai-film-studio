@@ -1,12 +1,14 @@
 import { readFileSync } from "node:fs"
+import { readFile, realpath, stat } from "node:fs/promises"
+import { createHash } from "node:crypto"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { isAbsolute, join, relative, resolve } from "node:path"
 
-import { callGateway, toolCatalog } from "./gateway-client.mjs"
+import { callGateway, callGatewayRaw, toolCatalog, timeoutForTool } from "./gateway-client.mjs"
 import { createProxyHandler, ROUTE_PREFIX, readJsonBody } from "./proxy.mjs"
 import { createLocalBackend } from "./local-backend.mjs"
 import { LlmBridge } from "./llm.mjs"
-import { createAiHandler, decomposeScreenplay, optimizeScreenplay, scoreScreenplay, writeScreenplay } from "./ai.mjs"
+import { assertScreenplayApprovedForBreakdown, createAiHandler, decomposeScreenplay, optimizeScreenplay, scoreScreenplay, writeScreenplay } from "./ai.mjs"
 import { loadRules } from "./storyboard/engine.mjs"
 import { StorageManager } from "./storyboard/storage.mjs"
 import { createStoryboardHandler, generateStoryboard, learnPromptGenes, redrawStoryboardShot } from "./storyboard-routes.mjs"
@@ -16,6 +18,7 @@ import { runCrewRole } from "./crew/runner.mjs"
 import { createCrewHandler } from "./crew-routes.mjs"
 import { ProductionAuditStore, auditProductionArtifact } from "./production-constraints.mjs"
 import { compileImagePrompt } from "./storyboard/image-prompt-compiler.mjs"
+import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 import { runProductionStage } from "./crew/stage-engines.mjs"
 import { runProductionPipeline } from "./crew/pipeline.mjs"
 import { validateScreenplayReview } from "./screenplay-review.mjs"
@@ -113,16 +116,125 @@ export function apply(ctx, config = {}) {
   // Standalone is the default: projects live in the plugin's own data dir and
   // no second process or token is required. Remote gateways are opt-in.
   const localMode = config.mode !== "remote"
-  const localBackend = localMode ? createLocalBackend({ localDataDir: config.localDataDir }) : null
+  const sharedStoreDir = config.localDataDir || join(config.dshHome || process.env.DSH_HOME || join(homedir(), ".dsh"), "film-studio-data")
+  const localBackend = localMode ? createLocalBackend({ localDataDir: sharedStoreDir, frameImageRoot: config.storyboardDataDir || sharedStoreDir }) : null
   const localReady = localBackend ? localBackend.open() : null
   const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const tokenEnv = config.gatewayTokenEnv || DEFAULT_TOKEN_ENV
   const timeoutMs = Number(config.requestTimeoutMs || 30000)
+  const longTimeoutMs = Number(config.longRequestTimeoutMs || 180000)
   // Remote gateways are opt-in. Point gatewayBaseUrl at the Ubuntu GPU
   // machine and set allowRemoteGateway plus, ideally, an explicit host list.
   const options = {
     allowRemote: config.allowRemoteGateway === true,
     allowedHosts: Array.isArray(config.allowedGatewayHosts) ? config.allowedGatewayHosts : [],
+  }
+  const readProjectSnapshot = async (projectId) => {
+    const id = String(projectId || "").trim()
+    if (!id) throw Object.assign(new Error("project_id is required"), { code: "BAD_REQUEST" })
+    if (localBackend) {
+      await localReady
+      return localBackend.callGateway({ method: "GET", path: "/api/projects/{project_id}", args: { project_id: id } })
+    }
+    const token = resolveToken(config)
+    if (!token) throw Object.assign(new Error("Film Studio token is not configured"), { code: "GATEWAY_TOKEN_MISSING" })
+    return callGateway({ baseUrl, token, method: "GET", path: "/api/projects/{project_id}", args: { project_id: id }, options, timeoutMs })
+  }
+  const syncedFrameAssets = new Map()
+  const resolveRemoteFrameAsset = async (projectId, filePath, record) => {
+    const root = resolve(storyboardStore?.dir || sharedStoreDir)
+    const relativePath = String(record?.relative_path || "")
+    if (!/^frame-images\/[A-Za-z0-9_-]+\/frame_[A-Fa-f0-9]+\.png$/u.test(relativePath)) {
+      throw Object.assign(new Error("首尾帧记录路径无效"), { code: "FRAME_IMAGE_PATH_INVALID" })
+    }
+    const expectedFile = resolve(root, ...relativePath.split("/"))
+    const suppliedFile = resolve(String(filePath || ""))
+    if (expectedFile !== suppliedFile) {
+      throw Object.assign(new Error("首尾帧路径超出工作室数据目录"), { code: "FRAME_IMAGE_PATH_INVALID" })
+    }
+    let realRoot, file
+    try {
+      [realRoot, file] = await Promise.all([realpath(root), realpath(expectedFile)])
+    } catch {
+      throw Object.assign(new Error("首尾帧文件不存在"), { code: "FRAME_IMAGE_PATH_INVALID" })
+    }
+    const pathFromRoot = relative(realRoot, file)
+    if (!pathFromRoot || pathFromRoot.startsWith("..") || isAbsolute(pathFromRoot)) {
+      throw Object.assign(new Error("首尾帧符号链接超出工作室数据目录"), { code: "FRAME_IMAGE_PATH_INVALID" })
+    }
+    const info = await stat(file)
+    if (!info.isFile() || info.size !== Number(record.bytes) || info.size > 20 * 1024 * 1024) {
+      throw Object.assign(new Error("首尾帧文件大小与记录不一致"), { code: "FRAME_IMAGE_INTEGRITY_FAILED" })
+    }
+    const bytes = await readFile(file)
+    const hash = createHash("sha256").update(bytes).digest("hex")
+    if (hash !== record.sha256 || !bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+      throw Object.assign(new Error("首尾帧文件 SHA-256 校验失败"), { code: "FRAME_IMAGE_INTEGRITY_FAILED" })
+    }
+    if (localMode) return file
+    if (syncedFrameAssets.has(file)) return syncedFrameAssets.get(file)
+    const token = resolveToken(config)
+    if (!token) throw Object.assign(new Error("Film Studio token is not configured"), { code: "GATEWAY_TOKEN_MISSING" })
+    const response = await callGatewayRaw({
+      baseUrl,
+      token,
+      method: "POST",
+      path: "/api/projects/{project_id}/assets/upload",
+      args: { project_id: projectId },
+      query: { kind: "image", filename: `${String(record.shot_id).replace(/[^A-Za-z0-9._-]/g, "_")}-${record.boundary}-${record.frame_id}.png` },
+      body: bytes,
+      headers: { "content-type": "image/png" },
+      options,
+      timeoutMs: 10 * 60 * 1000,
+    })
+    let payload = {}
+    try { payload = await response.json() } catch { /* report below */ }
+    if (!response.ok || typeof payload?.path !== "string") {
+      throw Object.assign(new Error(payload?.error?.message || "无法把首尾帧上传到远程 Gateway"), { code: payload?.error?.code || "FRAME_IMAGE_SYNC_FAILED", status: response.status || 502 })
+    }
+    syncedFrameAssets.set(file, payload.path)
+    return payload.path
+  }
+  const writeProjectSnapshot = async (projectId, body) => {
+    const id = String(projectId || "").trim()
+    if (!id) throw Object.assign(new Error("project_id is required"), { code: "BAD_REQUEST" })
+    const { storyboard_shots: storyboardShots, storyboard_frame_images: storyboardFrameImages, ...projectPatch } = body || {}
+    if (Array.isArray(storyboardFrameImages)) projectPatch.storyboard_frame_images = storyboardFrameImages
+    if (localBackend) {
+      await localReady
+      await localBackend.callGateway({ method: "PUT", path: "/api/projects/{project_id}", args: { project_id: id }, body: projectPatch })
+    } else {
+      const token = resolveToken(config)
+      if (!token) throw Object.assign(new Error("Film Studio token is not configured"), { code: "GATEWAY_TOKEN_MISSING" })
+      await callGateway({ baseUrl, token, method: "PUT", path: "/api/projects/{project_id}", args: { project_id: id }, body: projectPatch, options, timeoutMs })
+    }
+    if (Array.isArray(storyboardShots) && storyboardShots.length) {
+      const project = await readProjectSnapshot(id)
+      for (const storyboardShot of storyboardShots) {
+        const shotId = String(storyboardShot?.shot_id || storyboardShot?.id || "")
+        const filmShot = (project.shots || []).find((item) => String(item.shot_id || item.id) === shotId)
+        if (!filmShot) continue
+        const prior = filmShot.parameters?.storyboard && typeof filmShot.parameters.storyboard === "object" ? filmShot.parameters.storyboard : {}
+        const storyboard = { ...prior, ...storyboardShot }
+        for (const [field, hashField] of [["first_frame_image", "first_frame_sha256"], ["last_frame_image", "last_frame_sha256"]]) {
+          if (typeof storyboard[field] === "string" && storyboard[field]) {
+            const boundary = field === "first_frame_image" ? "start" : "end"
+            const frameRecord = (storyboardFrameImages || []).find((item) => String(item.shot_id) === shotId && item.boundary === boundary && item.sha256 === storyboard[hashField])
+            if (!frameRecord) throw Object.assign(new Error(`镜头 ${shotId} 的${boundary === "start" ? "首帧" : "尾帧"}没有匹配的 SHA-256 记录`), { code: "FRAME_IMAGE_INTEGRITY_FAILED" })
+            storyboard[field] = await resolveRemoteFrameAsset(id, storyboard[field], frameRecord)
+          }
+          if (!storyboard[field]) delete storyboard[hashField]
+        }
+        const patch = { parameters: { ...(filmShot.parameters || {}), storyboard } }
+        if (localBackend) {
+          await localBackend.callGateway({ method: "PUT", path: "/api/projects/{project_id}/shots/{shot_id}", args: { project_id: id, shot_id: shotId }, body: patch })
+        } else {
+          const token = resolveToken(config)
+          await callGateway({ baseUrl, token, method: "PUT", path: "/api/projects/{project_id}/shots/{shot_id}", args: { project_id: id, shot_id: shotId }, body: patch, options, timeoutMs })
+        }
+      }
+    }
+    return await readProjectSnapshot(id)
   }
   // Storyboard Studio is merged into this Host: its rules and the shared JSON
   // library live beside the gateway tools, so the workbench and the agent use
@@ -132,7 +244,11 @@ export function apply(ctx, config = {}) {
   let storyboardReady
   try {
     storyboardRules = loadRules()
-    storyboardStore = new StorageManager({ dataDir: config.storyboardDataDir })
+    storyboardStore = new StorageManager({
+      dataDir: config.storyboardDataDir || sharedStoreDir,
+      legacyDataDir: config.storyboardDataDir ? "" : join(config.dshHome || process.env.DSH_HOME || join(homedir(), ".dsh"), "storyboard-studio"),
+      referenceRoots: [sharedStoreDir],
+    })
     storyboardReady = storyboardStore.open()
     storyboardReady.catch((error) => {
       ctx.logger?.warn?.(`dsh-ai-film-studio: storyboard data dir unavailable: ${String(error?.message ?? error)}`)
@@ -147,7 +263,10 @@ export function apply(ctx, config = {}) {
   let crewStore
   let crewReady
   try {
-    crewStore = new CrewStore({ dataDir: config.crewDataDir })
+    crewStore = new CrewStore({
+      dataDir: config.crewDataDir || sharedStoreDir,
+      legacyDataDir: config.crewDataDir ? "" : join(config.dshHome || process.env.DSH_HOME || join(homedir(), ".dsh"), "film-studio-crew"),
+    })
     crewReady = crewStore.open()
   } catch (error) {
     ctx.logger?.warn?.(`dsh-ai-film-studio: crew store unavailable: ${String(error?.message ?? error)}`)
@@ -155,7 +274,7 @@ export function apply(ctx, config = {}) {
     crewReady.catch(() => { /* reported when a route or tool asks */ })
   }
   const tools = toolCatalog()
-  const productionAuditStore = new ProductionAuditStore({ dataDir: config.auditDataDir })
+  const productionAuditStore = new ProductionAuditStore({ dataDir: config.auditDataDir || sharedStoreDir, legacyDataDir: config.auditDataDir ? "" : join(config.dshHome || process.env.DSH_HOME || join(homedir(), ".dsh"), "film-studio-audits") })
   const productionAuditReady = productionAuditStore.open()
   productionAuditReady.catch((error) => {
     ctx.logger?.warn?.(`dsh-ai-film-studio: production audit store unavailable: ${String(error?.message ?? error)}`)
@@ -195,7 +314,7 @@ export function apply(ctx, config = {}) {
             args,
             body: tool.method === "GET" ? undefined : args.body || args,
             options,
-            timeoutMs,
+            timeoutMs: timeoutForTool(tool.name, { timeoutMs, longTimeoutMs }),
           })
         },
       })
@@ -360,13 +479,15 @@ export function apply(ctx, config = {}) {
         project,
         selections: args.models || {},
         signal: args.signal,
-        persist: async ({ stage, result }) => {
+        persist: async ({ stage, result, project: working }) => {
           const artifactType = stage === "director" ? "storyboard" : stage === "camera" ? "camera_plan" : "performance_plan"
           const artifactId = `${artifactType}:${project.project_id}`
           const prior = storyboardStore.listArtifacts(project.project_id).filter((item) => item.artifact_id === artifactId)
           const version = prior.reduce((max, item) => Math.max(max, item.version), 0) + 1
           await storyboardStore.saveArtifactFile({ artifactId, artifactType, projectId: project.project_id, version, status: result.status === "completed" ? "pending_review" : "blocked", content: result.output, inputCompleteness: result.input_completeness, dependencies: args.dependencies || [] })
           storyboardStore.recordMetric({ project_id: project.project_id, stage, status: result.status, input_chars: result.metrics.input_chars, output_chars: result.metrics.output_chars, elapsed_ms: result.metrics.elapsed_ms })
+          const field = { director: "director_plan", camera: "camera_plan", performance: "performance_plan" }[stage]
+          if (field) await writeProjectSnapshot(project.project_id, { [field]: working[field], [`${field}_version`]: working[field]?.version ?? 1 })
         },
       })
     },
@@ -377,6 +498,26 @@ export function apply(ctx, config = {}) {
     async (_bridge, args = {}) => compileImagePrompt(args.input || args, { mode: args.mode || "asset", language: args.language || "both", aspect: args.aspect || args.aspect_ratio || "16:9" }),
   )
   registerAiTool(
+    "film_recommend_video_model",
+    "Recommend compatible video model profiles for one complete Shot IR. Hard constraints are applied first; historical success rate is used only when at least three matching outcomes exist. Missing cost/speed evidence is shown as unknown, never invented.",
+    async (_bridge, args = {}) => {
+      if (!storyboardStore) {
+        const error = new Error("The storyboard data directory is unavailable.")
+        error.code = "STORE_UNAVAILABLE"
+        throw error
+      }
+      await storyboardReady
+      const modality = args.modality || args.shot?.modality || "t2v"
+      return recommendVendorProfiles(args.shot || {}, {
+        modality,
+        aspect: args.aspect_ratio || args.aspect || "9:16",
+        audioMode: args.audio_mode || "native_sync",
+        previousProfile: args.previous_profile || "",
+        outcomes: (profile) => storyboardStore.outcomeRates({ vendor: profile.profile_id, genre: args.genre || "", modality }),
+      })
+    },
+  )
+  registerAiTool(
     "film_validate_screenplay_review",
     "Validate evidence-backed screenplay review issues and beat coverage before formal production.",
     async (_bridge, args = {}) => validateScreenplayReview(args.review || {}, { screenplay: args.screenplay || args.body || "", beats: args.beats || [] }),
@@ -384,7 +525,12 @@ export function apply(ctx, config = {}) {
   registerAiTool(
     "film_decompose_screenplay",
     "Decompose a screenplay into dialogue, characters/items, scenes and time-ordered connected shots; duration_budget sets the per-shot range (auto / 2-3s / 3-5s / 6-8s / 8-10s+), genres/style select the shot-language baseline, and every shot returns the 15 field contract plus emotion/language_reason, script_anchor, beat_type and a coverage audit; scenes carry opening_anchor. Returns an analysis document that film_import_analysis can store.",
-    (bridge, args) => decomposeScreenplay(bridge, args),
+    async (bridge, args = {}) => {
+      const projectId = String(args.project_id || args.project?.project_id || "")
+      const project = await readProjectSnapshot(projectId)
+      const gate = assertScreenplayApprovedForBreakdown(project, args)
+      return decomposeScreenplay(bridge, { ...args, ...gate, projectId })
+    },
   )
   registerAiTool(
     "film_generate_storyboard",
@@ -419,6 +565,10 @@ export function apply(ctx, config = {}) {
           }),
         },
       })
+      const filmProjectId = args.meta?.filmProjectId || args.meta?.projectId
+      if (filmProjectId && result?.project?.meta) {
+        await writeProjectSnapshot(filmProjectId, { storyboard_meta: result.project.meta, constraint_audit: result.constraint_audit || null })
+      }
       return result
     },
   )
@@ -497,6 +647,7 @@ export function apply(ctx, config = {}) {
       localMode,
       logger: webCtx.logger ?? ctx.logger,
       timeoutMs,
+      longTimeoutMs,
     })
     webCtx.effect(
       () => webCtx.webServer.register({ kind: "prefix", path: ROUTE_PREFIX, handler }),
@@ -513,8 +664,10 @@ export function apply(ctx, config = {}) {
       {
         llm: aiCtx.llm,
         defaultSelection: () => aiCtx.get("agentDefaultModel")?.currentSelection(),
+        usageStore: storyboardStore,
+        usageReady: storyboardReady,
       },
-      { ...config, requestTimeoutMs: llmTimeoutMs },
+      { projectBudgetChars: 500_000, ...config, requestTimeoutMs: llmTimeoutMs },
     )
     setLlmBridge(bridge)
     aiCtx.effect(
@@ -525,6 +678,7 @@ export function apply(ctx, config = {}) {
           connection: aiCtx.connection,
           bridge,
           scoreStore: storyboardStore,
+          readProject: readProjectSnapshot,
           auditStore: productionAuditStore,
           jobStore: storyboardStore,
           logger: aiCtx.logger ?? ctx.logger,
@@ -556,6 +710,7 @@ export function apply(ctx, config = {}) {
           },
           config,
           logger: aiCtx.logger ?? ctx.logger,
+          syncProject: writeProjectSnapshot,
         }),
       }),
       "dsh-ai-film-studio: storyboard route",

@@ -18,7 +18,7 @@ from .workflow import transition
 
 class ProjectRepository:
     def __init__(self, root):
-        self.root = Path(root)
+        self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
     def create_project(self, name, *, brief="", owner=None, world_defaults=None):
@@ -40,6 +40,8 @@ class ProjectRepository:
             "stage": "created",
             "created_at": utc_now(),
             "updated_at": utc_now(),
+            "story_development": None,
+            "revision": 0,
             "assets": [],
             "analysis_reports": [],
             "characters": [],
@@ -62,7 +64,7 @@ class ProjectRepository:
         require_id(project_id, "project_id")
         return self._read(project_id)
 
-    def update_project(self, project_id, *, name=None, brief=None, narrative=None, world_defaults=None):
+    def update_project(self, project_id, *, name=None, brief=None, narrative=None, world_defaults=None, director_plan=None, camera_plan=None, performance_plan=None, storyboard_meta=None, constraint_audit=None, storyboard_frame_images=None):
         """Update the project's own name, story brief, narrative design or world defaults."""
         project = self.get(project_id)
         changed = []
@@ -90,6 +92,17 @@ class ProjectRepository:
                 "cultural_style": str(world_defaults.get("cultural_style", current.get("cultural_style", "")) or "").strip(),
             }
             changed.append("world_defaults")
+        for key, value in (("director_plan", director_plan), ("camera_plan", camera_plan), ("performance_plan", performance_plan), ("storyboard_meta", storyboard_meta), ("constraint_audit", constraint_audit)):
+            if value is not None:
+                if not isinstance(value, dict):
+                    raise FilmError("invalid_payload", f"{key} must be an object", status_code=400)
+                project[key] = value
+                changed.append(key)
+        if storyboard_frame_images is not None:
+            if not isinstance(storyboard_frame_images, list):
+                raise FilmError("invalid_payload", "storyboard_frame_images must be an array", status_code=400)
+            project["storyboard_frame_images"] = storyboard_frame_images
+            changed.append("storyboard_frame_images")
         if changed:
             project["updated_at"] = utc_now()
             self._write(project, "project_updated", {"fields": changed})
@@ -128,15 +141,16 @@ class ProjectRepository:
             declared_version = document.get("screenplay_version")
             if declared_version is None:
                 declared_version = source.get("screenplay_version")
-            if declared_version is not None and declared_version != latest_screenplay["version"]:
+            if declared_version is None or int(declared_version) != int(latest_screenplay["version"]):
                 raise FilmError("screenplay_version_mismatch", "screenplay breakdown does not match the latest screenplay version", status_code=409)
-            skipped = {
-                entry.get("stage")
-                for entry in project.get("skipped_stages") or []
-                if isinstance(entry, dict)
-            }
-            if latest_screenplay.get("status") not in {"approved", "locked"} and "screenplay_review" not in skipped:
-                raise FilmError("screenplay_review_required", "approve the screenplay before importing its breakdown", status_code=409)
+            skipped = next((entry for entry in project.get("skipped_stages") or []
+                if isinstance(entry, dict) and entry.get("stage") in {"review", "screenplay_review"}
+                and int(entry.get("screenplay_version") or 0) == int(latest_screenplay["version"])
+                and str(entry.get("reason") or "").strip()), None)
+            if latest_screenplay.get("status") not in {"approved", "locked"} and not skipped:
+                raise FilmError("screenplay_review_required", "approve the screenplay or skip review with a reason before importing its breakdown", status_code=409)
+            if skipped:
+                project.setdefault("events", []).append({"event": "screenplay_review_skipped", "at": utc_now(), "details": {"reason": skipped["reason"]}})
         document = dict(document)
         document["project_id"] = project_id
         document["imported_at"] = utc_now()
@@ -265,11 +279,47 @@ class ProjectRepository:
         self._write(project, "shot_prompts_applied", {"count": len(shot_ids), "shot_ids": shot_ids})
         return updated
 
-    def review(self, project_id, *, target_type, target_id, decision, reviewer, notes=""):
+    def review(self, project_id, *, target_type, target_id, decision, reviewer, notes="", screenplay_version=None, score_report=None):
         if decision not in {"approved", "rejected", "needs_review"}:
             raise FilmError("invalid_review", "decision must be approved, rejected, or needs_review", status_code=400)
         project = self.get(project_id)
         target = self._target(project, target_type, target_id)
+        approval_summary = None
+        if target_type == "screenplay" and decision == "approved":
+            if not project.get("screenplays") or project["screenplays"][-1].get("screenplay_id") != target_id:
+                raise FilmError("screenplay_version_mismatch", "only the current screenplay version can be approved", status_code=409)
+            if not isinstance(score_report, dict):
+                raise FilmError("review_required", "no score report is attached to this screenplay", status_code=409)
+            expected = target.get("version")
+            if screenplay_version is None or int(screenplay_version) != int(expected or 0):
+                raise FilmError("screenplay_version_mismatch", "score report does not match the current screenplay version", status_code=409)
+            score = score_report.get("total_score", score_report.get("average", score_report.get("score")))
+            try:
+                score = float(score)
+            except (TypeError, ValueError):
+                score = None
+            if score is None:
+                raise FilmError("review_incomplete", "score report has no numeric total score", status_code=409)
+            if score < 80:
+                raise FilmError("score_below_threshold", f"score {score:g} < 80", status_code=409)
+            if score_report.get("format_passed") is not True and score_report.get("format_ok") is not True:
+                raise FilmError("format_check_failed", "format check failed", status_code=409)
+            if score_report.get("compliance_veto") is True:
+                raise FilmError("compliance_veto", "compliance veto", status_code=409)
+            checks = score_report.get("ai_checks") if isinstance(score_report.get("ai_checks"), list) else score_report.get("results")
+            ai_ok = (isinstance(checks, list) and bool(checks) and all(
+                item.get("passed") is True or (item.get("ok") is True and item.get("ai_check_complete") is True)
+                for item in checks if isinstance(item, dict)
+            ) and all(isinstance(item, dict) for item in checks)) or score_report.get("ai_check_complete") is True
+            if not ai_ok:
+                raise FilmError("ai_checks_failed", "AI checks are incomplete or failed", status_code=409)
+            try:
+                spread = float(score_report.get("score_spread", score_report.get("disagreement", 0)) or 0)
+            except (TypeError, ValueError):
+                spread = 0
+            if spread >= 15 and not str(notes or "").strip():
+                raise FilmError("human_review_required", "score disagreement requires a human review note", status_code=409)
+            approval_summary = {"total_score": score, "format_passed": True, "compliance_veto": False, "ai_check_passed": True, "score_spread": spread}
         current = target.get("status") or target.get("review_status") or "draft"
         if "status" in target:
             target["status"] = transition(current if current in {"draft", "pending_review", "approved", "locked", "generating"} else "draft", "approved" if decision == "approved" else "draft")
@@ -281,9 +331,13 @@ class ProjectRepository:
             "decision": decision,
             "reviewer": reviewer,
             "notes": notes,
+            "screenplay_version": target.get("version") if target_type == "screenplay" else None,
+            "score_report": score_report if approval_summary else None,
             "created_at": utc_now(),
         }
         project["reviews"].append(record)
+        if approval_summary:
+            project["latest_review"] = record
         self._write(project, "review_recorded", {"review_id": record["review_id"]})
         return record
 
@@ -291,7 +345,8 @@ class ProjectRepository:
         project = self.get(project_id)
         if not reason or not str(reason).strip():
             raise FilmError("skip_reason_required", "skipped stages require a reason", status_code=400)
-        project["skipped_stages"].append({"stage": stage, "reason": reason.strip(), "at": utc_now()})
+        latest = project.get("screenplays", [])[-1] if project.get("screenplays") else None
+        project["skipped_stages"].append({"stage": stage, "reason": reason.strip(), "screenplay_version": latest.get("version") if latest else None, "at": utc_now()})
         self._write(project, "stage_skipped", {"stage": stage})
         return project["skipped_stages"][-1]
 
@@ -301,7 +356,7 @@ class ProjectRepository:
         item.setdefault("export_id", new_id("export"))
         item.setdefault("created_at", utc_now())
         project["exports"].append(item)
-        project["stage"] = "exported"
+        project["stage"] = "exported" if item.get("status") == "completed" and item.get("gate_status") == "ready" else "export_draft"
         self._write(project, "export_recorded", {"export_id": item["export_id"]})
         return item
 
@@ -318,8 +373,12 @@ class ProjectRepository:
                 payload = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
+            try:
+                revision_number = int(payload.get("revision", serial))
+            except (TypeError, ValueError):
+                continue
             items.append({
-                "revision": serial,
+                "revision": revision_number,
                 "event": event or "unknown",
                 "at": payload.get("updated_at"),
                 "stage": payload.get("stage"),
@@ -338,17 +397,23 @@ class ProjectRepository:
         Every mutation already leaves an immutable revision file, so restoring
         is append-only: nothing in the history is deleted or rewritten.
         """
-        self.get(project_id)
+        current = self.get(project_id)
         serial = str(revision)
         if not re.fullmatch(r"\d{1,6}", serial):
             raise FilmError("invalid_revision", "revision must be a numeric serial", status_code=400)
         directory = self._path(project_id).parent / "revisions"
-        matches = sorted(directory.glob(f"{serial}-*.json"))
+        number = int(serial)
+        matches = sorted(
+            path for path in directory.glob("*.json")
+            if (match := re.match(r"^(\d+)(?:-[A-Za-z0-9_-]+)?\.json$", path.name))
+            and int(match.group(1)) == number
+        )
         if not matches:
             raise FilmError("not_found", "revision not found", status_code=404)
         snapshot = json.loads(matches[0].read_text(encoding="utf-8"))
         if snapshot.get("project_id") != project_id:
             raise FilmError("project_mismatch", "revision belongs to another project", status_code=409)
+        snapshot["revision"] = int(current.get("revision") or 0)
         return self._write(snapshot, "revision_restored", {"from": serial})
 
     def _replace_collection(self, project_id, key, items, event):
@@ -379,22 +444,41 @@ class ProjectRepository:
         raise FilmError("not_found", f"{field} not found", status_code=404)
 
     def _path(self, project_id):
-        return self.root / project_id / "project.json"
+        try:
+            safe_id = require_id(project_id, "project_id")
+        except ValueError as exc:
+            raise FilmError("invalid_project_id", str(exc), status_code=400) from exc
+        path = (self.root / safe_id / "project.json").resolve()
+        if self.root not in path.parents:
+            raise FilmError("invalid_project_id", "project_id escapes the project root", status_code=400)
+        return path
 
     def _read(self, project_id):
         path = self._path(project_id)
         if not path.is_file():
             raise FilmError("not_found", "project not found", status_code=404)
-        return json.loads(path.read_text(encoding="utf-8"))
+        project = json.loads(path.read_text(encoding="utf-8"))
+        project.setdefault("story_development", None)
+        if "revision" not in project:
+            revisions = path.parent / "revisions"
+            serials = []
+            if revisions.is_dir():
+                for item in revisions.glob("*.json"):
+                    match = re.match(r"^(\d+)(?:-|\.)", item.name)
+                    if match:
+                        serials.append(int(match.group(1)))
+            project["revision"] = max(serials, default=0)
+        return project
 
     def _write(self, project, event, details=None):
+        project["revision"] = int(project.get("revision") or 0) + 1
         project["updated_at"] = utc_now()
         project["events"].append({"event": event, "at": project["updated_at"], "details": details or {}})
         path = self._path(project["project_id"])
         path.parent.mkdir(parents=True, exist_ok=True)
         revisions = path.parent / "revisions"
         revisions.mkdir(exist_ok=True)
-        serial = len(list(revisions.glob("*.json"))) + 1
+        serial = project["revision"]
         text = json.dumps(project, ensure_ascii=False, indent=2)
         (revisions / f"{serial:04d}-{event}.json").write_text(text, encoding="utf-8")
         temporary = path.with_suffix(".json.tmp")

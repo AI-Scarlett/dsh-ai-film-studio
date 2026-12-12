@@ -14,8 +14,8 @@ const bible = {
     region_and_climate: "南方城市，梅雨已过",
     social_class_env: "城市工薪",
     visual_tone: "钠灯偏黄，潮湿水泥",
-    era_tech_rules: { allowed_tech_and_props: ["BP机", "磁卡"], anachronism_blacklist: ["智能手机"] },
-    era_dialogue_rules: { forbidden_modern_slang: ["yyds"] },
+    era_tech_rules: { allowed_tech: ["BP机", "磁卡"], anachronism_blacklist: ["智能手机"] },
+    era_dialogue_rules: { register: "简短、克制的九十年代口语", forbidden_terms: ["yyds"] },
   },
   five_act_narrative: {
     act_1_setup: `${"雨夜的地铁站空无一人。林夏发现一把没有主人的黄铜钥匙，检票闸门却在她面前反复打开。".repeat(4)}林夏：「谁的。」`,

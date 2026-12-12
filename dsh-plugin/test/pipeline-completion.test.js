@@ -11,6 +11,7 @@ import { compileImagePrompt } from "../src/storyboard/image-prompt-compiler.mjs"
 import { runProductionPipeline } from "../src/crew/pipeline.mjs"
 import { validateScreenplayReview } from "../src/screenplay-review.mjs"
 import { compileShotPrompt } from "../src/storyboard/video-prompt-compiler.mjs"
+import { validShotIR } from "./fixtures/shot-ir.mjs"
 
 async function tempDir(prefix) { return mkdtemp(join(tmpdir(), prefix)) }
 
@@ -69,10 +70,10 @@ test("image prompt compiler separates asset and keyframe modes and marks missing
 
 test("isolated director-camera-performance pipeline blocks missing inputs and serializes stages", async () => {
   const calls = []
-  const bridge = { completeJson: async (request) => { calls.push(request.label); return { shots: [{ shot_id: "S1", start_state: {}, end_state: {} }] } } }
+  const bridge = { completeJson: async (request) => { calls.push(request.label); return { shots: [validShotIR()] } } }
   const blocked = await runProductionPipeline({ bridge, project: { project_id: "p" } })
   assert.equal(blocked.status, "blocked")
-  const result = await runProductionPipeline({ bridge, project: { project_id: "p", shots: [{ shot_id: "S1" }], assets: {}, characters: [], locations: [] }, audit: false })
+  const result = await runProductionPipeline({ bridge, project: { project_id: "p", screenplay: { body: "Lin points at the door." }, beats: [{ beat_id: "B1" }], shots: [validShotIR()], assets: { characters: [], scenes: [], props: [] }, characters: [], locations: [] }, audit: false })
   assert.equal(result.status, "completed")
   assert.deepEqual(calls.slice(0, 3), ["制作流水线 · director", "制作流水线 · camera", "制作流水线 · performance"])
 })
@@ -110,8 +111,11 @@ test("non-gate crew roles use deterministic-only audit; gate roles cache LLM aud
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
-test("compiler detects dropped action intent by inspecting the final text only", () => {
-  const compiled = compileShotPrompt({ shot_id: "S", duration_sec: 4, action: "push the red door open" }, { vendor: "sora", modality: "t2v" })
+test("compiler blocks incomplete Shot IR and preserves action intent for a complete shot", () => {
+  const incomplete = compileShotPrompt({ shot_id: "S", duration_sec: 4, action: "push the red door open" }, { vendor: "happywan@replicate", modality: "t2v" })
+  assert.equal(incomplete.status, "failed")
+  assert.ok(incomplete.errors.some((item) => item.includes("subjects")))
+  const compiled = compileShotPrompt(validShotIR(), { vendor: "happywan@replicate", modality: "t2v" })
   assert.equal(compiled.status, "success")
   assert.ok(compiled.preserved_intents.includes("action"))
 })

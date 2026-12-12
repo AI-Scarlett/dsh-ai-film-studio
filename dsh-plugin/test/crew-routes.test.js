@@ -39,8 +39,13 @@ function fakeRequest({ method = "GET", url = "/film-studio/crew/state", body } =
 const PROJECT = {
   project_id: "project_1",
   name: "旧琴箱",
+  brief: "赵明追回旧琴箱。",
   screenplays: [{ version: 1, title: "第一集", body: "赵明：站住。" }],
-  analysis_reports: [],
+  analysis_reports: [{ screenplay_version: 1, beats: [{ beat_id: "B1", summary: "追回琴箱" }] }],
+  shots: [{ shot_id: "S1", scene_id: "SC1", beat_id: "B1", action: "赵明停下" }],
+  assets: { characters: [{ asset_id: "C1", name: "赵明" }], scenes: [], props: [] },
+  camera_plan: { shots: [{ shot_id: "S1", camera: "固定" }] },
+  performance_plan: { shots: [{ shot_id: "S1", performance: "停下" }] },
 }
 
 test("the crew route runs a role and returns the stored state", async () => {

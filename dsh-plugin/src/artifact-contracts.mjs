@@ -8,6 +8,7 @@ export const ARTIFACT_STATUSES = Object.freeze([
   "generating",
   "pending_review",
   "approved",
+  "locked",
   "rejected",
   "blocked",
   "revised",
@@ -48,13 +49,15 @@ export function createArtifact({
   inputCompleteness,
   quality,
 } = {}) {
+  if (!ARTIFACT_TYPES.includes(artifactType)) throw new Error(`unknown artifact type: ${artifactType}`)
+  if (!ARTIFACT_STATUSES.includes(status)) throw new Error(`unknown artifact status: ${status}`)
   const now = new Date().toISOString()
   return {
     artifact_id: String(artifactId || ""),
-    artifact_type: ARTIFACT_TYPES.includes(artifactType) ? artifactType : String(artifactType || ""),
+    artifact_type: artifactType,
     project_id: String(projectId || ""),
     version: Number.isInteger(version) && version > 0 ? version : 1,
-    status: ARTIFACT_STATUSES.includes(status) ? status : "draft",
+    status,
     created_by: String(createdBy || ""),
     created_at: now,
     updated_at: now,

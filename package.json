@@ -1,9 +1,17 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.10.21",
+  "version": "0.10.22",
   "description": "DSH short-drama workbench with evidence-backed end-to-end production constraints, AI screenplay review, breakdown, virtual crew, and Storyboard Studio prompt generation.",
   "icon": "./dsh-plugin/icon.png",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AI-Scarlett/dsh-ai-film-studio.git"
+  },
+  "homepage": "https://github.com/AI-Scarlett/dsh-ai-film-studio#readme",
+  "bugs": {
+    "url": "https://github.com/AI-Scarlett/dsh-ai-film-studio/issues"
+  },
   "private": false,
   "type": "module",
   "main": "./src/index.mjs",
@@ -13,6 +21,7 @@
     "dsh-plugin/test",
     "dsh-plugin/src",
     "dsh-plugin/locale",
+    "dsh-plugin/locale/*.json",
     "dsh-plugin/docs",
     "docs/production-constraints.md",
     "dsh-plugin/icon.png",
@@ -43,11 +52,18 @@
     ".": "./src/index.mjs",
     "./client": "./dsh-plugin/src/client.js",
     "./icon": "./dsh-plugin/icon.png",
-    "./locale/*.json": "./dsh-plugin/locale/*.json"
+    "./locale/en.json": "./dsh-plugin/locale/en.json",
+    "./locale/zh.json": "./dsh-plugin/locale/zh.json",
+    "./locale/zh-CN.json": "./dsh-plugin/locale/zh-CN.json"
+  },
+  "engines": {
+    "node": ">=22"
   },
   "scripts": {
-    "test": "node --test dsh-plugin/test/*.test.js",
+    "build:client": "node scripts/build-client.mjs",
+    "lint": "node scripts/build-client.mjs --check && node --check dsh-plugin/client-src/client-copy.mjs && node --check dsh-plugin/client-src/client-transport.mjs && node --check dsh-plugin/src/index.mjs && node --check dsh-plugin/src/local-backend.mjs && node --check dsh-plugin/src/ai.mjs && node --check dsh-plugin/src/storyboard/video-prompt-compiler.mjs && node --check dsh-plugin/src/storyboard/vendor-preflight.mjs && node --check dsh-plugin/src/exporters/production-pack.mjs && node --check dsh-plugin/src/proxy.mjs && node --check dsh-plugin/src/updater.mjs",
+    "test": "node scripts/build-client.mjs && node --test dsh-plugin/test/*.test.js",
     "release:artifact": "node scripts/release-artifact.mjs",
-    "verify:release:artifact": "node scripts/release-artifact.mjs release/0.10.21/artifacts verify"
+    "verify:release:artifact": "node scripts/release-artifact.mjs verify"
   }
 }

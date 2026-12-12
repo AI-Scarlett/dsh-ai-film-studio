@@ -47,7 +47,7 @@ window.__ModuleLoader__.load({
     const zh = {
       panel: "影视工作室",
       title: "AI 影视工作室",
-      subtitle: "项目 · 素材 · 分析 · 剧本 · 分镜 · 渲染 · 审核，一站可视化操作",
+      subtitle: "项目 · 故事 · 剧本 · 拆解 · 剧组 · 分镜提示词 · 审核，一站式制作流程",
       refresh: "刷新",
       refreshing: "刷新中…",
       loading: "正在连接影视网关…",
@@ -88,7 +88,6 @@ window.__ModuleLoader__.load({
       all: "全部",
 
       "tab.projects": "项目",
-      "tab.analysis": "视频分析",
       "tab.screenplay": "剧本",
       "tab.dialogue": "台词",
       "tab.ai": "剧本审核",
@@ -101,7 +100,6 @@ window.__ModuleLoader__.load({
       "tab.wbContinuity": "3 连续性",
       "tab.cast": "人物物品",
       "tab.storyboard": "分镜表",
-      "tab.render": "4 生成",
       "tab.review": "审核",
       "tab.system": "系统",
       "tab.optional": "可选",
@@ -132,7 +130,7 @@ window.__ModuleLoader__.load({
       "crew.flow": "流程",
       "crew.globalRules": "全局规则：LOCKED/EDITABLE/TEMPORARY 三层数据；画面纯净；3–5 秒单镜；I2V/R2V 双轨；越权禁止。",
       "crew.roleStatus": "岗位状态",
-      "crew.statusRevision": "这不是系统报错，是审核结论：当前交付需要修改后才能进入渲染/回填。下面是具体问题和建议；如果只看到状态、没有具体问题，点「让 AI 补全问题清单」。",
+      "crew.statusRevision": "这不是系统报错，是审核结论：当前交付需要修改后才能进入回填流程。下面是具体问题和建议；如果只看到状态、没有具体问题，点「让 AI 补全问题清单」。",
       "crew.statusApproved": "审核通过，可以继续进入下一步。",
       "crew.statusLocked": "该项已锁定，不要再改；改之前先解锁。",
       "crew.statusReview": "已提交，等待复核或下一步确认。",
@@ -231,7 +229,7 @@ window.__ModuleLoader__.load({
       "projects.uploadDo": "上传到服务器",
       "projects.uploading": "上传中…",
       "projects.uploaded": "素材已上传",
-      "projects.uploadHint": "文件会流式写入 GPU 服务器的 ingest 目录，完成后可直接提交分析。",
+      "projects.uploadHint": "文件会流式写入已配置网关的接收目录，供后续流程使用。",
       "projects.assets": "素材",
       "projects.assetsEmpty": "还没有素材。",
       "projects.metrics": "项目概况",
@@ -243,9 +241,9 @@ window.__ModuleLoader__.load({
       "projects.locations": "场景",
       "projects.events": "最近事件",
 
-      "analysis.title": "视频分析与分镜回填",
+      "analysis.title": "镜头分析报告与分镜回填",
       "analysis.reports": "分析报告",
-      "analysis.empty": "还没有分析报告。先提交分析任务，或导入分析 JSON。",
+      "analysis.empty": "还没有分析报告。可导入外部分析 JSON。",
       "analysis.import": "导入分析报告",
       "analysis.importHint": "粘贴分析文档 JSON，或选择一个 .json 文件。导入后会自动回填人物、场景和分镜镜头。",
       "analysis.importPlaceholder": "在此粘贴分析文档 JSON…",
@@ -253,17 +251,6 @@ window.__ModuleLoader__.load({
       "analysis.importDo": "导入报告",
       "analysis.imported": "分析报告已导入",
       "analysis.invalidJson": "JSON 解析失败",
-      "analysis.submit": "提交分析任务",
-      "analysis.submitHint": "上传本地视频，或从已上传的视频素材中选择一条，交给 Qwen3-VL-4B 分析；任务完成后报告会自动回填到项目。",
-      "analysis.uploadHint": "选择本地视频文件，上传到 GPU 服务器后自动提交分析。",
-      "analysis.chooseVideo": "选择视频文件",
-      "analysis.uploadDo": "上传并提交分析",
-      "analysis.uploading": "上传中…",
-      "analysis.pickExisting": "或从已上传的视频素材中选择",
-      "analysis.noVideos": "这个项目还没有视频素材。直接在上面选择一个本地视频上传即可。",
-      "analysis.uploaded": "视频已上传，分析任务已提交",
-      "analysis.video": "视频素材",
-      "analysis.submitted": "分析任务已提交",
       "analysis.task": "任务",
       "analysis.summary": "摘要",
       "analysis.shots": "识别出的镜头",
@@ -502,6 +489,7 @@ window.__ModuleLoader__.load({
       "workbench.useLocked": "引用已锁定资产",
       "workbench.generate": "开始生成",
       "workbench.generating": "生成中…",
+      "workbench.saving": "保存中…",
       "workbench.assets": "07/08/09 美术资产",
       "workbench.shots": "10/11 提示词 · 分镜",
       "workbench.characters": "人物",
@@ -553,7 +541,28 @@ window.__ModuleLoader__.load({
       "workbench.redraw": "重绘本镜",
       "workbench.redrawPlaceholder": "重绘要求（可选）",
       "workbench.redrawing": "重绘中…",
+      "workbench.recommendModel": "推荐模型",
+      "workbench.recommending": "筛选模型中…",
+      "workbench.recommended": "推荐档案",
+      "workbench.alternatives": "可选档案",
+      "workbench.eliminated": "未通过硬约束",
+      "workbench.useVendor": "使用此档案",
+      "workbench.vendorReason": "推翻推荐原因",
+      "workbench.overrideNeedReason": "选定原因后才能使用备选档案。",
       "workbench.redrew": "已重绘本镜",
+      "workbench.frameStart": "生成首帧",
+      "workbench.frameEnd": "生成尾帧",
+      "workbench.frameRegenerate": "重做",
+      "workbench.framePair": "首尾帧检查",
+      "workbench.frameTransition": "过渡动作",
+      "workbench.frameApprove": "通过首尾帧",
+      "workbench.frameReject": "打回重做",
+      "workbench.framePending": "待人工检查",
+      "workbench.frameApproved": "人工已通过",
+      "workbench.frameMismatch": "首尾帧分辨率不一致，请重做其中一张。",
+      "workbench.frameHumanCheck": "请确认人物身份、服装、光线方向与尾帧落点。语义一致性需要人工目视判断。",
+      "workbench.frameNeedSaved": "请先生成并保存分镜项目，再生成首尾帧。",
+      "workbench.frameNote": "改一处说明（选填）",
       "workbench.rules": "规则库",
       "workbench.rulesHint": "规则随插件发布，只读；要改需编辑 src/storyboard/data/*.json。",
       "workbench.learning": "投喂学习库",
@@ -592,7 +601,7 @@ window.__ModuleLoader__.load({
       "workbench.backfilled": "已回填 {count} 个镜头的提示词",
       "workbench.backfillMismatch": "项目拆解镜头 {project} 个，生成 {generated} 个，数量不一致。先同步项目拆解，或关闭「按拆解镜头生成」后重试。",
       "workbench.backfillNeedProject": "先选择影视项目，才能回填。",
-      "workbench.gotoRender": "去生成页渲染",
+      "workbench.stepExport": "3 检查并导出",
       "workbench.autoLinked": "已载入与项目关联的分镜工坊记录",
       "workbench.autoSynced": "已自动带入当前项目的剧本和拆解",
       "workbench.filmProject": "影视项目",
@@ -600,7 +609,6 @@ window.__ModuleLoader__.load({
       "workbench.promptCount": "生成 {count} 个镜头提示词",
       "workbench.stepGenerate": "1 生成提示词",
       "workbench.stepBackfill": "2 回填项目镜头",
-      "workbench.stepRender": "3 渲染",
       "workbench.noPromptYet": "还没有生成镜头提示词，先点上面的「生成提示词」。",
       "workbench.generateHint": "设置好剧本、题材、风格和厂商后，点顶部的「1 生成提示词」。",
       "workbench.continuityStage": "12 连续性监制（回填后）",
@@ -616,7 +624,7 @@ window.__ModuleLoader__.load({
       "workbench.stageHelp.crew": "岗位是可选质量增强（05/06/09），不生成提示词；下一步去「分镜资产」。",
       "workbench.stageHelp.assets": "分镜资产生成人物/场景/道具提示词；生成后去「分镜提示词」生成每镜提示词。",
       "workbench.stageHelp.shots": "分镜提示词生成每镜提示词；生成后回填项目，再去「连续性」审核。",
-      "workbench.stageHelp.continuity": "连续性审核/回填；回填完成后去「生成」渲染。",
+      "workbench.stageHelp.continuity": "连续性审核并将通过的提示词回填到项目；回填后从项目页检查门禁并导出制作包。",
       "workbench.scriptLoaded": "剧本已载入",
       "workbench.noScript": "未载入剧本",
       "workbench.nextAssets": "下一步：分镜资产",
@@ -683,33 +691,8 @@ window.__ModuleLoader__.load({
       "sb.created": "分镜表已创建",
       "sb.empty": "还没有分镜表。",
       "sb.shots": "包含 {count} 个镜头",
-      "sb.noShots": "还没有可挑选的镜头，先去「分析」导入报告，或在「生成」里创建镜头。",
+      "sb.noShots": "还没有可挑选的镜头，请从项目导入剧本或镜头报告，或在分镜工坊生成镜头。",
 
-      "render.title": "镜头与渲染",
-      "render.newShot": "新建镜头",
-      "render.prompt": "提示词",
-      "render.promptPlaceholder": "电影感，中景，未来指挥室…",
-      "render.workflow": "工作流",
-      "render.duration": "时长（秒）",
-      "render.seed": "随机种子",
-      "render.reference": "参考素材",
-      "render.create": "只创建镜头",
-      "render.createAndRender": "创建并渲染",
-      "render.created": "镜头已创建",
-      "render.queued": "渲染任务已提交",
-      "render.shots": "镜头列表",
-      "render.renders": "渲染记录",
-      "render.render": "渲染",
-      "render.rendering": "提交中…",
-      "render.empty": "还没有镜头。",
-      "render.refreshStatus": "刷新渲染状态",
-      "render.statusRefreshed": "渲染状态已刷新",
-      "render.task": "GPU 任务",
-      "render.version": "版本 {version}",
-      "render.noPreview": "渲染完成后，这里会显示生成结果。",
-      "render.openFile": "打开文件",
-      "render.references": "参考素材：{count} 个",
-      "render.pickReference": "按住 Ctrl / Cmd 多选",
       "shots.edit": "编辑镜头",
       "shots.saved": "镜头已更新",
       "shots.cancel": "取消编辑",
@@ -789,6 +772,9 @@ window.__ModuleLoader__.load({
       "review.qualityPass": "质量门槛已通过：加权分 ≥ 80、格式通过、合规通过、AI 五项通过。",
       "review.approve": "通过",
       "review.reject": "驳回",
+      "review.modified": "改一处后复核",
+      "review.issueType": "问题类型（驳回/修改必选）",
+      "review.repairHint": "系统修复建议",
       "review.notesPlaceholder": "审核备注（可选）",
       "review.history": "审核历史",
       "review.empty": "没有需要审核的内容。",
@@ -861,20 +847,12 @@ window.__ModuleLoader__.load({
       "system.remote": "内网 / Tailscale",
       "system.tools": "可用操作",
       "system.gpu": "GPU 状态",
-      "system.comfy": "ComfyUI 队列",
-      "system.comfyVersion": "版本",
-      "system.comfyRunning": "正在运行",
-      "system.comfyPending": "排队",
-      "system.comfyEmpty": "ComfyUI 队列为空",
-      "system.comfyUnavailable": "读不到 ComfyUI 队列（检查 8188 端口或 comfyuiBaseUrl）",
-      "system.comfyHint": "这里显示直接提交到 ComfyUI 的任务（例如手动跑的工作流）；下面的「GPU 队列」只列本工作台提交的任务。",
-      "system.comfyBusy": "GPU 正被 ComfyUI 任务占用（不是本工作台任务）",
       "system.gpuName": "显卡",
       "system.memory": "显存",
       "system.utilization": "利用率",
       "system.temperature": "温度",
       "system.processes": "进程",
-      "system.queue": "GPU 队列",
+      "system.queue": "任务队列",
       "system.queueDepth": "排队任务",
       "system.activeTask": "正在执行",
       "system.noQueue": "队列为空",
@@ -904,17 +882,18 @@ window.__ModuleLoader__.load({
       "update.updating": "⏳ 正在通过 DSH 更新...",
       "update.confirmTitle": "一键自动更新插件",
       "update.confirmPrompt": "是否自动更新插件？\n\n更新器会先查询 GitHub 最新的正式 Release，然后通过 DSH 内置包管理器按固定版本标签安装。不会使用浮动的 main/latest 代码；更新后请完全退出并重启 DSH。",
+      "update.planDetails": "目标版本：v{version}（{tag}）\n固定 commit：{commit}\n将更新 Profile：{profiles}\n计划有效 5 分钟；如果 Profile 在确认前发生变化，更新会取消。",
       "update.confirmAction": "开始自动更新",
       "update.inProgress": "正在查询 GitHub 正式 Release 并安装固定版本标签，请稍候...",
       "update.success": "🎉 插件已成功通过 DSH 更新{ver}{commit}！请完全退出并重启 DSH 激活宿主端最新修复（仅按 Cmd+R 不会重载宿主端 AI 代码）。",
-      "update.failed": "自动更新失败：{message}。你可打开 release页面： https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.19 。",
+      "update.failed": "自动更新失败：{message}。你可打开 release页面： https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.22 。",
       "update.reloadNow": "立即刷新网页",
     }
 
     const en = {
       panel: "Film studio",
       title: "AI Film Studio",
-      subtitle: "Projects, assets, analysis, screenplay, storyboard, renders and reviews in one visual workbench",
+      subtitle: "Projects, stories, screenplays, breakdowns, crew plans, prompts and reviews in one production workbench",
       refresh: "Refresh",
       refreshing: "Refreshing…",
       loading: "Connecting to the film gateway…",
@@ -955,7 +934,6 @@ window.__ModuleLoader__.load({
       all: "All",
 
       "tab.projects": "Projects",
-      "tab.analysis": "Video analysis",
       "tab.screenplay": "Screenplay",
       "tab.dialogue": "Dialogue",
       "tab.ai": "Script review",
@@ -968,7 +946,6 @@ window.__ModuleLoader__.load({
       "tab.wbContinuity": "3 Continuity",
       "tab.cast": "Cast & items",
       "tab.storyboard": "Storyboards",
-      "tab.render": "4 Render",
       "tab.review": "Review",
       "tab.system": "System",
       "tab.optional": "optional",
@@ -1098,7 +1075,7 @@ window.__ModuleLoader__.load({
       "projects.uploadDo": "Upload to server",
       "projects.uploading": "Uploading…",
       "projects.uploaded": "Asset uploaded",
-      "projects.uploadHint": "The file streams into the GPU server's ingest directory, ready for analysis.",
+      "projects.uploadHint": "The file streams into the configured gateway's ingest directory for later workflow use.",
       "projects.assets": "Assets",
       "projects.assetsEmpty": "No assets yet.",
       "projects.metrics": "Project overview",
@@ -1110,9 +1087,9 @@ window.__ModuleLoader__.load({
       "projects.locations": "Locations",
       "projects.events": "Recent events",
 
-      "analysis.title": "Video analysis and shot import",
+      "analysis.title": "Shot analysis reports and storyboard import",
       "analysis.reports": "Analysis reports",
-      "analysis.empty": "No analysis report yet. Submit an analysis task, or import an analysis JSON.",
+      "analysis.empty": "No analysis report yet. Import an external analysis JSON.",
       "analysis.import": "Import analysis report",
       "analysis.importHint": "Paste the analysis document JSON or choose a .json file. Importing backfills characters, locations and shots.",
       "analysis.importPlaceholder": "Paste analysis document JSON…",
@@ -1120,17 +1097,6 @@ window.__ModuleLoader__.load({
       "analysis.importDo": "Import report",
       "analysis.imported": "Analysis report imported",
       "analysis.invalidJson": "JSON parse failed",
-      "analysis.submit": "Submit analysis task",
-      "analysis.submitHint": "Upload a local video, or pick one of the project's uploaded videos; the report is imported automatically when the task finishes.",
-      "analysis.uploadHint": "Choose a local video; it uploads to the GPU server and analysis starts automatically.",
-      "analysis.chooseVideo": "Choose video file",
-      "analysis.uploadDo": "Upload and analyze",
-      "analysis.uploading": "Uploading…",
-      "analysis.pickExisting": "Or pick an already uploaded video",
-      "analysis.noVideos": "This project has no video asset yet. Choose a local video above to upload it.",
-      "analysis.uploaded": "Video uploaded and analysis submitted",
-      "analysis.video": "Video asset",
-      "analysis.submitted": "Analysis task submitted",
       "analysis.task": "Task",
       "analysis.summary": "Summary",
       "analysis.shots": "Detected shots",
@@ -1369,6 +1335,7 @@ window.__ModuleLoader__.load({
       "workbench.useLocked": "Reuse locked assets",
       "workbench.generate": "Generate",
       "workbench.generating": "Generating…",
+      "workbench.saving": "Saving…",
       "workbench.assets": "07/08/09 Art department assets",
       "workbench.shots": "10/11 Prompts · shots",
       "workbench.characters": "Characters",
@@ -1420,7 +1387,28 @@ window.__ModuleLoader__.load({
       "workbench.redraw": "Redraw this shot",
       "workbench.redrawPlaceholder": "Redraw instruction (optional)",
       "workbench.redrawing": "Redrawing…",
+      "workbench.recommendModel": "Recommend model",
+      "workbench.recommending": "Filtering models…",
+      "workbench.recommended": "Recommended profile",
+      "workbench.alternatives": "Alternative profiles",
+      "workbench.eliminated": "Failed hard constraints",
+      "workbench.useVendor": "Use this profile",
+      "workbench.vendorReason": "Reason for overriding",
+      "workbench.overrideNeedReason": "Choose a reason before using an alternative profile.",
       "workbench.redrew": "Shot redrawn",
+      "workbench.frameStart": "Generate start frame",
+      "workbench.frameEnd": "Generate end frame",
+      "workbench.frameRegenerate": "Regenerate",
+      "workbench.framePair": "Start/end frame review",
+      "workbench.frameTransition": "Transition action",
+      "workbench.frameApprove": "Approve frame pair",
+      "workbench.frameReject": "Send back for rework",
+      "workbench.framePending": "Awaiting human review",
+      "workbench.frameApproved": "Approved by reviewer",
+      "workbench.frameMismatch": "Frame dimensions do not match. Regenerate one image.",
+      "workbench.frameHumanCheck": "Check character identity, clothing, light direction and the end pose. Semantic consistency requires visual human review.",
+      "workbench.frameNeedSaved": "Generate and save the storyboard project before creating keyframes.",
+      "workbench.frameNote": "One requested change (optional)",
       "workbench.rules": "Rule libraries",
       "workbench.rulesHint": "Rules ship read-only; edit src/storyboard/data/*.json to change them.",
       "workbench.learning": "Feed-learning library",
@@ -1459,7 +1447,7 @@ window.__ModuleLoader__.load({
       "workbench.backfilled": "Wrote prompts for {count} shots",
       "workbench.backfillMismatch": "The project has {project} breakdown shots but {generated} were generated. Sync the breakdown or turn off “Use the breakdown shots”.",
       "workbench.backfillNeedProject": "Select a film project before writing prompts back.",
-      "workbench.gotoRender": "Go to render",
+      "workbench.stepExport": "3 Review and export",
       "workbench.autoLinked": "Loaded the Storyboard lab record linked to this project",
       "workbench.autoSynced": "Pulled in the current project screenplay and breakdown",
       "workbench.filmProject": "Film project",
@@ -1467,7 +1455,6 @@ window.__ModuleLoader__.load({
       "workbench.promptCount": "{count} shot prompts generated",
       "workbench.stepGenerate": "1 Generate prompts",
       "workbench.stepBackfill": "2 Write back",
-      "workbench.stepRender": "3 Render",
       "workbench.noPromptYet": "No shot prompts yet; use “Generate prompts” above first.",
       "workbench.generateHint": "Set the screenplay, genre, style, vendors and modalities, then use “1 Generate prompts” at the top.",
       "workbench.continuityStage": "12 Continuity supervisor (after backfill)",
@@ -1483,7 +1470,7 @@ window.__ModuleLoader__.load({
       "workbench.stageHelp.crew": "Crew is an optional quality layer (05/06/09); it does not generate prompts. Next go to Shot assets.",
       "workbench.stageHelp.assets": "Shot assets write character/scene/prop prompts; then go to Shot prompts for the per-shot prompts.",
       "workbench.stageHelp.shots": "Shot prompts write per-shot prompts; after generating, backfill the project and review in Continuity.",
-      "workbench.stageHelp.continuity": "Continuity reviews/backfills; after backfill, go to Render.",
+      "workbench.stageHelp.continuity": "Review continuity and write approved prompts back to the project; then check the delivery gate and export from the project page.",
       "workbench.scriptLoaded": "Screenplay loaded",
       "workbench.noScript": "No screenplay loaded",
       "workbench.nextAssets": "Next: Shot assets",
@@ -1550,33 +1537,8 @@ window.__ModuleLoader__.load({
       "sb.created": "Storyboard created",
       "sb.empty": "No storyboard yet.",
       "sb.shots": "{count} shots",
-      "sb.noShots": "No shots to pick yet. Import a report under Analysis, or create shots under Render.",
+      "sb.noShots": "No shots to pick yet. Import a screenplay or shot report from a project, or generate shots in Storyboard Lab.",
 
-      "render.title": "Shots and renders",
-      "render.newShot": "New shot",
-      "render.prompt": "Prompt",
-      "render.promptPlaceholder": "Cinematic, medium shot, cold blue command room…",
-      "render.workflow": "Workflow",
-      "render.duration": "Duration (s)",
-      "render.seed": "Seed",
-      "render.reference": "Reference assets",
-      "render.create": "Create shot",
-      "render.createAndRender": "Create and render",
-      "render.created": "Shot created",
-      "render.queued": "Render task submitted",
-      "render.shots": "Shots",
-      "render.renders": "Renders",
-      "render.render": "Render",
-      "render.rendering": "Submitting…",
-      "render.empty": "No shots yet.",
-      "render.refreshStatus": "Refresh render status",
-      "render.statusRefreshed": "Render status refreshed",
-      "render.task": "GPU task",
-      "render.version": "Version {version}",
-      "render.noPreview": "Generated files appear here once a render completes.",
-      "render.openFile": "Open file",
-      "render.references": "References: {count}",
-      "render.pickReference": "Hold Ctrl / Cmd to multi-select",
       "shots.edit": "Edit shot",
       "shots.saved": "Shot updated",
       "shots.cancel": "Cancel edit",
@@ -1656,6 +1618,9 @@ window.__ModuleLoader__.load({
       "review.qualityPass": "Quality gate passed: weighted ≥ 80, format passed, compliance passed, AI five checks passed.",
       "review.approve": "Approve",
       "review.reject": "Reject",
+      "review.modified": "Edit one thing",
+      "review.issueType": "Issue type (required for return/edit)",
+      "review.repairHint": "System repair suggestion",
       "review.notesPlaceholder": "Review notes (optional)",
       "review.history": "Review history",
       "review.empty": "Nothing to review.",
@@ -1728,20 +1693,12 @@ window.__ModuleLoader__.load({
       "system.remote": "LAN / Tailscale",
       "system.tools": "Operations",
       "system.gpu": "GPU status",
-      "system.comfy": "ComfyUI queue",
-      "system.comfyVersion": "Version",
-      "system.comfyRunning": "Running",
-      "system.comfyPending": "Pending",
-      "system.comfyEmpty": "ComfyUI queue is empty",
-      "system.comfyUnavailable": "ComfyUI queue is unavailable (check port 8188 or comfyuiBaseUrl)",
-      "system.comfyHint": "This lists jobs submitted directly to ComfyUI (for example a manually started workflow); the GPU queue below lists only workbench tasks.",
-      "system.comfyBusy": "The GPU is busy with a ComfyUI job (not a workbench task)",
       "system.gpuName": "Device",
       "system.memory": "Memory",
       "system.utilization": "Utilization",
       "system.temperature": "Temperature",
       "system.processes": "Processes",
-      "system.queue": "GPU queue",
+      "system.queue": "Task queue",
       "system.queueDepth": "Queued",
       "system.activeTask": "Running",
       "system.noQueue": "Queue is empty",
@@ -1771,13 +1728,19 @@ window.__ModuleLoader__.load({
       "update.updating": "⏳ Updating via DSH...",
       "update.confirmTitle": "One-Click Plugin Update",
       "update.confirmPrompt": "Update this plugin now?\n\nThe updater first resolves GitHub's latest stable Release, then installs its fixed version tag through DSH's package manager. It never installs floating main/latest code. Restart DSH completely after updating.",
+      "update.planDetails": "Target version: v{version} ({tag})\nPinned commit: {commit}\nProfiles to update: {profiles}\nThis plan expires in 5 minutes. Any Profile change before confirmation cancels the update.",
       "update.confirmAction": "Start Update",
       "update.inProgress": "Resolving the latest stable GitHub Release and installing its pinned tag...",
       "update.success": "🎉 Plugin updated via DSH{ver}{commit}! Restart DSH completely to activate host-side fixes (Cmd+R only reloads the UI).",
-      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install a pinned tag such as github:AI-Scarlett/dsh-ai-film-studio#v0.10.19 in DSH Plugin Manager.",
+      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install a pinned tag such as github:AI-Scarlett/dsh-ai-film-studio#v0.10.22 in DSH Plugin Manager.",
       "update.reloadNow": "Reload Now",
     }
 
+function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalThis.localStorage, namespace = "filmStudio", storageKey = "", desktop = false } = {}) {
+    const fetch = fetchImpl
+    const localStorage = storage
+    const NS = namespace
+    const STORAGE_KEY = storageKey
     // ------------------------------------------------------------- transport ---
     async function readEnvelope(response) {
       const text = await response.text()
@@ -1818,11 +1781,22 @@ window.__ModuleLoader__.load({
       return envelope.result
     }
 
-    async function apiUpdatePlugin() {
+    async function apiCreateUpdatePlan() {
+      const response = await fetch("/film-studio/api/update-plan", { headers: { accept: "application/json" } })
+      const envelope = await readEnvelope(response)
+      if (!response.ok || !envelope || envelope.ok !== true) {
+        const error = new Error(envelope?.error?.message || `Film Studio update plan answered ${response.status}`)
+        error.code = envelope?.error?.code || "UPDATE_PLAN_FAILED"
+        throw error
+      }
+      return envelope.result
+    }
+
+    async function apiUpdatePlugin(planId) {
       const response = await fetch("/film-studio/api/update-plugin", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: "{}",
+        body: JSON.stringify({ confirm: true, planId }),
       })
       const envelope = await readEnvelope(response)
       if (!response.ok) {
@@ -1838,7 +1812,6 @@ window.__ModuleLoader__.load({
       return envelope.result
     }
 
-    /** ComfyUI's own queue, which the workbench shows beside its own tasks. */
     async function apiAiModels() {
       const response = await fetch("/film-studio/ai/models", { headers: { accept: "application/json" } })
       const envelope = await readEnvelope(response)
@@ -2176,6 +2149,97 @@ window.__ModuleLoader__.load({
     }
 
     // ------------------------------------------------------------- utilities ---
+    return {
+      readEnvelope,
+      apiCall,
+      apiState,
+      apiCreateUpdatePlan,
+      apiUpdatePlugin,
+      apiAiModels,
+      startAiJob,
+      getAiJob,
+      loadAiJobRecord,
+      saveAiJobRecord,
+      clearAiJobRecord,
+      loadWriterJobRecord,
+      saveWriterJobRecord,
+      clearWriterJobRecord,
+      loadDecomposeJobRecord,
+      saveDecomposeJobRecord,
+      clearDecomposeJobRecord,
+      apiStoryboardBootstrap,
+      apiCrewState,
+      apiCrewRun,
+      streamStoryboard,
+      postStoryboard,
+      auditProductionArtifact,
+      decideProductionAudit,
+      loadProductionAudits,
+      getStoryboard,
+      downloadText,
+      loadWorkbenchMeta,
+      saveWorkbenchMeta,
+      loadDefaultSelection,
+      saveDefaultSelection,
+      preferredRuleId,
+      loadModelSettings,
+      saveModelSettings,
+      selectionKey,
+      allModelOptions,
+      uploadFile,
+      DEFAULT_GENRE_KEY,
+      DEFAULT_STYLE_KEY,
+    }
+}
+
+    const {
+      readEnvelope,
+      apiCall,
+      apiState,
+      apiCreateUpdatePlan,
+      apiUpdatePlugin,
+      apiAiModels,
+      startAiJob,
+      getAiJob,
+      loadAiJobRecord,
+      saveAiJobRecord,
+      clearAiJobRecord,
+      loadWriterJobRecord,
+      saveWriterJobRecord,
+      clearWriterJobRecord,
+      loadDecomposeJobRecord,
+      saveDecomposeJobRecord,
+      clearDecomposeJobRecord,
+      apiStoryboardBootstrap,
+      apiCrewState,
+      apiCrewRun,
+      streamStoryboard,
+      postStoryboard,
+      auditProductionArtifact,
+      decideProductionAudit,
+      loadProductionAudits,
+      getStoryboard,
+      downloadText,
+      loadWorkbenchMeta,
+      saveWorkbenchMeta,
+      loadDefaultSelection,
+      saveDefaultSelection,
+      preferredRuleId,
+      loadModelSettings,
+      saveModelSettings,
+      selectionKey,
+      allModelOptions,
+      uploadFile,
+      DEFAULT_GENRE_KEY,
+      DEFAULT_STYLE_KEY,
+    } = createClientTransport({
+      fetchImpl: typeof fetch === "function" ? fetch : undefined,
+      storage: typeof localStorage === "undefined" ? undefined : localStorage,
+      namespace: NS,
+      storageKey: STORAGE_KEY,
+      desktop: DESKTOP,
+    })
+
     function cx(...names) {
       return names.filter(Boolean).join(" ")
     }
@@ -2744,7 +2808,6 @@ window.__ModuleLoader__.load({
         "wb-assets": "分镜资产",
         "wb-shots": "分镜提示词",
         "wb-continuity": "连续性",
-        render: "生成",
       }[activeTab]
       const steps = [
         ["项目", true],
@@ -4607,6 +4670,10 @@ window.__ModuleLoader__.load({
       const [useLocked, setUseLocked] = useState(true)
       const [assets, setAssets] = useState(null)
       const [shots, setShots] = useState([])
+      const [frameImages, setFrameImages] = useState([])
+      const [frameBusy, setFrameBusy] = useState("")
+      const [frameDecisionBusy, setFrameDecisionBusy] = useState("")
+      const [frameDecisionNotes, setFrameDecisionNotes] = useState({})
       const [notices, setNotices] = useState([])
       const [constraintPreflight, setConstraintPreflight] = useState([])
       const [constraintPostflight, setConstraintPostflight] = useState(null)
@@ -4621,6 +4688,9 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = useState(false)
       const [redraw, setRedraw] = useState({})
       const [redrawing, setRedrawing] = useState("")
+      const [recommendations, setRecommendations] = useState({})
+      const [recommending, setRecommending] = useState("")
+      const [vendorReasons, setVendorReasons] = useState({})
       const [assetEdit, setAssetEdit] = useState(null)
       const [knownAssets, setKnownAssets] = useState(null)
       const [planShots, setPlanShots] = useState([])
@@ -4739,6 +4809,7 @@ window.__ModuleLoader__.load({
               }
               setAssets(stored.assets || null)
               setShots(Array.isArray(stored.shots) ? stored.shots : [])
+              setFrameImages(Array.isArray(stored.frame_images) ? stored.frame_images : [])
               setNotices([])
               setError("")
               setKnownAssets(seed.knownAssets)
@@ -4757,6 +4828,7 @@ window.__ModuleLoader__.load({
         setScript(seed.script)
         setKnownAssets(seed.knownAssets)
         setPlanShots(seed.planShots)
+        setFrameImages([])
         return undefined
       }, [bootstrap, project])
 
@@ -4844,6 +4916,7 @@ window.__ModuleLoader__.load({
           }
           setAssets(stored.assets || null)
           setShots(Array.isArray(stored.shots) ? stored.shots : [])
+          setFrameImages(Array.isArray(stored.frame_images) ? stored.frame_images : [])
           setNotices([])
           setError("")
           if (project && stored.meta && stored.meta.filmProjectId === project.project_id) {
@@ -5006,6 +5079,100 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const generateKeyframe = async (shot, boundary) => {
+        const shotKey = String(shot.shot_id || shot.id || "")
+        if (!projectId) {
+          notify("error", t("workbench.frameNeedSaved"))
+          return
+        }
+        const busyKey = `${shotKey}:${boundary}`
+        setFrameBusy(busyKey)
+        try {
+          const result = await postStoryboard("/keyframes/generate", {
+            project_id: projectId,
+            shot_id: shotKey,
+            boundary,
+          })
+          setFrameImages((current) => [...current.filter((item) => item.frame_id !== result.frame.frame_id), result.frame])
+          notify("ok", `${boundary === "start" ? t("workbench.frameStart") : t("workbench.frameEnd")}: ${shotKey}`)
+          if (refreshStoryboardProjects) void refreshStoryboardProjects()
+        } catch (failure) {
+          notify("error", failure.message || String(failure))
+        } finally {
+          setFrameBusy("")
+        }
+      }
+
+      const decideKeyframePair = async (shot, decision) => {
+        const shotKey = String(shot.shot_id || shot.id || "")
+        if (!projectId) return
+        setFrameDecisionBusy(shotKey)
+        try {
+          const result = await postStoryboard("/keyframes/decision", {
+            project_id: projectId,
+            shot_id: shotKey,
+            decision,
+            note: frameDecisionNotes[shotKey] || "",
+          })
+          const updated = new Map((result.frame_images || []).filter(Boolean).map((item) => [item.frame_id, item]))
+          setFrameImages((current) => current.map((item) => updated.get(item.frame_id) || item))
+          notify("ok", decision === "approved" ? t("workbench.frameApproved") : t("workbench.frameReject"))
+          if (refreshStoryboardProjects) void refreshStoryboardProjects()
+        } catch (failure) {
+          notify("error", failure.message || String(failure))
+        } finally {
+          setFrameDecisionBusy("")
+        }
+      }
+
+      const recommendShot = async (shot) => {
+        const key = String(shot.shot_id || shot.id)
+        setRecommending(key)
+        try {
+          const result = await postStoryboard("/recommend", {
+            project_id: projectId,
+            shot,
+            assets: assets || {},
+            modality: shot.ai_mode || meta?.modalities?.[0] || "t2v",
+            aspect: meta?.aspect_ratio || "9:16",
+            audio_mode: shot.audio_mode || meta?.audio_mode || "native_sync",
+            genre: (meta?.genres || []).join(","),
+          })
+          setRecommendations((current) => ({ ...current, [key]: result }))
+        } catch (failure) {
+          notify("error", failure.message || String(failure))
+        } finally {
+          setRecommending("")
+        }
+      }
+
+      const chooseVendor = async (shot, profile, recommendation) => {
+        const key = String(shot.shot_id || shot.id)
+        const isRecommended = profile?.profile === recommendation?.recommended?.profile
+        const reason = vendorReasons[key] || ""
+        if (!isRecommended && !reason) {
+          notify("error", t("workbench.overrideNeedReason"))
+          return
+        }
+        try {
+          const result = await postStoryboard("/choose-vendor", {
+            project_id: projectId,
+            shot_id: key,
+            profile_id: profile.profile,
+            decision: isRecommended ? "recommended" : "override",
+            reason,
+            modality: recommendation.modality,
+            aspect: meta?.aspect_ratio || "9:16",
+            audio_mode: shot.audio_mode || meta?.audio_mode || "native_sync",
+          })
+          setShots((current) => current.map((item) => String(item.shot_id || item.id) === key ? result.shot : item))
+          setBackfilled(true)
+          notify("ok", `${t("workbench.useVendor")}: ${profile.profile}`)
+        } catch (failure) {
+          notify("error", failure.message || String(failure))
+        }
+      }
+
 
       const backfillPrompts = async () => {
         const fail = (message) => {
@@ -5045,6 +5212,7 @@ window.__ModuleLoader__.load({
                 composition: shot.composition,
                 image_description: shot.image_description,
                 action: shot.action,
+                action_sequence: shot.action_sequence,
                 expression: shot.expression,
                 emotion: shot.emotion,
                 language_reason: shot.language_reason,
@@ -5056,6 +5224,18 @@ window.__ModuleLoader__.load({
                 lighting: shot.lighting,
                 transition: shot.transition,
                 ai_mode: shot.ai_mode,
+                subjects: shot.subjects || [],
+                refs: shot.refs || [],
+                reference_images: shot.reference_images || [],
+                start_state: shot.start_state,
+                end_state: shot.end_state,
+                start_frame_prompt: shot.start_frame_prompt || "",
+                end_frame_prompt: shot.end_frame_prompt || "",
+                first_frame_image: shot.first_frame_image || "",
+                last_frame_image: shot.last_frame_image || "",
+                first_frame_sha256: shot.first_frame_sha256 || "",
+                last_frame_sha256: shot.last_frame_sha256 || "",
+                boundary_frames: shot.boundary_frames || null,
                 field_check: shot.field_check,
                 missing_fields: shot.missing_fields,
                 speech_seconds: shot.speech_seconds,
@@ -5270,14 +5450,14 @@ window.__ModuleLoader__.load({
                 : h(Btn, { variant: "primary", onClick: () => goTab("wb-shots") }, t("workbench.nextShots")))
               : stageTab === "continuity"
                 ? (backfilled
-                  ? h(Btn, { variant: "primary", onClick: () => goTab("render") }, t("workbench.stepRender"))
+                  ? h(Btn, { variant: "primary", onClick: () => goTab("projects") }, t("workbench.stepExport"))
                   : shots.length > 0
                     ? h(Btn, { variant: "primary", onClick: backfillPrompts }, t("workbench.stepBackfill"))
                     : h(Btn, { variant: "primary", onClick: () => goTab("wb-assets") }, t("workbench.nextAssets")))
                 : shots.length === 0
                   ? h(Btn, { variant: "primary", onClick: () => run() }, t("workbench.stepGenerate"))
                   : backfilled
-                    ? h(Btn, { variant: "primary", onClick: () => goTab("render") }, t("workbench.stepRender"))
+                    ? h(Btn, { variant: "primary", onClick: () => goTab("projects") }, t("workbench.stepExport"))
                     : h(Btn, { variant: "primary", onClick: backfillPrompts }, t("workbench.stepBackfill"))
       const stageHelp = {
         setup: t("workbench.stageHelp.setup"),
@@ -5291,7 +5471,7 @@ window.__ModuleLoader__.load({
         h("span", { className: "fs-muted" }, "→"),
         h(Badge, { tone: flowStep === 1 ? "ok" : "neutral" }, t("workbench.stepBackfill")),
         h("span", { className: "fs-muted" }, "→"),
-        h(Badge, { tone: flowStep === 2 ? "ok" : "neutral" }, t("workbench.stepRender")))
+        h(Badge, { tone: flowStep === 2 ? "ok" : "neutral" }, t("workbench.stepExport")))
       const stageTitle = {
         setup: t("tab.wbSetup"),
         crew: t("tab.wbCrew"),
@@ -5618,12 +5798,84 @@ window.__ModuleLoader__.load({
             }))))
           : h(Empty, null, t("workbench.empty"))))
 
-      const shotList = shots.map((shot, index) => h("article", { key: shot.shot_id, className: "fs-item" },
+      const shotList = shots.map((shot, index) => {
+        const shotKey = String(shot.shot_id || shot.id)
+        const framesForShot = frameImages.filter((item) => String(item.shot_id) === shotKey)
+        const latestFrame = (boundary) => framesForShot
+          .filter((item) => item.boundary === boundary)
+          .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0] || null
+        const startFrame = latestFrame("start")
+        const endFrame = latestFrame("end")
+        const framePairReady = Boolean(startFrame && endFrame)
+        const frameDimensionsMatch = framePairReady && Number(startFrame.width) > 0 && Number(startFrame.height) > 0
+          && startFrame.width === endFrame.width && startFrame.height === endFrame.height
+        const framePairApproved = framePairReady && startFrame.review_status === "approved" && endFrame.review_status === "approved"
+        const referenceAssignments = (Array.isArray(shot.reference_images) && shot.reference_images.length
+          ? shot.reference_images
+          : Object.values(shot.ref_mapping || {})).map((reference, position) => {
+          const value = typeof reference === "string" ? { asset_id: reference } : reference || {}
+          const mapping = Object.values(shot.ref_mapping || {}).find((item) => String(item.assetId || "") === String(value.asset_id || value.id || ""))
+          return {
+            assetId: String(value.asset_id || value.id || mapping?.assetId || ""),
+            label: value.name || value.label || mapping?.label || `${t("workbench.refs")} ${position + 1}`,
+            role: value.role || value.reference_role || "reference",
+          }
+        }).filter((item) => item.assetId)
+        const frameImage = (frame) => frame
+          ? h("img", {
+            src: `/film-studio/storyboard/keyframes/image?project_id=${encodeURIComponent(projectId)}&frame_id=${encodeURIComponent(frame.frame_id)}`,
+            alt: `${shotKey} ${frame.boundary === "start" ? "首帧" : "尾帧"}`,
+            loading: "lazy",
+            style: { display: "block", width: "100%", maxHeight: "360px", objectFit: "contain", borderRadius: "8px", background: "var(--dsw-alias-bg-l2)" },
+          })
+          : h("div", { className: "fs-empty", style: { minHeight: "160px" } }, framePairReady ? t("workbench.empty") : t("workbench.framePending"))
+        const recommendation = recommendations[shotKey]
+        const chooseProfile = (candidate) => h("article", { key: candidate.profile, className: "fs-item" },
+          h("div", { className: "fs-row fs-row-between" },
+            h("strong", null, candidate.profile),
+            candidate.score == null ? h(Badge, { tone: "neutral" }, "无实测排序") : h(Badge, { tone: "ok" }, `Score ${candidate.score}`)),
+          h("ul", null, (candidate.reasons || []).map((reason) => h("li", { key: reason }, reason))),
+          h(Btn, { className: "sm", onClick: () => chooseVendor(shot, candidate, recommendation) }, t("workbench.useVendor")))
+        return h("article", { key: shotKey, className: "fs-item" },
         h("div", { className: "fs-row fs-row-between" },
           h("strong", null, `#${shot.shot_id} · ${shot.time_range}`),
           h("div", { className: "fs-row" },
             shot.beat_type === "视觉补镜" ? h(Badge, { tone: "warn" }, t("workbench.visualFill")) : null,
             h("span", { className: "fs-muted" }, `${Math.max(1, Math.round(Number(shot.duration_sec) || 1))}s${shot.connect_prev ? ` · ${t("workbench.connectPrev")}` : ""}`))),
+        h("div", { className: "fs-row" },
+          h(Btn, { className: "sm", disabled: recommending === shotKey, onClick: () => recommendShot(shot) }, recommending === shotKey ? t("workbench.recommending") : t("workbench.recommendModel")),
+          shot.selected_vendor_profile ? h(Badge, { tone: "ok" }, shot.selected_vendor_profile) : null),
+        recommendation ? h("div", { className: "fs-col" },
+          recommendation.recommended
+            ? h("section", { className: "fs-item" },
+              h("strong", null, t("workbench.recommended")),
+              chooseProfile(recommendation.recommended))
+            : h("p", { className: "fs-error" }, "没有厂商通过全部 Shot IR 与静态预检。请先补齐缺失字段或真实参考素材。"),
+          (recommendation.alternatives || []).length
+            ? h("details", { className: "fs-details" },
+              h("summary", null, t("workbench.alternatives")),
+              h("div", { className: "fs-col" },
+                h("select", {
+                  className: "fs-input",
+                  value: vendorReasons[shotKey] || "",
+                  onChange: (event) => setVendorReasons((current) => ({ ...current, [shotKey]: event.target.value })),
+                },
+                h("option", { value: "" }, t("workbench.vendorReason")),
+                h("option", { value: "too_expensive" }, "成本过高"),
+                h("option", { value: "too_slow" }, "速度太慢"),
+                h("option", { value: "style_mismatch" }, "风格不匹配"),
+                h("option", { value: "try_new_model" }, "想尝试新模型"),
+                h("option", { value: "other" }, "其他")),
+                ...recommendation.alternatives.map(chooseProfile)))
+            : null,
+          (recommendation.rejected || []).length
+            ? h("details", { className: "fs-details" },
+              h("summary", null, `${t("workbench.eliminated")} · ${recommendation.rejected.length}`),
+              h("div", { className: "fs-col" }, recommendation.rejected.map((item) => h("article", { key: item.profile, className: "fs-item" },
+                h("strong", null, item.profile),
+                h("ul", null, (item.reasons || []).map((reason) => h("li", { key: reason }, reason)))))))
+            : null)
+          : null,
         shot.camera ? h("p", { className: "fs-item-text" }, `${t("workbench.camera")}: ${shot.camera}`) : null,
         shot.action ? h("p", { className: "fs-item-text" }, `${t("workbench.action")}: ${shot.action}`) : null,
         shot.dialogue ? h("p", { className: "fs-item-text" }, `${t("workbench.dialogue")}: ${shot.dialogue}`) : null,
@@ -5656,8 +5908,45 @@ window.__ModuleLoader__.load({
             }),
             shot.timing_warning ? ` · ${t("workbench.timingShort")}` : "")
           : null,
-        Object.keys(shot.ref_mapping || {}).length
-          ? h("p", { className: "fs-muted" }, `${t("workbench.refs")}: ${Object.values(shot.ref_mapping).map((entry) => entry.label).join("；")}`)
+        h("section", { className: "fs-col fs-item" },
+          h("div", { className: "fs-row fs-row-between" },
+            h("strong", null, t("workbench.framePair")),
+            h(Badge, { tone: framePairApproved ? "ok" : framePairReady && !frameDimensionsMatch ? "error" : "warn" }, framePairApproved ? t("workbench.frameApproved") : t("workbench.framePending"))),
+          h("p", { className: "fs-muted" }, `${t("workbench.frameTransition")}: ${shot.transition_action || shot.action || shot.end_state || "—"}`),
+          h("div", { className: "fs-form-grid" },
+            ...[["start", startFrame, t("workbench.frameStart")], ["end", endFrame, t("workbench.frameEnd")]].map(([boundary, frame, label]) => h("div", { key: boundary, className: "fs-col" },
+              h("span", { className: "fs-section-label" }, boundary === "start" ? "首帧 · start_state" : "尾帧 · end_state"),
+              frame ? frameImage(frame) : h("div", { className: "fs-empty", style: { minHeight: "160px" } }, t("workbench.framePending")),
+              frame ? h("span", { className: "fs-muted" }, `${frame.width || "?"}×${frame.height || "?"} · SHA-256 ${String(frame.sha256 || "").slice(0, 12)}…`) : null,
+              h(Btn, {
+                className: "sm",
+                disabled: Boolean(frameBusy) || !projectId,
+                onClick: () => generateKeyframe(shot, boundary),
+              }, frameBusy === `${shotKey}:${boundary}` ? t("workbench.generating") : frame ? `${t("workbench.frameRegenerate")} · ${label}` : label)))),
+          framePairReady ? h("p", { className: frameDimensionsMatch ? "fs-muted" : "fs-error" }, frameDimensionsMatch ? t("workbench.frameHumanCheck") : t("workbench.frameMismatch")) : null,
+          framePairReady ? h("div", { className: "fs-col" },
+            h("input", {
+              className: "fs-input",
+              value: frameDecisionNotes[shotKey] || "",
+              placeholder: t("workbench.frameNote"),
+              onChange: (event) => setFrameDecisionNotes((current) => ({ ...current, [shotKey]: event.target.value })),
+            }),
+            h("div", { className: "fs-row" },
+              h(Btn, { className: "sm", disabled: Boolean(frameDecisionBusy) || !frameDimensionsMatch, onClick: () => decideKeyframePair(shot, "approved") }, frameDecisionBusy === shotKey ? t("workbench.saving") : t("workbench.frameApprove")),
+              h(Btn, { className: "sm danger", disabled: Boolean(frameDecisionBusy), onClick: () => decideKeyframePair(shot, "needs_revision") }, t("workbench.frameReject")))) : null),
+        referenceAssignments.length
+          ? h("section", { className: "fs-col fs-item" },
+            h("strong", null, "参考图分工 · 一图一用途"),
+            h("div", { className: "fs-form-grid" }, referenceAssignments.map((reference, position) => h("article", { key: `${reference.assetId}:${position}`, className: "fs-col" },
+              h("img", {
+                src: `/film-studio/storyboard/keyframes/reference-image?project_id=${encodeURIComponent(projectId)}&shot_id=${encodeURIComponent(shotKey)}&asset_id=${encodeURIComponent(reference.assetId)}`,
+                alt: reference.label,
+                loading: "lazy",
+                onError: (event) => { event.currentTarget.style.display = "none" },
+                style: { display: "block", width: "100%", maxHeight: "240px", objectFit: "contain", borderRadius: "8px", background: "var(--dsw-alias-bg-l2)" },
+              }),
+              h("span", { className: "fs-item-text" }, reference.label),
+              h(Badge, { tone: "neutral" }, reference.role)))))
           : null,
         Object.entries(shot.prompts || {}).flatMap(([modality, vendors]) => Object.entries(vendors).map(([vendor, text]) => h("details", {
           key: `${shot.shot_id}-${modality}-${vendor}`,
@@ -5681,7 +5970,8 @@ window.__ModuleLoader__.load({
             className: "sm",
             disabled: redrawing === String(shot.shot_id),
             onClick: () => redrawShot(shot, index),
-          }, redrawing === String(shot.shot_id) ? t("workbench.redrawing") : t("workbench.redraw")))))
+          }, redrawing === String(shot.shot_id) ? t("workbench.redrawing") : t("workbench.redraw"))))
+      })
 
       pushCard("shots", h(Card, { title: `${t("workbench.shots")} · ${shots.length}` },
         shots.length
@@ -6131,6 +6421,15 @@ window.__ModuleLoader__.load({
               decision,
               reviewer: "user",
               notes: "",
+              screenplay_version: latest.version,
+              score_report: decision === "approved" && scores ? {
+                total_score: scores.average,
+                format_passed: scores.format_ok,
+                compliance_veto: scores.compliance_veto,
+                ai_check_complete: scores.ai_check_complete,
+                ai_checks: (scores.results || []).filter((item) => item.ok).map((item) => ({ passed: Boolean(item.passed && item.ai_check_complete) })),
+                score_spread: scores.score_spread || scores.disagreement || 0,
+              } : undefined,
             },
             decision === "approved" ? t("review.approvedScript") : t("review.rejectedScript"))
           if (result.ok) await studio.refresh({ silent: true })
@@ -6816,8 +7115,9 @@ window.__ModuleLoader__.load({
     }
 
     function ReviewSection({ studio }) {
-      const { t, project, request, busy } = studio
+      const { t, project, request, busy, notify } = studio
       const [notes, setNotes] = useState({})
+      const [issueTypes, setIssueTypes] = useState({})
       if (!project) return h(Empty, null, t("selectProjectFirst"))
       const shots = project.shots || []
       const screenplays = project.screenplays || []
@@ -6829,6 +7129,8 @@ window.__ModuleLoader__.load({
           id: shot.shot_id,
           label: shot.prompt || shot.name || shot.shot_id,
           status: shot.review_status,
+          issue: shot.review_issue,
+          repair_hint: shot.review_repair_hint,
         })),
         ...screenplays.map((item) => ({
           key: item.screenplay_id,
@@ -6839,14 +7141,24 @@ window.__ModuleLoader__.load({
         })),
       ]
       const review = async (target, decision) => {
+        const issueType = issueTypes[target.key] || ""
+        if (target.type === "shot" && decision !== "approved" && !issueType) {
+          notify("error", t("review.issueType"))
+          return
+        }
+        const targetScreenplay = target.type === "screenplay" ? screenplays.find((item) => item.screenplay_id === target.id) : null
+        const savedScore = (project.reviews || []).slice().reverse().find((item) => item.target_type === "screenplay" && item.target_id === target.id && item.score_report)
         const result = await request("review", "film_review_shot",
           { project_id: project.project_id },
           {
             target_type: target.type,
             target_id: target.id,
             decision,
+            issue_type: target.type === "shot" && decision !== "approved" ? issueType : undefined,
             reviewer: "user",
             notes: notes[target.key] || "",
+            screenplay_version: targetScreenplay?.version,
+            score_report: decision === "approved" ? savedScore?.score_report : undefined,
           },
           decision === "approved" ? t("review.approved") : t("review.rejected"))
         if (result.ok) await studio.refresh({ silent: true })
@@ -6863,7 +7175,18 @@ window.__ModuleLoader__.load({
                   h(Badge, { tone: toneForStatus(target.status) }, target.status || "pending")),
                 h("span", { className: "fs-mono" }, target.id)),
               h("p", { className: "fs-item-text" }, clip(target.label, 160)),
-              h("div", { className: "fs-row" },
+                target.type === "shot" ? h("select", {
+                  className: "fs-input",
+                  value: issueTypes[target.key] || "",
+                  onChange: (event) => setIssueTypes((current) => ({ ...current, [target.key]: event.target.value })),
+                },
+                h("option", { value: "" }, t("review.issueType")),
+                ...[
+                  ["duplicate_person", "重复人物"], ["posture_broken", "姿态崩坏"], ["identity_drift", "人物变脸"],
+                  ["clothing_jump", "服装跳变"], ["prop_jump", "道具状态跳变"], ["end_frame_miss", "尾帧不符"],
+                  ["action_wrong", "动作错误"], ["camera_wrong", "运镜错误"], ["audio_wrong", "声音/口型错误"], ["silent_failure", "无提示失败"],
+                ].map(([value, label]) => h("option", { key: value, value }, label))) : null,
+                h("div", { className: "fs-row" },
                 h("input", {
                   className: "fs-input fs-grow",
                   value: notes[target.key] || "",
@@ -6871,7 +7194,11 @@ window.__ModuleLoader__.load({
                   onChange: (event) => setNotes((current) => ({ ...current, [target.key]: event.target.value })),
                 }),
                 h(Btn, { className: "fs-btn sm", disabled: busy === "review", onClick: () => review(target, "approved") }, t("review.approve")),
-                h(Btn, { className: "fs-btn sm danger", disabled: busy === "review", onClick: () => review(target, "rejected") }, t("review.reject"))))))),
+                target.type === "shot" ? h(Btn, { className: "fs-btn sm", disabled: busy === "review", onClick: () => review(target, "modified") }, t("review.modified")) : null,
+                h(Btn, { className: "fs-btn sm danger", disabled: busy === "review", onClick: () => review(target, "rejected") }, t("review.reject")),
+                target.type === "shot" && target.status && target.status !== "approved" && target.issue
+                  ? h("p", { className: "fs-muted" }, `${t("review.repairHint")}: ${target.repair_hint || ""}`)
+                  : null))))),
 
         h(Card, { title: t("review.history") },
           reviews.length === 0
@@ -7299,11 +7626,11 @@ window.__ModuleLoader__.load({
           gate: "无字幕/文字/水印；不删台词；单镜不叠冲突运镜",
         },
         {
-          no: "08", title: "回填 / 连续性 / 渲染",
-          caps: ["批量回填", "跨镜连续性审核", "A/B/C 返工单", "渲染输入"],
-          logic: ["读取生成提示词和项目拆解镜头", "按镜头数量批量回填 prompt/negative/parameters", "12 连续性监制对比前一镜尾帧与本镜首帧", "查轴线/视线/服装/道具/场景拓扑/伪字幕/变脸/穿模/口型", "下发 REWORK_ID 或裁剪建议，A 级清零后进入渲染"],
+          no: "08", title: "回填 / 连续性 / 交付",
+          caps: ["批量回填", "跨镜连续性审核", "A/B/C 返工单", "外部生成请求包"],
+          logic: ["读取生成提示词和项目拆解镜头", "按镜头数量批量回填 prompt/negative/parameters", "12 连续性监制对比前一镜尾帧与本镜首帧", "查轴线/视线/服装/道具/场景拓扑/伪字幕/变脸/穿模/口型", "下发 REWORK_ID 或裁剪建议，A 级清零后进入交付"],
           requirements: ["回填数量必须与拆解镜头一致，不一致直接报错", "每条 REWORK 必须锁定责任岗位、字段、修正指令", "A 级：变脸/伪字幕/关键道具消失/严重穿模/轴线反转/剧情事实错误", "B 级：服装细节/口型/运镜相反/光向突变", "C 级：尾帧轻微抖动/背景微变，可给裁剪入出点"],
-          delivers: ["项目镜头 prompts", "parameters.storyboard", "REVIEW / REWORK_ID", "渲染输入"],
+          delivers: ["项目镜头 prompts", "parameters.storyboard", "REVIEW / REWORK_ID", "外部生成请求包"],
           gate: "回填不一致报错；A 级不清零不放行",
         },
       ]
@@ -7998,11 +8325,11 @@ window.__ModuleLoader__.load({
           constraints: ["单镜单一主导运镜", "I2V 不重复静态外貌", "R2V 绑定 @资产", "不删台词/独白", "不出现字幕/文字/水印"],
         },
         {
-          no: "08", title: "回填 / 连续性 / 渲染", roles: ["12 连续性监制"], tab: "wb-continuity", state: "backfill",
-          goal: "把提示词写回项目镜头，做跨镜连续性审核，再进入渲染。",
+          no: "08", title: "回填 / 连续性 / 交付", roles: ["12 连续性监制"], tab: "wb-continuity", state: "backfill",
+          goal: "把提示词写回项目镜头，完成跨镜连续性审核并生成外部视频模型请求包。",
           needs: ["生成提示词", "项目拆解镜头", "资产/服装/道具状态"],
           abilities: ["批量回填", "跨镜轴线/服装/道具检查", "伪字幕/口型/穿模检查", "A/B/C 返工单", "裁剪建议"],
-          delivers: ["项目镜头提示词", "parameters.storyboard", "REVIEW / REWORK_ID", "渲染输入"],
+          delivers: ["项目镜头提示词", "parameters.storyboard", "REVIEW / REWORK_ID", "外部生成请求包"],
           constraints: ["回填数量必须与拆解镜头一致", "12 每条返工锁定责任岗位", "A 级问题清零才放行"],
         },
       ]
@@ -8451,28 +8778,43 @@ window.__ModuleLoader__.load({
         ? `${t("update.versionRunning", { version: runningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
         : t("update.versionHostPending")
 
-      const requestPluginUpdate = () => {
-        setConfirmModal({
-          title: t("update.confirmTitle"),
-          prompt: t("update.confirmPrompt"),
-          confirmText: t("update.confirmAction"),
-          onConfirm: async () => {
-            setUpdating(true)
-            notify("ok", t("update.inProgress"))
-            try {
-              const res = await apiUpdatePlugin()
-              const first = res && Array.isArray(res.results) ? res.results[0] : null
-              const ver = first && first.updatedVersion ? ` (v${first.updatedVersion})` : ""
-              const commit = first && first.commit ? ` [${String(first.commit).slice(0, 7)}]` : ""
-              notify("ok", t("update.success", { ver, commit }), { reload: true })
-              void refresh({ silent: true })
-            } catch (error) {
-              notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
-            } finally {
-              setUpdating(false)
-            }
-          },
-        })
+      const requestPluginUpdate = async () => {
+        setUpdating(true)
+        try {
+          const plan = await apiCreateUpdatePlan()
+          const profiles = (plan.profiles || []).map((item) => `${item.name} (v${item.currentVersion})`).join(", ")
+          const planDetails = t("update.planDetails", {
+            version: plan.version || "fixed commit",
+            tag: plan.tag || "commit-pinned source",
+            commit: plan.commit,
+            profiles,
+          })
+          setConfirmModal({
+            title: t("update.confirmTitle"),
+            prompt: `${t("update.confirmPrompt")}\n\n${planDetails}`,
+            confirmText: t("update.confirmAction"),
+            onConfirm: async () => {
+              setUpdating(true)
+              notify("ok", t("update.inProgress"))
+              try {
+                const res = await apiUpdatePlugin(plan.planId)
+                const first = res && Array.isArray(res.results) ? res.results[0] : null
+                const ver = first && first.updatedVersion ? ` (v${first.updatedVersion})` : ""
+                const commit = first && first.commit ? ` [${String(first.commit).slice(0, 7)}]` : ""
+                notify("ok", t("update.success", { ver, commit }), { reload: true })
+                void refresh({ silent: true })
+              } catch (error) {
+                notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+              } finally {
+                setUpdating(false)
+              }
+            },
+          })
+        } catch (error) {
+          notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+        } finally {
+          setUpdating(false)
+        }
       }
 
       return h("section", { className: "fs-root", "aria-label": t("title") },
@@ -8765,7 +9107,6 @@ window.__ModuleLoader__.load({
 .fs-item-text{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;overflow-wrap:anywhere}
 .fs-project-name{margin:0;font-size:16px;line-height:24px;font-weight:500;overflow-wrap:anywhere}
 .fs-report,.fs-shot,.fs-review{border:.5px solid var(--dsw-alias-border-l4);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
-.fs-render{border-top:.5px solid var(--dsw-alias-border-l4);padding-top:8px;display:flex;flex-direction:column;gap:8px}
 .fs-media{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px}
 .fs-media-item{display:block;width:100%;border-radius:10px;border:.5px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1);min-height:40px}
 img.fs-media-item{object-fit:cover;aspect-ratio:16/9}

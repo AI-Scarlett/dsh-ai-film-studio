@@ -1,13 +1,145 @@
 import { execFile } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
+import { createHash, randomUUID } from "node:crypto"
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
 
 export const PACKAGE_NAME = "dsh-ai-film-studio"
 export const DEFAULT_UPDATE_REPO = "github:AI-Scarlett/dsh-ai-film-studio"
 export const DEFAULT_UPDATE_API = "https://api.github.com/repos/AI-Scarlett/dsh-ai-film-studio/releases/latest"
 
 const REPO_SPEC_PATTERN = /^[A-Za-z0-9._:/@#-]{3,220}$/
+const UPDATE_PLAN_TTL_MS = 5 * 60 * 1000
+const MAX_PROFILE_FILE_BYTES = 16 * 1024 * 1024
+
+function sha256(value) {
+  return createHash("sha256").update(value).digest("hex")
+}
+
+function updatePaths(dshHome) {
+  const root = join(dshHome, "plugin-update-transactions")
+  return { root, journal: join(root, "current.json"), lock: join(dshHome, "plugin-update-transaction.lock") }
+}
+
+function readUpdateJournal(dshHome) {
+  const { journal, lock } = updatePaths(dshHome)
+  if (existsSync(journal)) {
+    try {
+      const value = JSON.parse(readFileSync(journal, "utf8"))
+      if (value?.schemaVersion === 1) return value
+    } catch {
+      throw Object.assign(new Error("插件更新记录损坏，已停止新的 Profile 修改。请在 DSH 插件管理器中重新安装原固定版本。"), { code: "UPDATE_JOURNAL_CORRUPT" })
+    }
+    throw Object.assign(new Error("插件更新记录版本无法识别，已停止新的 Profile 修改。请在 DSH 插件管理器中重新安装原固定版本。"), { code: "UPDATE_JOURNAL_CORRUPT" })
+  }
+  if (existsSync(lock)) {
+    throw Object.assign(new Error("检测到中断的插件更新锁；为避免覆盖 Profile，请通过 DSH 插件管理器恢复原固定版本后再试。"), { code: "UPDATE_RECOVERY_REQUIRED" })
+  }
+  return null
+}
+
+function assertNoInterruptedUpdate(dshHome) {
+  const journal = readUpdateJournal(dshHome)
+  if (journal && ["queued", "running", "rolling-back", "recovery-required"].includes(journal.status)) {
+    throw Object.assign(new Error("上次插件更新未完成，Profile 需要恢复；请通过 DSH 插件管理器安装更新前的固定版本后再重试。"), { code: "UPDATE_RECOVERY_REQUIRED" })
+  }
+}
+
+function atomicWrite(path, content) {
+  const temporary = `${path}.${randomUUID()}.tmp`
+  writeFileSync(temporary, content, { encoding: "utf8", mode: 0o600, flag: "wx" })
+  renameSync(temporary, path)
+}
+
+function atomicJson(path, value) {
+  atomicWrite(path, `${JSON.stringify(value, null, 2)}\n`)
+}
+
+function readBoundedFile(path, exists, readFile) {
+  if (!exists(path)) return { present: false, content: "", hash: null }
+  const content = readFile(path, "utf8")
+  if (Buffer.byteLength(content, "utf8") > MAX_PROFILE_FILE_BYTES) {
+    throw Object.assign(new Error("Profile package metadata exceeds the safe update limit."), { code: "UPDATE_PROFILE_INVALID" })
+  }
+  return { present: true, content, hash: sha256(content) }
+}
+
+function currentInstalledVersion(profile, exists = existsSync, readFile = readFileSync) {
+  const packagePath = join(profile.dir, "node_modules", PACKAGE_NAME, "package.json")
+  if (!exists(packagePath)) return ""
+  try {
+    const parsed = JSON.parse(readFile(packagePath, "utf8"))
+    return typeof parsed?.version === "string" ? parsed.version : ""
+  } catch { return "" }
+}
+
+function inspectProfile(profile, { exists = existsSync, readFile = readFileSync } = {}) {
+  const packagePath = join(profile.dir, "package.json")
+  const lockPath = join(profile.dir, "pnpm-lock.yaml")
+  const packageJson = readBoundedFile(packagePath, exists, readFile)
+  const lock = readBoundedFile(lockPath, exists, readFile)
+  if (!packageJson.present || !lock.present) {
+    throw Object.assign(new Error(`[${profile.name}] Profile 缺少 package.json 或 pnpm-lock.yaml，已停止更新。`), { code: "UPDATE_PROFILE_INVALID" })
+  }
+  return {
+    name: profile.name,
+    dir: profile.dir,
+    packagePath,
+    lockPath,
+    packageJson,
+    lock,
+    installedVersion: currentInstalledVersion(profile, exists, readFile),
+  }
+}
+
+function updateTargetFromRepoSpec(repoSpec, fetchImpl) {
+  const spec = String(repoSpec || "").trim()
+  if (!spec || !REPO_SPEC_PATTERN.test(spec) || !/(?:^|#)(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)$/.test(spec)) {
+    throw Object.assign(new Error("更新源必须锁定固定 GitHub 标签或 commit。"), { code: "UNPINNED_REPO_SPEC" })
+  }
+  const parsed = parseGitHubRef(spec)
+  if (!parsed) throw Object.assign(new Error("更新源必须是固定版本或 commit 的 GitHub 仓库。"), { code: "INVALID_REPO_SPEC" })
+  const version = /^v?\d+\.\d+\.\d+$/.test(parsed.ref) ? parsed.ref.replace(/^v/, "") : ""
+  return resolvePinnedCommit(spec, fetchImpl).then((commit) => ({
+    spec: `${parsed.owner === "AI-Scarlett" && parsed.repo === "dsh-ai-film-studio" ? DEFAULT_UPDATE_REPO : `github:${parsed.owner}/${parsed.repo}`}#${parsed.ref}`,
+    tag: version ? (parsed.ref.startsWith("v") ? parsed.ref : `v${parsed.ref}`) : "",
+    version,
+    commit,
+    latestRelease: null,
+  }))
+}
+
+function parseGitHubRef(spec) {
+  const normalized = String(spec || "").replace(/^github:/, "https://github.com/")
+  const match = normalized.match(/(?:https?:\/\/github\.com\/)([^/]+)\/([^/#]+?)(?:\.git)?#([^#]+)$/i)
+  return match ? { owner: match[1], repo: match[2], ref: match[3] } : null
+}
+
+async function resolvePinnedCommit(spec, fetchImpl = globalThis.fetch) {
+  const parsed = parseGitHubRef(spec)
+  if (!parsed) throw Object.assign(new Error("更新源必须是带固定版本标签或 commit 的 GitHub 仓库。"), { code: "INVALID_REPO_SPEC" })
+  if (/^[0-9a-f]{40}$/i.test(parsed.ref)) return parsed.ref.toLowerCase()
+  const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits/${encodeURIComponent(parsed.ref)}`
+  const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
+  if (!response?.ok) throw Object.assign(new Error(`无法将固定标签 ${parsed.ref} 解析为 commit (${response?.status || "network"})。`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
+  const payload = await response.json()
+  const sha = String(payload?.sha || "").toLowerCase()
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw Object.assign(new Error(`固定标签 ${parsed.ref} 未返回有效 commit SHA。`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
+  return sha
+}
+
+function commitFromLock(lockContent) {
+  const text = String(lockContent || "")
+  const patterns = [
+    /codeload\.github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/tar\.gz\/([0-9a-f]{7,40})(?:[?#\s:]|$)/ig,
+    /github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/archive\/([0-9a-f]{7,40})\.tar\.gz(?:[?#\s:]|$)/ig,
+  ]
+  for (const pattern of patterns) {
+    const match = pattern.exec(text)
+    if (match) return match[1].toLowerCase()
+  }
+  return ""
+}
 
 export function resolvePinnedUpdateSpec({ release, currentVersion = readPluginVersion(), repo = DEFAULT_UPDATE_REPO } = {}) {
   const tag = typeof release?.tag_name === "string" ? release.tag_name.trim() : ""
@@ -30,7 +162,8 @@ export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, apiUrl
   if (!response?.ok) throw Object.assign(new Error(`GitHub latest release lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
   const release = await response.json()
   const pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
-  return { ...pinned, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
+  const commit = pinned.upToDate ? "" : await resolvePinnedCommit(pinned.spec, fetchImpl)
+  return { ...pinned, commit, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
 }
 
 export function readPluginVersion(packageUrl = new URL("../../package.json", import.meta.url)) {
@@ -64,6 +197,26 @@ export function resolveDshNode({
   return execPath
 }
 
+export function resolveDshCli({
+  dshHome = resolveDshHome(),
+  env = process.env,
+  resourcesPath = process.resourcesPath,
+  exists = existsSync,
+  platform = process.platform,
+} = {}) {
+  const executable = platform === "win32" ? "dsh.exe" : "dsh"
+  const candidates = [
+    typeof env?.DSH_CLI_BIN === "string" ? env.DSH_CLI_BIN.trim() : "",
+    join(dshHome, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "cli", "bin", executable),
+    resourcesPath ? join(resourcesPath, "runtime", "cli", "bin", executable) : "",
+    "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
+    env?.LOCALAPPDATA ? join(env.LOCALAPPDATA, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", executable) : "",
+    ...(typeof env?.PATH === "string" ? env.PATH.split(delimiter).map((directory) => join(directory, executable)) : []),
+  ].filter(Boolean)
+  for (const candidate of candidates) if (exists(candidate)) return candidate
+  return null
+}
+
 export function resolveDshPnpm({
   dshHome = resolveDshHome(),
   env = process.env,
@@ -94,8 +247,10 @@ export function resolveDshPnpm({
 function profileUsesFilmStudio(packageJsonPath, readFile = readFileSync) {
   try {
     const parsed = JSON.parse(readFile(packageJsonPath, "utf8"))
-    const deps = parsed?.dependencies && typeof parsed.dependencies === "object" ? parsed.dependencies : {}
-    if (Object.prototype.hasOwnProperty.call(deps, PACKAGE_NAME)) return true
+    for (const field of ["dependencies", "devDependencies", "optionalDependencies"]) {
+      const deps = parsed?.[field] && typeof parsed[field] === "object" ? parsed[field] : {}
+      if (Object.prototype.hasOwnProperty.call(deps, PACKAGE_NAME)) return true
+    }
     const bundles = Array.isArray(parsed?.dsh?.profile?.bundles) ? parsed.dsh.profile.bundles : []
     return bundles.includes(PACKAGE_NAME)
   } catch {
@@ -121,11 +276,163 @@ export function resolveDshProfiles({
       })
     }
   }
-  const matched = found.filter((profile) => profile.installed)
-  return (matched.length > 0 ? matched : found).map(({ name, dir }) => ({ name, dir }))
+  return found.filter((profile) => profile.installed).map(({ name, dir }) => ({ name, dir }))
+}
+
+export async function createPluginUpdatePlan({
+  repoSpec = "",
+  dshHome,
+  exists = existsSync,
+  readFile = readFileSync,
+  env = process.env,
+  resourcesPath = process.resourcesPath,
+  execPath = process.execPath,
+  platform = process.platform,
+  fetchImpl = globalThis.fetch,
+  currentVersion = readPluginVersion(),
+  now = Date.now,
+} = {}) {
+  const activeDshHome = dshHome || resolveDshHome(env)
+  assertNoInterruptedUpdate(activeDshHome)
+  if (repoSpec && !/(?:^|#)(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)$/.test(String(repoSpec).trim())) {
+    throw Object.assign(new Error("更新源必须锁定固定 GitHub 标签或 commit。"), { code: "UNPINNED_REPO_SPEC" })
+  }
+  if (repoSpec && !REPO_SPEC_PATTERN.test(String(repoSpec).trim())) {
+    throw Object.assign(new Error("Invalid plugin repository specification."), { code: "INVALID_REPO_SPEC" })
+  }
+  const profiles = resolveDshProfiles({ dshHome: activeDshHome, exists, readFile })
+  if (profiles.length === 0) {
+    throw Object.assign(new Error("没有检测到已安装 DSH AI Film Studio 的 Profile。请先通过 DSH 插件管理器安装插件。"), { code: "DSH_PLUGIN_NOT_INSTALLED" })
+  }
+  let target
+  if (repoSpec) target = await updateTargetFromRepoSpec(repoSpec, fetchImpl)
+  else {
+    const release = await resolveLatestUpdate({ fetchImpl, currentVersion })
+    target = {
+      spec: release.spec,
+      tag: release.tag,
+      version: release.version,
+      commit: release.commit || await resolvePinnedCommit(release.spec, fetchImpl),
+      latestRelease: release,
+    }
+  }
+  const snapshots = profiles.map((profile) => inspectProfile(profile, { exists, readFile }))
+  for (const snapshot of snapshots) {
+    if (!snapshot.installedVersion) {
+      throw Object.assign(new Error(`[${snapshot.name}] 已配置插件但本地安装文件缺失，已停止更新。`), { code: "UPDATE_PACKAGE_MISSING" })
+    }
+  }
+  const id = randomUUID()
+  const createdAt = now()
+  return {
+    id,
+    createdAt,
+    expiresAt: createdAt + UPDATE_PLAN_TTL_MS,
+    dshHome: activeDshHome,
+    target,
+    snapshots,
+    summary: {
+      planId: id,
+      currentVersion: currentVersion || "unknown",
+      version: target.version || "fixed commit",
+      tag: target.tag,
+      commit: target.commit,
+      targetSpec: target.spec,
+      profiles: snapshots.map(({ name, installedVersion }) => ({ name, currentVersion: installedVersion })),
+      expiresAt: createdAt + UPDATE_PLAN_TTL_MS,
+    },
+  }
+}
+
+function execPackageManager(execFileImpl, command, args, env, dshHome, timeoutMs, profileName, label) {
+  return new Promise((resolve, reject) => {
+    execFileImpl(command, args, {
+      env: { ...env, DSH_HOME: dshHome },
+      timeout: timeoutMs,
+      shell: false,
+    }, (err) => {
+      if (err) reject(Object.assign(new Error(`[${profileName}] ${label} failed.`), { code: label === "rollback" ? "UPDATE_ROLLBACK_FAILED" : "UPDATE_INSTALL_FAILED" }))
+      else resolve()
+    })
+  })
+}
+
+function writeProfileFile(path, file) {
+  if (!file.present) {
+    if (existsSync(path)) unlinkSync(path)
+    return
+  }
+  atomicWrite(path, file.content)
+}
+
+function readProfileVersion(snapshot, exists, readFile) {
+  return currentInstalledVersion({ name: snapshot.name, dir: snapshot.dir }, exists, readFile)
+}
+
+function makeJournal(plan, snapshots) {
+  return {
+    schemaVersion: 1,
+    operationId: plan.id,
+    status: "queued",
+    createdAt: plan.createdAt,
+    updatedAt: plan.createdAt,
+    target: { version: plan.target.version, tag: plan.target.tag, commit: plan.target.commit },
+    profiles: snapshots.map((snapshot) => ({
+      name: snapshot.name,
+      status: "queued",
+      previousVersion: snapshot.installedVersion,
+      packageJsonSha256: snapshot.packageJson.hash,
+      lockSha256: snapshot.lock.hash,
+      packageBackup: `${snapshot.name}-package.json.bak`,
+      lockBackup: `${snapshot.name}-pnpm-lock.yaml.bak`,
+    })),
+  }
+}
+
+function persistJournal(path, journal) {
+  journal.updatedAt = Date.now()
+  atomicJson(path, journal)
+}
+
+function writeBackup(path, content) {
+  writeFileSync(path, content, { encoding: "utf8", mode: 0o600, flag: "wx" })
+}
+
+async function rollbackProfiles({ journal, snapshots, backupDir, journalPath, cliPath, env, dshHome, execFileImpl, timeoutMs, exists, readFile }) {
+  const failures = []
+  journal.status = "rolling-back"
+  persistJournal(journalPath, journal)
+  for (const journalProfile of [...journal.profiles].reverse()) {
+    if (!["running", "updated"].includes(journalProfile.status)) continue
+    const snapshot = snapshots.find((item) => item.name === journalProfile.name)
+    try {
+      const packageBackup = join(backupDir, journalProfile.packageBackup)
+      const lockBackup = join(backupDir, journalProfile.lockBackup)
+      atomicWrite(snapshot.packagePath, readFileSync(packageBackup, "utf8"))
+      atomicWrite(snapshot.lockPath, readFileSync(lockBackup, "utf8"))
+      await execPackageManager(execFileImpl, cliPath, ["plugin", "--profile", snapshot.name, "install", "--frozen-lockfile"], env, dshHome, timeoutMs, snapshot.name, "rollback")
+      const packageRestored = readBoundedFile(snapshot.packagePath, exists, readFile)
+      const lockRestored = readBoundedFile(snapshot.lockPath, exists, readFile)
+      const installedVersion = readProfileVersion(snapshot, exists, readFile)
+      if (packageRestored.hash !== snapshot.packageJson.hash || lockRestored.hash !== snapshot.lock.hash || installedVersion !== snapshot.installedVersion) {
+        throw Object.assign(new Error("rollback postcondition failed"), { code: "UPDATE_ROLLBACK_FAILED" })
+      }
+      journalProfile.status = "rolled-back"
+      persistJournal(journalPath, journal)
+    } catch {
+      journalProfile.status = "recovery-required"
+      failures.push(journalProfile.name)
+      persistJournal(journalPath, journal)
+    }
+  }
+  journal.status = failures.length ? "recovery-required" : "rolled-back"
+  journal.recoveryProfiles = failures
+  persistJournal(journalPath, journal)
+  return failures
 }
 
 export async function executePluginUpdate({
+  plan,
   repoSpec = "",
   dshHome,
   execFileImpl = execFile,
@@ -138,99 +445,119 @@ export async function executePluginUpdate({
   timeoutMs = 90000,
   fetchImpl = globalThis.fetch,
   currentVersion = readPluginVersion(),
+  now = Date.now,
 } = {}) {
-  const activeDshHome = dshHome || resolveDshHome(env)
-  const profiles = resolveDshProfiles({ dshHome: activeDshHome, exists, readFile })
-  if (profiles.length === 0) {
-    const error = new Error("未检测到 DSH 本地 Profile 目录（~/.dsh/profiles/desktop 或 web）")
-    error.code = "DSH_PROFILE_MISSING"
-    throw error
+  const updatePlan = plan || await createPluginUpdatePlan({ repoSpec, dshHome, exists, readFile, env, resourcesPath, execPath, platform, fetchImpl, currentVersion, now })
+  const activeDshHome = dshHome || updatePlan.dshHome || resolveDshHome(env)
+  if (!updatePlan || typeof updatePlan.id !== "string" || !Array.isArray(updatePlan.snapshots) || updatePlan.expiresAt <= now()) {
+    throw Object.assign(new Error("插件更新计划已失效，请重新检查更新并确认。"), { code: "UPDATE_PLAN_EXPIRED" })
   }
-  let targetSpec = typeof repoSpec === "string" ? repoSpec.trim() : ""
-  let resolvedRelease = null
-  if (!targetSpec) {
-    resolvedRelease = await resolveLatestUpdate({ fetchImpl, currentVersion })
-    if (resolvedRelease.upToDate) {
-      const pinnedSpec = `${DEFAULT_UPDATE_REPO}#${resolvedRelease.tag}`
-      const alreadyPinned = profiles.every((profile) => {
-        try {
-          const profilePackage = JSON.parse(readFile(join(profile.dir, "package.json"), "utf8"))
-          const currentSpec = profilePackage?.dependencies?.[PACKAGE_NAME] || profilePackage?.devDependencies?.[PACKAGE_NAME] || ""
-          return currentSpec === pinnedSpec
-        } catch { return false }
-      })
-      if (alreadyPinned) return { success: true, upToDate: true, targetSpec: pinnedSpec, release: resolvedRelease, results: [], note: `所有检测到的Profile均已锁定最新版本 ${currentVersion}。` }
+  assertNoInterruptedUpdate(activeDshHome)
+  const target = updatePlan.target
+  if (!target || !target.spec || !/^[0-9a-f]{40}$/.test(target.commit || "")) {
+    throw Object.assign(new Error("固定版本更新计划无效。"), { code: "INVALID_UPDATE_PLAN" })
+  }
+  if (target.latestRelease) {
+    const latest = await resolveLatestUpdate({ fetchImpl, currentVersion: "" })
+    if (latest.tag !== target.tag || await resolvePinnedCommit(`${DEFAULT_UPDATE_REPO}#${target.tag}`, fetchImpl) !== target.commit) {
+      throw Object.assign(new Error("GitHub 正式版在确认后发生变化，请重新检查并确认更新计划。"), { code: "UPDATE_PLAN_STALE" })
     }
-    targetSpec = resolvedRelease.spec
+  } else if (await resolvePinnedCommit(target.spec, fetchImpl) !== target.commit) {
+    throw Object.assign(new Error("固定 GitHub 引用已变化，请重新检查更新计划。"), { code: "UPDATE_PLAN_STALE" })
   }
-  const targetTag = targetSpec.match(/#(v?\d+\.\d+\.\d+)$/)?.[1] || ""
-  const expectedVersion = targetTag.replace(/^v/, "")
-  if (!/#(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)$/.test(targetSpec)) {
-    const error = new Error("更新源必须锁定 commit 或版本标签，不能安装浮动的最新代码。")
-    error.code = "UNPINNED_REPO_SPEC"
+  const profiles = resolveDshProfiles({ dshHome: activeDshHome, exists, readFile })
+  const currentSnapshots = profiles.map((profile) => inspectProfile(profile, { exists, readFile }))
+  const names = currentSnapshots.map((item) => item.name).sort()
+  const plannedNames = updatePlan.snapshots.map((item) => item.name).sort()
+  if (JSON.stringify(names) !== JSON.stringify(plannedNames)) {
+    throw Object.assign(new Error("插件已安装的 Profile 集合在确认后发生变化，请重新检查更新计划。"), { code: "UPDATE_PLAN_STALE" })
+  }
+  for (const current of currentSnapshots) {
+    const before = updatePlan.snapshots.find((item) => item.name === current.name)
+    if (!before || current.packageJson.hash !== before.packageJson.hash || current.lock.hash !== before.lock.hash || current.installedVersion !== before.installedVersion) {
+      throw Object.assign(new Error(`[${current.name}] Profile 在确认后发生变化，请重新检查更新计划。`), { code: "UPDATE_PLAN_STALE" })
+    }
+  }
+  const cliPath = resolveDshCli({ dshHome: activeDshHome, env, resourcesPath, exists, platform })
+  if (!cliPath) throw Object.assign(new Error("未找到 DSH 官方命令行，无法安全更新。请先修复 DSH 安装或 PATH 后重试。"), { code: "DSH_CLI_MISSING" })
+  const { root, journal: journalPath, lock: lockPath } = updatePaths(activeDshHome)
+  mkdirSync(root, { recursive: true, mode: 0o700 })
+  let lockFd
+  try {
+    lockFd = openSync(lockPath, "wx", 0o600)
+    writeFileSync(lockFd, JSON.stringify({ operationId: updatePlan.id, pid: process.pid, createdAt: now() }))
+    fsyncSync(lockFd)
+  } catch (error) {
+    if (error?.code === "EEXIST") throw Object.assign(new Error("另一项插件更新正在运行，请稍后再试。"), { code: "UPDATE_BUSY" })
     throw error
+  } finally {
+    if (lockFd !== undefined) closeSync(lockFd)
   }
-  if (!REPO_SPEC_PATTERN.test(targetSpec)) {
-    const error = new Error("Invalid plugin repository specification.")
-    error.code = "INVALID_REPO_SPEC"
-    throw error
-  }
-  const pnpmPath = resolveDshPnpm({ dshHome: activeDshHome, env, resourcesPath, exists })
-  const nodeBin = resolveDshNode({ dshHome: activeDshHome, exists, platform, execPath })
+  const backupDir = join(root, updatePlan.id)
+  const journal = makeJournal(updatePlan, currentSnapshots)
   const results = []
-  for (const profile of profiles) {
-    const args = pnpmPath
-      ? [pnpmPath, "--dir", profile.dir, "add", targetSpec]
-      : ["--dir", profile.dir, "add", targetSpec]
-    const execCommand = pnpmPath ? nodeBin : "pnpm"
-    const output = await new Promise((resolve, reject) => {
-      execFileImpl(execCommand, args, {
-        env: { ...env, DSH_HOME: activeDshHome },
-        timeout: timeoutMs,
-      }, (err, stdout, stderr) => {
-        if (err) {
-          reject(new Error(`[${profile.name}] DSH 插件更新失败: ${err.message}\n${stderr || stdout || ""}`.trim()))
-        } else {
-          resolve({ stdout: stdout || "", stderr: stderr || "" })
-        }
-      })
-    })
-    let updatedVersion = null
-    let commit = null
-    try {
-      const pkgPath = join(profile.dir, "node_modules", PACKAGE_NAME, "package.json")
-      if (exists(pkgPath)) {
-        const pkgData = JSON.parse(readFile(pkgPath, "utf8"))
-        if (typeof pkgData?.version === "string" && pkgData.version) updatedVersion = pkgData.version
+  let currentProfile = ""
+  try {
+    mkdirSync(backupDir, { recursive: false, mode: 0o700 })
+    for (const snapshot of currentSnapshots) {
+      writeBackup(join(backupDir, `${snapshot.name}-package.json.bak`), snapshot.packageJson.content)
+      writeBackup(join(backupDir, `${snapshot.name}-pnpm-lock.yaml.bak`), snapshot.lock.content)
+    }
+    persistJournal(journalPath, journal)
+    for (const snapshot of currentSnapshots) {
+      currentProfile = snapshot.name
+      const profileJournal = journal.profiles.find((item) => item.name === snapshot.name)
+      profileJournal.status = "running"
+      journal.status = "running"
+      persistJournal(journalPath, journal)
+      await execPackageManager(execFileImpl, cliPath, ["plugin", "--profile", snapshot.name, "add", target.spec], env, activeDshHome, timeoutMs, snapshot.name, "install")
+      const updatedVersion = readProfileVersion(snapshot, exists, readFile)
+      const installedCommit = exists(snapshot.lockPath) ? commitFromLock(readFile(snapshot.lockPath, "utf8")) : ""
+      if (!updatedVersion || (target.version && updatedVersion !== target.version)) {
+        throw Object.assign(new Error(`[${snapshot.name}] 安装后版本校验失败。`), { code: "INSTALLED_VERSION_MISMATCH" })
       }
-    } catch { /* non-fatal: version check after install */ }
-    try {
-      const lockPath = join(profile.dir, "pnpm-lock.yaml")
-      if (exists(lockPath)) {
-        const lockContent = readFile(lockPath, "utf8")
-        const match = lockContent.match(/dsh-ai-film-studio\/tar\.gz\/([0-9a-f]{7,40})/)
-        if (match) commit = match[1]
+      if (installedCommit !== target.commit) {
+        throw Object.assign(new Error(`[${snapshot.name}] 安装后固定 commit 校验失败。`), { code: "INSTALLED_COMMIT_MISMATCH" })
       }
-    } catch { /* non-fatal: commit lookup */ }
-    results.push({
-      profile: profile.name,
-      updatedVersion,
-      commit,
-      stdout: String(output.stdout || "").slice(-300),
-    })
+      // Health check: a profile is only successful after both installed version and fixed lockfile commit match.
+      profileJournal.status = "updated"
+      profileJournal.installedVersion = updatedVersion
+      profileJournal.installedCommit = installedCommit
+      persistJournal(journalPath, journal)
+      results.push({ profile: snapshot.name, updatedVersion, commit: installedCommit })
+    }
+    journal.status = "succeeded"
+    persistJournal(journalPath, journal)
+    rmSync(backupDir, { recursive: true, force: true })
+    return {
+      success: true,
+      results,
+      targetSpec: target.spec,
+      release: target.latestRelease,
+      operationId: updatePlan.id,
+      note: `已按固定版本 ${target.version || target.commit} 更新，并校验所有 Profile 的版本与 commit。请完全退出并重启 DSH 后生效。`,
+    }
+  } catch (error) {
+    const originalCode = error?.code || "UPDATE_FAILED"
+    const recoveryProfiles = await rollbackProfiles({ journal, snapshots: currentSnapshots, backupDir, journalPath, cliPath, env, dshHome: activeDshHome, execFileImpl, timeoutMs, exists, readFile })
+    if (recoveryProfiles.length === 0) rmSync(backupDir, { recursive: true, force: true })
+    if (recoveryProfiles.length) {
+      throw Object.assign(new Error(`插件更新失败，Profile 自动回滚未完成：${recoveryProfiles.join(", ")}。请通过 DSH 插件管理器重新安装更新前固定版本。`), { code: "UPDATE_RECOVERY_REQUIRED", cause: originalCode })
+    }
+    throw Object.assign(new Error(`插件更新失败；已恢复 ${currentProfile || "受影响"} Profile 的原版本和锁文件。`), { code: originalCode })
+  } finally {
+    try { unlinkSync(lockPath) } catch { /* keep the journal as the recovery authority */ }
   }
-  const enforcedVersion = resolvedRelease?.version || expectedVersion
-  const inconsistent = enforcedVersion && results.some((item) => item.updatedVersion && item.updatedVersion !== enforcedVersion)
-  if (inconsistent) {
-    const error = new Error(`Pinned release ${enforcedVersion} installed inconsistent package versions: ${results.map((item) => item.updatedVersion).join(", ")}`)
-    error.code = "INSTALLED_VERSION_MISMATCH"
-    throw error
-  }
+}
+
+export function publicUpdateTransactionStatus(dshHome = resolveDshHome()) {
+  const journal = readUpdateJournal(dshHome)
+  if (!journal) return { status: "idle" }
   return {
-    success: true,
-    results,
-    targetSpec,
-    release: resolvedRelease,
-    note: `已通过 DSH 内置包管理器安装固定版本 ${enforcedVersion || results[0]?.updatedVersion || "unknown"}。请完全退出并重启 DSH 后生效。`,
+    operationId: journal.operationId,
+    status: journal.status,
+    target: journal.target,
+    profiles: (journal.profiles || []).map(({ name, status, previousVersion, installedVersion }) => ({ name, status, previousVersion, installedVersion })),
+    recoveryProfiles: journal.recoveryProfiles || [],
   }
 }

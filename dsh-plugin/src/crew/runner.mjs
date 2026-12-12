@@ -10,7 +10,8 @@ import { createHash } from "node:crypto"
 import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
 import { normalizeSelection } from "../ai.mjs"
 import { parseDurationInteger } from "../storyboard/timing.mjs"
-import { buildCrewPrompt, GLOBAL_RULES, ROLES } from "./roles.mjs"
+import { buildCrewContext, buildCrewPrompt, GLOBAL_RULES, ROLES } from "./roles.mjs"
+import { assertContextReady } from "../context-manager.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "../production-constraints.mjs"
 
 function normalizeCrewDurations(value) {
@@ -32,16 +33,6 @@ function normalizeCrewDurations(value) {
 }
 
 const VALID_STATUSES = new Set(["DRAFT", "REVIEW", "APPROVED", "LOCKED", "REVISION_REQUIRED", "ARCHIVED"])
-const LLM_AUDIT_ROLES = new Set(["01", "02", "04", "10", "11", "12"])
-
-function postflightStage(roleId) {
-  return roleId === "01" || roleId === "02" ? "screenplay"
-    : roleId === "04" ? "breakdown"
-      : roleId === "10" ? "storyboard_assets"
-        : roleId === "11" ? "storyboard_shots"
-          : "continuity"
-}
-
 function findRole(roleId) {
   const role = ROLES.find((entry) => entry.id === String(roleId) || entry.key === roleId)
   if (!role) throw new LlmBridgeError(`未知剧组岗位：${roleId}`, "BAD_REQUEST")
@@ -58,7 +49,7 @@ function mergeBatchData(merged, part, key, targetIds = null) {
   const identity = (item, index) => String(item?.shot_id || item?.scene_block_id || item?.character_id || item?.asset_id || item?.relation_id || item?.id || item?.name || index)
   for (const [field, value] of Object.entries(part || {})) {
     if (!Array.isArray(value)) {
-      if (field !== "summary" && result[field] === undefined) result[field] = structuredClone(value)
+      if (result[field] === undefined || (field === "summary" && !result[field])) result[field] = structuredClone(value)
       continue
     }
     const target = Array.isArray(result[field]) ? result[field] : (result[field] = [])
@@ -106,11 +97,15 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (!selection) throw new LlmBridgeError("没有可用的剧组岗位模型", "LLM_NO_MODEL")
   const projectId = String(project.project_id || "")
   if (!projectId) throw new LlmBridgeError("项目缺少 project_id", "BAD_REQUEST")
+  const roleContext = buildCrewContext(role, project)
+  try { assertContextReady(roleContext) } catch (error) {
+    throw new LlmBridgeError(`${error.message}；岗位 ${role.id} ${role.name} 未执行`, error.code || "CONTEXT_BLOCKED", { missing: error.missing, conflicts: error.conflicts })
+  }
   const outputs = store.snapshot(projectId)
   const prompt = buildCrewPrompt(role, { project, outputs, input })
   const system = `${GLOBAL_RULES}\n\n【你的岗位】${role.id} ${role.name}（${role.dept}）\n${role.system}`
-  const upstreamText = JSON.stringify({ project, outputs })
-  const preflightFindings = detectDeterministicFindings({ stage: "continuity", text: upstreamText, context: { ...project, costumes: project.costumes || [], characters: project.characters || [] } })
+  const upstreamText = JSON.stringify({ project: roleContext.context, outputs })
+  const preflightFindings = detectDeterministicFindings({ stage: role.stage, text: upstreamText, context: { ...roleContext.context, crew_outputs: outputs, costumes: project.costumes || [], characters: project.characters || [] } })
   const generationPrompt = `${prompt}\n\n【本次上游生产约束候选】\n${preflightFindings.length ? JSON.stringify(preflightFindings).slice(0, 8000) : "没有本地规则候选；仍请按生成约束核对上游证据。"}\n任何候选必须结合证据/意图决定，不得无依据改写。`
   let raw = ""
   let data = null
@@ -181,7 +176,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const status = data?.partial_delivery ? "REVISION_REQUIRED" : parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
   let postflightAudit = null
   if (data && typeof data === "object" && !parseError) {
-    const stage = postflightStage(role.id)
+    const stage = role.audit_stage || role.stage
     const fingerprint = createHash("sha256").update(`${stage}\n${raw}`).digest("hex")
     const auditFingerprint = createHash("sha256").update(`${fingerprint}\n${selection.provider}/${selection.model}\n${JSON.stringify(role.upstream.map((id) => outputs[id]?.version || null))}\n${createHash("sha256").update(JSON.stringify({ world_defaults: project.world_defaults, era_env_lock: project.story_development?.bible?.era_env_lock })).digest("hex")}`).digest("hex")
     const previousRoleOutput = store.get?.(projectId, role.id)
@@ -189,7 +184,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     try {
       if (cachedAudit?.fingerprint === auditFingerprint) {
         postflightAudit = cachedAudit
-      } else if (LLM_AUDIT_ROLES.has(role.id) && typeof bridge.completeJson === "function") {
+      } else if (role.llm_audit && typeof bridge.completeJson === "function") {
         postflightAudit = await auditProductionArtifact({
           bridge,
           stage,

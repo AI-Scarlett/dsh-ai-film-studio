@@ -4,7 +4,7 @@
 
 **AI 短剧生产工作台**：作为 DSH 侧边栏插件，为从故事构思、剧本创作到分镜提示词提供连贯的可视化制作流程。默认在 DSH Host 内运行项目后端，不要求另起网关服务。
 
-**最新版本：0.10.21** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.21) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/dsh-ai-film-studio-0.10.21.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/dsh-ai-film-studio-0.10.21.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.21/release/0.10.21/manifest.json) · MIT License
+**最新版本：0.10.22** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.22) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.22/dsh-ai-film-studio-0.10.22.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.22/dsh-ai-film-studio-0.10.22.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.22/release/0.10.22/manifest.json) · MIT License
 
 
 > 仓库名是 `dsh-ai-film-studio`（不是 `app-ai-film-studio`）。本仓库根目录是可安装的 DSH Bundle；插件实现位于 [`dsh-plugin/`](dsh-plugin/)。
@@ -45,7 +45,7 @@
 - **模型调用**：经 DSH Host 的 LLM 路由执行，插件 UI 不保存供应商 API Key；须先在 DSH 配置至少一个可用模型。
 - **审计存储**：`$DSH_HOME/film-studio-audits/audits.json`，每项目保留最近 30 份报告，不保存完整剧本原文；报告证据片段仍可能包含项目文本，应作为私有创作数据保护。
 - **默认远程访问关闭**：远程 Gateway 只有在用户明确切到 `mode: remote`、启用 `allowRemoteGateway` 并配置主机允许列表后才可使用。远程模式需自行保护传输并在两端配置同一个令牌。
-- **当前范围**：视频解析、ComfyUI、GPU 调度与渲染不属于本插件当前功能；Storyboard Studio 负责生成供外部工具使用的提示词，不声称直接生成视频。
+- **当前范围**：视频解析、ComfyUI、GPU 调度与渲染不属于本插件当前功能；插件可编译首尾帧图像提示词，但不生成图像，首尾帧模式须由用户提供真实图片文件。人审边界见[用户检查与判断指南](dsh-plugin/docs/user-review-judgment-guide.md)。
 - 插件是添加式 DSH Bundle，不修改 DSH 核心或官方插件。
 - 逻辑审计历史在 `$DSH_HOME/film-studio-audits/audits.json`，每项目最多保留 30 条报告。报告保存阶段、摘要、证据引用、模型可用/失败状态，不复制完整剧本全文；发现项中的证据片段可能包含用户文本，应按项目私有资料处理。
 
@@ -73,11 +73,13 @@
 ```bash
 git clone https://github.com/AI-Scarlett/dsh-ai-film-studio.git
 cd dsh-ai-film-studio
+npm run build:client
 npm test
+npm run lint
 python3 -m pytest -q
 ```
 
-本仓库没有 `prepare`/构建脚本；安装包内包含 Host 与 Client 的运行源码。开发测试通过不等于在真实 DSH Profile 中安装或 UI 验收通过。
+Client 文案和传输代码位于 `dsh-plugin/client-src/`，`npm run build:client` 会生成 Host 加载的自包含 `dsh-plugin/src/client.js`；测试前也会自动生成。安装包包含运行源码，不需要安装时构建。开发测试通过不等于在真实 DSH Profile 中安装或 UI 验收通过。
 
 ## 可选：旧版远程 Gateway
 

@@ -3,7 +3,7 @@ import re
 import uuid
 
 
-_SAFE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,80}$")
+_SAFE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 
 
 def new_id(prefix):
