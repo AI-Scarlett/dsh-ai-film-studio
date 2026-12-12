@@ -26,8 +26,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run lint
-      - run: npm test
+      # Ubuntu runs full lint, tests, and release-artifact checks. Keep Windows focused on native updater paths.
+      - run: npm run test:updater
   python:
     runs-on: ubuntu-latest
     steps:
