@@ -2,7 +2,7 @@ import { execFile } from "node:child_process"
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { homedir } from "node:os"
-import { delimiter, join } from "node:path"
+import { delimiter, join, win32 as win32Path } from "node:path"
 
 export const PACKAGE_NAME = "dsh-ai-film-studio"
 export const DEFAULT_UPDATE_REPO = "github:AI-Scarlett/dsh-ai-film-studio"
@@ -92,7 +92,7 @@ function inspectProfile(profile, { exists = existsSync, readFile = readFileSync 
   }
 }
 
-function updateTargetFromRepoSpec(repoSpec, fetchImpl) {
+function updateTargetFromRepoSpec(repoSpec, fetchImpl, execFileImpl) {
   const spec = String(repoSpec || "").trim()
   if (!spec || !REPO_SPEC_PATTERN.test(spec) || !/(?:^|#)(?:[0-9a-f]{7,40}|v?\d+\.\d+\.\d+)$/.test(spec)) {
     throw Object.assign(new Error("更新源必须锁定固定 GitHub 标签或 commit。"), { code: "UNPINNED_REPO_SPEC" })
@@ -100,7 +100,7 @@ function updateTargetFromRepoSpec(repoSpec, fetchImpl) {
   const parsed = parseGitHubRef(spec)
   if (!parsed) throw Object.assign(new Error("更新源必须是固定版本或 commit 的 GitHub 仓库。"), { code: "INVALID_REPO_SPEC" })
   const version = /^v?\d+\.\d+\.\d+$/.test(parsed.ref) ? parsed.ref.replace(/^v/, "") : ""
-  return resolvePinnedCommit(spec, fetchImpl).then((commit) => ({
+  return resolvePinnedCommit(spec, fetchImpl, execFileImpl).then((commit) => ({
     spec: `${parsed.owner === "AI-Scarlett" && parsed.repo === "dsh-ai-film-studio" ? DEFAULT_UPDATE_REPO : `github:${parsed.owner}/${parsed.repo}`}#${parsed.ref}`,
     tag: version ? (parsed.ref.startsWith("v") ? parsed.ref : `v${parsed.ref}`) : "",
     version,
@@ -115,17 +115,94 @@ function parseGitHubRef(spec) {
   return match ? { owner: match[1], repo: match[2], ref: match[3] } : null
 }
 
-async function resolvePinnedCommit(spec, fetchImpl = globalThis.fetch) {
+function errorSummary(error) {
+  const message = String(error?.message || error || "unknown error").replace(/\s+/gu, " ").slice(0, 240)
+  const code = error?.cause?.code || error?.code
+  return code && !message.includes(code) ? `${message} (${code})` : message
+}
+
+function resolveGitHubRepository(repo) {
+  const normalized = String(repo || "").replace(/^github:/, "https://github.com/").replace(/\.git$/i, "")
+  const match = normalized.match(/^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/i)
+  if (!match) throw Object.assign(new Error("更新源必须是固定 GitHub 仓库。"), { code: "INVALID_REPO_SPEC" })
+  return { owner: match[1], repo: match[2] }
+}
+
+async function resolveLatestReleaseFromRedirect({ fetchImpl, repo = DEFAULT_UPDATE_REPO }) {
+  const { owner, repo: repository } = resolveGitHubRepository(repo)
+  const latestUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/releases/latest`
+  const response = await fetchImpl(latestUrl, {
+    redirect: "follow",
+    headers: { accept: "text/html", "user-agent": "dsh-ai-film-studio-updater" },
+  })
+  if (!response?.ok) throw Object.assign(new Error(`GitHub releases/latest lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
+  let finalUrl
+  try { finalUrl = new URL(response.url) } catch {
+    throw Object.assign(new Error("GitHub releases/latest did not return its final redirect URL."), { code: "RELEASE_LOOKUP_FAILED" })
+  }
+  const pathParts = finalUrl.pathname.split("/").map((part) => decodeURIComponent(part))
+  const tag = pathParts[5] || ""
+  const matchesRepository = pathParts.length === 6
+    && pathParts[1]?.toLowerCase() === owner.toLowerCase()
+    && pathParts[2]?.toLowerCase() === repository.toLowerCase()
+    && pathParts[3] === "releases"
+    && pathParts[4] === "tag"
+  if (finalUrl.origin !== "https://github.com" || !matchesRepository || !/^v?\d+\.\d+\.\d+$/.test(tag)) {
+    throw Object.assign(new Error("GitHub releases/latest did not resolve to a fixed semantic-version tag."), { code: "INVALID_RELEASE_METADATA" })
+  }
+  return { tag_name: tag, draft: false, prerelease: false, html_url: finalUrl.href, published_at: "" }
+}
+
+function resolveGitTagCommit(parsed, execFileImpl = execFile) {
+  const repositoryUrl = `https://github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}.git`
+  const tagRef = `refs/tags/${parsed.ref}`
+  return new Promise((resolve, reject) => {
+    execFileImpl("git", ["ls-remote", repositoryUrl, tagRef, `${tagRef}^{}`], {
+      timeout: 20000,
+      maxBuffer: 1024 * 1024,
+      windowsHide: true,
+      shell: false,
+    }, (error, stdout) => {
+      if (error) {
+        reject(Object.assign(new Error(`git ls-remote failed (${error.code || error.message || "unknown error"}).`), { code: "GIT_REF_LOOKUP_FAILED", cause: error }))
+        return
+      }
+      const refs = new Map(String(stdout || "").trim().split(/\r?\n/u).filter(Boolean).map((line) => {
+        const [sha, ref] = line.trim().split(/\s+/u)
+        return [ref, sha]
+      }))
+      const sha = refs.get(`${tagRef}^{}`) || refs.get(tagRef) || ""
+      if (!/^[a-f0-9]{40}$/i.test(sha)) {
+        reject(Object.assign(new Error(`git ls-remote did not return the fixed tag ${parsed.ref}.`), { code: "GIT_REF_LOOKUP_FAILED" }))
+        return
+      }
+      resolve(sha.toLowerCase())
+    })
+  })
+}
+
+async function resolvePinnedCommit(spec, fetchImpl = globalThis.fetch, execFileImpl = execFile) {
   const parsed = parseGitHubRef(spec)
   if (!parsed) throw Object.assign(new Error("更新源必须是带固定版本标签或 commit 的 GitHub 仓库。"), { code: "INVALID_REPO_SPEC" })
   if (/^[0-9a-f]{40}$/i.test(parsed.ref)) return parsed.ref.toLowerCase()
-  const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits/${encodeURIComponent(parsed.ref)}`
-  const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
-  if (!response?.ok) throw Object.assign(new Error(`无法将固定标签 ${parsed.ref} 解析为 commit (${response?.status || "network"})。`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
-  const payload = await response.json()
-  const sha = String(payload?.sha || "").toLowerCase()
-  if (!/^[0-9a-f]{40}$/.test(sha)) throw Object.assign(new Error(`固定标签 ${parsed.ref} 未返回有效 commit SHA。`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
-  return sha
+  let apiError
+  try {
+    const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits/${encodeURIComponent(parsed.ref)}`
+    const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
+    if (!response?.ok) throw Object.assign(new Error(`GitHub commit lookup failed (${response?.status || "network"}).`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
+    const payload = await response.json()
+    const sha = String(payload?.sha || "").toLowerCase()
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw Object.assign(new Error(`GitHub did not return a valid commit SHA for ${parsed.ref}.`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
+    return sha
+  } catch (error) {
+    apiError = error
+  }
+  if (/^v?\d+\.\d+\.\d+$/.test(parsed.ref)) {
+    try { return await resolveGitTagCommit(parsed, execFileImpl) } catch (gitError) {
+      throw Object.assign(new Error(`无法将固定标签 ${parsed.ref} 解析为 commit。GitHub API: ${errorSummary(apiError)}；git ls-remote: ${errorSummary(gitError)}。`), { code: "PINNED_COMMIT_LOOKUP_FAILED", cause: apiError })
+    }
+  }
+  throw Object.assign(new Error(`无法将固定引用 ${parsed.ref} 解析为 commit。GitHub API: ${errorSummary(apiError)}。`), { code: "PINNED_COMMIT_LOOKUP_FAILED", cause: apiError })
 }
 
 function commitFromLock(lockContent) {
@@ -156,13 +233,24 @@ export function resolvePinnedUpdateSpec({ release, currentVersion = readPluginVe
   return { upToDate: version === currentVersion, version, tag: pinnedTag, spec: `${repo}#${pinnedTag}` }
 }
 
-export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, apiUrl = DEFAULT_UPDATE_API, currentVersion = readPluginVersion(), repo = DEFAULT_UPDATE_REPO } = {}) {
+export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, execFileImpl = execFile, apiUrl = DEFAULT_UPDATE_API, currentVersion = readPluginVersion(), repo = DEFAULT_UPDATE_REPO } = {}) {
   if (typeof fetchImpl !== "function") throw Object.assign(new Error("Fetch is unavailable for release lookup."), { code: "RELEASE_LOOKUP_UNAVAILABLE" })
-  const response = await fetchImpl(apiUrl, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
-  if (!response?.ok) throw Object.assign(new Error(`GitHub latest release lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
-  const release = await response.json()
+  let release
+  let apiError
+  try {
+    const response = await fetchImpl(apiUrl, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
+    if (!response?.ok) throw Object.assign(new Error(`GitHub latest release lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
+    release = await response.json()
+  } catch (error) {
+    apiError = error
+    try {
+      release = await resolveLatestReleaseFromRedirect({ fetchImpl, repo })
+    } catch (fallbackError) {
+      throw Object.assign(new Error(`GitHub latest release lookup failed: ${errorSummary(apiError)}; releases/latest fallback failed: ${errorSummary(fallbackError)}. You can install a fixed release through the DSH plugin manager.`), { code: "RELEASE_LOOKUP_FAILED", cause: apiError })
+    }
+  }
   const pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
-  const commit = pinned.upToDate ? "" : await resolvePinnedCommit(pinned.spec, fetchImpl)
+  const commit = pinned.upToDate ? "" : await resolvePinnedCommit(pinned.spec, fetchImpl, execFileImpl)
   return { ...pinned, commit, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
 }
 
@@ -205,13 +293,15 @@ export function resolveDshCli({
   platform = process.platform,
 } = {}) {
   const executable = platform === "win32" ? "dsh.exe" : "dsh"
+  const platformJoin = platform === "win32" ? win32Path.join : join
+  const platformDelimiter = platform === "win32" ? ";" : delimiter
   const candidates = [
     typeof env?.DSH_CLI_BIN === "string" ? env.DSH_CLI_BIN.trim() : "",
-    join(dshHome, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "cli", "bin", executable),
-    resourcesPath ? join(resourcesPath, "runtime", "cli", "bin", executable) : "",
-    "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
-    env?.LOCALAPPDATA ? join(env.LOCALAPPDATA, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", executable) : "",
-    ...(typeof env?.PATH === "string" ? env.PATH.split(delimiter).map((directory) => join(directory, executable)) : []),
+    platformJoin(dshHome, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "cli", "bin", executable),
+    resourcesPath ? platformJoin(resourcesPath, "runtime", "cli", "bin", executable) : "",
+    ...(platform === "darwin" ? ["/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"] : []),
+    env?.LOCALAPPDATA ? platformJoin(env.LOCALAPPDATA, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", executable) : "",
+    ...(typeof env?.PATH === "string" ? env.PATH.split(platformDelimiter).map((directory) => platformJoin(directory, executable)) : []),
   ].filter(Boolean)
   for (const candidate of candidates) if (exists(candidate)) return candidate
   return null
@@ -289,6 +379,7 @@ export async function createPluginUpdatePlan({
   execPath = process.execPath,
   platform = process.platform,
   fetchImpl = globalThis.fetch,
+  execFileImpl = execFile,
   currentVersion = readPluginVersion(),
   now = Date.now,
 } = {}) {
@@ -305,14 +396,14 @@ export async function createPluginUpdatePlan({
     throw Object.assign(new Error("没有检测到已安装 DSH AI Film Studio 的 Profile。请先通过 DSH 插件管理器安装插件。"), { code: "DSH_PLUGIN_NOT_INSTALLED" })
   }
   let target
-  if (repoSpec) target = await updateTargetFromRepoSpec(repoSpec, fetchImpl)
+  if (repoSpec) target = await updateTargetFromRepoSpec(repoSpec, fetchImpl, execFileImpl)
   else {
-    const release = await resolveLatestUpdate({ fetchImpl, currentVersion })
+    const release = await resolveLatestUpdate({ fetchImpl, execFileImpl, currentVersion })
     target = {
       spec: release.spec,
       tag: release.tag,
       version: release.version,
-      commit: release.commit || await resolvePinnedCommit(release.spec, fetchImpl),
+      commit: release.commit || await resolvePinnedCommit(release.spec, fetchImpl, execFileImpl),
       latestRelease: release,
     }
   }
@@ -447,7 +538,7 @@ export async function executePluginUpdate({
   currentVersion = readPluginVersion(),
   now = Date.now,
 } = {}) {
-  const updatePlan = plan || await createPluginUpdatePlan({ repoSpec, dshHome, exists, readFile, env, resourcesPath, execPath, platform, fetchImpl, currentVersion, now })
+  const updatePlan = plan || await createPluginUpdatePlan({ repoSpec, dshHome, exists, readFile, env, resourcesPath, execPath, platform, fetchImpl, execFileImpl, currentVersion, now })
   const activeDshHome = dshHome || updatePlan.dshHome || resolveDshHome(env)
   if (!updatePlan || typeof updatePlan.id !== "string" || !Array.isArray(updatePlan.snapshots) || updatePlan.expiresAt <= now()) {
     throw Object.assign(new Error("插件更新计划已失效，请重新检查更新并确认。"), { code: "UPDATE_PLAN_EXPIRED" })
@@ -458,11 +549,11 @@ export async function executePluginUpdate({
     throw Object.assign(new Error("固定版本更新计划无效。"), { code: "INVALID_UPDATE_PLAN" })
   }
   if (target.latestRelease) {
-    const latest = await resolveLatestUpdate({ fetchImpl, currentVersion: "" })
-    if (latest.tag !== target.tag || await resolvePinnedCommit(`${DEFAULT_UPDATE_REPO}#${target.tag}`, fetchImpl) !== target.commit) {
+    const latest = await resolveLatestUpdate({ fetchImpl, execFileImpl, currentVersion: "" })
+    if (latest.tag !== target.tag || await resolvePinnedCommit(`${DEFAULT_UPDATE_REPO}#${target.tag}`, fetchImpl, execFileImpl) !== target.commit) {
       throw Object.assign(new Error("GitHub 正式版在确认后发生变化，请重新检查并确认更新计划。"), { code: "UPDATE_PLAN_STALE" })
     }
-  } else if (await resolvePinnedCommit(target.spec, fetchImpl) !== target.commit) {
+  } else if (await resolvePinnedCommit(target.spec, fetchImpl, execFileImpl) !== target.commit) {
     throw Object.assign(new Error("固定 GitHub 引用已变化，请重新检查更新计划。"), { code: "UPDATE_PLAN_STALE" })
   }
   const profiles = resolveDshProfiles({ dshHome: activeDshHome, exists, readFile })

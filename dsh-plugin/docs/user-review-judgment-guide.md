@@ -49,4 +49,4 @@
 - `delivery-gate.json` 为 `ready` 才是正式交付；`draft_preview` 是带门禁结果的草稿包。
 - 每镜请求都要分别通过 Shot IR、厂商字段和素材预检；错误不会以警告形式放行。
 - 用户可选择跳过或覆盖系统建议，但需要填写原因；理由会进入项目审计记录。
-- README 描述的 0.10.22 是开发分支，不表示 GitHub Release 或 DSH Profile 已验收。
+- README 中的版本号不代表 DSH Profile 已安装该版本或 Host 已重载；请分别核对 Release、Profile lockfile 和运行版本。

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.23
+
+- Fall back to the canonical GitHub latest-release redirect and `git ls-remote` when the GitHub Releases API cannot be reached; surface both network causes if fallback also fails.
+- Resolve DSH CLI locations with Windows-native paths and `dsh.exe`; add Windows Node CI coverage.
+
 ## 0.10.22
 
 - Enforced server-side review, screenplay-version, story completion, skip-reason, and delivery gates.
