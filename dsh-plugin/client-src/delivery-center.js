@@ -74,6 +74,7 @@
       const [catalog,setCatalog] = useState({cases:[],vendors:[],dimensions:{}})
       const [vendor,setVendor] = useState("happywan@replicate")
       const [mode,setMode] = useState("t2v")
+      const [deliveryKind,setDeliveryKind] = useState("api_request_package")
       const [offset,setOffset] = useState(0)
       const [detail,setDetail] = useState(null)
       const [values,setValues] = useState({})
@@ -112,7 +113,7 @@
         setValues({})
       }
       const exportPack = review => run(review ? "逐镜复审及导出" : "导出草稿",async () => {
-        const saved = await apiCall("film_export_project",{project_id:projectId},{vendor,modality:mode,review_intent:review})
+        const saved = await apiCall("film_export_project",{project_id:projectId},{vendor,modality:mode,delivery_kind:deliveryKind,review_intent:review})
         setResult(saved)
         await refresh(0)
       })
@@ -140,8 +141,9 @@
           row(button("批准",()=>decide("approve")),button("锁定",()=>decide("lock")),button("拒绝",()=>decide("reject"),!note.trim()),
             button("退回返工",()=>decide("rework"),!note.trim()))),
         h("hr"),
-        row(select("模型渠道",vendor,catalog.vendors.map(p=>[p.id,p.id+" · "+p.status_badge]),id=>{setVendor(id);setMode(catalog.vendors.find(p=>p.id===id).modes[0])}),
-          select("生成模式",mode,(profile?.modes || []).map(id=>[id,id]),setMode)),
+        row(select("模型渠道",vendor,catalog.vendors.map(p=>[p.id,p.id+" · "+p.status_badge]),id=>{const next=catalog.vendors.find(p=>p.id===id);setVendor(id);setMode(next.modes[0]);setDeliveryKind(next.capability?.deliverables?.includes("api_request_package")?"api_request_package":next.capability?.deliverables?.includes("prompt_text")?"prompt_text":"api_request_package")}),
+          select("生成模式",mode,(profile?.modes || []).map(id=>[id,id]),setMode),
+          select("交付类型",deliveryKind,[...(profile?.capability?.deliverables?.includes("api_request_package") ? [["api_request_package","API 请求包"]] : []),...(profile?.capability?.deliverables?.includes("prompt_text") ? [["prompt_text","仅提示词文本"]] : [])],setDeliveryKind)),
         profile && h("p",{className:"fs-muted"},profile.evidence.documentation+" · "+profile.evidence.verified_at+" · 模板设计，未做真实生成验证"),
         row(button("导出草稿",()=>exportPack(false)),button("逐镜复审并导出",()=>exportPack(true))),
         busy && h("p",null,busy+"中…"),

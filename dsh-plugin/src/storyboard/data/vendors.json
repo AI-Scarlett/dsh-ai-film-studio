@@ -179,7 +179,30 @@
       },
       "reference_syntax": "Image 1 / Video 1 / Audio 1",
       "prompt_template": "timeline",
-      "source_verified": true
+      "source_verified": true,
+      "adapter_contract": {
+        "model_id": "alibaba/happywan",
+        "channel": "replicate",
+        "param_names": {
+          "duration": "duration",
+          "resolution": "resolution",
+          "aspect_ratio": "aspect_ratio",
+          "prompt": "prompt",
+          "negative_prompt": null,
+          "reference_images": "reference_image_urls",
+          "reference_videos": "reference_video_urls",
+          "reference_audios": "reference_audio_urls",
+          "first_frame_image": "first_frame_image",
+          "last_frame_image": "last_frame_image",
+          "task_type": "task_type"
+        },
+        "verified_modes": [
+          "t2v",
+          "i2v",
+          "ref_video",
+          "start_end"
+        ]
+      }
     },
     {
       "id": "wan27@aliyun-bailian",
@@ -304,7 +327,30 @@
       },
       "reference_syntax": "Image 1",
       "prompt_template": "timeline",
-      "source_verified": true
+      "source_verified": true,
+      "adapter_contract": {
+        "model_id": "wan2.7",
+        "channel": "aliyun-bailian",
+        "param_names": {
+          "duration": "duration",
+          "resolution": "resolution",
+          "aspect_ratio": "aspect_ratio",
+          "prompt": "prompt",
+          "negative_prompt": "negative_prompt",
+          "reference_images": "reference_images",
+          "reference_videos": "reference_videos",
+          "reference_audios": "reference_audios",
+          "first_frame_image": "first_frame_image",
+          "last_frame_image": "last_frame_image",
+          "prompt_extend": "prompt_extend",
+          "fps": "fps"
+        },
+        "verified_modes": [
+          "t2v",
+          "i2v",
+          "start_end"
+        ]
+      }
     },
     {
       "id": "minimax-h3@api",
@@ -693,7 +739,31 @@
       },
       "reference_syntax": "@Element1",
       "prompt_template": "multi_prompt",
-      "source_verified": true
+      "source_verified": true,
+      "adapter_contract": {
+        "model_id": "kling-video-v3",
+        "channel": "fal",
+        "param_names": {
+          "duration": "duration",
+          "resolution": "resolution",
+          "aspect_ratio": "aspect_ratio",
+          "prompt": "prompt",
+          "negative_prompt": "negative_prompt",
+          "reference_images": "reference_images",
+          "reference_videos": "reference_videos",
+          "reference_audios": "reference_audios",
+          "first_frame_image": "first_frame_image",
+          "last_frame_image": "last_frame_image",
+          "cfg_scale": "cfg_scale",
+          "multi_prompt": "multi_prompt"
+        },
+        "verified_modes": [
+          "t2v",
+          "i2v",
+          "multi_ref",
+          "multi_shot"
+        ]
+      }
     },
     {
       "id": "veo31@gateway",

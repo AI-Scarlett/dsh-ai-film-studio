@@ -12,6 +12,14 @@ export function checkContinuityStates(shots = []) {
       || (previous.scene_id && current.scene_id && previous.scene_id !== current.scene_id)) continue
     const before = previous.end_state || {}
     const after = current.start_state || {}
+    if (!before || typeof before !== "object" || Array.isArray(before) || !Object.keys(before).length) {
+      issues.push({ shot_id: text(current.shot_id || current.id), previous_shot_id: text(previous.shot_id || previous.id), field: "end_state", message: `镜头 ${text(previous.shot_id || previous.id)} end_state 必须是非空结构化对象` })
+      continue
+    }
+    if (!after || typeof after !== "object" || Array.isArray(after) || !Object.keys(after).length) {
+      issues.push({ shot_id: text(current.shot_id || current.id), previous_shot_id: text(previous.shot_id || previous.id), field: "start_state", message: `镜头 ${text(current.shot_id || current.id)} start_state 必须是非空结构化对象` })
+      continue
+    }
     const add = (entity, field, expected, actual) => issues.push({
       shot_id: text(current.shot_id || current.id),
       previous_shot_id: text(previous.shot_id || previous.id),
@@ -23,7 +31,8 @@ export function checkContinuityStates(shots = []) {
     })
     for (const [field, expected] of entries(before)) {
       if (["characters", "props", "scenes", "camera"].includes(field)) continue
-      if (expected == null || expected === "" || !Object.hasOwn(after, field)) continue
+      if (expected == null || expected === "") continue
+      if (!Object.hasOwn(after, field)) { add("", field, expected, "<missing>"); continue }
       const actual = after[field]
       if (actual == null || actual === "") continue
       if (JSON.stringify(expected) !== JSON.stringify(actual)) add("", field, expected, actual)
@@ -33,10 +42,11 @@ export function checkContinuityStates(shots = []) {
       const newMap = after[kind]
       for (const [entityId, oldState] of entries(oldMap)) {
         const newState = newMap?.[entityId]
-        if (!newState || typeof newState !== "object") continue
+        if (!newState || typeof newState !== "object") { add(`${kind}.${entityId}`, "<missing>", oldState, "<missing>"); continue }
         for (const [field, expected] of entries(oldState)) {
           const actual = newState[field]
-          if (expected == null || expected === "" || actual == null || actual === "") continue
+          if (expected == null || expected === "") continue
+          if (actual == null || actual === "") { add(`${kind}.${entityId}`, field, expected, "<missing>"); continue }
           if (JSON.stringify(expected) !== JSON.stringify(actual)) add(`${kind}.${entityId}`, field, expected, actual)
         }
       }

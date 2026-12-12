@@ -2,7 +2,7 @@ import { referenceErrors,deriveReferenceRole } from "./reference-policy.mjs"
 
 export const ACTION_KEYS = ["action_id","actor_id","verb","body_part","target_id","source_position","target_position","state_before","state_after"]
 export const POSTURES = {standing:"站立",sitting:"坐姿",crouching:"蹲姿",lying:"躺卧",walking:"行走",running:"跑动"}
-export const MOVES = {push:"缓慢推近",pull:"缓慢拉远",pan:"水平摇摄",tilt:"垂直摇摄",track:"横向移动",follow:"跟拍",orbit:"环绕",crane:"升降",zoom:"变焦",rack_focus:"焦点转移",aerial:"航拍",slider:"滑轨移动",static:"固定机位"}
+export const MOVES = {push:"推近",slow_push:"缓慢推近",fast_push:"快速推近",pull:"缓慢拉远",pan:"水平摇摄",tilt:"垂直摇摄",track:"横向移动",handheld_track:"手持跟拍",follow:"跟拍",orbit:"环绕",crane:"升降",aerial:"航拍",drone:"无人机航拍",slider:"滑轨移动",dolly:"轨道车移动",zoom:"变焦",rack_focus:"焦点转移",static:"固定机位"}
 export const actionLimit = seconds => seconds>0 && seconds<=3 ? 1 : seconds>0 && seconds<=5 ? 2 : 3
 export const slotRules = () => [
   "只填镜头数据，禁止写最终提示词。actions 非空，每条逐项填写 "+ACTION_KEYS.join("、")+"，标识须引用已登记人物或物体。2–3秒最多1个主动作，4–5秒最多2个，6–8秒最多3个。静景用环境动态作为主体。",
@@ -43,6 +43,11 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
   }
   if (phases.length>=3 && new Set(phases.map(p=>text(p?.contact_points))).size===1) errors.push("各阶段接触点重复，请按实际动作更新")
   const description = text([shot.action,shot.image_description,shot.start_state,shot.end_state])
+  const actionFor = (subject) => {
+    const key = norm(subject.asset_id || subject.id || subject.name)
+    const matched = actions.filter((action) => norm(action?.actor_id) === key).map((action) => text([action.verb, action.body_part, action.target_id]))
+    return human.length === 1 ? [description, ...matched].join(" ") : matched.length ? matched.join(" ") : ""
+  }
   if (/不变|同位置|如前|同上|unchanged|as before|same position/i.test(text([shot.start_state,shot.end_state,actions,phases]))) errors.push("起落状态必须具体，禁止不变、同位置、如前")
   for (const key of ["start_state","end_state"]) {
     const state=shot[key]
@@ -53,8 +58,9 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
   for (const subject of human) {
     if (!Object.hasOwn(POSTURES,subject.posture)) errors.push("姿态枚举无效 "+subject.posture)
     if (!subject.support || !subject.contact_points?.length) errors.push("主体缺少支撑面或接触点")
-    if (human.length===1 && ["crouching","sitting"].includes(subject.posture) && /\bstanding\b|站立/i.test(description) && !/起身|站起|坐下|蹲下|stands up|sits down/i.test(description)) errors.push("主体姿态与站立描述冲突")
-    if (human.length===1 && subject.posture==="standing" && /蹲|坐姿|坐着|坐在|crouching|seated|sitting/i.test(description) && !/起身|站起|坐下|蹲下|stands up|sits down/i.test(description)) errors.push("蹲坐姿态与 standing 冲突")
+    const ownAction = actionFor(subject)
+    if (["crouching","sitting"].includes(subject.posture) && /\bstanding\b|站立/i.test(ownAction) && !/起身|站起|坐下|蹲下|stands up|sits down/i.test(ownAction)) errors.push(`主体 ${subject.name || subject.asset_id || subject.id} 姿态与站立动作冲突`)
+    if (subject.posture==="standing" && /蹲|坐姿|坐着|坐在|crouching|seated|sitting/i.test(ownAction) && !/起身|站起|坐下|蹲下|stands up|sits down/i.test(ownAction)) errors.push(`主体 ${subject.name || subject.asset_id || subject.id} 蹲坐姿态与 standing 冲突`)
     if (subject.count!==1) errors.push("具名人物须逐一登记，每个主体只能出现一次")
   }
   if (/写字|书写|拿杯|扶拐杖|writing|holds? a cup/i.test(description)) {

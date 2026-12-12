@@ -8,6 +8,8 @@
  */
 import { access, copyFile, mkdir, readFile } from "node:fs/promises"
 import { DIMENSIONS,score } from "../exporters/quality.mjs"
+import { createArtifact } from "../artifact-contracts.mjs"
+import { PROJECT_DB_SCHEMA, saveArtifact } from "../project-db.mjs"
 import { renameSync, writeFileSync } from "node:fs"
 import { DatabaseSync } from "node:sqlite"
 import { homedir } from "node:os"
@@ -43,6 +45,7 @@ export class CrewStore {
       }
     }
     this.db = new DatabaseSync(join(this.dir, "film-studio.sqlite"))
+    this.db.exec(PROJECT_DB_SCHEMA)
     this.db.exec("PRAGMA busy_timeout=3000")
     this.db.exec(`CREATE TABLE IF NOT EXISTS shot_confirmations(
       project_id TEXT, fingerprint TEXT, document TEXT, PRIMARY KEY(project_id,fingerprint));
@@ -228,6 +231,14 @@ export class CrewStore {
       try {
         this.db.prepare("INSERT INTO crew_outputs(project_id,role_id,version,document,updated_at) VALUES(?,?,?,?,?)")
           .run(projectId,roleId,version,JSON.stringify(entry),entry.updated_at || new Date().toISOString())
+        const artifactId = `crew:${projectId}:${roleId}`
+        const dependencies = (Array.isArray(entry.source_ids?.upstream) ? entry.source_ids.upstream : []).flatMap((upstreamRole) => {
+          const upstream = project.roles?.[upstreamRole]
+          return upstream ? [{ artifact_id: `crew:${projectId}:${upstreamRole}`, version: Number(upstream.version || 1) }] : []
+        })
+        const status = ({ DRAFT: "draft", REVIEW: "pending_review", APPROVED: "approved", LOCKED: "locked", REVISION_REQUIRED: "revised", ARCHIVED: "superseded" })[String(entry.status || "DRAFT").toUpperCase()] || "draft"
+        const artifact = createArtifact({ artifactId, artifactType: "crew_role_output", projectId, version, status, createdBy: `crew-role-${roleId}`, dependencies, content: entry, quality: { score: null, review_status: status } })
+        saveArtifact(this.db, artifact)
         this.#flush(next)
         this.db.exec("COMMIT")
         this.state = next

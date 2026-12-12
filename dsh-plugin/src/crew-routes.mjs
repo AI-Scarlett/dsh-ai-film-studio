@@ -67,7 +67,7 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
         const project = await readProject(body.project_id)
         const offset = Math.max(0,Number.parseInt(body.offset,10) || 0)
         const result = path === "/cases" ? { dimensions:DIMENSIONS,
-          vendors:publicVendorCatalog().capabilities.map(({id,modes,evidence,deliverable,status_badge}) => ({id,modes,evidence,deliverable,status_badge})),
+          vendors:publicVendorCatalog().capabilities.map(({id,modes,evidence,deliverable,status_badge,capability,model_id}) => ({id,modes,evidence,deliverable,status_badge,capability,model_id})),
           cases:store.listCases(project.project_id,String(body.case_id || ""),offset) } : path==="/confirm" ? store.confirmShot(project.project_id,body) : store.recordResult(project.project_id,body)
         return sendJson(res,200,{ok:true,result})
       }

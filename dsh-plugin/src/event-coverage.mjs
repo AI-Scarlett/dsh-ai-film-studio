@@ -18,24 +18,27 @@ export function buildEventCoverageMatrix({ visual_events = [], shots = [], known
     const required = list(event.required_visual_evidence).map(text).filter(Boolean)
     const coveredShots = shotList.filter((shot) => {
       const ids = [...list(shot.event_ids), shot.event_id].map(text).filter(Boolean)
-      return ids.includes(id)
+      return ids.includes(id) && (!text(event.scene_id) || text(shot.scene_id) === text(event.scene_id))
     })
-    const declaredEvidence = coveredShots.flatMap((shot) => [
-      ...list(shot.covered_evidence),
-      ...list(shot.visual_evidence),
-      ...list(shot.event_coverage?.[id]?.evidence),
-      shot.event_coverage?.[id]?.evidence,
-    ]).map(text).filter(Boolean)
     const promptEvidence = coveredShots.map((shot) => text([
       shot.action, shot.image_description, shot.visual_event, shot.narrative_purpose,
       ...(Array.isArray(shot.actions) ? shot.actions.map((action) => action?.description || action?.verb || "") : []),
     ].filter(Boolean).join(" ")))
-    const missingEvidence = required.filter((criterion) => !declaredEvidence.some((evidence) => evidence === criterion || evidence.includes(criterion))
-      && !promptEvidence.some((evidence) => evidence.includes(criterion)))
+    const missingEvidence = required.filter((criterion) => !promptEvidence.some((evidence) => evidence.includes(criterion)))
+    const linkedCharacters = new Set(coveredShots.flatMap((shot) => [...list(shot.character_ids), ...list(shot.subjects).map((item) => item?.asset_id || item?.id || item?.name)]).map(text))
+    const linkedProps = new Set(coveredShots.flatMap((shot) => [...list(shot.prop_ids), ...list(shot.props).map((item) => item?.prop_id || item?.asset_id || item?.id || item?.name)]).map(text))
+    for (const character of list(event.required_characters).map(text).filter(Boolean)) if (!linkedCharacters.has(character)) missingEvidence.push(`required_character:${character}`)
+    for (const prop of list(event.required_props).map(text).filter(Boolean)) if (!linkedProps.has(prop)) missingEvidence.push(`required_prop:${prop}`)
+    for (const action of list(event.required_actions).map(text).filter(Boolean)) if (!promptEvidence.some((evidence) => evidence.includes(action))) missingEvidence.push(`required_action:${action}`)
+    if (event.required !== false && !required.length) missingEvidence.push("事件缺少 required_visual_evidence")
+    if (text(event.scene_id) && !coveredShots.length && shotList.some((shot) => [...list(shot.event_ids), shot.event_id].map(text).includes(id))) {
+      missingEvidence.push(`事件镜头未绑定指定场景 ${text(event.scene_id)}`)
+    }
     return {
       event_id: id,
       event_index: index,
       description: text(event.description),
+      scene_id: text(event.scene_id),
       required: event.required !== false,
       shot_ids: coveredShots.map((shot) => text(shot.shot_id || shot.id)).filter(Boolean),
       required_evidence: required,

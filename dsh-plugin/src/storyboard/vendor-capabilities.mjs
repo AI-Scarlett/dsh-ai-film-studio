@@ -48,6 +48,10 @@ function validateProfiles(catalog) {
       const limit = profile.prompt_limits[mode]
       if (limit !== null && (!Number.isFinite(Number(limit)) || Number(limit) <= 0)) throw new Error(`vendors.json ${profile.id} has invalid prompt_limits.${mode}`)
     }
+    if (profile.adapter_contract !== undefined) {
+      const registered = profile.adapter_contract?.verified_modes
+      if (!Array.isArray(registered) || registered.some((mode) => !profile.modes.includes(mode)) || new Set(registered).size !== registered.length) throw new Error(`vendors.json ${profile.id} has invalid adapter_contract.verified_modes`)
+    }
     if (!/^https?:\/\//.test(String(profile.source_url)) || !/^\d{4}-\d{2}-\d{2}$/.test(String(profile.verified_at))) throw new Error(`vendors.json ${profile.id} has invalid source_url/verified_at`)
     for (const flag of ["supports_audio", "supports_start_end", "supports_timeline", "supports_multi_shot"]) if (typeof profile[flag] !== "boolean") throw new Error(`vendors.json ${profile.id} missing ${flag}`)
   }
@@ -57,27 +61,29 @@ function validateProfiles(catalog) {
 // Check actual request mapping against the saved channel contracts. This is an
 // offline adapter check only. It says nothing about successful generation.
 function adapterChecks(profile) {
-  const expected = {
-    "happywan@replicate":["alibaba/happywan","replicate","reference_image_urls"],
-    "wan27@aliyun-bailian":["wan2.7","aliyun-bailian","reference_images"],
-    "kling30@fal":["kling-video-v3","fal","reference_images"],
-  }[profile.id]
+  const contract = profile?.adapter_contract || {}
+  const registeredModes = new Set(contract.verified_modes || [])
+  const contractMatches = contract.model_id === profile?.model_id && contract.channel === profile?.channel
+    && JSON.stringify(contract.param_names || {}) === JSON.stringify(profile?.param_names || {})
   const checks = {}
   for (const mode of profile.modes || []) {
     const input={duration_sec:4,aspect_ratio:"9:16",resolution:profile.resolutions?.[0],prompt:"test"}
     const output={duration:4,aspect_ratio:"9:16",resolution:input.resolution,prompt:"test"}
     if (["i2v","start_end"].includes(mode)) input.first_frame_image=output.first_frame_image="first.png"
     if (mode==="start_end") input.last_frame_image=output.last_frame_image="last.png"
-    if (["ref_video","multi_ref"].includes(mode)) input.reference_images=output[expected?.[2]]=["identity.png"]
+    if (["ref_video","multi_ref"].includes(mode)) input.reference_images=["identity.png"]
     if (mode==="multi_shot") {
       delete input.prompt
       delete output.prompt
       input.multi_prompt=output.multi_prompt=[{prompt:"test",duration_sec:4}]
     }
     const actual=mapVendorRequest(profile,input)
-    const ok=expected && expected[0]===profile.model_id && expected[1]===profile.channel && !validateVendorProfile(profile).length &&
-      Object.keys(actual).length===Object.keys(output).length && Object.keys(output).every(k=>JSON.stringify(actual[k])===JSON.stringify(output[k]))
-    checks[mode]={adapter:!expected?"not_run":ok?"passed":"failed",limit:profile.prompt_limits?.[mode],counting:profile.prompt_counting}
+    const fixtures = { duration_sec:"duration", aspect_ratio:"aspect_ratio", resolution:"resolution", prompt:"prompt", first_frame_image:"first_frame_image", last_frame_image:"last_frame_image", reference_images:"reference_images", multi_prompt:"multi_prompt" }
+    const expectedKeys = Object.entries(fixtures).filter(([source,key]) => profile.param_names?.[key] && input[source] !== undefined).map(([,key]) => profile.param_names[key])
+    const keysMatch = expectedKeys.length === Object.keys(actual).length && expectedKeys.every((key) => Object.hasOwn(actual,key))
+    const verified = registeredModes.has(mode)
+    const ok=verified && contractMatches && keysMatch && !validateVendorProfile(profile).length && expectedKeys.every((key) => actual[key] !== undefined)
+    checks[mode]={adapter:!verified?"not_run":ok?"passed":"failed",limit:profile.prompt_limits?.[mode],counting:profile.prompt_counting}
   }
   return checks
 }

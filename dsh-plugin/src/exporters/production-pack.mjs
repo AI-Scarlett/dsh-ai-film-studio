@@ -240,8 +240,9 @@ function requiredSection(label, value, field) {
 }
 
 export function buildProductionPack(inputProject = {}, vendor = "happywan@replicate", options = {}) {
+  const deliveryKind = options.deliveryKind === "prompt_text" ? "prompt_text" : "api_request_package"
   const inherited = inheritProject(mergeStoryboard(inputProject, options.storyboard),options.crewOutputs,options.originalProject || inputProject)
-  const prompts = compileProjectPrompts(inherited, vendor, options)
+  const prompts = compileProjectPrompts(inherited, vendor, { ...options, deliveryKind })
   const reportRows = prompts.map(({shot_id,vendor_id,status,errors,warnings,preflight}) => ({shot_id,vendor_id,status,errors,warnings,preflight}))
   const failed = new Set(prompts.filter(item=>item.status!=="success").map(item=>item.shot_id))
   const meta = {
@@ -252,7 +253,7 @@ export function buildProductionPack(inputProject = {}, vendor = "happywan@replic
     retry_pending:prompts.filter(item=>item.status!=="success").map(item=>({shot_id:item.shot_id,vendor:item.vendor_id,status:"PENDING",errors:item.errors})),
   }
   const project = {...inherited,meta,storyboard_meta:meta}
-  const gate = evaluateDeliveryGate(project, prompts, { modality: options.modality || null, vendorProfile: capabilityFor(vendor), artifacts: options.artifacts || null })
+  const gate = evaluateDeliveryGate(project, prompts, { modality: options.modality || null, vendorProfile: capabilityFor(vendor), artifacts: options.artifacts || null, deliveryKind })
   const capability = modelCapability(capabilityFor(vendor) || {})
   const formal = gate.status === "ready"
   const screenplay = latest(project.screenplays)
@@ -264,12 +265,13 @@ export function buildProductionPack(inputProject = {}, vendor = "happywan@replic
     schema_version: "dsh-film-studio-pack/4.0",
     exported_at: new Date().toISOString(),
     pack_kind: gate.pack_kind,
+    delivery_kind: deliveryKind,
     draft: !formal,
     delivery_gate: gate,
     model_capability: capability,
     delivery_claims: {
       prompt_text: capability.deliverables.includes("prompt_text"),
-      api_request_package: capability.deliverables.includes("api_request_package"),
+      api_request_package: deliveryKind === "api_request_package" && capability.deliverables.includes("api_request_package"),
       provider_accepted: capability.provider_accepted,
       generation_validated: capability.generation_validated,
     },
@@ -346,7 +348,8 @@ export async function writeProductionPack(project, destination, vendor = "happyw
   finalProject.constraint_audit = await reviewDelivery(finalProject,pack.prompts,options)
   if (options.currentCrew && JSON.stringify(options.currentCrew()) !== JSON.stringify(options.crewOutputs))
     finalProject.inheritance_issues.push("导出期间岗位版本已变化，请重新审核")
-  const gate = evaluateDeliveryGate(finalProject,pack.prompts,{modality:options.modality,vendorProfile:capabilityFor(vendor),artifacts:options.artifacts || finalProject.artifacts || []})
+  const deliveryKind = options.deliveryKind === "prompt_text" ? "prompt_text" : "api_request_package"
+  const gate = evaluateDeliveryGate(finalProject,pack.prompts,{modality:options.modality,vendorProfile:capabilityFor(vendor),artifacts:options.artifacts || finalProject.artifacts || [],deliveryKind})
   pack.delivery_gate = gate
   pack.constraint_audit = finalProject.constraint_audit
   pack.draft = gate.status !== "ready"
@@ -355,7 +358,7 @@ export async function writeProductionPack(project, destination, vendor = "happyw
   pack.artifacts[0].content.gate_status = gate.status
   for (const item of pack.prompts) {
     item.submittable = !pack.draft
-    if (pack.draft) item.request = {}
+    if (pack.draft || deliveryKind === "prompt_text") item.request = {}
   }
   const name = (file) => markDraftFilename(file, pack.delivery_gate)
   const files = {

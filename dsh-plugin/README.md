@@ -2,7 +2,7 @@
 
 A standalone-by-default short-drama production workbench for DeepSeek Harness (DSH). It combines a visual sidebar, an embedded project backend, DSH-routed AI assistance, 12 virtual production roles, and a storyboard prompt workshop.
 
-**Current release: 0.10.29** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.29) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.29/dsh-ai-film-studio-0.10.29.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.29/dsh-ai-film-studio-0.10.29.zip.sha256) · MIT License
+**Current release: 0.10.30** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.30) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.30/dsh-ai-film-studio-0.10.30.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.30/dsh-ai-film-studio-0.10.30.zip.sha256) · MIT License
 
 
 - Repository: <https://github.com/AI-Scarlett/dsh-ai-film-studio>
@@ -31,13 +31,13 @@ The effective value for a field is character override first, then project defaul
 
 ## Install in DSH
 
-Use the official DSH plugin manager / GitHub bundle installation flow. For the 0.10.29 release, install the immutable version ref:
+Use the official DSH plugin manager / GitHub bundle installation flow. For the 0.10.30 release, install the immutable version ref:
 
 ```text
-github:AI-Scarlett/dsh-ai-film-studio#v0.10.29
+github:AI-Scarlett/dsh-ai-film-studio#v0.10.30
 ```
 
-Release assets and SHA-256 are listed at [the 0.10.29 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.29); the download archive does not itself install or mutate a DSH Profile.
+Release assets and SHA-256 are listed at [the 0.10.30 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.30); the download archive does not itself install or mutate a DSH Profile.
 
 If the installer accepts a URL, use:
 

@@ -22,7 +22,7 @@ test("the same Shot IR compiles with verified HappyWan, H3 and Kling request pro
     })
     const compiled = [
       compileShot(shot, { vendor: "happywan@replicate", modality: "start_end" }),
-      compileShot(shot, { vendor: "minimax-h3@api", modality: "start_end" }),
+      compileShot(shot, { vendor: "minimax-h3@api", modality: "start_end", deliveryKind: "prompt_text" }),
       compileShot(shot, { vendor: "kling30@fal", modality: "t2v" }),
     ]
     assert.ok(compiled.every((item) => item.status === "success" && item.preflight.ok))

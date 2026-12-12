@@ -42,6 +42,7 @@ export const ARTIFACT_TYPES = Object.freeze([
   "qc_report",
   "delivery_gate",
   "production_pack",
+  "crew_role_output",
 ])
 
 export function createArtifact({

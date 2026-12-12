@@ -78,10 +78,14 @@ export function validateActionPhases(phases, duration, { isSpecialDuration = fal
 
 export function timelinePolicyForDuration(durationSec, shot = {}) {
   const duration = Number(durationSec)
-  const complex = shot?.action_complexity === "complex" || Boolean(shot.handoff)
+  const actions = Array.isArray(shot.actions) ? shot.actions : []
+  const subjects = Array.isArray(shot.subjects) ? shot.subjects.filter((subject) => !["environment", "object", "prop", "vehicle", "voice"].includes(subject?.kind)) : []
+  const interactive = subjects.length > 1 && actions.some((action) => action && typeof action === "object" && action.actor_id)
+  const complex = shot?.action_complexity === "complex" || Boolean(shot.handoff) || actions.length > 1 || interactive
   if (!Number.isFinite(duration) || duration <= 0) return { mode: "optional", minPhases: 0 }
-  if (duration <= 3 && !complex) return { mode: "none", minPhases: 0 }
-  if (duration <= 5 && (!complex || duration > 3)) return { mode: "optional", minPhases: 0 }
+  if (complex) return { mode: "required", minPhases: 2 }
+  if (duration <= 3) return { mode: "none", minPhases: 0 }
+  if (duration <= 5) return { mode: "optional", minPhases: 0 }
   if (duration >= 8) return { mode: "required", minPhases: 2 }
   return { mode: "required", minPhases: 1 }
 }

@@ -14,6 +14,12 @@ import { modelCapability } from "../src/storyboard/vendor-capabilities.mjs"
 import { vendorCapabilities } from "../src/storyboard/vendor-capabilities.mjs"
 import { openProjectDb, recordRunMetric, summarizeRunMetrics } from "../src/project-db.mjs"
 import { StorageManager } from "../src/storyboard/storage.mjs"
+import { timelinePolicyForDuration } from "../src/storyboard/validate-shot.mjs"
+import { validateCameraMotion } from "../src/storyboard/shot-contract.mjs"
+import { CrewStore } from "../src/crew/store.mjs"
+import { compileShotPrompt } from "../src/storyboard/video-prompt-compiler.mjs"
+import { validShotIR } from "./fixtures/shot-ir.mjs"
+import { buildProductionPack } from "../src/exporters/production-pack.mjs"
 
 test("artifacts carry a versioned spec contract and content hash", () => {
   const content = { logline: "A child finds a letter" }
@@ -44,9 +50,18 @@ test("event coverage requires every declared visual proof and preserves ordered 
   const incomplete = buildEventCoverageMatrix({ visual_events, shots: [{ shot_id: "S1", event_id: "EV1", action: "Grandmother holds a bowl" }] })
   assert.equal(incomplete.ok, false)
   assert.equal(incomplete.missing_evidence.length, 2)
-  const complete = buildEventCoverageMatrix({ visual_events, shots: [{ shot_id: "S1", event_id: "EV1", visual_evidence: ["bowl moves from grandmother to child", "child receives the bowl"] }] })
+  const complete = buildEventCoverageMatrix({ visual_events, shots: [{ shot_id: "S1", event_id: "EV1", action: "bowl moves from grandmother to child and child receives the bowl" }] })
   assert.equal(complete.ok, true)
   assert.deepEqual(complete.coverage[0].shot_ids, ["S1"])
+})
+
+test("event coverage rejects missing evidence and wrong scene bindings", () => {
+  const visual_events = [{ event_id: "EV1", description: "A handoff", scene_id: "SCENE_1", required_visual_evidence: ["the child receives the bowl"] }]
+  const missing = buildEventCoverageMatrix({ visual_events, shots: [{ shot_id: "S1", scene_id: "SCENE_1", event_id: "EV1", action: "The bowl is on the table" }] })
+  assert.equal(missing.ok, false)
+  const wrongScene = buildEventCoverageMatrix({ visual_events, shots: [{ shot_id: "S1", scene_id: "SCENE_2", event_id: "EV1", action: "the child receives the bowl" }] })
+  assert.equal(wrongScene.ok, false)
+  assert.equal(wrongScene.coverage[0].covered, false)
 })
 
 test("structured continuity compares explicit character and prop state and honors scene cuts", () => {
@@ -58,6 +73,22 @@ test("structured continuity compares explicit character and prop state and honor
   assert.equal(report.ok, false)
   assert.deepEqual(report.issues.map((item) => item.field), ["posture", "holder"])
   assert.equal(checkContinuityStates([{ ...shots[0], scene_id: "A" }, { ...shots[1], scene_id: "B" }]).ok, true)
+})
+
+test("continuity rejects string states and missing entities", () => {
+  assert.equal(checkContinuityStates([{ end_state: "老人坐在椅子上" }, { shot_id: "S2", start_state: "老人坐在椅子上" }]).ok, false)
+  const result = checkContinuityStates([
+    { shot_id: "S1", end_state: { characters: { C1: { posture: "sitting" } } } },
+    { shot_id: "S2", start_state: { characters: {} } },
+  ])
+  assert.ok(result.issues.some((issue) => issue.field === "<missing>"))
+})
+
+test("complex action always requires a timeline and camera motion recognizes production moves", () => {
+  assert.equal(timelinePolicyForDuration(3, { actions: [{}, {}] }).mode, "required")
+  assert.equal(timelinePolicyForDuration(3, { handoff: {} }).minPhases, 2)
+  assert.deepEqual(validateCameraMotion({ camera: "无人机快速推近", camera_motion: { primary: "drone", secondary: "fast_push", relation: "simultaneous" } }), [])
+  assert.deepEqual(validateCameraMotion({ camera: "滑轨向左移动", camera_motion: { primary: "slider", relation: "simultaneous" } }), [])
 })
 
 test("delivery blocks unmapped shots and unknown asset references even without story events", () => {
@@ -86,10 +117,50 @@ test("model capability levels require evidence for each delivery tier", () => {
   const catalog = { version: 2, profiles: [base] }
   const promptProfile = { ...base, source_verified: true, prompt_template: "H3 prompt template" }
   assert.equal(modelCapability(promptProfile, catalog).level, "L1")
+  assert.deepEqual(modelCapability(promptProfile, catalog).deliverables, ["prompt_text"])
   const l3 = modelCapability({ ...promptProfile, provider_verification: { status: "accepted", verified_at: "2026-12-12", evidence_url: "https://vendor.example/test" } }, catalog)
   assert.equal(l3.level, "L3")
   const l4 = modelCapability({ ...promptProfile, generation_verification: { status: "validated", sample_count: 3, verified_at: "2026-12-12", evidence_url: "https://vendor.example/samples", quality_standard: "benchmark-v1" } }, catalog)
   assert.equal(l4.level, "L4")
+})
+
+test("L1 models compile formal prompt text without creating an API request", () => {
+  const text = compileShotPrompt({ ...validShotIR(), first_frame_image: "/tmp/first.png", last_frame_image: "/tmp/last.png" }, {
+    vendor: "minimax-h3@api", modality: "start_end", deliveryKind: "prompt_text",
+  })
+  assert.equal(text.status, "success", JSON.stringify(text.errors))
+  assert.ok(text.compiled_prompt.length > 0)
+  assert.deepEqual(text.request, {})
+  const api = compileShotPrompt({ ...validShotIR(), first_frame_image: "/tmp/first.png", last_frame_image: "/tmp/last.png" }, {
+    vendor: "minimax-h3@api", modality: "start_end", deliveryKind: "api_request_package",
+  })
+  assert.equal(api.status, "failed")
+  assert.deepEqual(api.request, {})
+})
+
+test("production pack gate separates H3 prompt text from API package delivery", () => {
+  const project = { project_id: "p1", name: "demo", brief: "demo", shots: [{ ...validShotIR(), first_frame_image: "/tmp/first.png", last_frame_image: "/tmp/last.png" }] }
+  const promptPack = buildProductionPack(project, "minimax-h3@api", { modality: "start_end", deliveryKind: "prompt_text" })
+  assert.equal(promptPack.delivery_kind, "prompt_text")
+  assert.equal(promptPack.delivery_claims.api_request_package, false)
+  assert.deepEqual(promptPack.prompts[0].request, {})
+  assert.ok(promptPack.prompts[0].compiled_prompt.length > 0)
+  assert.ok(!promptPack.delivery_gate.hard_failures.some((item) => item.includes("不允许正式交付提示词文本")))
+  const apiPack = buildProductionPack(project, "minimax-h3@api", { modality: "start_end" })
+  assert.ok(apiPack.delivery_gate.hard_failures.some((item) => item.includes("不允许正式交付 API 请求包")))
+})
+
+test("crew outputs are registered in the shared artifact table", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "film-crew-registry-"))
+  try {
+    const store = await new CrewStore({ dataDir: dir }).open()
+    await store.save("p1", "01", { status: "REVIEW", data: { summary: "ready" }, source_ids: { upstream: [] } }, 0)
+    const row = store.db.prepare("SELECT artifact_type,status,version FROM artifacts WHERE project_id=? AND artifact_id=?").get("p1", "crew:p1:01")
+    assert.deepEqual({ ...row }, { artifact_type: "crew_role_output", status: "pending_review", version: 1 })
+    store.db.close()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test("token and cost metrics distinguish unknown from observed values", async () => {

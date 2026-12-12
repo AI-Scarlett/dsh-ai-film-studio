@@ -9,14 +9,21 @@ const EMOTION_ONLY_ACTION = /(认真写字|伤心地走开|激烈打斗|优雅�
 const TRANSITION_TERMS = /(硬切|叠化|淡入淡出|闪回|蒙太奇|分屏|时间跳跃|上一镜|下一镜|\d+小时前|\d+小时后)/u
 
 export const CAMERA_MOVEMENTS = Object.freeze([
-  ["push", /(缓推|推镜|推近|推进|dolly\s*in|push\s*in)/iu],
+  ["fast_push", /(快速推|急推|fast\s+push[- ]?in|rapid\s+push[- ]?in)/iu],
+  ["slow_push", /(缓慢推|慢推|slow\s+push[- ]?in)/iu],
+  ["push", /(缓推|推镜|(?<!缓慢)(?<!快速)(?<!急)推近|推进|dolly\s*in|push\s*in)/iu],
   ["pull", /(拉远|后拉|dolly\s*out|pull\s*out)/iu],
   ["pan", /(横摇|摇摄|\bpan(?:\s+(?:left|right))?\b)/iu],
+  ["handheld_track", /(手持跟拍|handheld\s+tracking)/iu],
+  ["slider", /(滑轨|slider)/iu],
+  ["dolly", /(轨道车|dolly)/iu],
   ["track", /(横移|跟移|tracking|truck\s*(?:left|right)?)/iu],
   ["tilt", /(上摇|下摇|\btilt(?:\s+(?:up|down))?\b)/iu],
   ["orbit", /(环绕|绕拍|\borbit\b|arc\s*around)/iu],
   ["follow", /(跟拍|跟随|\bfollow(?:\s+shot)?\b)/iu],
   ["crane", /(升降|摇臂|\bcrane(?:\s+(?:up|down))?\b|\bjib\b)/iu],
+  ["drone", /(无人机|\bdrone\b)/iu],
+  ["aerial", /(航拍|空中俯拍|\baerial\b)/iu],
   ["zoom", /(变焦|推焦|拉焦|\bzoom(?:\s+(?:in|out))?\b)/iu],
   ["dutch", /(荷兰角|倾斜角|dutch\s*(?:angle|tilt)?)/iu],
   ["whip", /(甩镜|快摇|whip\s*pan)/iu],
@@ -24,7 +31,7 @@ export const CAMERA_MOVEMENTS = Object.freeze([
   ["rack_focus", /(移焦|跟焦|焦点转移|rack\s*focus|pull\s*focus)/iu],
 ])
 
-const STABILIZER_PATTERN = /(手持|稳定器|斯坦尼康|滑轨|handheld|steadicam|gimbal|slider)/iu
+const STABILIZER_PATTERN = /(手持|稳定器|斯坦尼康|handheld|steadicam|gimbal)/iu
 
 const UNPUNCTUATED_ACTION_VERBS = /(走到|放在|起身|站起|坐下|拿起|放下|端起|推开|拉开|关上|打开|转身|回头|低头|抬头|走开|走进|走出|走向|跑向|伸手|递给|接过|收起|掀开|按住|扶住|拍下|举起|指向|挥手|点头|摇头|拥抱|推倒|拔出|刺向|跳跃|弯腰|跪下|躺下|放进|取出|推到|展开)/gu
 
@@ -80,7 +87,7 @@ export function validateCameraMotion(shot = {}) {
   if (!["simultaneous","sequential"].includes(relation)) errors.push("camera_motion.relation 必须为 simultaneous 或 sequential")
   const camera = textOf(shot.camera || shot.camera_movement).replace(STABILIZER_PATTERN," ")
   const moves=CAMERA_MOVEMENTS.filter(([,pattern])=>pattern.test(camera)).map(([key])=>key)
-  const normalized=key=>key==="follow" ? "track":key
+  const normalized=key=>key==="follow" ? "track":["slow_push","fast_push"].includes(key) ? "push":key
   const all=new Set([...moves,primary,secondary].filter(Boolean).map(normalized))
   if (all.has("static") && all.size>1) errors.push("固定机位不能与移动运镜并用")
   if (all.size>2 || motion.tertiary || moves.some(key=>![primary,secondary].map(normalized).includes(normalized(key)))) errors.push("camera must contain one primary movement and at most one declared secondary move")

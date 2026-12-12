@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.30
+
+- Separate formal prompt text from API request package eligibility using model capability levels; L1 can export text-only prompts and carries no API request payload.
+- Require visual evidence and scene binding for each core story event, validate structured character and prop continuity states, and approve i2v first frames.
+- Add condition-based timelines and registered aerial, drone, slider, dolly, and fast/slow push camera movements; check posture conflicts per actor in multi-person shots.
+- Move verified adapter contracts into model profiles and write crew role outputs into the shared SQLite Artifact Registry with version dependencies.
+- Ignore superseded historical artifact versions when the delivery gate checks current stale state.
+- Add regression coverage for L1 delivery, event evidence, continuity, motion/timeline rules, and crew artifact registration.
+
 ## 0.10.25
 
 - Add structured Shot IR intent rules and a dedicated prompt body compiler so generated prompts follow normalized actions, posture, state locks, dialogue, and vendor limits.

@@ -43,7 +43,7 @@ function collectKnownAssetIds(assets) {
   return ids
 }
 
-export function evaluateDeliveryGate(project = {}, compiled = [], { modality = null, vendorProfile = null, artifacts = null } = {}) {
+export function evaluateDeliveryGate(project = {}, compiled = [], { modality = null, vendorProfile = null, artifacts = null, deliveryKind = "api_request_package" } = {}) {
   const shots = (Array.isArray(project.shots) ? project.shots : []).map((source) => {
     const nested = !source.field_sources && source?.parameters?.storyboard && typeof source.parameters.storyboard === "object"
       ? source.parameters.storyboard
@@ -60,7 +60,12 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   const effectiveModality = String(modality || project.delivery_modality || shots[0]?.ai_mode || "start_end")
   const frameReq = FRAME_REQUIREMENTS[effectiveModality] || FRAME_REQUIREMENTS.start_end
 
-  if (vendorProfile && vendorProfile.deliverable === false) {
+  const capability = vendorProfile?.capability || null
+  const promptTextAllowed = deliveryKind === "prompt_text" && capability?.deliverables?.includes("prompt_text")
+  const apiPackageAllowed = capability ? capability.deliverables?.includes("api_request_package") === true : vendorProfile?.deliverable !== false
+  if (deliveryKind === "prompt_text" && !promptTextAllowed) failures.push("目标模型能力等级不允许正式交付提示词文本")
+  if (deliveryKind !== "prompt_text" && !apiPackageAllowed) failures.push("目标模型能力等级不允许正式交付 API 请求包")
+  if (!capability && vendorProfile && vendorProfile.deliverable === false && deliveryKind !== "prompt_text") {
     failures.push(`目标厂商 ${vendorProfile.id || vendorProfile.name || "unknown"} 当前不可正式交付`)
   }
 
@@ -131,7 +136,8 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     if (!item?.structured_review?.passed) failures.push("镜头 "+id+" 结构意图检查未通过")
     if (item?.semantic_review?.status !== "passed") failures.push("镜头 "+id+" 独立语义复审未通过")
     if (item?.asset_manifest?.length && (!item.asset_delivery?.ready || !item.asset_manifest.every(asset => asset.archive_only ? asset.delivery?.status==="archived" : asset.delivery?.status === "verified" && Date.parse(asset.delivery.expires_at) > Date.now()))) failures.push("镜头 "+id+" 素材未就绪或已过期")
-    if (item?.preflight?.ok !== true) failures.push(`镜头 ${id || "unknown"} 厂商预检未通过`)
+    if (deliveryKind !== "prompt_text" && item?.preflight?.ok !== true) failures.push(`镜头 ${id || "unknown"} 厂商预检未通过`)
+    if (deliveryKind === "prompt_text" && !String(item?.compiled_prompt || item?.prompt || "").trim()) failures.push(`镜头 ${id || "unknown"} 缺少可交付提示词文本`)
   }
 
   const assets = project.assets
@@ -162,8 +168,20 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     if (seen.has(id)) failures.push(`镜头 ID 重复：${id}`)
     seen.add(id)
     if (!hasText(shot.beat_id)) failures.push(`镜头 ${id} 缺少 beat_id`)
-    if (!hasText(shot.start_state)) failures.push(`镜头 ${id} 缺少 start_state`)
-    if (!hasText(shot.end_state)) failures.push(`镜头 ${id} 缺少 end_state`)
+    if (!shot.start_state || typeof shot.start_state !== "object" || Array.isArray(shot.start_state) || !Object.keys(shot.start_state).length) failures.push(`镜头 ${id} start_state 必须是非空结构化对象`)
+    if (!shot.end_state || typeof shot.end_state !== "object" || Array.isArray(shot.end_state) || !Object.keys(shot.end_state).length) failures.push(`镜头 ${id} end_state 必须是非空结构化对象`)
+    for (const [boundary, state] of [["start_state", shot.start_state], ["end_state", shot.end_state]]) {
+      if (!state || typeof state !== "object" || Array.isArray(state)) continue
+      const characterIds = [...new Set([...(shot.character_ids || []), ...(shot.subjects || []).filter((subject) => subject?.kind !== "environment").map((subject) => subject?.asset_id || subject?.id).filter(Boolean)].map(String))]
+      for (const characterId of characterIds) {
+        const characterState = state.characters?.[characterId]
+        if (!characterState || typeof characterState !== "object" || !hasText(characterState.position_facing || characterState.position) || !hasText(characterState.posture) || !Object.hasOwn(characterState, "held_props")) failures.push(`镜头 ${id} ${boundary} 缺少人物 ${characterId} 的站位、姿态或持物状态`)
+      }
+      for (const propId of [...new Set((shot.prop_ids || []).map(String))]) {
+        const propState = state.props?.[propId]
+        if (!propState || typeof propState !== "object" || !Object.hasOwn(propState, "holder") || !hasText(propState.position) || !hasText(propState.state)) failures.push(`镜头 ${id} ${boundary} 缺少道具 ${propId} 的持有人、位置或状态`)
+      }
+    }
     if (shot.placeholder_anchors || shot.missing_anchors) failures.push(`镜头 ${id} 有占位锚点`)
     if (!byShot.has(id)) failures.push(`镜头 ${id} 缺少成功的厂商编译包`)
     if (shot.generation_status === "blocked") failures.push(`镜头 ${id} 处于 blocked 状态`)
@@ -200,6 +218,10 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
       }
       if (frame.file_verified === false) failures.push(`镜头 ${id} ${label} 文件缺失或完整性校验失败`)
       if (frame.review_status !== "approved") failures.push(`镜头 ${id} ${label} 尚未通过人工检查`)
+    }
+    if (effectiveModality === "i2v") {
+      const first = latestFrame("start")
+      if (!first || first.review_status !== "approved") failures.push(`镜头 ${id} i2v 首帧必须存在且已批准`)
     }
     if (frameReq.frames.includes("start") && frameReq.frames.includes("end")) {
       const start = latestFrame("start")
@@ -241,7 +263,13 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   }
 
   if (Array.isArray(artifacts)) {
+    const latestArtifacts = new Map()
     for (const artifact of artifacts) {
+      const key = String(artifact?.artifact_id || artifact?.artifact_type || "")
+      const current = latestArtifacts.get(key)
+      if (!current || Number(artifact?.version || 0) > Number(current.version || 0)) latestArtifacts.set(key, artifact)
+    }
+    for (const artifact of latestArtifacts.values()) {
       if (artifact?.status === "stale") {
         failures.push(`工件 ${artifact.artifact_id || artifact.artifact_type} 处于 stale 状态，需重新生成`)
       } else if (artifact?.status === "blocked") {
@@ -262,6 +290,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     status: ready ? "ready" : "blocked",
     pack_kind: ready ? "formal" : "draft_preview",
     modality: effectiveModality,
+    delivery_kind: deliveryKind,
     event_coverage: eventCoverage,
     continuity,
     hard_failures: uniqueFailures,

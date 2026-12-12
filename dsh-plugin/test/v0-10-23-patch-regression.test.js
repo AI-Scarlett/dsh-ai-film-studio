@@ -84,7 +84,7 @@ function makeFormalProject({ modality = "t2v", shots = null, frameImages = [] } 
         { id: "CHAR_001", name: "林晚", status: "approved" },
         { id: "C1", name: "Lin", status: "approved" },
       ],
-      scenes: [{ id: "SCENE_01", name: "老茶馆室内", status: "approved" }],
+      scenes: [{ id: "SCENE_01", name: "老茶馆室内", status: "approved" }, { id: "SCENE_02", name: "雨夜巷口", status: "approved" }],
       props: [{ id: "PROP_001", name: "铜壶", status: "approved" }],
     },
     shots: shotList,
@@ -305,7 +305,7 @@ test("P2 (Ch 7): 19 artifact types, recursive invalidation on screenplay v2, dia
 
     const cov = buildEventCoverageMatrix({
       visual_events: validBible().visual_events,
-      shots: [{ shot_id: "SHOT_001", event_id: "EV_01", character_ids: ["CHAR_001"], scene_id: "SCENE_01" }],
+      shots: [{ shot_id: "SHOT_001", event_id: "EV_01", character_ids: ["C1"], scene_id: "SCENE_01", action: "Lin points toward the closed door" }],
       knownAssets: project.assets,
     })
     assert.equal(cov.ok, false)
@@ -358,6 +358,10 @@ test("P3 (Ch 8): job interruption recovery, generation feedback loop, extended m
       first_frame_image: { file: frameFile },
       last_frame_image: { file: frameFile },
     }))
+    for (const shot of tenShots) {
+      shot.start_state.characters.C1.right_hand = "pointing at the closed door"
+      shot.end_state.characters.C1.right_hand = "pointing at the closed door"
+    }
     const frames = tenShots.flatMap((s) => [
       { shot_id: s.shot_id, boundary: "start", file: frameFile, sha256: sha, mime_type: "image/png", bytes: pngBytes.length, width: 1024, height: 1024, file_verified: true, review_status: "approved" },
       { shot_id: s.shot_id, boundary: "end", file: frameFile, sha256: sha, mime_type: "image/png", bytes: pngBytes.length, width: 1024, height: 1024, file_verified: true, review_status: "approved" },

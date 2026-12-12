@@ -21,7 +21,7 @@ export const STORY_BIBLE_JSON_SCHEMA = Object.freeze({
         era_dialogue_rules: { type: "object", additionalProperties: false, required: ["register", "forbidden_terms"], properties: { register: { type: "string", minLength: 1 }, forbidden_terms: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } },
       } },
       five_act_narrative: { type: "object", required: ACT_KEYS, properties: Object.fromEntries(ACT_KEYS.map((key) => [key, { type: "string" }])) },
-      visual_events: { type: "array", minItems: 1, items: { type: "object", required: ["event_id", "description", "scene_id"], properties: { event_id: { type: "string", minLength: 1 }, description: { type: "string", minLength: 1 }, scene_id: { type: "string", minLength: 1 } } } },
+      visual_events: { type: "array", minItems: 1, items: { type: "object", required: ["event_id", "description", "scene_id", "importance", "required_visual_evidence", "required_characters", "required_props", "required_actions", "preconditions", "end_state"], properties: { event_id: { type: "string", minLength: 1 }, description: { type: "string", minLength: 1 }, scene_id: { type: "string", minLength: 1 }, importance: { type: "string", enum: ["core", "major", "supporting"] }, required_visual_evidence: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } }, required_characters: { type: "array", items: { type: "string" } }, required_props: { type: "array", items: { type: "string" } }, required_actions: { type: "array", items: { type: "string" } }, preconditions: { type: "object" }, end_state: { type: "object" } } } },
     },
   },
 })
@@ -117,6 +117,13 @@ function stringList(value) { return Array.isArray(value) ? value.map((item) => S
 export function validateStoryBible(bible, input = {}) {
   const errors = [], budget = bible?.project_setup?.budget_lock || storyBudget(input), assets = bible?.world_and_assets || {}
   const characters = Array.isArray(assets.characters) ? assets.characters : [], scenes = Array.isArray(assets.core_scenes) ? assets.core_scenes : [], props = Array.isArray(assets.core_props) ? assets.core_props : [], acts = bible?.five_act_narrative || {}
+  for (const [index, event] of (Array.isArray(bible?.visual_events) ? bible.visual_events : []).entries()) {
+    const field = `visual_events[${index}]`
+    for (const key of ["event_id", "description", "scene_id", "importance"]) if (!String(event?.[key] || "").trim()) errors.push({ code: "SCHEMA", field: `${field}.${key}`, message: `剧情事件缺少 ${key}` })
+    if (!Array.isArray(event?.required_visual_evidence) || !event.required_visual_evidence.some((item) => String(item || "").trim())) errors.push({ code: "SCHEMA", field: `${field}.required_visual_evidence`, message: "核心剧情事件必须列出可见证据" })
+    for (const key of ["required_characters", "required_props", "required_actions"]) if (!Array.isArray(event?.[key])) errors.push({ code: "SCHEMA", field: `${field}.${key}`, message: `${key} 必须为数组` })
+    for (const key of ["preconditions", "end_state"]) if (!event?.[key] || typeof event[key] !== "object" || Array.isArray(event[key])) errors.push({ code: "SCHEMA", field: `${field}.${key}`, message: `${key} 必须为结构化对象` })
+  }
   if (!bible?.project_setup?.logline) errors.push({ code: "SCHEMA", field: "project_setup.logline", message: "缺少 logline" })
   const era = bible?.era_env_lock || {}
   for (const field of ["exact_era", "region_and_climate", "social_class_env", "visual_tone"]) {

@@ -680,6 +680,7 @@ export function createLocalBackend(config = {}) {
       const written = await writeProductionPack(project, destination, body?.vendor || "happywan@replicate", {
         ...runtime,signal,
         modality: body?.modality || "t2v",
+        deliveryKind: body?.delivery_kind === "prompt_text" ? "prompt_text" : "api_request_package",
         frameImageRoot,
         artifacts,
       })

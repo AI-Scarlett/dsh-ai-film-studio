@@ -87,6 +87,7 @@ export function compileShotPrompt(shot, {
   catalog,
   aspect = "9:16",
   assets = {},
+  deliveryKind = "api_request_package",
 } = {}) {
   const capability = capabilityFor(vendor, catalog)
   const warnings = []
@@ -102,6 +103,10 @@ export function compileShotPrompt(shot, {
   const transformed = []
   const dropped = []
   const mode = normalizeModality(modality) || "t2v"
+  const capabilityTier = capability?.capability?.level || ""
+  const promptTextOnly = deliveryKind === "prompt_text" && capability?.capability?.deliverables?.includes("prompt_text")
+  if (deliveryKind === "prompt_text" && !promptTextOnly) errors.push("该模型等级不允许正式交付提示词文本")
+  if (deliveryKind !== "prompt_text" && capabilityTier && !capability.capability.deliverables.includes("api_request_package")) errors.push("该模型等级不允许交付 API 请求包")
   const lang = capability?.lang || ""
   const language = languageProfile(lang)
   if (capability && !language) errors.push(`vendors.json ${vendor} uses unregistered language ${lang || "<empty>"}`)
@@ -269,8 +274,10 @@ export function compileShotPrompt(shot, {
       ? [{ prompt: compiledPrompt, duration_sec: duration }]
       : undefined,
   }
-  const preflightResult = preflight(capability, requestValues)
-  errors.push(...preflightResult.errors)
+  const preflightResult = promptTextOnly
+    ? { ok: true, status: "not_required_for_prompt_text", errors: [], checked_at: new Date().toISOString(), profile_id: capability.id }
+    : preflight(capability, requestValues)
+  if (!promptTextOnly) errors.push(...preflightResult.errors)
   const mapFile = (item) => typeof item === "string" ? item : (item?.file || item?.path || item?.url || "")
   const compiledRequest = mapVendorRequest(capability, {
     ...requestValues,
@@ -280,10 +287,10 @@ export function compileShotPrompt(shot, {
     first_frame_image: mapFile(requestValues.first_frame_image),
     last_frame_image: mapFile(requestValues.last_frame_image),
   })
-  for (const field of capability.required_request_fields || []) {
+  for (const field of promptTextOnly ? [] : capability.required_request_fields || []) {
     if (compiledRequest[field] === undefined || compiledRequest[field] === null || compiledRequest[field] === "") errors.push(`request missing required field ${field}`)
   }
-  for (const field of capability.required_request_sources || []) {
+  for (const field of promptTextOnly ? [] : capability.required_request_sources || []) {
     const source = field === "duration" ? "duration_sec" : field
     if (requestValues[source] === undefined || requestValues[source] === null || requestValues[source] === "") errors.push(`request input missing required field ${source}`)
   }
@@ -291,8 +298,8 @@ export function compileShotPrompt(shot, {
   if (mode === "v2v" && !requestValues.reference_videos.length) errors.push("v2v 缺少来源视频")
   const status = errors.length ? "failed" : "success"
   const deliverablePrompt = status === "success" ? compiledPrompt : ""
-  const deliverableRequest = status === "success" ? compiledRequest : {}
-  const request = status === "success" ? { model: capability.model_id, ...deliverableRequest } : {}
+  const deliverableRequest = status === "success" && !promptTextOnly ? compiledRequest : {}
+  const request = status === "success" && !promptTextOnly ? { model: capability.model_id, ...deliverableRequest } : {}
   return {
     compilation_id: `CMP_${createHash("sha1").update(`${vendor}:${mode}:${shot?.shot_id || ""}:${compiledPrompt}`).digest("hex").slice(0, 10)}`,
     source_prompt_id: shot?.prompt_id || shot?.shot_id || "",
@@ -312,6 +319,7 @@ export function compileShotPrompt(shot, {
     },
     duration_sec: duration,
     modality: mode,
+    delivery_kind: promptTextOnly ? "prompt_text" : "api_request_package",
     negative_prompt: requestValues.negative_prompt,
     request,
     text_overlay:shot.text_in_frame ? {text:shot.text_in_frame,delivery:shot.text_delivery} : null,
@@ -327,7 +335,7 @@ export function compileShotPrompt(shot, {
       ...(requestValues.first_frame_image ? [{ label: "First frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.first_frame_image === "string" ? shot.first_frame_image : shot.first_frame_image.file, role: "start_frame", sha256: shot.first_frame_sha256 || "" }] : []),
       ...(requestValues.last_frame_image ? [{ label: "Last frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.last_frame_image === "string" ? shot.last_frame_image : shot.last_frame_image.file, role: "end_frame", sha256: shot.last_frame_sha256 || "" }] : []),
     ],
-    preflight: { ...preflightResult, ok: errors.length === 0, status: errors.length ? "failed" : "success", errors: [...new Set(errors)] },
+    preflight: { ...preflightResult, ok: promptTextOnly ? status === "success" : errors.length === 0, status: promptTextOnly ? preflightResult.status : errors.length ? "failed" : "success", errors: [...new Set(promptTextOnly ? errors : [...(preflightResult.errors || []), ...errors])] },
     shot_contract: shotContract,
     prompt_measure: { ...promptMeasure,...stats },
     vendor_evidence: capability.evidence,
@@ -362,6 +370,7 @@ export function compileProjectPrompts(project, vendor = "happywan@replicate", op
     audioMode: options.audioMode || shot.audio_mode || project?.storyboard_settings?.audio_mode || "native_sync",
     aspect: options.aspect || project?.storyboard_settings?.aspect_ratio || "9:16",
     assets: project?.assets || {},
+    deliveryKind: options.deliveryKind || "api_request_package",
     })
   })
 }
