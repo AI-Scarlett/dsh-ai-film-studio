@@ -4,7 +4,7 @@
 
 **AI 短剧生产工作台**：作为 DSH 侧边栏插件，为从故事构思、剧本创作到分镜提示词提供连贯的可视化制作流程。默认在 DSH Host 内运行项目后端，不要求另起网关服务。
 
-**最新版本：0.10.28** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.28) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.28/dsh-ai-film-studio-0.10.28.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.28/dsh-ai-film-studio-0.10.28.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.28/release/0.10.28/manifest.json) · MIT License
+**最新版本：0.10.29** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.29) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.29/dsh-ai-film-studio-0.10.29.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.29/dsh-ai-film-studio-0.10.29.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.29/release/0.10.29/manifest.json) · MIT License
 
 
 > 仓库名是 `dsh-ai-film-studio`（不是 `app-ai-film-studio`）。本仓库根目录是可安装的 DSH Bundle；插件实现位于 [`dsh-plugin/`](dsh-plugin/)。

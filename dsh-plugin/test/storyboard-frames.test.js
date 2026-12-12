@@ -203,7 +203,7 @@ test("production package copies approved frames and writes per-shot files withou
     const bundleText = await readFile(written.files.json, "utf8")
     assert.equal(bundleText.includes(dir), false)
     const promptDirectory = written.files.prompts
-    assert.ok(promptDirectory.endsWith("/07_prompts/happywan@replicate"))
+    assert.ok(promptDirectory.replaceAll("\\", "/").endsWith("/07_prompts/happywan@replicate"))
     const promptName = `S1${written.pack.draft ? ".DRAFT" : ""}.prompt.txt`
     assert.match(await readFile(join(promptDirectory, promptName), "utf8"), /hard cuts|无字幕|no subtitles/iu)
     assert.ok(await readFile(join(written.files.root, "04_shots", "S1.json"), "utf8"))

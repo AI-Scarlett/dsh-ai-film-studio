@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { removeTempDir as rm } from "./helpers/temp-cleanup.mjs"
+import { mkdtemp, readFile } from "node:fs/promises"
 import { deflateSync } from "node:zlib"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
