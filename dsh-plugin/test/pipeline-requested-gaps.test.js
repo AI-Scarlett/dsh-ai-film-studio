@@ -1,3 +1,4 @@
+import { removeTempDir as rm } from "./helpers/temp-cleanup.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { detectDeterministicFindings } from "../src/production-constraints.mjs"
@@ -7,7 +8,7 @@ import { CrewStore } from "../src/crew/store.mjs"
 import { runCrewRole } from "../src/crew/runner.mjs"
 import { normalizeAssets } from "../src/storyboard/engine.mjs"
 import { compileShotPrompt } from "../src/storyboard/video-prompt-compiler.mjs"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 

@@ -1,3 +1,4 @@
+import { removeTempDir as rm } from "./helpers/temp-cleanup.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
 import { Readable } from "node:stream"
@@ -719,7 +720,7 @@ test("a screenplay decomposition also runs as a background job", async () => {
 })
 
 test("automatic screenplay postflight audit is persisted by project before the job completes", async () => {
-  const { mkdtemp, readFile, rm } = await import("node:fs/promises")
+  const { mkdtemp, readFile } = await import("node:fs/promises")
   const { join } = await import("node:path")
   const { tmpdir } = await import("node:os")
   const dir = await mkdtemp(join(tmpdir(), "film-ai-audit-job-"))

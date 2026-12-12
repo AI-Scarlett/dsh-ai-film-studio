@@ -1,6 +1,7 @@
+import { removeTempDir as rm } from "./helpers/temp-cleanup.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { validShotIR } from "./fixtures/shot-ir.mjs"

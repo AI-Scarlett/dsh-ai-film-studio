@@ -1,6 +1,7 @@
+import { removeTempDir as rm } from "./helpers/temp-cleanup.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createArtifact } from "../src/artifact-contracts.mjs"
