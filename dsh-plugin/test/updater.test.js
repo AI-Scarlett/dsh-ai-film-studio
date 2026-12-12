@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, win32 as win32Path } from "node:path"
 
 import {
   DEFAULT_UPDATE_REPO,
@@ -106,6 +106,28 @@ test("resolveDshCli locates the official DSH CLI under DSH_HOME and app resource
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
+test("resolveDshCli uses Windows executable names and native resource paths", () => {
+  const localAppData = win32Path.join("C:\\Users\\producer", "AppData", "Local")
+  const resources = win32Path.join("C:\\Program Files", "DeepSeek Harness", "resources")
+  const expected = win32Path.join(resources, "runtime", "cli", "bin", "dsh.exe")
+  assert.equal(resolveDshCli({
+    dshHome: win32Path.join("C:\\Users\\producer", ".dsh"),
+    env: { LOCALAPPDATA: localAppData, PATH: "C:\\Windows\\System32;C:\\Tools" },
+    resourcesPath: resources,
+    exists: (path) => path === expected,
+    platform: "win32",
+  }), expected)
+
+  const localInstall = win32Path.join(localAppData, "Programs", "DeepSeek Harness", "resources", "runtime", "cli", "bin", "dsh.exe")
+  assert.equal(resolveDshCli({
+    dshHome: win32Path.join("C:\\Users\\producer", ".dsh"),
+    env: { LOCALAPPDATA: localAppData },
+    resourcesPath: "",
+    exists: (path) => path === localInstall,
+    platform: "win32",
+  }), localInstall)
+})
+
 test("release resolver pins the latest stable tag and treats malformed metadata as blocked", async () => {
   const pinned = resolvePinnedUpdateSpec({ release: { tag_name: "v0.10.21", draft: false, prerelease: false }, currentVersion: "0.10.18" })
   assert.deepEqual(pinned, { upToDate: false, version: "0.10.21", tag: "v0.10.21", spec: `${DEFAULT_UPDATE_REPO}#v0.10.21` })
@@ -116,6 +138,47 @@ test("release resolver pins the latest stable tag and treats malformed metadata 
   const latest = await resolveLatestUpdate({ currentVersion: "0.10.18", fetchImpl: updateFetch({ tag_name: "v0.10.21", draft: false, prerelease: false, html_url: "https://github.com/example/release" }) })
   assert.equal(latest.spec, `${DEFAULT_UPDATE_REPO}#v0.10.21`)
   assert.equal(latest.commit, PINNED_SHA)
+})
+
+test("latest release lookup falls back to the GitHub redirect and git tag when API fetch fails", async () => {
+  const requests = []
+  const fetchImpl = async (url) => {
+    requests.push(String(url))
+    if (new URL(url).hostname === "api.github.com") {
+      throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connection reset"), { code: "ECONNRESET" }) })
+    }
+    return {
+      ok: true,
+      status: 200,
+      url: "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.23",
+      json: async () => ({}),
+    }
+  }
+  const gitCalls = []
+  const execFileImpl = (command, args, options, callback) => {
+    gitCalls.push({ command, args, options })
+    callback(null, `${"f".repeat(40)}\trefs/tags/v0.10.23\n${PINNED_SHA}\trefs/tags/v0.10.23^{}\n`, "")
+  }
+  const result = await resolveLatestUpdate({ fetchImpl, execFileImpl, currentVersion: "0.10.22" })
+  assert.equal(result.version, "0.10.23")
+  assert.equal(result.tag, "v0.10.23")
+  assert.equal(result.commit, PINNED_SHA)
+  assert.equal(result.htmlUrl, "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.23")
+  assert.equal(requests.some((url) => url === "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest"), true)
+  assert.equal(gitCalls.length, 1)
+  assert.equal(gitCalls[0].command, "git")
+  assert.deepEqual(gitCalls[0].args, ["ls-remote", "https://github.com/AI-Scarlett/dsh-ai-film-studio.git", "refs/tags/v0.10.23", "refs/tags/v0.10.23^{}"])
+  assert.equal(gitCalls[0].options.shell, false)
+})
+
+test("latest release lookup explains both network paths when API and redirect fail", async () => {
+  await assert.rejects(() => resolveLatestUpdate({
+    currentVersion: "0.10.22",
+    fetchImpl: async () => { throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connection reset"), { code: "ECONNRESET" }) }) },
+  }), (error) => error.code === "RELEASE_LOOKUP_FAILED"
+    && error.message.includes("ECONNRESET")
+    && error.message.includes("releases/latest fallback failed")
+    && error.message.includes("fixed release"))
 })
 
 test("executePluginUpdate pins and installs the latest stable release", async () => {

@@ -1,6 +1,6 @@
 # AI 影视工作室实现说明
 
-源码开发版：0.10.22。当前 GitHub Release 仍为 0.10.21；本文件描述开发分支能力，不表示已发布或已在 DSH Profile 中验收。
+本文档按仓库源码维护。发布版本与 DSH Profile 实际安装状态分别以 GitHub Releases 和对应 Profile 的 lockfile 为准。
 
 ## 产品范围
 
