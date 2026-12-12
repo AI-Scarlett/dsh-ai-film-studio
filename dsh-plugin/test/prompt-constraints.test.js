@@ -133,7 +133,7 @@ test("production export requires real role records, manual decisions and an inde
   const shot={...normalize(),character_ids:["C1"],review_status:"approved"}
   const project={project_id:"film",name:"Film",brief:"Lin points.",shots:[shot],assets,
     storyboard_meta:{blocked_shots:["stale"],retry_pending:[{shot_id:"stale"}],compiler_reports:[{status:"failed"}]},
-    story_development:{status:"COMPLETED",bible:validBible(),handoff:{screenwriter:{ready:true}}},
+    story_development:{status:"COMPLETED",bible:{...validBible(),visual_events:[]},handoff:{screenwriter:{ready:true}}},
     screenplays:[{version:1,body:"Lin points at the door.",status:"approved"}],
     analysis_reports:[{screenplay_version:1,beats:[{beat_id:"B1",summary:"point"}]}]}
   const row={shot_id:shot.shot_id}

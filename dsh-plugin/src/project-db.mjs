@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite"
 import { mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { roleForReviewIssue } from "./storyboard/shot-contract.mjs"
+import { artifactContractMetadata } from "./production-spec.mjs"
 
 export const PROJECT_DB_SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -94,7 +95,15 @@ CREATE TABLE IF NOT EXISTS run_metrics (
   compile_failed INTEGER NOT NULL DEFAULT 0,
   audit_blocked INTEGER NOT NULL DEFAULT 0,
   formal_passed INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  observed_tokens INTEGER,
+  estimated_tokens INTEGER,
+  token_count_status TEXT NOT NULL DEFAULT 'unknown',
+  tokenizer_id TEXT NOT NULL DEFAULT '',
+  observed_cost_usd REAL,
+  estimated_cost_usd REAL,
+  cost_status TEXT NOT NULL DEFAULT 'unknown',
+  pricing_id TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS score_cache (
   fingerprint TEXT PRIMARY KEY,
@@ -123,10 +132,17 @@ CREATE TABLE IF NOT EXISTS learned_prompt_links (
   prompt_id TEXT NOT NULL,
   PRIMARY KEY(sample_id,prompt_id)
 );
+CREATE TABLE IF NOT EXISTS prompt_compile_cache (
+  cache_key TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  shot_id TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at);
 `
 
-const LATEST_SCHEMA_VERSION = 4
+const LATEST_SCHEMA_VERSION = 5
 const MAX_ARTIFACT_VERSIONS = 20
 
 function ensureColumn(db, table, column, definition) {
@@ -163,6 +179,16 @@ const MIGRATIONS = {
       created_at TEXT NOT NULL
     )`)
     db.exec("CREATE INDEX IF NOT EXISTS generation_feedback_project_role ON generation_feedback(project_id, responsible_role, created_at DESC)")
+  },
+  5: (db) => {
+    ensureColumn(db, "run_metrics", "observed_tokens", "INTEGER")
+    ensureColumn(db, "run_metrics", "estimated_tokens", "INTEGER")
+    ensureColumn(db, "run_metrics", "token_count_status", "TEXT NOT NULL DEFAULT 'unknown'")
+    ensureColumn(db, "run_metrics", "tokenizer_id", "TEXT NOT NULL DEFAULT ''")
+    ensureColumn(db, "run_metrics", "observed_cost_usd", "REAL")
+    ensureColumn(db, "run_metrics", "estimated_cost_usd", "REAL")
+    ensureColumn(db, "run_metrics", "cost_status", "TEXT NOT NULL DEFAULT 'unknown'")
+    ensureColumn(db, "run_metrics", "pricing_id", "TEXT NOT NULL DEFAULT ''")
   },
 }
 
@@ -254,6 +280,7 @@ export function persistProjectArtifacts(db, project) {
       artifact_id: artifactId, artifact_type: artifactType, project_id: projectId, version, status,
       created_by: "local-project-backend", created_at: now, updated_at: now,
       source_artifacts: dependencies.map((item) => item.artifact_id), dependencies, content,
+      ...artifactContractMetadata(content),
       input_completeness: { status: "complete", missing: [], truncated: [], conflicts: [] },
       quality: { score: null, review_status: status === "approved" || status === "locked" ? "approved" : "pending" },
     }
@@ -421,14 +448,15 @@ export function saveArtifact(db, artifact, { dialogueOnly = false } = {}) {
   if (!projectId || !artifactId || !Number.isInteger(version) || version < 1) {
     throw new Error("artifact requires project_id, artifact_id and positive integer version")
   }
-  const hash = createHash("sha256").update(JSON.stringify(artifact.content || {})).digest("hex")
+  const normalizedArtifact = { ...artifact, ...artifactContractMetadata(artifact.content, artifact) }
+  const hash = createHash("sha256").update(JSON.stringify(normalizedArtifact.content || {})).digest("hex")
   const tx = db.prepare(`INSERT INTO artifacts (artifact_id, project_id, artifact_type, version, status, document, input_hash, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
     artifactId, projectId, String(artifact.artifact_type || ""), version,
-    String(artifact.status || "draft"), JSON.stringify(artifact), hash,
-    artifact.created_at || new Date().toISOString(), artifact.updated_at || new Date().toISOString(),
+    String(normalizedArtifact.status || "draft"), JSON.stringify(normalizedArtifact), hash,
+    normalizedArtifact.created_at || new Date().toISOString(), normalizedArtifact.updated_at || new Date().toISOString(),
   )
-  const dependencies = Array.isArray(artifact.dependencies) ? artifact.dependencies : []
+  const dependencies = Array.isArray(normalizedArtifact.dependencies) ? normalizedArtifact.dependencies : []
   const insertDependency = db.prepare(`INSERT OR IGNORE INTO artifact_dependencies
     (project_id, artifact_id, version, depends_on_id, depends_on_version, status) VALUES (?, ?, ?, ?, ?, 'valid')`)
   for (const dependency of dependencies) {
@@ -540,8 +568,19 @@ export function scoreCalibrationSummary(db, modelId = "") {
 
 export function recordRunMetric(db, metric) {
   const id = String(metric.metric_id || randomUUID())
-  db.prepare(`INSERT INTO run_metrics (metric_id, project_id, stage, vendor, genre, modality, status, input_chars, output_chars, elapsed_ms, retries, tokens_used, cost_usd, compile_ms, compression_ratio, compile_failed, audit_blocked, formal_passed, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  const tokenCountStatus = ["observed", "estimated", "unknown"].includes(metric.token_count_status)
+    ? metric.token_count_status
+    : Number.isFinite(Number(metric.tokens_used)) && metric.tokens_used != null ? "observed" : Number.isFinite(Number(metric.estimated_tokens)) ? "estimated" : "unknown"
+  const costStatus = ["observed", "estimated", "unknown"].includes(metric.cost_status)
+    ? metric.cost_status
+    : Number.isFinite(Number(metric.observed_cost_usd ?? metric.cost_usd)) && (metric.observed_cost_usd != null || metric.cost_usd != null) ? "observed"
+      : Number.isFinite(Number(metric.estimated_cost_usd)) ? "estimated" : "unknown"
+  const observedTokens = tokenCountStatus === "observed" ? Number(metric.observed_tokens ?? metric.tokens_used) : null
+  const estimatedTokens = tokenCountStatus === "estimated" ? Number(metric.estimated_tokens) : null
+  const observedCost = costStatus === "observed" ? Number(metric.observed_cost_usd ?? metric.cost_usd) : null
+  const estimatedCost = costStatus === "estimated" ? Number(metric.estimated_cost_usd) : null
+  db.prepare(`INSERT INTO run_metrics (metric_id, project_id, stage, vendor, genre, modality, status, input_chars, output_chars, elapsed_ms, retries, tokens_used, cost_usd, compile_ms, compression_ratio, compile_failed, audit_blocked, formal_passed, created_at, observed_tokens, estimated_tokens, token_count_status, tokenizer_id, observed_cost_usd, estimated_cost_usd, cost_status, pricing_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       id,
       metric.project_id || "",
@@ -562,6 +601,14 @@ export function recordRunMetric(db, metric) {
       metric.audit_blocked ? 1 : 0,
       metric.formal_passed ? 1 : 0,
       metric.created_at || new Date().toISOString(),
+      observedTokens,
+      estimatedTokens,
+      tokenCountStatus,
+      String(metric.tokenizer_id || ""),
+      observedCost,
+      estimatedCost,
+      costStatus,
+      String(metric.pricing_id || ""),
     )
   return id
 }
@@ -573,7 +620,13 @@ export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "
     AVG(elapsed_ms) AS avg_elapsed_ms,
     SUM(retries) AS retries,
     SUM(tokens_used) AS total_tokens,
+    SUM(observed_tokens) AS observed_tokens,
+    SUM(estimated_tokens) AS estimated_tokens,
+    SUM(CASE WHEN token_count_status='unknown' THEN 1 ELSE 0 END) AS unknown_token_runs,
     SUM(cost_usd) AS total_cost_usd,
+    SUM(observed_cost_usd) AS observed_cost_usd,
+    SUM(estimated_cost_usd) AS estimated_cost_usd,
+    SUM(CASE WHEN cost_status='unknown' THEN 1 ELSE 0 END) AS unknown_cost_runs,
     AVG(compile_ms) AS avg_compile_ms,
     AVG(compression_ratio) AS avg_compression_ratio,
     AVG(compile_failed) AS compile_failure_rate,
@@ -582,4 +635,19 @@ export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "
     FROM run_metrics WHERE (?='' OR project_id=?) AND (?='' OR vendor=?) AND (?='' OR genre=?) AND (?='' OR modality=?)
     GROUP BY stage, status`).all(projectId, projectId, vendor, vendor, genre, genre, modality, modality)
   return rows
+}
+
+export function getPromptCompileCache(db, cacheKey) {
+  const row = db.prepare("SELECT payload FROM prompt_compile_cache WHERE cache_key=?").get(String(cacheKey || ""))
+  if (!row) return null
+  try { return JSON.parse(row.payload) } catch { return null }
+}
+
+export function savePromptCompileCache(db, { cacheKey, projectId, shotId, payload }) {
+  if (!cacheKey || !projectId || !shotId || payload == null) throw new Error("compile cache requires cacheKey, projectId, shotId and payload")
+  db.prepare(`INSERT INTO prompt_compile_cache(cache_key,project_id,shot_id,payload,created_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload,created_at=excluded.created_at`)
+    .run(String(cacheKey), String(projectId), String(shotId), JSON.stringify(payload), new Date().toISOString())
+  db.prepare(`DELETE FROM prompt_compile_cache WHERE project_id=? AND cache_key NOT IN
+    (SELECT cache_key FROM prompt_compile_cache WHERE project_id=? ORDER BY created_at DESC LIMIT 1000)`).run(String(projectId), String(projectId))
 }

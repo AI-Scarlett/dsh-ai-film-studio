@@ -1,0 +1,125 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { createArtifact } from "../src/artifact-contracts.mjs"
+import { productionIssue, PRODUCTION_SPEC_VERSION } from "../src/production-spec.mjs"
+import { buildStageContext } from "../src/context-manager.mjs"
+import { buildEventCoverageMatrix } from "../src/event-coverage.mjs"
+import { checkContinuityStates } from "../src/continuity-state.mjs"
+import { evaluateDeliveryGate } from "../src/delivery-gate.mjs"
+import { modelCapability } from "../src/storyboard/vendor-capabilities.mjs"
+import { vendorCapabilities } from "../src/storyboard/vendor-capabilities.mjs"
+import { openProjectDb, recordRunMetric, summarizeRunMetrics } from "../src/project-db.mjs"
+import { StorageManager } from "../src/storyboard/storage.mjs"
+
+test("artifacts carry a versioned spec contract and content hash", () => {
+  const content = { logline: "A child finds a letter" }
+  const artifact = createArtifact({ artifactId: "A1", artifactType: "story_bible", projectId: "p1", content })
+  assert.equal(artifact.spec_version, PRODUCTION_SPEC_VERSION)
+  assert.match(artifact.content_hash, /^[a-f0-9]{64}$/u)
+  assert.notEqual(artifact.content_hash, createArtifact({ artifactId: "A2", artifactType: "story_bible", projectId: "p1", content: { logline: "Different" } }).content_hash)
+})
+
+test("production issues normalize severity, evidence, and stable identity", () => {
+  const first = productionIssue({ stage: "storyboard", severity: "blocker", shot_id: "S1", message: "missing action" })
+  const second = productionIssue({ stage: "storyboard", severity: "BLOCKER", shot_id: "S1", message: "missing action" })
+  assert.equal(first.severity, "BLOCKER")
+  assert.equal(first.issue_id, second.issue_id)
+  assert.equal(first.resolution_status, "open")
+})
+
+test("stage context includes the shared contract and never invents a token count", () => {
+  const result = buildStageContext("director", { project_id: "p1", screenplay: { body: "story" }, beats: [{ beat_id: "B1" }] }, { required: ["screenplay", "beats"] })
+  assert.equal(result.integrity.status, "complete")
+  assert.equal(result.context.production_contract.spec_version, PRODUCTION_SPEC_VERSION)
+  assert.equal(result.token_estimate, null)
+  assert.equal(result.token_estimate_status, "unknown_tokenizer")
+})
+
+test("event coverage requires every declared visual proof and preserves ordered mapping", () => {
+  const visual_events = [{ event_id: "EV1", description: "The grandmother gives the bowl", required_visual_evidence: ["bowl moves from grandmother to child", "child receives the bowl"] }]
+  const incomplete = buildEventCoverageMatrix({ visual_events, shots: [{ shot_id: "S1", event_id: "EV1", action: "Grandmother holds a bowl" }] })
+  assert.equal(incomplete.ok, false)
+  assert.equal(incomplete.missing_evidence.length, 2)
+  const complete = buildEventCoverageMatrix({ visual_events, shots: [{ shot_id: "S1", event_id: "EV1", visual_evidence: ["bowl moves from grandmother to child", "child receives the bowl"] }] })
+  assert.equal(complete.ok, true)
+  assert.deepEqual(complete.coverage[0].shot_ids, ["S1"])
+})
+
+test("structured continuity compares explicit character and prop state and honors scene cuts", () => {
+  const shots = [
+    { shot_id: "S1", scene_id: "A", end_state: { characters: { C1: { posture: "sitting" } }, props: { P1: { holder: "C1" } } } },
+    { shot_id: "S2", scene_id: "A", start_state: { characters: { C1: { posture: "standing" } }, props: { P1: { holder: "C2" } } } },
+  ]
+  const report = checkContinuityStates(shots)
+  assert.equal(report.ok, false)
+  assert.deepEqual(report.issues.map((item) => item.field), ["posture", "holder"])
+  assert.equal(checkContinuityStates([{ ...shots[0], scene_id: "A" }, { ...shots[1], scene_id: "B" }]).ok, true)
+})
+
+test("delivery blocks unmapped shots and unknown asset references even without story events", () => {
+  const result = evaluateDeliveryGate({
+    project_id: "p1", name: "test", brief: "test", shots: [{ shot_id: "S1", character_ids: ["CHAR_MISSING"] }],
+    story_development: { status: "ABORTED" },
+  })
+  assert.ok(result.hard_failures.some((item) => item.includes("未登记资产 CHAR_MISSING")))
+})
+
+test("formal delivery blocks missing event coverage and emits structured issues", () => {
+  const result = evaluateDeliveryGate({
+    project_id: "p1",
+    name: "test",
+    brief: "test",
+    story_development: { status: "ABORTED", bible: { visual_events: [{ event_id: "EV1", description: "critical turn" }] } },
+    shots: [],
+  })
+  assert.equal(result.status, "blocked")
+  assert.ok(result.hard_failures.some((item) => item.includes("核心剧情事件 EV1")))
+  assert.ok(result.issues.some((item) => item.severity === "BLOCKER"))
+})
+
+test("model capability levels require evidence for each delivery tier", () => {
+  const base = vendorCapabilities().find((item) => item.id === "minimax-h3@api")
+  const catalog = { version: 2, profiles: [base] }
+  const promptProfile = { ...base, source_verified: true, prompt_template: "H3 prompt template" }
+  assert.equal(modelCapability(promptProfile, catalog).level, "L1")
+  const l3 = modelCapability({ ...promptProfile, provider_verification: { status: "accepted", verified_at: "2026-12-12", evidence_url: "https://vendor.example/test" } }, catalog)
+  assert.equal(l3.level, "L3")
+  const l4 = modelCapability({ ...promptProfile, generation_verification: { status: "validated", sample_count: 3, verified_at: "2026-12-12", evidence_url: "https://vendor.example/samples", quality_standard: "benchmark-v1" } }, catalog)
+  assert.equal(l4.level, "L4")
+})
+
+test("token and cost metrics distinguish unknown from observed values", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "film-usage-evidence-"))
+  try {
+    const db = openProjectDb(dir)
+    recordRunMetric(db, { project_id: "p1", stage: "screenplay", status: "success", input_chars: 100, output_chars: 80 })
+    recordRunMetric(db, { project_id: "p1", stage: "prompt_compile", status: "success", tokens_used: 17, cost_usd: 0.002 })
+    const rows = summarizeRunMetrics(db, { projectId: "p1" })
+    const unknown = rows.find((row) => row.stage === "screenplay")
+    const observed = rows.find((row) => row.stage === "prompt_compile")
+    assert.equal(unknown.unknown_token_runs, 1)
+    assert.equal(unknown.observed_tokens, null)
+    assert.equal(observed.observed_tokens, 17)
+    assert.equal(observed.observed_cost_usd, 0.002)
+    db.close()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("prompt compilation cache persists and retrieves by fingerprint", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "film-compile-cache-"))
+  try {
+    const first = await new StorageManager({ dataDir: dir }).open()
+    first.cacheCompilation({ cacheKey: "fingerprint-1", projectId: "p1", shotId: "S1", payload: { status: "success", compiled_prompt: "A child receives a bowl." } })
+    const second = await new StorageManager({ dataDir: dir }).open()
+    assert.deepEqual(second.cachedCompilation("fingerprint-1"), { status: "success", compiled_prompt: "A child receives a bowl." })
+    second.db.close()
+    first.db.close()
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

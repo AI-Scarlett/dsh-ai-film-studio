@@ -1,19 +1,19 @@
-# Install DSH AI Film Studio 0.10.25
+# Install DSH AI Film Studio 0.10.26
 
 - Product: DSH Bundle (`dsh-ai-film-studio`)
 - License: MIT (see `LICENSE` in the release archive)
 - Source: https://github.com/AI-Scarlett/dsh-ai-film-studio
-- Release: https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.25
-- SHA-256: https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.25/dsh-ai-film-studio-0.10.25.zip.sha256
+- Release: https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.26
+- SHA-256: https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.26/dsh-ai-film-studio-0.10.26.zip.sha256
 
 ## Install via DSH
 
 Use the official DSH plugin manager and install the fixed release source:
 
 ```text
-github:AI-Scarlett/dsh-ai-film-studio#v0.10.25
+github:AI-Scarlett/dsh-ai-film-studio#v0.10.26
 ```
 
 If downloading the GitHub archive directly, it is a source/bundle archive; it does not install or mutate a DSH Profile. Install through the official DSH plugin manager. Back up DSH Film Studio data before upgrade.
 
-The published `dsh-ai-film-studio-0.10.25.zip` is a convenience archive containing the installable repository package at `package/` plus this install guide and the MIT license. Verify its adjacent `.sha256` file before use.
+The published `dsh-ai-film-studio-0.10.26.zip` is a convenience archive containing the installable repository package at `package/` plus this install guide and the MIT license. Verify its adjacent `.sha256` file before use.

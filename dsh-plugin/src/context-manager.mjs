@@ -1,3 +1,5 @@
+import { PRODUCTION_SPEC_VERSION, stageContract } from "./production-spec.mjs"
+
 const STAGE_FIELDS = Object.freeze({
   screenplay: ["project_id", "brief", "story_development", "narrative_design", "genre", "duration_policy", "world_defaults"],
   director: ["project_id", "brief", "screenplay", "beats", "shots", "era_env_lock"],
@@ -33,7 +35,8 @@ export function contextFields(stage) {
 
 export function buildStageContext(stage, source, { maxBytes = 24000, required = [], truncated = [] } = {}) {
   const fields = [...new Set([...required, ...contextFields(stage)])]
-  const context = {}
+  const contract = stageContract(stage)
+  const context = { production_contract: contract }
   const missing = []
   const omitted = []
   for (const field of fields) {
@@ -65,7 +68,7 @@ export function buildStageContext(stage, source, { maxBytes = 24000, required = 
     conflicts,
     included_fields: Object.keys(context),
   }
-  return { context, integrity, status: integrity.status, token_estimate: Math.ceil(serializedSize(context) / 4) }
+  return { context, integrity, status: integrity.status, spec_version: PRODUCTION_SPEC_VERSION, token_estimate: null, token_estimate_status: "unknown_tokenizer" }
 }
 
 export function assertContextReady(result, { allowPartial = false } = {}) {

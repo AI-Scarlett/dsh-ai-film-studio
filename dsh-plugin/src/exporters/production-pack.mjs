@@ -8,6 +8,7 @@ import { realpath, stat } from "node:fs/promises"
 import { compileProjectPrompts } from "../storyboard/video-prompt-compiler.mjs"
 import { capabilityFor } from "../storyboard/vendor-capabilities.mjs"
 import { evaluateDeliveryGate, markDraftFilename } from "../delivery-gate.mjs"
+import { modelCapability } from "../storyboard/vendor-capabilities.mjs"
 import { createArtifact } from "../artifact-contracts.mjs"
 
 const PACKAGE_DIRS = ["00_brief", "01_story", "02_screenplay", "03_review", "04_beats", "04_shots", "05_crew", "06_assets", "07_shots", "07_prompts", "08_prompts", "09_qc", "10_delivery"]
@@ -252,6 +253,7 @@ export function buildProductionPack(inputProject = {}, vendor = "happywan@replic
   }
   const project = {...inherited,meta,storyboard_meta:meta}
   const gate = evaluateDeliveryGate(project, prompts, { modality: options.modality || null, vendorProfile: capabilityFor(vendor), artifacts: options.artifacts || null })
+  const capability = modelCapability(capabilityFor(vendor) || {})
   const formal = gate.status === "ready"
   const screenplay = latest(project.screenplays)
   const review = latest(project.reviews)
@@ -264,6 +266,13 @@ export function buildProductionPack(inputProject = {}, vendor = "happywan@replic
     pack_kind: gate.pack_kind,
     draft: !formal,
     delivery_gate: gate,
+    model_capability: capability,
+    delivery_claims: {
+      prompt_text: capability.deliverables.includes("prompt_text"),
+      api_request_package: capability.deliverables.includes("api_request_package"),
+      provider_accepted: capability.provider_accepted,
+      generation_validated: capability.generation_validated,
+    },
     project: { project_id: project.project_id || "", name: project.name || "", brief: project.brief || "", stage: project.stage || "" },
     story,
     narrative: project.narrative_design || null,
@@ -300,6 +309,11 @@ export function renderPackMarkdown(pack) {
     requiredSection("视觉资产", pack.assets, "assets"),
     requiredSection("Shot IR", pack.shots, "shots"),
     `## 厂商编译包\n\n${promptTable}`,
+    requiredSection("模型能力与交付声明", {
+      capability: pack.model_capability,
+      claims: pack.delivery_claims,
+      note: "L2 只代表本地适配器与请求映射检查通过；L3 需要厂商接受证据；L4 需要实际生成样本及质量标准证据。",
+    }, "model_capability / delivery_claims"),
     requiredSection("质量检查与交付门禁", pack.delivery_gate, "delivery_gate"),
     requiredSection("交付清单", { schema_version: pack.schema_version, exported_at: pack.exported_at, pack_kind: pack.pack_kind }, "manifest"),
   ]
@@ -332,7 +346,7 @@ export async function writeProductionPack(project, destination, vendor = "happyw
   finalProject.constraint_audit = await reviewDelivery(finalProject,pack.prompts,options)
   if (options.currentCrew && JSON.stringify(options.currentCrew()) !== JSON.stringify(options.crewOutputs))
     finalProject.inheritance_issues.push("导出期间岗位版本已变化，请重新审核")
-  const gate = evaluateDeliveryGate(finalProject,pack.prompts,{modality:options.modality,vendorProfile:capabilityFor(vendor)})
+  const gate = evaluateDeliveryGate(finalProject,pack.prompts,{modality:options.modality,vendorProfile:capabilityFor(vendor),artifacts:options.artifacts || finalProject.artifacts || []})
   pack.delivery_gate = gate
   pack.constraint_audit = finalProject.constraint_audit
   pack.draft = gate.status !== "ready"

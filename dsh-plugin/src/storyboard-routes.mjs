@@ -5,6 +5,7 @@
  * standalone Storyboard Studio bundle uses; this module owns the HTTP route,
  * the per-stage model selection and the shared data directory.
  */
+import { createHash } from "node:crypto"
 import { LlmBridgeError } from "./llm.mjs"
 import { normalizeSelection } from "./ai.mjs"
 import { readJsonBody } from "./proxy.mjs"
@@ -13,6 +14,8 @@ import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditSt
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 import { compileShotPrompt } from "./storyboard/video-prompt-compiler.mjs"
+import { capabilityFor } from "./storyboard/vendor-capabilities.mjs"
+import { contentHash, PROMPT_COMPILER_VERSION, PRODUCTION_RULES_VERSION } from "./production-spec.mjs"
 import { generateFrameImage } from "./storyboard/frame-image-generator.mjs"
 import {
   buildAssetPrompt,
@@ -1005,13 +1008,41 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         if (!project) throw httpError("storyboard project not found", "NOT_FOUND", 404)
         const shot = (project.shots || []).find((item) => String(item.shot_id || item.id) === shotId)
         if (!shot) throw httpError(`shot ${shotId} not found`, "NOT_FOUND", 404)
-        const compilation = compileShotPrompt(shot, {
+        const compileOptions = {
           vendor: profileId,
           modality: body.modality || shot.ai_mode || "t2v",
           aspect: body.aspect || project.meta?.aspect_ratio || "9:16",
           audioMode: body.audio_mode || shot.audio_mode || "native_sync",
           assets: project.assets || EMPTY_ASSETS,
-        })
+        }
+        const profile = capabilityFor(profileId)
+        const hasLocalReferences = [
+          ...(Array.isArray(shot.reference_images) ? shot.reference_images : []),
+          shot.first_frame_image, shot.last_frame_image, shot.source_video, shot.input_video,
+        ].some((ref) => typeof ref === "string" ? ref.length > 0 : Boolean(ref?.file || ref?.path))
+        const cacheDescriptor = {
+          project_id: projectId,
+          shot_id: shotId,
+          shot_version: shot.source_version || shot.version || contentHash(shot),
+          vendor_profile_id: profileId,
+          vendor_profile_version: contentHash(profile),
+          modality: compileOptions.modality,
+          aspect: compileOptions.aspect,
+          audio_mode: compileOptions.audioMode,
+          assets_hash: contentHash(project.assets || EMPTY_ASSETS),
+          compiler_version: PROMPT_COMPILER_VERSION,
+          rules_version: PRODUCTION_RULES_VERSION,
+        }
+        const cacheKey = createHash("sha256").update(JSON.stringify(cacheDescriptor)).digest("hex")
+        let compilation = !hasLocalReferences ? store.cachedCompilation?.(cacheKey) : null
+        const cacheHit = Boolean(compilation)
+        if (!compilation) {
+          compilation = compileShotPrompt(shot, compileOptions)
+          compilation = { ...compilation, compiler_version: PROMPT_COMPILER_VERSION, rules_version: PRODUCTION_RULES_VERSION }
+          if (!hasLocalReferences && compilation.status === "success" && compilation.preflight?.ok === true) {
+            store.cacheCompilation?.({ cacheKey, projectId, shotId, payload: compilation })
+          }
+        }
         if (compilation.status !== "success" || compilation.preflight?.ok !== true) {
           sendJson(res, 409, { ok: false, error: { code: "VENDOR_PREFLIGHT_FAILED", message: "所选模型未通过静态预检", details: compilation.errors } })
           return
@@ -1033,7 +1064,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           }
           : item)
         const saved = await store.saveProject({ ...project, meta: { ...(project.meta || {}), vendor_decisions: choices }, shots: nextShots })
-        sendJson(res, 200, { ok: true, result: { project: saved, shot: nextShots.find((item) => String(item.shot_id || item.id) === shotId), compilation } })
+        sendJson(res, 200, { ok: true, result: { project: saved, shot: nextShots.find((item) => String(item.shot_id || item.id) === shotId), compilation, cache: { hit: cacheHit, key: cacheKey, descriptor: cacheDescriptor } } })
         return
       }
       if (path === "/project") {

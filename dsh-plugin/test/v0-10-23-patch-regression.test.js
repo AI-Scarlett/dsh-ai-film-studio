@@ -167,6 +167,9 @@ test("P0-01: runner enforces upstream hard gate and recomputes status from postf
 
 test("P0-02 & P0-03: delivery-gate allows formal t2v without keyframes, blocks start_end without keyframes, and blocks unapproved/stale audits", () => {
   const { project, compiled } = makeFormalProject({ modality: "t2v" })
+  // This fixture exercises the keyframe and audit gates with one declared
+  // event; separate event-coverage tests cover missing and partial evidence.
+  project.story_development.bible.visual_events = project.story_development.bible.visual_events.slice(0, 1)
   const t2vGate = evaluateDeliveryGate(project, compiled, { modality: "t2v" })
   assert.equal(t2vGate.status, "ready", JSON.stringify(t2vGate))
   assert.equal(t2vGate.pack_kind, "formal")

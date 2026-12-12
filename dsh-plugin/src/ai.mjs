@@ -18,6 +18,8 @@ import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-pr
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "./production-constraints.mjs"
 import { developStory } from "./story-development.mjs"
 import { narrativePolicy, buildShortDramaLawsText } from "./rules-config.mjs"
+import { buildEventCoverageMatrix } from "./event-coverage.mjs"
+export { buildEventCoverageMatrix } from "./event-coverage.mjs"
 
 /** Default review dimensions when the caller does not supply criteria. */
 export const DEFAULT_CRITERIA = "商业定位、故事结构、开篇钩子、单集节奏、戏剧冲突、人物动机、情绪设计、反转悬念、对白、可拍摄性、逻辑连续性、合规原创、AI 可生成性"
@@ -1578,32 +1580,6 @@ export function buildSceneRegistry(merged) {
   const ambiguous_scenes = [...nameToIds.entries()].filter(([, ids]) => ids.length > 1).map(([name, scene_ids]) => ({ name, scene_ids }))
   const lastShot = (merged.shots || []).at(-1)
   return { version: 1, scenes: [...registry.values()], ambiguous_scenes, global_character_registry: dedupeByName(merged.characters || []).map((item) => ({ id: item.id, name: item.name })), last_shot_id: lastShot?.shot_id || lastShot?.id || "" }
-}
-
-export function buildEventCoverageMatrix({ visual_events = [], shots = [], knownAssets = {} } = {}) {
-  const events = Array.isArray(visual_events) ? visual_events : []
-  const shotList = Array.isArray(shots) ? shots : []
-  const covered = new Set(shotList.map((s) => String(s?.event_id || "")).filter(Boolean))
-  const missing_events = events.map((e) => String(e?.event_id || "")).filter((id) => id && !covered.has(id))
-  const eventIds = new Set(events.map((e) => String(e?.event_id || "")).filter(Boolean))
-  const unmapped_shots = shotList.filter((s) => !s?.event_id || (eventIds.size > 0 && !eventIds.has(String(s.event_id)))).map((s) => s?.shot_id || s?.id || "")
-  const knownIds = new Set(["characters", "scenes", "props"].flatMap((k) => (knownAssets?.[k] || []).map((a) => String(a?.id || a?.asset_id || ""))))
-  const unknown_asset_refs = []
-  if (knownIds.size > 0) {
-    for (const s of shotList) {
-      for (const ref of [...(s?.character_ids || []), ...(s?.prop_ids || []), ...(s?.scene_id ? [s.scene_id] : [])]) {
-        if (ref && !knownIds.has(String(ref))) unknown_asset_refs.push({ shot_id: s?.shot_id || s?.id || "", asset_id: String(ref) })
-      }
-    }
-  }
-  return {
-    ok: missing_events.length === 0 && unknown_asset_refs.length === 0,
-    total_events: events.length,
-    covered_events: events.length - missing_events.length,
-    missing_events,
-    unmapped_shots,
-    unknown_asset_refs,
-  }
 }
 
 function compactRegistryValue(value, limit = 80) {

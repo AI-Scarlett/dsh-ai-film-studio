@@ -17,7 +17,7 @@ import { access, copyFile, mkdir, readFile, realpath, rename, stat, unlink, writ
 import { homedir } from 'node:os'
 import { extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createArtifact } from '../artifact-contracts.mjs'
-import { PROJECT_DB_SCHEMA, recordOutcomeFeedback, outcomeRates, recordRunMetric, summarizeRunMetrics, getScoreCache, saveScoreCache, recordScoreCalibration, scoreCalibrationSummary } from '../project-db.mjs'
+import { PROJECT_DB_SCHEMA, recordOutcomeFeedback, outcomeRates, recordRunMetric, summarizeRunMetrics, getScoreCache, saveScoreCache, recordScoreCalibration, scoreCalibrationSummary, getPromptCompileCache, savePromptCompileCache } from '../project-db.mjs'
 
 const INITIAL = {
   projects: { version: 1, schema_version: 2, items: {} },
@@ -79,6 +79,12 @@ export class StorageManager {
     if (!this.db) {
       this.db = new DatabaseSync(join(this.dir, 'film-studio.sqlite'))
       this.db.exec(PROJECT_DB_SCHEMA)
+      const metricColumns = this.db.prepare("PRAGMA table_info(run_metrics)").all().map((row) => row.name)
+      for (const [column, definition] of [
+        ['observed_tokens', 'INTEGER'], ['estimated_tokens', 'INTEGER'], ['token_count_status', "TEXT NOT NULL DEFAULT 'unknown'"],
+        ['tokenizer_id', "TEXT NOT NULL DEFAULT ''"], ['observed_cost_usd', 'REAL'], ['estimated_cost_usd', 'REAL'],
+        ['cost_status', "TEXT NOT NULL DEFAULT 'unknown'"], ['pricing_id', "TEXT NOT NULL DEFAULT ''"],
+      ]) if (!metricColumns.includes(column)) this.db.exec(`ALTER TABLE run_metrics ADD COLUMN ${column} ${definition}`)
       this.#migrateLegacyDatabase()
       const schema = this.db.prepare("SELECT value FROM meta WHERE key='storyboard_schema_version'").get()
       if (!schema) this.db.prepare("INSERT INTO meta(key,value) VALUES('storyboard_schema_version','2')").run()
@@ -531,6 +537,8 @@ export class StorageManager {
 
   cachedScore(fingerprint) { return this.db ? getScoreCache(this.db, fingerprint) : null }
   cacheScore(fingerprint, response) { if (this.db) saveScoreCache(this.db, fingerprint, response) }
+  cachedCompilation(cacheKey) { return this.db ? getPromptCompileCache(this.db, cacheKey) : null }
+  cacheCompilation(input) { if (this.db) savePromptCompileCache(this.db, input) }
   calibrateScore(input) { return this.db ? recordScoreCalibration(this.db, input) : null }
   scoreCalibration(modelId = '') { return this.db ? scoreCalibrationSummary(this.db, modelId) : [] }
 

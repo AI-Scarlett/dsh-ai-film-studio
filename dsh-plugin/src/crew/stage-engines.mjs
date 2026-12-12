@@ -23,6 +23,7 @@ export function buildStagePrompt(stage, project = {}, { maxBytes = 24000, requir
     context: context.context,
     input_completeness: context.integrity,
     token_estimate: context.token_estimate,
+    token_estimate_status: context.token_estimate_status,
   }
 }
 

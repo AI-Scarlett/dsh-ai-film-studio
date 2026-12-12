@@ -95,10 +95,55 @@ export function computeDeliverability(profile) {
   return { deliverable: true, status_badge: "deliverable" }
 }
 
+export function modelCapability(profile, catalog = loadVendorCatalog()) {
+  const id = String(profile?.id || profile?.profile_id || "")
+  const existing = validateProfiles(catalog).find((item) => item.id === id || item.aliases?.includes(id))
+  const source = existing ? { ...existing, ...(profile || {}) } : profile || {}
+  const modes = Array.isArray(source.modes) ? source.modes : []
+  const textReady = source.source_verified === true && modes.length > 0 && Boolean(String(source.prompt_template || "").trim())
+  const adapter = adapterChecks(source)
+  const requestReady = textReady && modes.every((mode) => adapter[mode]?.adapter === "passed")
+  const provider = source.provider_verification || {}
+  const generation = source.generation_verification || {}
+  const providerAccepted = provider.status === "accepted" && Boolean(provider.verified_at && provider.evidence_url)
+  const generationValidated = generation.status === "validated" && Number(generation.sample_count) > 0
+    && Boolean(generation.verified_at && generation.evidence_url && generation.quality_standard)
+  const level = generationValidated ? "L4" : providerAccepted ? "L3" : requestReady ? "L2" : textReady ? "L1" : "L0"
+  const labels = {
+    L0: "Profile Only",
+    L1: "Prompt Ready",
+    L2: "Adapter Verified",
+    L3: "Provider Accepted",
+    L4: "Generation Validated",
+  }
+  const deliverables = {
+    L0: ["profile"],
+    L1: ["prompt_text"],
+    L2: ["prompt_text", "api_request_package"],
+    L3: ["prompt_text", "api_request_package", "provider_accepted_request"],
+    L4: ["prompt_text", "api_request_package", "provider_accepted_request", "generation_evidence"],
+  }
+  return {
+    level,
+    label: labels[level],
+    deliverables: deliverables[level],
+    provider_accepted: providerAccepted,
+    generation_validated: generationValidated,
+    evidence: {
+      source_verified: source.source_verified === true,
+      prompt_profile_ready: textReady,
+      adapter_modes: adapter,
+      provider: providerAccepted ? provider : { status: provider.status || "not_run" },
+      generation: generationValidated ? generation : { status: generation.status || "not_run" },
+    },
+  }
+}
+
 export function vendorCapabilities(catalog = loadVendorCatalog()) {
   return validateProfiles(catalog).map((profile) => ({
     ...profile,
     ...computeDeliverability(profile),
+    capability: modelCapability(profile, catalog),
     evidence: vendorEvidence(profile),
     verification:{version:profile.model_version || profile.model_id,profile_revision:profile.verified_at,channel:profile.channel,
       source_url:profile.source_url,verified_at:profile.verified_at,modes:adapterChecks(profile),generation_test:"not_run"},

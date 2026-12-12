@@ -1,3 +1,5 @@
+import { artifactContractMetadata } from "./production-spec.mjs"
+
 /**
  * Unified artifact envelope used by every pipeline stage.
  * Status values are the only allowed production states; Markdown is a view.
@@ -54,6 +56,8 @@ export function createArtifact({
   content = {},
   inputCompleteness,
   quality,
+  specVersion,
+  rulesVersion,
 } = {}) {
   if (!ARTIFACT_TYPES.includes(artifactType)) throw new Error(`unknown artifact type: ${artifactType}`)
   if (!ARTIFACT_STATUSES.includes(status)) throw new Error(`unknown artifact status: ${status}`)
@@ -70,6 +74,7 @@ export function createArtifact({
     source_artifacts: Array.isArray(sourceArtifacts) ? sourceArtifacts : [],
     dependencies: Array.isArray(dependencies) ? dependencies : [],
     content: content && typeof content === "object" ? content : {},
+    ...artifactContractMetadata(content, { spec_version: specVersion, rules_version: rulesVersion }),
     input_completeness: inputCompleteness && typeof inputCompleteness === "object"
       ? inputCompleteness
       : { status: "complete", missing: [], truncated: [], conflicts: [] },

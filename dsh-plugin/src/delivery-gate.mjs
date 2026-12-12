@@ -2,6 +2,9 @@ import { isApproved } from "./artifact-contracts.mjs"
 import { auditGate, shotsFingerprint } from "./audit-status.mjs"
 import { validateShotForDelivery } from "./storyboard/validate-shot.mjs"
 import { validateStoryBible } from "./story-development.mjs"
+import { buildEventCoverageMatrix } from "./event-coverage.mjs"
+import { productionIssue } from "./production-spec.mjs"
+import { checkContinuityStates } from "./continuity-state.mjs"
 
 export const REQUIRED_ROLE_IDS = Object.freeze([
   "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12",
@@ -91,6 +94,25 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   }
   if (!Array.isArray(report?.beats) || !report.beats.length) missing.push("analysis_reports.latest.beats")
   if (!shots.length) missing.push("shots")
+
+  const visualEvents = Array.isArray(story?.bible?.visual_events) ? story.bible.visual_events : []
+  const bibleAssets = story?.bible?.world_and_assets || {}
+  const projectAssets = project.assets || {}
+  const knownAssets = {
+    characters: [...(projectAssets.characters || []), ...(bibleAssets.characters || [])],
+    scenes: [...(projectAssets.scenes || []), ...(bibleAssets.core_scenes || [])],
+    props: [...(projectAssets.props || []), ...(bibleAssets.core_props || [])],
+  }
+  const eventCoverage = buildEventCoverageMatrix({ visual_events: visualEvents, shots, knownAssets })
+  if (visualEvents.length) {
+    for (const eventId of eventCoverage.missing_events) failures.push(`核心剧情事件 ${eventId} 缺少完整镜头覆盖或必需视觉证据`)
+    for (const eventId of eventCoverage.duplicate_event_ids) failures.push(`核心剧情事件 ID 重复：${eventId}`)
+    for (const event of eventCoverage.out_of_order_events) failures.push(`镜头 ${event.shot_id} 中事件 ${event.event_id} 的顺序与故事事件顺序不一致`)
+  }
+  for (const shotId of eventCoverage.unmapped_shots) failures.push(`镜头 ${shotId} 缺少对应剧情事件或明确叙事目的`)
+  for (const issue of eventCoverage.unknown_asset_refs) failures.push(`镜头 ${issue.shot_id} 引用了未登记资产 ${issue.asset_id}`)
+  const continuity = checkContinuityStates(shots)
+  for (const issue of continuity.issues) failures.push(issue.message)
 
   const meta = project.storyboard_meta || project.meta || {}
   for (const key of ["blocked_shots", "retry_pending", "asset_quality_failures"]) {
@@ -231,13 +253,21 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   const uniqueFailures = [...new Set(failures)]
   const uniqueMissing = [...new Set(missing)]
   const ready = uniqueFailures.length === 0 && uniqueMissing.length === 0
+  const issues = [
+    ...uniqueFailures.map((message) => productionIssue({ code: "DELIVERY_BLOCKER", stage: "delivery", severity: "BLOCKER", message, source: "delivery-gate" })),
+    ...uniqueMissing.map((message) => productionIssue({ code: "DELIVERY_MISSING_INPUT", stage: "delivery", severity: "ERROR", message, source: "delivery-gate" })),
+    ...warnings.map((message) => productionIssue({ code: "DELIVERY_WARNING", stage: "delivery", severity: "WARNING", message, source: "delivery-gate" })),
+  ]
   return {
     status: ready ? "ready" : "blocked",
     pack_kind: ready ? "formal" : "draft_preview",
     modality: effectiveModality,
+    event_coverage: eventCoverage,
+    continuity,
     hard_failures: uniqueFailures,
     missing: uniqueMissing,
     warnings,
+    issues,
     shot_count: shots.length,
     compiled_count: compiled.length,
     screenplay_version: screenplay?.version ?? null,

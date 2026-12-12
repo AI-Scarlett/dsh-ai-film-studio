@@ -362,6 +362,9 @@ export class LlmBridge {
     this.usageStore = deps.usageStore || null
     this.usageReady = deps.usageReady || null
     this.projectBudgetChars = Number(config.projectBudgetChars ?? 500_000)
+    this.projectBudgetTokens = Number(config.projectBudgetTokens ?? 0)
+    this.tokenizer = typeof deps.tokenizer === "function" ? deps.tokenizer : typeof config.tokenizer === "function" ? config.tokenizer : null
+    this.reservedTokens = new Map()
     this.contextStorage = new AsyncLocalStorage()
     this.reservedChars = new Map()
     this._unattributedUsedChars = 0
@@ -450,6 +453,9 @@ export class LlmBridge {
       ? configuredBudget === null ? requestedBudget : Math.min(configuredBudget, requestedBudget)
       : configuredBudget
     let reservation = 0
+    let tokenReservation = 0
+    let charsReservedAfterChecks = 0
+    let tokensReservedAfterChecks = 0
     const budgetKey = projectId || "__unattributed__"
     if (budget !== null) {
       let used = this._unattributedUsedChars
@@ -469,18 +475,41 @@ export class LlmBridge {
           details: { project_id: projectId || budgetKey, used_chars: Math.round(used), requested_chars: inputChars, reserved_chars: reserved, budget_chars: budget },
         })
       }
-      this.reservedChars.set(budgetKey, reserved + reservation)
+      charsReservedAfterChecks = reserved + reservation
     }
+
+    if (this.projectBudgetTokens > 0 && projectId) {
+      if (!this.tokenizer) throw Object.assign(new Error("已配置 Token 预算，但没有配置可验证的 tokenizer；本次模型调用已停止"), { code: "TOKENIZER_UNAVAILABLE" })
+      if (this.usageReady) await this.usageReady
+      if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
+        throw Object.assign(new Error("Token 预算账本不可用，已停止本次模型调用"), { code: "USAGE_STORE_UNAVAILABLE" })
+      }
+      const rows = this.usageStore.summarizeMetrics({ projectId })
+      const unknownRuns = rows.reduce((sum, row) => sum + Number(row.unknown_token_runs || 0), 0)
+      if (unknownRuns > 0) throw Object.assign(new Error("历史模型调用缺少可靠 Token 用量，无法保证 Token 预算；请继续使用字符预算或先补齐账本"), { code: "TOKEN_USAGE_UNKNOWN" })
+      const used = rows.reduce((sum, row) => sum + Number(row.observed_tokens || 0), 0)
+      tokenReservation = Math.ceil(Number(this.tokenizer(String(request.system || "") + String(request.prompt || "")))) + Math.max(0, Number(request.maxTokens || 0))
+      if (!Number.isFinite(tokenReservation) || tokenReservation <= 0) throw Object.assign(new Error("Tokenizer 未能返回有效计数，已停止本次模型调用"), { code: "TOKENIZER_INVALID" })
+      const reserved = this.reservedTokens?.get(budgetKey) || 0
+      if (used + reserved + tokenReservation > this.projectBudgetTokens) throw Object.assign(new Error(`项目 Token 预算将超限：已用 ${used}，本次预留 ${tokenReservation}，预算 ${this.projectBudgetTokens}`), { code: "TOKEN_BUDGET_EXCEEDED" })
+      tokensReservedAfterChecks = reserved + tokenReservation
+    }
+    if (charsReservedAfterChecks) this.reservedChars.set(budgetKey, charsReservedAfterChecks)
+    if (tokensReservedAfterChecks) this.reservedTokens.set(budgetKey, tokensReservedAfterChecks)
 
     const startedAt = Date.now()
     let text = ""
     let status = "failed"
+    let providerUsage = null
     try {
       let failure
       try {
         for await (const chunk of this.llm.stream(options)) {
           if (!chunk || typeof chunk !== "object") continue
           if (chunk.type === "text-delta") text += chunk.text ?? ""
+          const usage = chunk.usage || chunk.totalUsage || chunk.response?.usage
+          const totalTokens = Number(usage?.totalTokens ?? usage?.total_tokens ?? usage?.totalTokenCount)
+          if (Number.isFinite(totalTokens) && totalTokens >= 0) providerUsage = { totalTokens, tokenizerId: String(usage?.tokenizer || usage?.provider || route.provider) }
           else if (chunk.type === "finish") {
             if (chunk.reason?.kind === "error") failure = chunk.reason.failure ?? { message: "模型调用失败", code: "error" }
             else if (chunk.reason?.kind === "aborted") failure = chunk.reason.failure ?? { message: "模型调用已中断", code: "aborted" }
@@ -517,6 +546,11 @@ export class LlmBridge {
           output_chars: text.length,
           elapsed_ms: Date.now() - startedAt,
           retries: 0,
+          ...(providerUsage ? { tokens_used: providerUsage.totalTokens, token_count_status: "observed", tokenizer_id: providerUsage.tokenizerId } : this.tokenizer ? {
+            estimated_tokens: Math.max(0, Math.ceil(Number(this.tokenizer(String(request.system || "") + String(request.prompt || "") + text)))),
+            token_count_status: "estimated",
+            tokenizer_id: String(this.tokenizer.id || this.tokenizer.name || "configured"),
+          } : { token_count_status: "unknown" }),
         })
       } catch {
         // Usage persistence must not hide a successful provider response. A
@@ -527,6 +561,11 @@ export class LlmBridge {
         const remaining = Math.max(0, (this.reservedChars.get(budgetKey) || 0) - reservation)
         if (remaining) this.reservedChars.set(budgetKey, remaining)
         else this.reservedChars.delete(budgetKey)
+      }
+      if (tokenReservation) {
+        const remaining = Math.max(0, (this.reservedTokens?.get(budgetKey) || 0) - tokenReservation)
+        if (remaining) this.reservedTokens.set(budgetKey, remaining)
+        else this.reservedTokens.delete(budgetKey)
       }
     }
   }

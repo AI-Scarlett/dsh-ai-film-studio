@@ -841,7 +841,7 @@
       "update.confirmAction": "开始自动更新",
       "update.inProgress": "正在查询 GitHub 正式 Release 并安装固定版本标签，请稍候...",
       "update.success": "🎉 插件已成功通过 DSH 更新{ver}{commit}！请完全退出并重启 DSH 激活宿主端最新修复（仅按 Cmd+R 不会重载宿主端 AI 代码）。",
-      "update.failed": "自动更新失败：{message}。你可打开 release 页面：https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.25。",
+      "update.failed": "自动更新失败：{message}。你可打开 release 页面：https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.26。",
       "update.reloadNow": "立即刷新网页",
     }
 
@@ -1687,6 +1687,6 @@
       "update.confirmAction": "Start Update",
       "update.inProgress": "Resolving the latest stable GitHub Release and installing its pinned tag...",
       "update.success": "🎉 Plugin updated via DSH{ver}{commit}! Restart DSH completely to activate host-side fixes (Cmd+R only reloads the UI).",
-      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install the fixed tag github:AI-Scarlett/dsh-ai-film-studio#v0.10.25 in DSH Plugin Manager.",
+      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install the fixed tag github:AI-Scarlett/dsh-ai-film-studio#v0.10.26 in DSH Plugin Manager.",
       "update.reloadNow": "Reload Now",
     }

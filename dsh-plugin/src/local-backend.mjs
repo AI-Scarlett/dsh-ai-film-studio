@@ -9,7 +9,7 @@
  * gateway; `gatewayBaseUrl` + `mode: "remote"` keeps the old HTTP path.
  */
 
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { mkdir, readFile, readdir, unlink, writeFile, rename, realpath } from "node:fs/promises"
 import { createWriteStream } from "node:fs"
@@ -19,7 +19,7 @@ import { homedir } from "node:os"
 import { join, resolve, relative, isAbsolute } from "node:path"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { normalizeWorldDefaults } from "./character-profile.mjs"
-import { openProjectDb, saveProjectRecord, markInterruptedJobs } from "./project-db.mjs"
+import { openProjectDb, saveProjectRecord, markInterruptedJobs, listArtifacts } from "./project-db.mjs"
 import { writeProductionPack } from "./exporters/production-pack.mjs"
 import { recordOutcomeFeedback } from "./project-db.mjs"
 import { SHOT_REVIEW_ISSUES, repairHintForReviewIssue } from "./storyboard/shot-contract.mjs"
@@ -168,6 +168,7 @@ export function createLocalBackend(config = {}) {
   const projectDir = (projectId) => join(projectsRoot, assertProjectId(projectId))
   const projectFile = (projectId) => join(projectDir(projectId), "project.json")
   const revisionsDir = (projectId) => join(projectDir(projectId), "revisions")
+  const projectHash = (project) => createHash("sha256").update(JSON.stringify(project)).digest("hex")
 
   async function recoverPreparedJournals() {
     let entries = []
@@ -178,12 +179,34 @@ export function createLocalBackend(config = {}) {
       if (!existsSync(jPath)) continue
       try {
         const journal = JSON.parse(await readFile(jPath, "utf8"))
-        if (journal?.state === "prepared" && existsSync(join(projectsRoot, entry.name, "project.json"))) {
-          const project = JSON.parse(await readFile(join(projectsRoot, entry.name, "project.json"), "utf8"))
-          saveProjectRecord(db, project)
+        if (!["prepared", "committed"].includes(journal?.state)) continue
+        const projectPath = join(projectsRoot, entry.name, "project.json")
+        if (!existsSync(projectPath)) throw new Error("project.json is missing")
+        const project = JSON.parse(await readFile(projectPath, "utf8"))
+        const actualHash = projectHash(project)
+        if (Number(project.revision) !== Number(journal.revision)) throw new Error(`revision mismatch: journal=${journal.revision}, project=${project.revision}`)
+        if (!journal.content_hash || actualHash !== journal.content_hash) throw new Error("project content hash mismatch")
+        const revisionNames = await readdir(revisionsDir(entry.name))
+        const revisionName = revisionNames.find((name) => {
+          const match = name.match(/^(\d+)(?:-[A-Za-z0-9_-]+)?\.json$/)
+          return match && Number(match[1]) === Number(journal.revision)
+        })
+        if (!revisionName) throw new Error("revision snapshot is missing")
+        const snapshot = JSON.parse(await readFile(join(revisionsDir(entry.name), revisionName), "utf8"))
+        if (Number(snapshot.revision) !== Number(journal.revision) || projectHash(snapshot.project) !== journal.content_hash) {
+          throw new Error("revision snapshot revision/content hash mismatch")
         }
+        saveProjectRecord(db, project)
         await unlink(jPath).catch(() => {})
-      } catch { /* ignore malformed journal */ }
+      } catch (error) {
+        try {
+          const journal = JSON.parse(await readFile(jPath, "utf8"))
+          journal.state = "recovery_required"
+          journal.recovery_error = String(error?.message || error).slice(0, 1000)
+          journal.recovery_checked_at = now()
+          await atomicWrite(jPath, JSON.stringify(journal))
+        } catch { /* preserve the original journal if it cannot be updated */ }
+      }
     }
   }
 
@@ -256,7 +279,8 @@ export function createLocalBackend(config = {}) {
       project.updated_at = now()
       await mkdir(projectDir(project.project_id), { recursive: true })
       const journalPath = join(projectDir(project.project_id), ".journal.json")
-      await atomicWrite(journalPath, JSON.stringify({ state: "prepared", project_id: project.project_id, revision, at: project.updated_at }))
+      const contentHash = projectHash(project)
+      await atomicWrite(journalPath, JSON.stringify({ state: "prepared", project_id: project.project_id, revision, content_hash: contentHash, at: project.updated_at }))
       await atomicWrite(projectFile(project.project_id), JSON.stringify(project, null, 2))
       await mkdir(revisionsDir(project.project_id), { recursive: true })
       const snapshot = { revision, event, at: project.updated_at, counts: projectCounts(project), project: clone(project) }
@@ -264,7 +288,7 @@ export function createLocalBackend(config = {}) {
       await atomicWrite(join(revisionsDir(project.project_id), `${String(revision).padStart(4, "0")}-${eventName}.json`), JSON.stringify(snapshot, null, 2))
       await pruneRevisions(project.project_id)
       saveProjectRecord(db, project)
-      await atomicWrite(journalPath, JSON.stringify({ state: "committed", project_id: project.project_id, revision, at: now() }))
+      await atomicWrite(journalPath, JSON.stringify({ state: "committed", project_id: project.project_id, revision, content_hash: contentHash, at: now() }))
       await unlink(journalPath).catch(() => {})
       return project
   }
@@ -652,10 +676,12 @@ export function createLocalBackend(config = {}) {
       const exportId = newId("export")
       const destination = join(dataDir, "exports", projectId, exportId)
       const runtime = await config.deliveryRuntime?.(projectId,body?.review_intent === true)
+      const artifacts = listArtifacts(db, projectId)
       const written = await writeProductionPack(project, destination, body?.vendor || "happywan@replicate", {
         ...runtime,signal,
         modality: body?.modality || "t2v",
         frameImageRoot,
+        artifacts,
       })
       await runtime?.recordCases?.(project,written.pack,exportId)
       const record = { export_id: exportId, path: written.files.json, files: written.files, status: written.gate?.pack_kind === "formal" ? "completed" : "draft_preview", gate: written.gate, created_at: now() }
