@@ -1,4 +1,4 @@
-import { resolveDialogueBudget } from "./rules-config.mjs"
+import { narrativePolicy, resolveDialogueBudget } from "./rules-config.mjs"
 
 const SCENE_BOUNDARY = /第\s*\d+\s*场|内景|外景|特写|全景|运镜|推镜头/u
 const VAGUE_ERA = /现代|古代|当代|某年/
@@ -152,7 +152,7 @@ export function validateStoryBible(bible, input = {}) {
 }
 function developmentInput(request = {}) {
   const episodes = Math.max(1, Number(request.episode_count || request.episodeCount) || 1)
-  return { project_id: String(request.project_id || request.projectId || ""), logline_idea: String(request.logline_idea || request.seed || request.synopsis || "").trim(), genre_keywords: Array.isArray(request.genre_keywords) ? request.genre_keywords : [request.genre].filter(Boolean), target_audience: String(request.target_audience || "短剧观众"), format_type: request.format_type || (episodes > 1 ? "series" : "short"), episode_count: episodes, duration: request.duration || request.duration_label || "90-120 秒", duration_per_episode_sec: Number(request.duration_per_episode_sec || request.durationPerEpisodeSec) || null, custom_budget_override: request.custom_budget_override || {} }
+  return { project_id: String(request.project_id || request.projectId || ""), logline_idea: String(request.logline_idea || request.seed || request.synopsis || "").trim(), genre_keywords: Array.isArray(request.genre_keywords) ? request.genre_keywords : [request.genre].filter(Boolean), target_platform: String(request.target_platform || request.platform || ""), content_type: String(request.content_type || ""), target_audience: String(request.target_audience || "短剧观众"), format_type: request.format_type || (episodes > 1 ? "series" : "short"), episode_count: episodes, duration: request.duration || request.duration_label || "90-120 秒", duration_per_episode_sec: Number(request.duration_per_episode_sec || request.durationPerEpisodeSec) || null, custom_budget_override: request.custom_budget_override || {} }
 }
 
 function parseJsonObject(raw) {
@@ -197,7 +197,7 @@ export function validateStoryStructure(structure, bible) {
 
 function bibleSystem(input) {
   const band = narrativeLengthBand(input), room = dialogueRoom(input)
-  return `独立故事策划师。只输出严格符合提供JSON Schema的Story Bible对象，不写场次号、景别或运镜。主要剧情事件必须是可观察动作链，含人物、道具、场景、动作、前后状态和意义。题材${room.genre}，总时长${band.minTotal}-${band.maxTotal}秒，对白常用${room.turn}字/句、硬上限${room.hardTurn}字。具体年份和季节写入era_env_lock；每位A级角色必须有voice_profile。失败时只修复指令点名字段，不触碰其他已通过字段。`
+  return `独立故事策划师。${narrativePolicy(input)}。只输出严格符合提供JSON Schema的Story Bible对象，不写场次号、景别或运镜。主要剧情事件必须是可观察动作链，含人物、道具、场景、动作、前后状态和意义。题材${room.genre}，总时长${band.minTotal}-${band.maxTotal}秒，对白常用${room.turn}字/句、硬上限${room.hardTurn}字。具体年份和季节写入era_env_lock；每位A级角色必须有voice_profile。失败时只修复指令点名字段，不触碰其他已通过字段。`
 }
 const REVIEW_SYSTEM = "独立故事责编审查九条红线。每项FAIL提供证据和单字段fix_instruction，输出全部checks数组JSON。"
 const STRUCTURE_SYSTEM = "故事策划师只将锁定故事圣经结构化为节拍表与分集大纲。不新增锁定外人物、场景、道具，不改变结局，每个beat有beat_id并绑定已有scene_id。输出JSON。"

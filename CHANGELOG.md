@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.25
+
+- Add structured Shot IR intent rules and a dedicated prompt body compiler so generated prompts follow normalized actions, posture, state locks, dialogue, and vendor limits.
+- Add reference image byte verification, layout checks, crop registration, and explicit human approval before an image can be used as a production reference.
+- Add vendor capability preflight, role inheritance and workflow approvals, per-shot independent review, delivery quality scoring, and generation outcome feedback.
+- Improve delivery center and production package exports, including removal of machine-local absolute paths.
+- Expand regression coverage for prompt constraints, vendor limits, references, approvals, and formal production exports.
+
 ## 0.10.24
 
 - Enforce unified 6-state production audit gate (`auditGate`) across stage engines, pipeline, crew runner, and delivery gate; pause on `needs_review` and block on `not_run`/`partial`/`blocked`.

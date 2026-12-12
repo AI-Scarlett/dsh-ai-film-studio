@@ -148,7 +148,7 @@ export function resolveDialogueBudget(genreInput = "") {
 export const DURATION_POLICIES = Object.freeze({
   "2-3s": { id: "2-3s", min: 2, max: 3, maxActions: 1, promptRule: "2–3 秒只放一个瞬时微动作或表情反应" },
   "3-5s": { id: "3-5s", min: 3, max: 5, maxActions: 2, promptRule: "3–5 秒放一个主动作，或一句短对白加反应" },
-  "6-8s": { id: "6-8s", min: 6, max: 8, maxActions: 2, promptRule: "6–8 秒最多两个有因果关系的动作，分成前后两段" },
+  "6-8s": { id: "6-8s", min: 6, max: 8, maxActions: 3, promptRule: "6–8 秒最多三个有因果关系的动作，分成前后两段" },
   "8-10s+": { id: "8-10s+", min: 8, max: 10, maxActions: 3, promptRule: "8–10 秒按三段写动作和运镜变化" },
   auto: { id: "auto", min: 2, max: 15, maxActions: 2, flexible: true, promptRule: "按对白 4.2 字/秒加动作缓冲反推整数秒，超上限拆镜，不删台词" },
 })
@@ -174,4 +174,23 @@ export function buildShortDramaLawsText(genreInput = "") {
     lines.push(`${strategy.laws.length + 2}. 本题材不要求金手指、系统或隐藏身份。不要为了爽感硬加。`)
   }
   return lines.join("\n")
+}
+
+export const PHYSICAL_FIELDS = Object.freeze(["force_direction","resistance","object_state_before","object_state_after","movement_distance","body_balance"])
+export const HANDOFF_ORDER = Object.freeze(["giver_contact","receiver_contact","shared_hold","giver_release","receiver_hold"])
+export function physicalRules() {
+  return "复杂受力、开合、交接动作须在对应 action_phases 中填写 "+PHYSICAL_FIELDS.join("、")+" 和 contact_points。递交另写 handoff 对象，含 giver、receiver、giver_contact、receiver_contact（分别写明左右手和接触点）、object_id、final_holder 和按顺序的 interaction_order 数组 "+JSON.stringify(HANDOFF_ORDER)+"。双方接触后共同持有，交出方松手后归接收方。简单动作无需虚构受力信息。"
+}
+export function narrativePolicy(project = {}) {
+  const input = { ...project, ...project.story_development?.input }
+  const genre = input.genre_keywords?.join?.(" ") || input.genre || ""
+  const platform = input.target_platform || input.platform || "未指定平台"
+  const audience = input.target_audience || "一般观众"
+  const format = input.content_type || input.format_type || "剧情"
+  const seconds = parseFloat(input.duration_per_episode_sec || input.duration || input.target_duration_sec)
+  const slow = /纪录|文艺|疗愈|儿童|科普|历史/.test([genre,format,audience].join(" "))
+  const mobile = /短剧|短视频|抖音|快手|竖屏/.test([format,platform].join(" "))
+  const opening = slow ? "用具体细节建立人物关系或观察视角，允许环境铺垫" : mobile ? "开场优先可见冲突、结果或悬念" : "以人物目标和情境建立观看理由"
+  const rhythm = seconds <= 60 ? "聚焦单一事件及落点" : slow ? "随信息和情绪自然推进" : "按因果和时长分配转折，避免机械重复"
+  return [genre,format,platform,audience,input.duration || (seconds ? seconds+"秒" : ""),opening,rhythm].filter(Boolean).join("；")
 }

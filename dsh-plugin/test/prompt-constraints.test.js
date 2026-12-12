@@ -1,0 +1,174 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { deflateSync } from "node:zlib"
+import { createHash } from "node:crypto"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { validShotIR } from "./fixtures/shot-ir.mjs"
+import { validBible } from "./fixtures/bible.mjs"
+import { normalizeShots,loadRules,resolveAxes } from "../src/storyboard/engine.mjs"
+import { compileShotPrompt } from "../src/storyboard/video-prompt-compiler.mjs"
+import { capabilityFor,computeDeliverability } from "../src/storyboard/vendor-capabilities.mjs"
+import { StorageManager } from "../src/storyboard/storage.mjs"
+import { CrewStore } from "../src/crew/store.mjs"
+import { runCrewRole } from "../src/crew/runner.mjs"
+import { decideRole } from "../src/crew/workflow.mjs"
+import { writeProductionPack } from "../src/exporters/production-pack.mjs"
+import { DIMENSIONS } from "../src/exporters/quality.mjs"
+
+const vendor="happywan@replicate"
+const rules=loadRules()
+const assets={characters:[{id:"C1",name:"Lin"}],scenes:[{id:"SCENE_01",name:"Study"}],props:[]}
+function normalize(overrides={},modality="t2v",profile=vendor) {
+  const axes=resolveAxes(rules,{vendors:[profile],modalities:[modality],duration_budget:"auto"})
+  return normalizeShots([validShotIR(overrides)],{axes,assets,preserveDuration:true}).shots[0]
+}
+const bad=[
+  ["empty i2v",{},/first_frame_image|首帧/,"i2v"],
+  ["empty references",{},/参考图/,"ref_video"],
+  ["native without dialogue",{native_audio:true},/无台词/],
+  ["silent speaking",{action:"她开口说"},/无台词/],
+  ["undeclared subject",{image_description:"BG_WAIT_01 在画面只出现一次"},/内部 ID/],
+  ["legacy ID",{image_description:"CH_WU 在车站"},/内部 ID/],
+  ["static push",{camera:"固定，缓推 2%"},/固定机位/],
+  ["posture conflict",{image_description:"林奶奶蹲在地上"},/蹲坐/],
+  ["vague state",{end_state:"站姿不变"},/不变/],
+  ["whole movie",{duration_sec:420},/时长超限/],
+  ["legacy reference",{lighting:"@R05"},/legacy|内部 ID/],
+  ["short vendor duration",{duration_sec:4},/not in 5,10/,"t2v","luma-ray32@agents"],
+  ["unknown tokenizer",{},/tokenizer/,"t2v","veo31@gateway"],
+  ["unknown mode limits",{},/上限未知|missing prompt_limits/,"t2v","seedance20@vercel-gateway"],
+  ["empty phases",{actions:[],action_phases:[{},{},{}]},/结构化动作|action_phases/],
+  ["shot size change",{shot_size:"特写转远景"},/变景别/],
+  ["stale prompt",{camera_motion:null,prompts:{t2v:{[vendor]:"旧成功正文"}}},/camera_motion/],
+  ["unknown view",{reference_images:[{asset_id:"C1",view:"invalid",status:"approved",file:"pretend.png"}]},/参考图|人工批准/,"ref_video"],
+  ["speaker timbre",{dialogue:"OK",dialogue_speaker:"Lin"},/音色/],
+  ["stale timeline",{duration_sec:8,action_phases:validShotIR().action_phases},/至少 2 段/],
+  ["overloaded action",{duration_sec:3,actions:Array(2).fill(validShotIR().actions[0])},/动作预算/],
+]
+for (const [name,patch,pattern,mode,profile] of bad) test("prompt constraint · "+name,()=>{
+  const shot=normalize(patch,mode,profile)
+  const item=shot.compilation_reports[0]
+  assert.ok(item)
+  assert.match(item.errors.join(" "),pattern)
+  assert.equal(item.status,"failed")
+  assert.equal(item.preflight_success,false)
+  assert.equal(item.generation_success,false)
+  assert.deepEqual(shot.prompts,{})
+  assert.deepEqual(item.request || {},{})
+})
+
+test("normalized structured actions are the sole prompt source",()=>{
+  const shot=normalize({prompts:{t2v:{[vendor]:"discard"}}})
+  const item=shot.compilation_reports[0]
+  assert.equal(item.status,"success",JSON.stringify(item.errors))
+  assert.equal(item.compiled_prompt,shot.prompts.t2v[vendor])
+  assert.doesNotMatch(item.compiled_prompt,/discard|C1|A1|actor_id|@R\d+/)
+  assert.match(item.compiled_prompt,/Lin right hand points toward/)
+  assert.equal(item.compile_success,true)
+  assert.equal(item.preflight_success,true)
+  assert.equal(item.generation_success,false)
+  const profile=capabilityFor(vendor)
+  assert.equal(computeDeliverability({...profile,prompt_limits:{...profile.prompt_limits,i2v:null},deliverable:true}).deliverable,false)
+  assert.equal(computeDeliverability({...profile,param_names:{...profile.param_names,prompt:"wrong"}}).deliverable,false)
+})
+
+async function temp(t) {
+  const dir=await mkdtemp(join(tmpdir(),"film-prompt-"))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  return dir
+}
+function png(panels) {
+  const chunk=(type,data)=>{
+    const body=Buffer.concat([Buffer.from(type),data])
+    const len=Buffer.alloc(4),crc=Buffer.alloc(4)
+    len.writeUInt32BE(data.length)
+    let sum=0xffffffff
+    for (const byte of body) {
+      sum^=byte
+      for (let i=0;i<8;i++) sum=(sum>>>1)^((sum&1)?0xedb88320:0)
+    }
+    crc.writeUInt32BE((sum^0xffffffff)>>>0)
+    return Buffer.concat([len,body,crc])
+  }
+  const header=Buffer.alloc(13)
+  header.writeUInt32BE(200); header.writeUInt32BE(200,4);header[8]=8;header[9]=2
+  const raw=Buffer.alloc(601*200,255)
+  for(let y=0;y<200;y++){
+    raw[y*601]=0
+    for(let x=0;x<200;x++) if (x%(200/panels)>6) raw.fill(90,y*601+1+3*x,y*601+4+3*x)
+  }
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a","hex"),chunk("IHDR",header),chunk("IDAT",deflateSync(raw)),chunk("IEND",Buffer.alloc(0))])
+}
+test("real PNG registration rejects relabeled panels and stores only the confirmed crop",async t=>{
+  const store=await new StorageManager({dataDir:await temp(t)}).open()
+  await store.saveProject({id:"board",shots:[validShotIR()],assets,meta:{}})
+  const input={project_id:"board",shot_id:"S1",asset_id:"C1",view:"front",confirmed:true,face_count:1}
+  await assert.rejects(store.approveReference({...input,png:png(5).toString("base64")}),/拼图/)
+  const bytes=png(1)
+  const saved=await store.approveReference({...input,png:bytes.toString("base64")})
+  const ref=saved.shots[0].reference_images[0]
+  assert.equal(ref.sha256,createHash("sha256").update(bytes).digest("hex"))
+  assert.deepEqual((await store.readReferenceImage({projectId:"board",shotId:"S1",assetId:"C1"})).bytes,bytes)
+  const compiled=compileShotPrompt(saved.shots[0],{modality:"ref_video",assets:saved.assets})
+  assert.equal(compiled.status,"success",JSON.stringify(compiled.errors))
+  assert.equal(compiled.asset_manifest[0].version,1)
+  assert.equal(compiled.asset_manifest[0].role,"identity_face")
+  await assert.rejects(store.approveReference({...input,png:bytes.toString("base64")}),/版本/)
+})
+const scores=Object.fromEntries(Object.keys(DIMENSIONS).map(k=>[k,90]))
+const bridge={
+  current:()=>({provider:"test",model:"mock"}),
+  completeJson:async ({stage,prompt})=>{
+    if (stage!=="intent_review") return {summary:"ok",findings:[]}
+    const {shot_id}=JSON.parse(prompt)
+    const fields="identity action direction hands props start_state end_state physics camera performance environment timeline sound continuity".split(" ")
+    return {shot_id,checks:Object.fromEntries(fields.map(k=>[k,{passed:true,evidence:"Lin",reason:"mock"}])),scores}
+  },
+}
+test("production export requires real role records, manual decisions and an independent shot review",async t=>{
+  const dir=await temp(t)
+  const store=await new CrewStore({dataDir:dir}).open()
+  const shot={...normalize(),character_ids:["C1"],review_status:"approved"}
+  const project={project_id:"film",name:"Film",brief:"Lin points.",shots:[shot],assets,
+    storyboard_meta:{blocked_shots:["stale"],retry_pending:[{shot_id:"stale"}],compiler_reports:[{status:"failed"}]},
+    story_development:{status:"COMPLETED",bible:validBible(),handoff:{screenwriter:{ready:true}}},
+    screenplays:[{version:1,body:"Lin points at the door.",status:"approved"}],
+    analysis_reports:[{screenplay_version:1,beats:[{beat_id:"B1",summary:"point"}]}]}
+  const row={shot_id:shot.shot_id}
+  const data=[
+    {screenplay_text:project.screenplays[0].body},{overall_score:95,issues:[]},{characters:[{character_id:"C1",name:"Lin"}]},
+    {shots:[{...shot,shot_size_intent:shot.shot_size,narrative_purpose:"reveal the door"}]},
+    {shot_camera_specs:[{...row,camera_motion:shot.camera_motion,composition:shot.composition,lighting:shot.lighting,camera_angle:shot.angle}]},
+    {shot_performances:[{...row,character_id:"C1",start_pose:"upright",micro_timeline:["raises hand"]}]},
+    {character_visual_assets:[{character_id:"C1",visual_dna_locked:{hair:"black hair"}}]},
+    {scenes:[{scene_id:"SCENE_01",location:"study"}]},{costumes:[],props:[]},
+    {image_tasks:[{...row,prompt:"a door"}]},{shots:[{...row,action_sequence:["point"]}]},
+    {reviews:[{...row,verdict:"APPROVED",issues:[]}]},
+  ]
+  const pack=async (name,options={})=>writeProductionPack(project,join(dir,name),vendor,{modality:"t2v",crewOutputs:store.snapshot("film"),...options})
+  const draft=await pack("draft")
+  assert.equal(draft.gate.status,"blocked")
+  assert.match(draft.gate.hard_failures.join(" "),/岗位 12/)
+  assert.deepEqual(draft.pack.prompts[0].request,{})
+  for (const [i,output] of data.entries()) {
+    const roleId=String(i+1).padStart(2,"0")
+    const res=await runCrewRole({bridge:{...bridge,complete:async()=>JSON.stringify({...output,status:"APPROVED"})},store,roleId,project})
+    assert.equal(res.output.status,"REVIEW",roleId+" "+JSON.stringify([res.output.parse_error,res.output.coverage_issues,res.output.data?.production_constraint_audit]))
+    await decideRole(store,project,{role_id:roleId,version:res.output.version,action:"approve",reason:"核实当前版本"})
+  }
+  const absent=await pack("no-review")
+  assert.equal(absent.gate.status,"blocked")
+  const written=await pack("reviewed",{bridge})
+  assert.equal(written.gate.status,"ready",JSON.stringify(written.gate))
+  assert.equal(written.pack.prompts[0].submittable,true)
+  assert.ok(written.pack.prompts[0].request.prompt)
+  assert.equal(JSON.parse(await readFile(written.files.json,"utf8")).pack_kind,"formal")
+  store.recordCases(project,written.pack,"test")
+  const entry=store.listCases("film")[0]
+  const result=store.recordResult("film",{case_id:entry.case_id,result:"human-check-1",scores,generation_success:true})
+  assert.equal(result.total,90)
+  project.screenplays[0].version++
+  assert.equal((await pack("stale",{bridge})).gate.status,"blocked")
+})

@@ -33,8 +33,8 @@ function collectKnownAssetIds(assets) {
   if (!assets || Array.isArray(assets) || typeof assets !== "object") return ids
   for (const kind of ["characters", "scenes", "props"]) {
     for (const item of Array.isArray(assets[kind]) ? assets[kind] : []) {
-      const id = String(item?.id || item?.asset_id || "").trim()
-      if (id) ids.add(id)
+      const id = String(item?.id || item?.asset_id || item?.character_id || item?.scene_id || item?.prop_id || "").trim()
+      if (id) { ids.add(id); ids.add(id.replace(/^@/,"")); ids.add("@"+id.replace(/^@/,"")) }
     }
   }
   return ids
@@ -42,12 +42,12 @@ function collectKnownAssetIds(assets) {
 
 export function evaluateDeliveryGate(project = {}, compiled = [], { modality = null, vendorProfile = null, artifacts = null } = {}) {
   const shots = (Array.isArray(project.shots) ? project.shots : []).map((source) => {
-    const nested = source?.parameters?.storyboard && typeof source.parameters.storyboard === "object"
+    const nested = !source.field_sources && source?.parameters?.storyboard && typeof source.parameters.storyboard === "object"
       ? source.parameters.storyboard
       : {}
     return { ...source, ...nested, shot_id: source?.shot_id || source?.id || nested.shot_id }
   })
-  const failures = []
+  const failures = [...(project.inheritance_issues || [])]
   const missing = []
   const warnings = []
   const story = project.story_development
@@ -83,7 +83,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
       && Number(item?.screenplay_version) === Number(screenplay.version)
       && String(item?.reason || "").trim())
     if (skipped) warnings.push(`剧本评审按理由跳过：${skipped.reason}`)
-    else failures.push("最新剧本未批准或锁定")
+    failures.push("最新剧本未批准或锁定")
   }
   if (!report) missing.push("analysis_reports.latest")
   if (report && screenplay && Number(report.screenplay_version ?? report.source?.screenplay_version) !== Number(screenplay.version)) {
@@ -106,6 +106,9 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     if (!id) failures.push("编译产物缺少 shot_id")
     else byShot.set(id, [...(byShot.get(id) || []), item])
     if (item?.status !== "success" || (item?.errors || []).length) failures.push(`镜头 ${id || "unknown"} 编译失败`)
+    if (!item?.structured_review?.passed) failures.push("镜头 "+id+" 结构意图检查未通过")
+    if (item?.semantic_review?.status !== "passed") failures.push("镜头 "+id+" 独立语义复审未通过")
+    if (item?.asset_manifest?.length && (!item.asset_delivery?.ready || !item.asset_manifest.every(asset => asset.archive_only ? asset.delivery?.status==="archived" : asset.delivery?.status === "verified" && Date.parse(asset.delivery.expires_at) > Date.now()))) failures.push("镜头 "+id+" 素材未就绪或已过期")
     if (item?.preflight?.ok !== true) failures.push(`镜头 ${id || "unknown"} 厂商预检未通过`)
   }
 
@@ -133,6 +136,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     : Array.isArray(project.frame_images) ? project.frame_images : []
   for (const [index, shot] of shots.entries()) {
     const id = String(shot.shot_id || shot.id || index + 1)
+    if (!shot.field_sources || !shot.source_version || byShot.get(id)?.some(item => item.source_version !== shot.source_version)) failures.push("镜头 "+id+" 来源或版本不匹配")
     if (seen.has(id)) failures.push(`镜头 ID 重复：${id}`)
     seen.add(id)
     if (!hasText(shot.beat_id)) failures.push(`镜头 ${id} 缺少 beat_id`)
@@ -146,6 +150,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     const shotCheck = validateShotForDelivery(shot, {
       durationSec: shot.duration_sec,
       modality: effectiveModality,
+      maxActions: vendorProfile?.max_actions || 3,capability:vendorProfile,assets,audioMode:shot.audio_mode,
       isSpecialDuration,
       knownAssetIds: knownAssetIds.size ? knownAssetIds : null,
     })

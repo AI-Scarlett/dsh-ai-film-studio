@@ -17,7 +17,7 @@ import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-profile.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "./production-constraints.mjs"
 import { developStory } from "./story-development.mjs"
-import { buildShortDramaLawsText } from "./rules-config.mjs"
+import { narrativePolicy, buildShortDramaLawsText } from "./rules-config.mjs"
 
 /** Default review dimensions when the caller does not supply criteria. */
 export const DEFAULT_CRITERIA = "商业定位、故事结构、开篇钩子、单集节奏、戏剧冲突、人物动机、情绪设计、反转悬念、对白、可拍摄性、逻辑连续性、合规原创、AI 可生成性"
@@ -49,7 +49,7 @@ export const SCREENPLAY_MODULES = [
 export const SCREENPLAY_QUALITY_STANDARDS = [
   { key: "commercial", name: "商业定位与题材吸引力", weight: 8, focus: "题材、目标受众、核心卖点、情绪价值、差异化；一句话讲不清卖点即不合格" },
   { key: "structure", name: "故事结构与主线完整性", weight: 12, focus: "起因、目标、阻碍、核心矛盾、发展、高潮、结局；每个事件都要推动主线" },
-  { key: "opening", name: "开篇钩子", weight: 8, focus: "前 3 秒建立观看理由；冲突/悬念/反差/身份/危机/结果前置；禁止环境铺垫开场" },
+  { key: "opening", name: "开篇钩子", weight: 8, focus: "开场是否符合题材、平台、时长和受众需求" },
   { key: "pacing", name: "单集节奏与剧情推进", weight: 12, focus: "开场钩子→矛盾建立→冲突升级→情绪释放/反转→结尾钩子；每段都要推进事件/关系/风险/认知" },
   { key: "conflict", name: "戏剧冲突", weight: 10, focus: "谁想要什么、谁阻止、为什么不能退让、采取什么行动、结果如何；删掉不影响主线的戏要删" },
   { key: "character", name: "人物塑造与动机", weight: 10, focus: "身份、外在性格、内在欲望、目标、恐惧弱点、秘密、底线、关系、成长；主角主动，反派有利益逻辑" },
@@ -891,7 +891,7 @@ ${request.requirement || "无"}
 2. 场次正文按故事概要的实际内容完整展开，不设固定字数上限；概要里的每个事件、人物、地点、关键对白和结尾都必须进入场次，不得只写前半段、不得摘要式省略、不得停在中途。单集模式只写第 1 集，一集内完整讲完；多集模式本次只写第 1 集，不写多集大纲。
 3. 每场必须有场景描述（环境、氛围、人物初始状态）和人物动作；对白、独白、画外音都要标注。
 4. 建议补上情绪标注（愤怒/恐惧/惊讶等）、音效提示（环境音/特殊音效/音乐）、结尾钩子（悬念/反转/冲突）。
-5. 前 3 秒强情节；30 秒内至少一次反转；结尾留钩子；独白/内心 OS 标注（嘴型不动，声音以旁白呈现）。
+5. ${narrativePolicy(request)}；独白/内心 OS 标注（嘴型不动，声音以旁白呈现）。
 6. 场景氛围、光影、人物外貌要具体可视觉化，为后续资产和分镜留接口。
 7. 写完后按故事概要顺序自检：每个事件、人物、地点、关键对白、结尾是否都出现了；缺一项就补进场次再输出，不能只交一部分。
 8. 只输出剧本正文，不要解释。`
@@ -938,7 +938,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
 1. 保留核心故事、人物关系与已成立的设定，不要换故事、不要新增主线人物/事件。
 2. 逐条回应评审问题；医生稿只做参考，允许重构场次和台词。
 3. 输出完整剧本，保留或补齐：项目信息、故事梗概、人物设定、故事大纲、场次信息（场次号/场景/时间/内外景）、场景描述、人物动作、人物对白；建议补情绪标注、音效提示、结尾钩子。缺模块视为结构不合格。
-4. 场次正文按原剧本内容完整展开，不设固定字数；前 3 秒强情节，30 秒内反转，结尾留钩子；独白/OS 标注清楚。
+4. 场次正文按原剧本内容完整展开，不设固定字数；${narrativePolicy(request)}；独白/OS 标注清楚。
 5. 只输出剧本正文，不要解释、不要 JSON。`
   }
   const raw = await bridge.complete({
@@ -1054,7 +1054,7 @@ export async function listModelCatalog(bridge) {
   return { providers: catalog, default: bridge.current() ?? null }
 }
 
-const DECOMPOSE_SYSTEM = `你是 04 总导演/分镜导演，兼影视剧本拆解师。你把锁定剧本按用户给定的单镜时长区间拆成 AI 友好的分镜表，同时抽出对白、人物、物品、场景和节拍。对白、独白、旁白、画外音都要拆出来，不能只挑引号里的对话；独白/旁白 speaker 写「独白」或角色名，text 保留原文。每个镜头的 dialogue 必须是本镜的台词/独白原文，不能清空；分镜动作必须承接上一镜。单镜只放一个核心动作/情绪转折；复杂长动作拆成起势镜头+落点/反应镜头。每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（由系统补）、duration_sec（秒的整数，禁止出现小数点）、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（t2v/i2v/v2v/start_end/ref_video），并写 emotion（主导情绪）与 language_reason（为什么用这个镜头语言）。另外写 narrative_purpose（叙事目的）、blocking_summary（站位/调度）、editing_transition（in_cut/out_cut）、audio_mood（ambient/bgm_cue）、script_anchor（本镜对应的剧本原文锚点，紧贴剧本句子/动作节拍）、beat_id、beat_type（剧本节拍/视觉补镜）、start_state、end_state。必须同时输出 beats：每个节拍带 beat_id、scene_id、event_id、beat_type、trigger、goal、obstacle、action、reaction、emotion_from、emotion_to、info_change、relation_change、prop_interaction、visual_event、result、next_hook。纯背景介绍不能当节拍。每个场次必须写 opening_anchor（time 时间、location 地点、core_state 核心状态），该场第 1 镜或前 2 镜必须拍出这三要素。剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头的 script_anchor 认领，漏一条即拆解不合格。缺失台词宁可新建一镜，也不要硬塞进已有镜头。没有台词/音效填空字符串，字段不能省。开场硬约束：第 1 镜必须是剧本前 3 秒的强钩子。只输出 JSON，不要 Markdown 代码块，不要解释。`
+const DECOMPOSE_SYSTEM = `你是 04 总导演/分镜导演，兼影视剧本拆解师。你把锁定剧本按用户给定的单镜时长区间拆成 AI 友好的分镜表，同时抽出对白、人物、物品、场景和节拍。对白、独白、旁白、画外音都要拆出来，不能只挑引号里的对话；独白/旁白 speaker 写「独白」或角色名，text 保留原文。每个镜头的 dialogue 必须是本镜的台词/独白原文，不能清空；分镜动作必须承接上一镜。单镜只放一个核心动作/情绪转折；复杂长动作拆成起势镜头+落点/反应镜头。每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（由系统补）、duration_sec（秒的整数，禁止出现小数点）、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（t2v/i2v/v2v/start_end/ref_video），并写 emotion（主导情绪）与 language_reason（为什么用这个镜头语言）。另外写 narrative_purpose（叙事目的）、blocking_summary（站位/调度）、editing_transition（in_cut/out_cut）、audio_mood（ambient/bgm_cue）、script_anchor（本镜对应的剧本原文锚点，紧贴剧本句子/动作节拍）、beat_id、beat_type（剧本节拍/视觉补镜）、start_state、end_state。必须同时输出 beats：每个节拍带 beat_id、scene_id、event_id、beat_type、trigger、goal、obstacle、action、reaction、emotion_from、emotion_to、info_change、relation_change、prop_interaction、visual_event、result、next_hook。纯背景介绍不能当节拍。每个场次必须写 opening_anchor（time 时间、location 地点、core_state 核心状态），该场第 1 镜或前 2 镜必须拍出这三要素。剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头的 script_anchor 认领，漏一条即拆解不合格。缺失台词宁可新建一镜，也不要硬塞进已有镜头。没有台词/音效填空字符串，字段不能省。开场须承接剧本原意。只输出 JSON，不要 Markdown 代码块，不要解释。`
 
 function toArray(value) {
   return Array.isArray(value) ? value : []
@@ -1392,7 +1392,7 @@ function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, langua
 按这个区间拆镜头（duration_sec 必须是秒的整数，禁止小数点）。台词/独白放不下时，优先延长到区间上限；仍放不下再拆镜，不要为了套时长删台词。
 【全流程生产硬约束】只依赖源剧本和已批准资产；服装与人物外貌连续；动作、道具和环境状态连续；不得新增无依据事实。缺少依据时标待确认。
 ${prefindings.length ? `【上游逻辑候选（不能静默丢弃；拆镜须保留 source anchor，必要时标待确认）】\n${JSON.stringify(prefindings).slice(0, 4000)}\n` : ""}
-${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}${index === 1 ? "【开场硬约束｜第 1 镜】第 1 镜必须直接承接剧本前 3 秒的强钩子：第一句冲突对白、第一个冲突动作或第一个强情绪。禁止环境空镜、灯管、走廊、人物走路、铺垫闪回开场；剧本标了【0—3 秒｜强开场】就逐字承接，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
+${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}${index === 1 ? "【开场硬约束】承接剧本第一个叙事节拍，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
 {
   "dialogues": [{"speaker": "人物1", "at": "00:00", "text": "台词"}],
   "characters": [{"name": "人物1", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "description": "外貌/性格/服装"}],

@@ -23,6 +23,7 @@ export function recommendVendorProfiles(shot, {
   const candidates = []
   const rejected = []
   for (const profile of profiles) {
+    if (!profile.deliverable) { rejected.push({profile:profile.id,reasons:[profile.status_badge]}); continue }
     const compiled = compileShotPrompt(shot, {
       vendor: profile.profile_id,
       modality: mode,

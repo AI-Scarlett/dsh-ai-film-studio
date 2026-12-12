@@ -1,3 +1,5 @@
+import { auditGate } from "../audit-status.mjs"
+import { digest } from "./workflow.mjs"
 import { runProductionStage } from "./stage-engines.mjs"
 
 const ORDER = ["director", "camera", "performance"]
@@ -23,36 +25,40 @@ export async function runProductionPipeline({
   start_stage = null,
 } = {}) {
   const results = []
+  const source = digest([project?.project_id,project?.screenplay || project?.screenplays?.at(-1),project?.beats || project?.analysis_reports?.at(-1),project?.world_defaults,project?.assets,project?.characters,project?.locations,project?.story_development])
   let working = structuredClone(project || {})
   const startIndex = start_stage && ORDER.includes(start_stage) ? ORDER.indexOf(start_stage) : 0
+  for (const prior of ORDER.slice(0,startIndex)) {
+    if (working.stage_reviews?.[prior]?.source !== source || !working[prior+"_plan"] || !working.stage_reviews?.[prior]?.approved ||
+        working.stage_reviews[prior].fingerprint !== digest(working[prior+"_plan"]) || (prior==="director" && digest(working.shots)!==digest(working.director_plan.shots))) {
+      return { status:"blocked",blocked_stage:prior,completed_stages:results,project:working }
+    }
+  }
   for (const stage of ORDER.slice(startIndex)) {
-    const result = await runProductionStage({
-      bridge,
-      stage,
-      project: working,
-      selection: selections[stage],
-      signal,
-      audit,
-      humanApproval: human_approvals?.[stage] || null,
-    })
+    const checkpoint = working.pending_stage
+    const bound = digest([source,stage,working.shots,working.director_plan,working.camera_plan,selections[stage] || bridge.current?.(),audit])
+    const cached = checkpoint?.stage===stage && checkpoint.bound===bound && checkpoint.fingerprint===digest([bound,checkpoint.result])
+    const result = cached ? checkpoint.result : await runProductionStage({bridge,stage,project:working,selection:selections[stage],signal,audit})
     results.push(result)
-    if (result.status === "needs_review") {
-      return {
-        status: "needs_review",
-        pending_stage: stage,
-        pending_output: result.pending_output ?? null,
-        completed_stages: results,
-        project: working,
-      }
+    const output = result.output || result.pending_output
+    const approval = human_approvals[stage]
+    const fingerprint = digest([bound,result])
+    const gate = auditGate(result.audit)
+    if (!audit || !output || !["completed","needs_review"].includes(result.status) || result.input_completeness?.status==="partial" ||
+        (!gate.may_formal_deliver && gate.status!=="needs_review") || result.audit?.findings?.some(f=>f.severity==="blocker")) {
+      return {status:"blocked",blocked_stage:stage,completed_stages:results,project:working}
     }
-    if (!result.output || result.status === "blocked") {
-      return {
-        status: "blocked",
-        blocked_stage: stage,
-        completed_stages: results,
-        project: working,
-      }
+    if (!cached || approval?.fingerprint!==fingerprint || !String(approval.approved_by || "").trim() || !String(approval.reason || "").trim()) {
+      working.pending_stage = {stage,bound,result,fingerprint}
+      return {status:"needs_review",pending_stage:stage,pending_output:output,fingerprint,completed_stages:results,project:working}
     }
+    result.output=output
+    result.status="completed"
+    result.audit={...result.audit,original_status:gate.status,status:gate.status==="needs_review"?"passed_with_warnings":gate.status,
+      human_approval:{...approval,approved_at:new Date().toISOString()}}
+    delete working.pending_stage
+    working.stage_reviews ||= {}
+    working.stage_reviews[stage] = {approved:true, source, fingerprint:digest(result.output),audit:result.audit}
     persistStagePlan(working, stage, result.output)
     if (typeof persist === "function") await persist({ stage, result, project: working })
   }

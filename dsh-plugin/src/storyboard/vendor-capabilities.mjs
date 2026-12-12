@@ -1,4 +1,5 @@
 /** Vendor/model/channel capability registry. All delivery constraints come from vendors.json. */
+import { mapVendorRequest,validateVendorProfile } from "./vendor-preflight.mjs"
 import { readFileSync } from "node:fs"
 
 export const STANDARD_MODALITIES = Object.freeze([
@@ -53,19 +54,54 @@ function validateProfiles(catalog) {
   return profiles
 }
 
+// Check actual request mapping against the saved channel contracts. This is an
+// offline adapter check only. It says nothing about successful generation.
+function adapterChecks(profile) {
+  const expected = {
+    "happywan@replicate":["alibaba/happywan","replicate","reference_image_urls"],
+    "wan27@aliyun-bailian":["wan2.7","aliyun-bailian","reference_images"],
+    "kling30@fal":["kling-video-v3","fal","reference_images"],
+  }[profile.id]
+  const checks = {}
+  for (const mode of profile.modes || []) {
+    const input={duration_sec:4,aspect_ratio:"9:16",resolution:profile.resolutions?.[0],prompt:"test"}
+    const output={duration:4,aspect_ratio:"9:16",resolution:input.resolution,prompt:"test"}
+    if (["i2v","start_end"].includes(mode)) input.first_frame_image=output.first_frame_image="first.png"
+    if (mode==="start_end") input.last_frame_image=output.last_frame_image="last.png"
+    if (["ref_video","multi_ref"].includes(mode)) input.reference_images=output[expected?.[2]]=["identity.png"]
+    if (mode==="multi_shot") {
+      delete input.prompt
+      delete output.prompt
+      input.multi_prompt=output.multi_prompt=[{prompt:"test",duration_sec:4}]
+    }
+    const actual=mapVendorRequest(profile,input)
+    const ok=expected && expected[0]===profile.model_id && expected[1]===profile.channel && !validateVendorProfile(profile).length &&
+      Object.keys(actual).length===Object.keys(output).length && Object.keys(output).every(k=>JSON.stringify(actual[k])===JSON.stringify(output[k]))
+    checks[mode]={adapter:!expected?"not_run":ok?"passed":"failed",limit:profile.prompt_limits?.[mode],counting:profile.prompt_counting}
+  }
+  return checks
+}
+
 export function computeDeliverability(profile) {
+  if (profile?.source_verified === true && profile.source_url && vendorEvidence(profile).documentation === "inferred") return {deliverable:false,status_badge:"inferred"}
   if (profile?.source_verified !== true) return { deliverable: false, status_badge: "unverified" }
   const modes = Array.isArray(profile?.modes) ? profile.modes : []
-  const hasVerifiedLimit = modes.some((m) => Number.isFinite(Number(profile?.prompt_limits?.[m])) && Number(profile.prompt_limits[m]) > 0)
+  const hasVerifiedLimit = modes.length && modes.every((m) => Number.isFinite(Number(profile?.prompt_limits?.[m])) && Number(profile.prompt_limits[m]) > 0)
   if (!hasVerifiedLimit) return { deliverable: false, status_badge: "pending_limits" }
   if (profile?.prompt_counting === "tokens") return { deliverable: false, status_badge: "pending_tokenizer" }
+  if (!["characters","words"].includes(profile.prompt_counting)) return {deliverable:false,status_badge:"unknown_measure"}
+  const checks=adapterChecks(profile)
+  if (!modes.every(m=>checks[m].adapter==="passed")) return {deliverable:false,status_badge:"pending_adapter"}
   return { deliverable: true, status_badge: "deliverable" }
 }
 
 export function vendorCapabilities(catalog = loadVendorCatalog()) {
   return validateProfiles(catalog).map((profile) => ({
-    ...computeDeliverability(profile),
     ...profile,
+    ...computeDeliverability(profile),
+    evidence: vendorEvidence(profile),
+    verification:{version:profile.model_version || profile.model_id,profile_revision:profile.verified_at,channel:profile.channel,
+      source_url:profile.source_url,verified_at:profile.verified_at,modes:adapterChecks(profile),generation_test:"not_run"},
     vendor_id: profile.id,
     profile_id: profile.id,
     version: Number(catalog.version || 2),
@@ -86,4 +122,14 @@ export function capabilityFor(vendorId, catalog) {
 
 export function publicVendorCatalog(catalog = loadVendorCatalog()) {
   return { ...catalog, modalities: STANDARD_MODALITIES, capabilities: vendorCapabilities(catalog) }
+}
+
+export function vendorEvidence(profile) {
+  const domain = new URL(profile.source_url).hostname
+  const official = ["help.aliyun.com","developers.openai.com"].includes(domain)
+  const channel = ["replicate.com","vercel.com","fal.ai","docs.scenario.com","docs.magnific.com"].includes(domain)
+  return { source_url:profile.source_url,verified_at:profile.verified_at,channel:profile.channel,
+    documentation:official ? "official_documentation" : channel ? "channel_documentation" : "inferred",
+    channel_verified:channel && profile.source_verified === true,
+    template:"template_design", action_limit:"heuristic", generation_test:"not_run" }
 }

@@ -77,7 +77,7 @@ function fakeBridge() {
   }
 }
 
-test("asset prompt English quality and five-view layout fail closed when incomplete", () => {
+test("asset prompt English quality fails closed without requiring five views", () => {
   const rules = loadRules()
   const normalized = normalizeAssets({ characters: [{ name: "林夏", ethnicity: "East Asian", cultural_style: "modern urban business", anchors: ["dark eyes", "black hair", "high cheekbones"], prompt: "中文提示", prompt_en: "short English", layout: { front_full_body: true } }], scenes: [], props: [] }, { characters: [], scenes: [], props: [] }, { worldDefaults: {} })
   const character = normalized.characters[0]
@@ -86,7 +86,7 @@ test("asset prompt English quality and five-view layout fail closed when incompl
   assert.equal(character.prompt_zh_withheld, "中文提示")
   assert.equal(character.prompt_en, "")
   assert.ok(character.prompt_quality.issues.some((item) => item.includes("word count")))
-  assert.ok(character.prompt_quality.issues.some((item) => item.includes("multiview")))
+  assert.ok(!character.prompt_quality.issues.some((item) => item.includes("multiview")))
 })
 
 test("generation uses a different model for the asset and shot stages", async () => {
@@ -389,9 +389,10 @@ test("plan shots mode writes prompts for exactly the planned shots in one batch"
   assert.deepEqual(result.shots.map((shot) => shot.dialogue), ["你来了", "嗯"])
   assert.deepEqual(result.shots.map((shot) => shot.connect_prev), [false, true])
   assert.deepEqual(result.shots.map((shot) => shot.time_range), ["00:00 - 00:03", "00:03 - 00:07"])
-  const selectedVendor = meta().vendors[0]
-  assert.match(result.shots[0].prompts.t2v[selectedVendor], /无字幕/)
-  assert.match(result.shots[1].prompts.t2v[selectedVendor], /无字幕/)
+  for (const shot of result.shots) {
+    assert.deepEqual(shot.prompts,{})
+    assert.equal(shot.generation_status,"blocked")
+  }
   assert.deepEqual(result.shots[0].ref_mapping, {})
   assert.deepEqual(result.counts, { shots: 2, scenes: 1 })
   assert.ok(result.project.id)
@@ -480,7 +481,7 @@ test("planned shot normalization keeps one shot per plan item and flags missing 
   assert.deepEqual(shots.map((shot) => shot.time_range), ["00:00 - 00:04", "00:04 - 00:08"])
   assert.equal(shots[1].generation_status, "blocked")
   assert.equal(shots[1].ir_status, "blocked")
-  assert.deepEqual(shots[1].prompts, { t2v: {} })
+  assert.deepEqual(shots[1].prompts, {})
   assert.ok(notices.some((notice) => notice.includes("Shot IR缺失字段")))
 })
 
@@ -579,7 +580,7 @@ test("the 15-field storyboard contract is checked per shot", () => {
   assert.ok(missing.shots[0].missing_fields.includes("拍摄角度"))
   assert.ok(missing.shots[0].missing_fields.includes("构图"))
   assert.ok(missing.shots[0].missing_fields.includes("光影"))
-  assert.ok(missing.shots[0].missing_fields.includes("转场"))
+  assert.ok(!missing.shots[0].missing_fields.includes("转场"))
   const prompt = buildShotsPrompt({
     rules,
     meta: meta(),
@@ -600,7 +601,7 @@ test("the 15-field storyboard contract is checked per shot", () => {
   assert.match(prompt.prompt, /language_reason/)
   assert.match(prompt.prompt, /script_anchor/)
   assert.match(prompt.prompt, /beat_type/)
-  assert.match(prompt.prompt, /第 1 镜必须直接拍本段剧本前 3 秒的强钩子/)
+  assert.doesNotMatch(prompt.prompt, /第 1 镜必须直接拍本段剧本前 3 秒的强钩子/)
 })
 
 test("upstream crew delivery is injected into asset and shot prompts", () => {

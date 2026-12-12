@@ -84,7 +84,11 @@ test("isolated director-camera-performance pipeline blocks missing inputs and se
   const notRunBlocked = await runProductionPipeline({ bridge, project: structuredClone(baseProject), audit: false })
   assert.equal(notRunBlocked.status, "blocked")
   calls.length = 0
-  const result = await runProductionPipeline({ bridge, project: structuredClone(baseProject), audit: true })
+  let result = await runProductionPipeline({ bridge, project: structuredClone(baseProject), audit: true })
+  for (const stage of ["director","camera","performance"]) {
+    assert.equal(result.pending_stage,stage)
+    result=await runProductionPipeline({bridge,project:result.project,start_stage:stage,human_approvals:{[stage]:{fingerprint:result.fingerprint,approved_by:"producer",reason:"verified"}}})
+  }
   assert.equal(result.status, "completed")
   assert.deepEqual(calls.slice(0, 3), ["制作流水线 · director", "制作流水线 · camera", "制作流水线 · performance"])
 })
@@ -112,12 +116,12 @@ test("non-gate crew roles use deterministic-only audit; gate roles cache LLM aud
     let modelAudits = 0
     const bridge = { current: () => ({ provider: "p", model: "m" }), complete: async () => JSON.stringify({ status: "DRAFT", summary: "done" }), completeJson: async () => { modelAudits += 1; return { summary: "audit", findings: [] } } }
     const project = { project_id: "p", name: "x", brief: "x", screenplays: [{ version: 1, body: "场次" }], analysis_reports: [], characters: [], locations: [], shots: [{ shot_id: "S1" }] }
-    await runCrewRole({ bridge, store, roleId: "03", project, model: { provider: "p", model: "m" } })
+    await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "03", project, model: { provider: "p", model: "m" } })
     assert.equal(modelAudits, 0)
-    await runCrewRole({ bridge, store, roleId: "01", project, model: { provider: "p", model: "m" } })
-    await runCrewRole({ bridge, store, roleId: "01", project, model: { provider: "p", model: "m" } })
+    await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "01", project, model: { provider: "p", model: "m" } })
+    await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "01", project, model: { provider: "p", model: "m" } })
     assert.equal(modelAudits, 1)
-    await runCrewRole({ bridge, store, roleId: "01", project: { ...project, world_defaults: { ethnicity: "东亚裔" } }, model: { provider: "p", model: "m" } })
+    await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "01", project: { ...project, world_defaults: { ethnicity: "东亚裔" } }, model: { provider: "p", model: "m" } })
     assert.equal(modelAudits, 2)
   } finally { await rm(dir, { recursive: true, force: true }) }
 })

@@ -27,12 +27,12 @@ test("production constraint scan removes money-sleeve and material-specific case
   assert.equal(findings.some((item) => item.category === "action_object_affordance" || item.category === "material_state"), false)
 })
 
-test("asset role and prompt require English word count, anatomy, attire, material and five views", () => {
-  assert.match(ROLES[6].system, /prompt_en 必须为 250–350 个空格分词/)
-  assert.match(ROLES[6].system, /headless_full_body_outfit/)
+test("asset role and prompt require bilingual quality and a single-angle reference image", () => {
+  assert.match(ROLES[6].system, /prompt_en 必须为 40–90 个空格分词/)
+  assert.match(ROLES[6].system, /一张只取一个视角/)
   const prompt = buildAssetPrompt({ rules: loadRules(), meta: { vendors: ["hailuo"], modalities: ["t2v"] }, learned: [], scene: { title: "scene", text: "a person" }, existing: {}, known: { characters: [{ name: "Lin", ethnicity: "East Asian", cultural_style: "modern urban" }] } })
   assert.match(prompt.prompt, /prompt_en/)
-  assert.match(prompt.prompt, /五视图|正面全身/)
+  assert.match(prompt.prompt, /单人浅灰干净背景|单角度参考/)
 })
 
 test("compiled shots carry start and end frame prompts from state locks", async () => {
@@ -75,12 +75,12 @@ test("crew batch retry persists merged progress and resumes only remaining batch
       if (request.label.endsWith("2/2") && failSecond) { failSecond = false; throw Object.assign(new Error("temporary network issue"), { code: "LLM_FAILED" }) }
       return JSON.stringify({ shots: ids.map((shot_id) => ({ shot_id, duration_sec: 4, action: `完成${shot_id}` })) })
     } }
-    const first = await runCrewRole({ bridge, store, roleId: "04", project, model: { provider: "p", model: "m" } })
+    const first = await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "04", project, model: { provider: "p", model: "m" } })
     assert.equal(first.output.status, "REVISION_REQUIRED")
     assert.equal(first.output.delivery_progress.completed_batches, 1)
     assert.equal(first.output.data.shots.length, 8)
     const callsBeforeResume = calls.length
-    const resumed = await runCrewRole({ bridge, store, roleId: "04", project, model: { provider: "p", model: "m" } })
+    const resumed = await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "04", project, model: { provider: "p", model: "m" } })
     assert.equal(resumed.output.delivery_progress.complete, true)
     assert.equal(resumed.output.data.shots.length, 10)
     assert.equal(calls.slice(callsBeforeResume).some((label) => label.endsWith("1/2")), false)
@@ -94,12 +94,12 @@ test("crew runner selects semantic audit only for gate roles and caches by conte
     let audits = 0
     const bridge = { current: () => ({ provider: "p", model: "m" }), complete: async () => JSON.stringify({ status: "DRAFT", summary: "ok" }), completeJson: async () => { audits += 1; return { summary: "audit", findings: [] } } }
     const project = { project_id: "p", name: "x", brief: "x", screenplays: [{ version: 1, body: "literal test input" }], analysis_reports: [], characters: [], locations: [], shots: [] }
-    await runCrewRole({ bridge, store, roleId: "03", project, model: { provider: "p", model: "m" } })
+    await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "03", project, model: { provider: "p", model: "m" } })
     assert.equal(audits, 0)
-    await runCrewRole({ bridge, store, roleId: "01", project, model: { provider: "p", model: "m" } })
-    await runCrewRole({ bridge, store, roleId: "01", project, model: { provider: "p", model: "m" } })
+    await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "01", project, model: { provider: "p", model: "m" } })
+    await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "01", project, model: { provider: "p", model: "m" } })
     assert.equal(audits, 1)
-    await runCrewRole({ bridge, store, roleId: "01", project: { ...project, world_defaults: { ethnicity: "East Asian" } }, model: { provider: "p", model: "m" } })
+    await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试", bridge, store, roleId: "01", project: { ...project, world_defaults: { ethnicity: "East Asian" } }, model: { provider: "p", model: "m" } })
     assert.equal(audits, 2)
   } finally { await rm(dir, { recursive: true, force: true }) }
 })

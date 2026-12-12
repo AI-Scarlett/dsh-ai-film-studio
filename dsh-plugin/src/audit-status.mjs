@@ -57,13 +57,8 @@ export function auditGate(review) {
 
 export function shotsFingerprint(project = {}) {
   const shots = Array.isArray(project?.shots) ? project.shots : []
-  const canonical = shots.map((shot, index) => ({
-    id: String(shot?.shot_id || shot?.id || index + 1),
-    version: shot?.version ?? shot?.versions?.length ?? 0,
-    duration_sec: shot?.duration_sec ?? null,
-    action: shot?.action ?? "",
-    start_state: shot?.start_state ?? null,
-    end_state: shot?.end_state ?? null,
-  }))
+  const canonical = shots.map(shot => Object.fromEntries(Object.entries(shot)
+    .filter(([key]) => !["updated_at","versions","compiled_prompts","compilation_reports","review_status","retry_plan","constraint_audit"].includes(key))
+    .sort(([a],[b]) => a.localeCompare(b))))
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex")
 }

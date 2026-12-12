@@ -4,7 +4,7 @@
 
 **AI 短剧生产工作台**：作为 DSH 侧边栏插件，为从故事构思、剧本创作到分镜提示词提供连贯的可视化制作流程。默认在 DSH Host 内运行项目后端，不要求另起网关服务。
 
-**最新版本：0.10.24** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.24) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.24/dsh-ai-film-studio-0.10.24.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.24/dsh-ai-film-studio-0.10.24.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.24/release/0.10.24/manifest.json) · MIT License
+**最新版本：0.10.25** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.25) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.25/dsh-ai-film-studio-0.10.25.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.25/dsh-ai-film-studio-0.10.25.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.25/release/0.10.25/manifest.json) · MIT License
 
 
 > 仓库名是 `dsh-ai-film-studio`（不是 `app-ai-film-studio`）。本仓库根目录是可安装的 DSH Bundle；插件实现位于 [`dsh-plugin/`](dsh-plugin/)。
@@ -26,6 +26,8 @@
 - **双层角色视觉设定**：分别记录 `ethnicity`（生物族裔/族群/物种，外貌 DNA）与 `cultural_style`（地域文化/时代服饰体系）。项目可设默认值，人物可独立覆盖；族裔不自动决定穿着。
 - **12 岗位虚拟剧组**：含人物关系、角色造型、道具服装、图像/视频提示词与连续性等职责说明和结构化交付约定。三道防线保持生产与质检分离：02 独立审物理逻辑，09 提取 A/B/C 资产，12 核对覆盖率、跨镜状态和环境锁。
 - **Storyboard Studio**：从已拆解实体生成角色、场景、道具资产提示词，按固定镜头清单生成多厂商提示词，支持逐镜重绘、锁定资产和提示词学习。
+- **Shot IR 与逐镜交付**：按主体、结构动作、姿态、支撑、接触点、运镜、音频和起落状态生成单镜正文；模式、时长、素材、计量方式和请求参数分别经过统一编译及厂商预检。参考图可在分镜页补充、裁切、预览和人工确认，保存真实 PNG 哈希。
+- **生产审批与能力评测**：项目页按岗位审核版本化交付，记录字段返工、逐镜复审、提示词设计评分及人工填写的生成结果。编译、预检和真实生成分别标记。交付素材只使用 Host 配置的匹配远程映射或显式启用的上传回调。
 - **全流程生产约束**：剧本/拆解/资产/镜头提示词均有上游预检与生成约束注入，生成后做语义审计；系统页和 Storyboard 页提供人工复核及逐条结论保存。覆盖衣物引用、道具动作、状态变化、天气/环境和镜头锚点。每项问题须有原文证据；模型缺失或失败时标记 `partial`，不会冒充通过。审计仅保存报告和有限证据摘录，不保存完整源文。修复草稿需显式授权，不会自动覆盖剧本。
 - **工具调用**：向 DSH Agent 暴露项目、AI 编剧、审核、拆解、分镜和虚拟剧组等操作。
 - **端到端逻辑约束**：生成前预检、生成中注入上游事实与连续性规则、生成后语义审计、手动复核与项目内审计历史；覆盖人物衣着引用、状态变化、道具交互、天气/环境与镜头锚点。每个候选附原文证据，语义审计失败显示 partial，不会假报通过，也不会自动覆盖剧本。

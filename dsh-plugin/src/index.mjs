@@ -20,7 +20,8 @@ import { ProductionAuditStore, auditProductionArtifact } from "./production-cons
 import { compileImagePrompt } from "./storyboard/image-prompt-compiler.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 import { runProductionStage } from "./crew/stage-engines.mjs"
-import { persistStagePlan, runProductionPipeline } from "./crew/pipeline.mjs"
+import { currentRoles } from "./crew/workflow.mjs"
+import { persistStagePlan } from "./crew/pipeline.mjs"
 import { validateScreenplayReview } from "./screenplay-review.mjs"
 import { createArtifact } from "./artifact-contracts.mjs"
 
@@ -117,7 +118,19 @@ export function apply(ctx, config = {}) {
   // no second process or token is required. Remote gateways are opt-in.
   const localMode = config.mode !== "remote"
   const sharedStoreDir = config.localDataDir || join(config.dshHome || process.env.DSH_HOME || join(homedir(), ".dsh"), "film-studio-data")
-  const localBackend = localMode ? createLocalBackend({ localDataDir: sharedStoreDir, frameImageRoot: config.storyboardDataDir || sharedStoreDir }) : null
+  const reviewCache = new Map()
+  const localBackend = localMode ? createLocalBackend({
+    localDataDir: sharedStoreDir, frameImageRoot: config.storyboardDataDir || sharedStoreDir,
+    deliveryRuntime:async (projectId,review) => {
+      await Promise.all([crewReady,storyboardReady])
+      const currentCrew = () => crewStore?.snapshot(projectId) || {}
+      return { crewOutputs:currentCrew(), currentCrew, bridge:review ? llmBridge : null, reviewCache,
+        confirmedReview:fingerprint=>crewStore?.confirmedReview(projectId,fingerprint),
+        assetMappings:config.assetMappings,allowUpload:config.allowAssetUpload===true,uploadAsset:config.uploadAsset,
+        storyboard:storyboardStore?.getProject(projectId),
+        recordCases:(project,pack,id) => crewStore?.recordCases(project,pack,id) }
+    },
+  }) : null
   const localReady = localBackend ? localBackend.open() : null
   const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const tokenEnv = config.gatewayTokenEnv || DEFAULT_TOKEN_ENV
@@ -389,7 +402,7 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_run_crew_role",
-    "Run one virtual-crew role for a project. Args: project_id, role_id (01–12 or key), model {provider,model}, input (extra instruction/synopsis), optional project snapshot. Fetch the project from the gateway when project is omitted; returns {output,state}.",
+    "Run one virtual-crew role for a project. Args: project_id, role_id (01–12 or key), model {provider,model}, input (extra instruction/synopsis), optional skip_upstream_reason for draft only. Uses the saved project; returns {output,state}.",
     async (bridge, args = {}) => {
       if (!crewStore) {
         const error = new Error("The crew data directory is unavailable; check DSH_HOME permissions.")
@@ -397,39 +410,12 @@ export function apply(ctx, config = {}) {
         throw error
       }
       await crewReady
-      let project = args.project && typeof args.project === "object" ? args.project : null
-      const projectId = String(args.project_id || project?.project_id || "")
-      if (!projectId) throw Object.assign(new Error("project_id is required"), { code: "BAD_REQUEST" })
-      if (!project) {
-        if (localMode) {
-          await localReady
-          project = await localBackend.callGateway({
-            method: "GET",
-            path: "/api/projects/{project_id}",
-            args: { project_id: projectId },
-          })
-        } else {
-          const token = resolveToken(config)
-          if (!token) {
-            const error = new Error(`Film Studio token is not configured. Put it in ${config.gatewayTokenFile || DEFAULT_TOKEN_FILE}, or set ${tokenEnv}.`)
-            error.code = "GATEWAY_TOKEN_MISSING"
-            throw error
-          }
-          project = await callGateway({
-            baseUrl,
-            token,
-            method: "GET",
-            path: "/api/projects/{project_id}",
-            args: { project_id: projectId },
-            options,
-            timeoutMs,
-          })
-        }
-      }
+      const project = await readProjectSnapshot(args.project_id || args.project?.project_id)
       return runCrewRole({
         bridge,
         store: crewStore,
         roleId: args.role_id,
+        skip_upstream_reason: args.skip_upstream_reason,
         project,
         model: args.model || args.selection,
         input: typeof args.input === "string" ? args.input : "",
@@ -470,27 +456,27 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_run_production_pipeline",
-    "Run director -> camera -> performance as isolated, sequential stages with explicit context, audit and checkpoints.",
+    "Run director -> camera -> performance for project_id. Stops for project-page human review at each stage. Resume against saved approvals.",
     async (bridge, args = {}) => {
-      const project = args.project
-      if (!project || typeof project !== "object" || !project.project_id) throw Object.assign(new Error("project snapshot with project_id is required"), { code: "BAD_REQUEST" })
-      await storyboardReady
-      return runProductionPipeline({
-        bridge,
-        project,
-        selections: args.models || {},
-        signal: args.signal,
-        persist: async ({ stage, result, project: working }) => {
-          const artifactType = stage === "director" ? "director_plan" : stage === "camera" ? "camera_plan" : "performance_plan"
-          const artifactId = `${artifactType}:${project.project_id}`
-          const prior = storyboardStore.listArtifacts(project.project_id).filter((item) => item.artifact_id === artifactId)
-          const version = prior.reduce((max, item) => Math.max(max, item.version), 0) + 1
-          await storyboardStore.saveArtifactFile({ artifactId, artifactType, projectId: project.project_id, version, status: result.status === "completed" ? "pending_review" : "blocked", content: result.output, inputCompleteness: result.input_completeness, dependencies: args.dependencies || [] })
-          storyboardStore.recordMetric({ project_id: project.project_id, stage, status: result.status, input_chars: result.metrics.input_chars, output_chars: result.metrics.output_chars, elapsed_ms: result.metrics.elapsed_ms })
-          const field = { director: "director_plan", camera: "camera_plan", performance: "performance_plan" }[stage]
-          if (field) await writeProjectSnapshot(project.project_id, { [field]: working[field], [`${field}_version`]: working[field]?.version ?? 1 })
-        },
-      })
+      const project = await readProjectSnapshot(args.project_id || args.project?.project_id)
+      await crewReady
+      if (!crewStore) throw new Error("剧组存储不可用")
+      const outputs = crewStore.snapshot(project.project_id)
+      const ready = currentRoles(project,outputs)
+      const completed_stages = []
+      for (const [stage,id] of [["director","04"],["camera","05"],["performance","06"]]) {
+        const entry = outputs[id]
+        if (ready.has(id)) {
+          completed_stages.push({stage,version:entry.version,status:entry.status,output:entry.data})
+          continue
+        }
+        const result = entry?.status === "REVIEW" && entry?.mode === "formal" && !args.regenerate
+          ? entry : (await runCrewRole({bridge,store:crewStore,roleId:id,project,model:args.models?.[stage],
+              input:args.input || "",signal:args.signal,auditStore:productionAuditStore})).output
+        return {status:result.status === "REVIEW" ? "needs_review":"blocked",pending_stage:stage,role_id:id,
+          pending_output:result,completed_stages}
+      }
+      return {status:"completed",completed_stages,project_id:project.project_id}
     },
   )
   registerAiTool(
@@ -721,6 +707,7 @@ export function apply(ctx, config = {}) {
         kind: "prefix",
         path: "/film-studio/crew",
         handler: createCrewHandler({
+          readProject: readProjectSnapshot,
           bridge,
           connection: aiCtx.connection,
           store: crewStore,

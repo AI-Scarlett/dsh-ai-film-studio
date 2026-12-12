@@ -32,7 +32,7 @@ export function contextFields(stage) {
 }
 
 export function buildStageContext(stage, source, { maxBytes = 24000, required = [], truncated = [] } = {}) {
-  const fields = [...new Set([...contextFields(stage), ...required])]
+  const fields = [...new Set([...required, ...contextFields(stage)])]
   const context = {}
   const missing = []
   const omitted = []
@@ -43,7 +43,7 @@ export function buildStageContext(stage, source, { maxBytes = 24000, required = 
       if (required.includes(field)) missing.push(field)
       continue
     }
-    const trial = { ...context }
+    const trial = structuredClone(context)
     setPath(trial, field, value)
     if (serializedSize(trial) > maxBytes) {
       omitted.push(field)
@@ -68,7 +68,7 @@ export function buildStageContext(stage, source, { maxBytes = 24000, required = 
   return { context, integrity, status: integrity.status, token_estimate: Math.ceil(serializedSize(context) / 4) }
 }
 
-export function assertContextReady(result, { allowPartial = true } = {}) {
+export function assertContextReady(result, { allowPartial = false } = {}) {
   if (result?.integrity?.status === "blocked" || (!allowPartial && result?.integrity?.status !== "complete")) {
     const errors = [...(result?.integrity?.missing || []), ...(result?.integrity?.truncated || []), ...(result?.integrity?.conflicts || []).map((item) => item.field || item.message)]
     const error = new Error(`阶段上下文不完整：${errors.join("、") || result?.integrity?.status}`)

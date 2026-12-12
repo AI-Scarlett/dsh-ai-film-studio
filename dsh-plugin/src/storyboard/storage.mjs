@@ -9,6 +9,8 @@
  * instead of failing the page.
  */
 
+import { inspectReferencePng } from "./reference-png.mjs"
+import { deriveReferenceRole,referenceErrors } from "./reference-policy.mjs"
 import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { access, copyFile, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
@@ -310,17 +312,53 @@ export class StorageManager {
     return { frame, bytes }
   }
 
+  async approveReference({project_id:id,shot_id:key,asset_id:assetId,view,png,face_count,confirmed,version}) {
+    const reject=message=>{throw Object.assign(new Error(message),{status:400,code:"INVALID_REFERENCE"})}
+    const project=this.getProject(id)
+    const shot=project?.shots?.find(row=>String(row.shot_id || row.id)===String(key))
+    if (!shot || !/^[A-Za-z0-9_-]{1,100}$/.test(id) || !/^@?[A-Za-z0-9_.:-]{1,160}$/.test(assetId) || confirmed!==true) reject("请选择已保存的分镜和资产，并确认图片")
+    const clean=v=>String(v || "").replace(/^@/,"")
+    const matches=row=>clean(row?.asset_id || row?.id)===clean(assetId)
+    const subject=shot.subjects?.find(matches)
+    const kinds={characters:"front",scenes:"scene",props:"prop"}
+    const kind=Object.keys(kinds).find(k=>project.assets?.[k]?.some(matches))
+    if (!subject && !kind) reject("参考资产不在当前项目中")
+    const role=deriveReferenceRole({view})
+    if (!role || (kind==="scenes" ? view!=="scene" : kind==="props" ? view!=="prop" : !["front","side","back","outfit"].includes(view))) reject("请选择与资产匹配的视角")
+    const previous=shot.reference_images?.find(matches)
+    if (Number(previous?.version || 0)!==Number(version || 0)) reject("参考图版本已变化，请刷新")
+    const bytes=Buffer.from(String(png || ""),"base64")
+    const info=inspectReferencePng(bytes)
+    const asset={...info,asset_id:assetId,asset_type:"reference_image",view,role,name:subject?.name || project.assets?.[kind]?.find(matches)?.name,
+      single_subject:true,clean_background:true,face_count:Number.isInteger(face_count)?face_count:null,
+      status:"approved",approved_at:new Date().toISOString(),version:Number(version || 0)+1,approval_source:"host_review"}
+    const errors=referenceErrors(asset)
+    if (errors.length) reject(errors.join("，"))
+    const folder=join(this.dir,"reference-images",id)
+    await mkdir(folder,{recursive:true})
+    asset.file=join(folder,randomUUID()+".png")
+    await writeFile(asset.file,bytes,{flag:"wx"})
+    try {
+      if (this.getProject(id)!==project) reject("分镜已变化，请刷新")
+      const refs=[...(shot.reference_images || []).filter(r=>!matches(r)),asset]
+      const updated={...shot,reference_images:refs,prompts:{},compiled_prompts:{},compilation_reports:[],retry_plan:[],generation_status:"draft"}
+      const assets={...project.assets}
+      if (kind) assets[kind]=assets[kind].map(row=>matches(row)?{...row,...asset,id:row.id,reference_views:[view]}:row)
+      return await this.saveProject({...project,assets,shots:project.shots.map(row=>row===shot?updated:row)})
+    } catch(error) {await unlink(asset.file).catch(()=>{});throw error}
+  }
+
   /** Read one assigned reference image without accepting a caller-supplied path. */
   async readReferenceImage({ projectId, shotId, assetId } = {}) {
     const projectKey = String(projectId || '')
     const shotKey = String(shotId || '')
-    const assetKey = String(assetId || '')
+    const assetKey = String(assetId || '').replace(/^@/,'')
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(projectKey) || !/^[A-Za-z0-9_.-]{1,120}$/.test(shotKey) || !/^[A-Za-z0-9_.:-]{1,160}$/.test(assetKey)) return null
     const project = this.state.projects.items[projectKey]
     const shot = (project?.shots || []).find((item) => String(item.shot_id || item.id) === shotKey)
     if (!shot) return null
     const references = Array.isArray(shot.reference_images) ? shot.reference_images : Array.isArray(shot.reference_assets) ? shot.reference_assets : []
-    const reference = references.find((item) => String(typeof item === 'string' ? item : item?.asset_id || item?.id || '') === assetKey)
+    const reference = references.find((item) => String(typeof item === 'string' ? item : item?.asset_id || item?.id || '').replace(/^@/,'') === assetKey)
     if (!reference) return null
     const flatten = (value) => Array.isArray(value) ? value : Object.values(value || {})
     const savedAssets = [
@@ -331,7 +369,7 @@ export class StorageManager {
       ...flatten(this.state.assets?.scenes),
       ...flatten(this.state.assets?.props),
     ]
-    const storedAsset = savedAssets.find((item) => String(item?.asset_id || item?.id || '') === assetKey) || {}
+    const storedAsset = savedAssets.find((item) => String(item?.asset_id || item?.id || '').replace(/^@/,'') === assetKey) || {}
     const source = typeof reference === 'object' ? reference : storedAsset
     const file = String(source?.file || source?.path || source?.image_path || source?.reference_file || storedAsset.file || storedAsset.image_path || storedAsset.reference_file || '')
     if (!file || /^https?:\/\//iu.test(file)) return null
@@ -511,7 +549,7 @@ export class StorageManager {
     const shots = incomingShots.map((shot) => {
       const prior = previousShots.find((item) => String(item?.shot_id ?? item?.id) === String(shot?.shot_id ?? shot?.id))
       if (!prior) return { ...shot, versions: Array.isArray(shot?.versions) ? shot.versions : [] }
-      const frameSourceFields = ['action', 'image_description', 'lighting', 'expression', 'start_state', 'end_state', 'start_frame_prompt', 'end_frame_prompt']
+      const frameSourceFields = ['subjects','actions','action_phases','camera_motion','composition','reference_images','handoff','action', 'image_description', 'lighting', 'expression', 'start_state', 'end_state', 'start_frame_prompt', 'end_frame_prompt']
       const visualStateChanged = frameSourceFields.some((key) => shot?.[key] !== undefined && JSON.stringify(shot[key]) !== JSON.stringify(prior[key]))
       const nextShot = visualStateChanged
         ? (({ first_frame_image: _first, first_frame_sha256: _firstHash, last_frame_image: _last, last_frame_sha256: _lastHash, ...rest }) => rest)({ ...prior, ...shot })

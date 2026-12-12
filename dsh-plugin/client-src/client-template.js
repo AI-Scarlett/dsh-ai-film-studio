@@ -664,6 +664,9 @@ window.__ModuleLoader__.load({
       const [synopsis, setSynopsis] = useState("")
       const [storyMode, setStoryMode] = useState("use")
       const [storyBusy, setStoryBusy] = useState(false)
+      const [audience,setAudience] = useState("")
+      const [platform,setPlatform] = useState("")
+      const [contentType,setContentType] = useState("")
       const [storyDevelopment, setStoryDevelopment] = useState(null)
       const [storyDevelopmentBusy, setStoryDevelopmentBusy] = useState(false)
       const [storyStage, setStoryStage] = useState("")
@@ -697,7 +700,11 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         // A selected project's story is the working synopsis. Filling it after
         // creation is how a project started empty gets its first screenplay.
+        setAudience(project?.story_development?.input?.target_audience || "")
+        setPlatform(project?.story_development?.input?.target_platform || "")
+        setContentType(project?.story_development?.input?.content_type || "")
         if (!projectId) {
+          setStoryDevelopment(null)
           loadedBriefFor.current = ""
           setName("")
           setTitle("")
@@ -810,6 +817,7 @@ window.__ModuleLoader__.load({
             title: title.trim() || name.trim() || (project && project.name) || "未命名短剧",
             synopsis: synopsis.trim(),
             genre: genreLabel,
+            target_audience:audience.trim(), target_platform:platform.trim(), content_type:contentType.trim(),
             episodeCount: Number(episodeCount) || undefined,
             duration: duration.trim(),
             requirement: requirement.trim(),
@@ -855,6 +863,7 @@ window.__ModuleLoader__.load({
             mode: storyMode,
             seed,
             genre: genreLabel,
+            target_audience:audience.trim(), target_platform:platform.trim(), content_type:contentType.trim(),
             episodeCount: Number(episodeCount) || undefined,
             duration: duration.trim(),
             requirement: requirement.trim(),
@@ -890,6 +899,7 @@ window.__ModuleLoader__.load({
             project_id: projectId,
             logline_idea: seed,
             genre: genreLabel,
+            target_audience:audience.trim(), target_platform:platform.trim(), content_type:contentType.trim(),
             episode_count: Number(episodeCount) || 1,
             duration: duration.trim(),
             model: writerSelection,
@@ -968,6 +978,7 @@ window.__ModuleLoader__.load({
             title: (title.trim() || name.trim() || (project && project.name) || "未命名剧本"),
             synopsis: synopsis.trim(),
             genre: genreLabel,
+            target_audience:audience.trim(), target_platform:platform.trim(), content_type:contentType.trim(),
             episodeCount: Number(episodeCount) || undefined,
             duration: duration.trim(),
             requirement: requirement.trim(),
@@ -1168,6 +1179,8 @@ window.__ModuleLoader__.load({
                 storyDevelopment?.status === "COMPLETED" ? h(Badge, { tone: "ok" }, t("storyDev.locked")) : h(Badge, { tone: "warn" }, t("storyDev.pending"))),
               h(Btn, { disabled: storyDevelopmentBusy || !synopsis.trim() || !writerSelection, onClick: () => developCurrentStory() }, storyDevelopmentBusy ? `${t("storyDev.working")}${storyStage ? ` · ${storyStage}` : ""}` : t("storyDev.run"))),
             h("p", { className: "fs-muted" }, t("storyDev.hint")),
+            h("div",{className:"fs-row"},...[["内容类型",contentType,setContentType],["目标平台",platform,setPlatform],["目标受众",audience,setAudience]].map(([label,value,set])=>
+              h(Field,{key:label,label},h("input",{className:"fs-input",value,maxLength:100,onChange:e=>set(e.target.value)})))) ,
             storyDevelopment?.bible
               ? h("details", { className: "fs-details" }, h("summary", null, storyDevelopment.bible.project_setup?.title || t("storyDev.bible")), h(Pre, { value: JSON.stringify({ status: storyDevelopment.status, review: storyDevelopment.review, bible: storyDevelopment.bible, structure: storyDevelopment.structure }, null, 2) }))
               : null),
@@ -1291,6 +1304,8 @@ window.__ModuleLoader__.load({
             : null))
     }
 
+    /*__DELIVERY_CENTER__*/
+
     function ProjectsSection({ studio }) {
       const { t, projects, selectedId, chooseProject } = studio
       const history = h(Card, {
@@ -1312,6 +1327,7 @@ window.__ModuleLoader__.load({
           h("span", { className: "fs-muted" }, `${t("updatedAt")}: ${formatTime(item.updated_at)}`)))))
       return h("div", { className: "fs-wrap" },
         h(AiWriterCard, { studio, onDone: "screenplay" }),
+        studio.project ? h(DeliveryCenter,{studio,key:studio.project.project_id}) : null,
         history)
     }
 
@@ -1658,7 +1674,7 @@ window.__ModuleLoader__.load({
           setDecompShotDuration((current) => current !== "auto" ? current : (stored.duration_budget || "auto"))
           setDecompAspect((current) => stored.aspect_ratio || current)
           setDecompAudio((current) => stored.audio_mode || current)
-          setDecompVendor((current) => stored.vendors?.[0] || (nextRules?.vendors || [])[0]?.id || current)
+          setDecompVendor((current) => (nextRules?.vendors || []).find(v=>v.deliverable && v.id===stored.vendors?.[0])?.id || nextRules?.vendors?.find(v=>v.deliverable)?.id || "")
           setDecompModality((current) => stored.modalities?.[0] || "t2v")
         }).catch(() => { if (!cancelled) setDecompRules(null) })
         return () => { cancelled = true }
@@ -1989,7 +2005,7 @@ window.__ModuleLoader__.load({
               className: "fs-select",
               value: decompVendor,
               onChange: (event) => setDecompVendor(event.target.value),
-            }, (decompRules?.vendors || []).map((item) => h("option", { key: item.id, value: item.id }, item.zh || item.id)))),
+            }, (decompRules?.vendors || []).map((item) => h("option", { key: item.id, value: item.id }, (item.zh || item.id)+" · "+item.status_badge)))),
           h(Field, { label: t("workbench.modalities") },
             h("select", {
               className: "fs-select",
@@ -2289,6 +2305,8 @@ window.__ModuleLoader__.load({
       const [role, setRole] = useState(null)
       const [output, setOutput] = useState(null)
       const [input, setInput] = useState("")
+      const controller = useRef(null)
+      useEffect(() => () => controller.current?.abort(), [projectId,roleId])
       const [running, setRunning] = useState(false)
       const [error, setError] = useState("")
       const selection = (modelSettings.crew && modelSettings.crew[roleId])
@@ -2310,7 +2328,7 @@ window.__ModuleLoader__.load({
         return () => { cancelled = true }
       }, [projectId, roleId])
 
-      const run = async (extra = "") => {
+      const run = async (extra = "", draft = false) => {
         if (!project) {
           notify("error", t("crew.needProject"))
           return
@@ -2322,13 +2340,14 @@ window.__ModuleLoader__.load({
         setRunning(true)
         setError("")
         try {
+          controller.current = new AbortController()
           const result = await apiCrewRun({
             project_id: projectId,
             role_id: roleId,
             model: selection,
             input: [input, typeof extra === "string" ? extra : ""].filter(Boolean).join("\n"),
-            project,
-          })
+            skip_upstream_reason:draft ? input.trim() : "",
+          },"run",controller.current.signal)
           setOutput(result.output)
           notify("ok", t("crew.runDone"))
           if (onSaved) onSaved(result)
@@ -2407,6 +2426,8 @@ window.__ModuleLoader__.load({
         h("div", { className: "fs-row" },
           h(Btn, { variant: "primary", disabled: running || !selection, onClick: () => run() },
             running ? t("crew.running") : t("crew.run")),
+          h(Btn,{disabled:running || !input.trim() || !selection,onClick:()=>run("",true)},"按输入理由生成草稿"),
+          running && h(Btn,{onClick:()=>controller.current?.abort()},"取消生成"),
           output && output.updated_at
             ? h("span", { className: "fs-muted" }, `${t("crew.updated")} ${formatTime(output.updated_at)}`)
             : null),
@@ -2551,7 +2572,7 @@ window.__ModuleLoader__.load({
               : ""
             const storedStyle = (rules.styles || []).some((item) => item.id === stored.style) ? stored.style : ""
             const storedVendors = Array.isArray(stored.vendors)
-              ? stored.vendors.filter((id) => (rules.vendors || []).some((item) => item.id === id))
+              ? stored.vendors.filter((id) => (rules.vendors || []).some((item) => item.id === id && item.deliverable))
               : []
             const storedModalities = Array.isArray(stored.modalities)
               ? stored.modalities.filter((id) => ["t2v", "i2v", "v2v"].includes(id))
@@ -2565,7 +2586,7 @@ window.__ModuleLoader__.load({
               // Keep dialogue/monologue by default; silent_for_dubbing is an
               // explicit choice, not the default for a script with lines.
               audio_mode: stored.audio_mode || "native_sync",
-              vendors: storedVendors.length ? storedVendors : (rules.vendors || []).slice(0, 1).map((vendor) => vendor.id),
+              vendors: storedVendors.length ? storedVendors : (rules.vendors || []).filter(v=>v.deliverable).slice(0, 1).map((vendor) => vendor.id),
               modalities: storedModalities.length ? storedModalities : ["t2v", "i2v"],
               world_defaults: stored.world_defaults || { ethnicity: "", cultural_style: "" },
               production_findings: Array.isArray(project?.analysis_reports?.at(-1)?.constraint_preflight?.findings) ? project.analysis_reports.at(-1).constraint_preflight.findings : [],
@@ -2663,7 +2684,7 @@ window.__ModuleLoader__.load({
           checked: list.includes(item.id),
           onChange: () => toggleList(key, item.id),
         }),
-        h("span", null, labelOf(item)))
+        h("span", null, labelOf(item), item.status_badge ? " · "+item.status_badge : ""))
       const selectOptions = (items, value, onChange) => h("select", {
         className: "fs-select",
         value,
@@ -3617,17 +3638,14 @@ window.__ModuleLoader__.load({
         const frameDimensionsMatch = framePairReady && Number(startFrame.width) > 0 && Number(startFrame.height) > 0
           && startFrame.width === endFrame.width && startFrame.height === endFrame.height
         const framePairApproved = framePairReady && startFrame.review_status === "approved" && endFrame.review_status === "approved"
-        const referenceAssignments = (Array.isArray(shot.reference_images) && shot.reference_images.length
-          ? shot.reference_images
-          : Object.values(shot.ref_mapping || {})).map((reference, position) => {
-          const value = typeof reference === "string" ? { asset_id: reference } : reference || {}
-          const mapping = Object.values(shot.ref_mapping || {}).find((item) => String(item.assetId || "") === String(value.asset_id || value.id || ""))
-          return {
-            assetId: String(value.asset_id || value.id || mapping?.assetId || ""),
-            label: value.name || value.label || mapping?.label || `${t("workbench.refs")} ${position + 1}`,
-            role: value.role || value.reference_role || "reference",
-          }
-        }).filter((item) => item.assetId)
+        const referenceAssignments = []
+        for (const source of [...(shot.reference_images || []),...Object.values(shot.ref_mapping || {}),...(shot.subjects || [])]) {
+          const value=typeof source==="string" ? {asset_id:source} : source || {}
+          const assetId=String(value.asset_id || value.assetId || value.id || "").replace(/^@/,"")
+          if (!assetId || value.kind==="environment" || referenceAssignments.some(r=>r.assetId===assetId)) continue
+          referenceAssignments.push({assetId,label:value.name || value.label || assetId,view:value.view,
+            version:value.version || 0,role:value.role || value.reference_role || "待确认用途"})
+        }
         const frameImage = (frame) => frame
           ? h("img", {
             src: `/film-studio/storyboard/keyframes/image?project_id=${encodeURIComponent(projectId)}&frame_id=${encodeURIComponent(frame.frame_id)}`,
@@ -3746,14 +3764,20 @@ window.__ModuleLoader__.load({
             h("strong", null, "参考图分工 · 一图一用途"),
             h("div", { className: "fs-form-grid" }, referenceAssignments.map((reference, position) => h("article", { key: `${reference.assetId}:${position}`, className: "fs-col" },
               h("img", {
-                src: `/film-studio/storyboard/keyframes/reference-image?project_id=${encodeURIComponent(projectId)}&shot_id=${encodeURIComponent(shotKey)}&asset_id=${encodeURIComponent(reference.assetId)}`,
-                alt: reference.label,
+                src: `/film-studio/storyboard/keyframes/reference-image?project_id=${encodeURIComponent(projectId)}&shot_id=${encodeURIComponent(shotKey)}&asset_id=${encodeURIComponent(reference.assetId)}&version=${reference.version}`,
+                key:reference.version, alt: reference.label,
                 loading: "lazy",
                 onError: (event) => { event.currentTarget.style.display = "none" },
                 style: { display: "block", width: "100%", maxHeight: "240px", objectFit: "contain", borderRadius: "8px", background: "var(--dsw-alias-bg-l2)" },
               }),
               h("span", { className: "fs-item-text" }, reference.label),
-              h(Badge, { tone: "neutral" }, reference.role)))))
+              h(Badge, { tone: "neutral" }, reference.role),
+              h(ReferencePicker,{projectId,shotKey,reference,onSaved:result=>{
+                setShots(list=>list.map(s=>String(s.shot_id || s.id)===shotKey?result.shot:s))
+                setFrameImages(result.frame_images)
+                notify("ok","已写回参考图，请按新版本重新审核")
+                if (refreshStoryboardProjects) void refreshStoryboardProjects()
+              }})))))
           : null,
         Object.entries(shot.prompts || {}).flatMap(([modality, vendors]) => Object.entries(vendors).map(([vendor, text]) => h("details", {
           key: `${shot.shot_id}-${modality}-${vendor}`,

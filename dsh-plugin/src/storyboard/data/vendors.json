@@ -720,7 +720,7 @@
         "multi_ref": 4096,
         "multi_shot": null
       },
-      "prompt_counting": "characters",
+      "prompt_counting": "tokens",
       "duration": {
         "enum": [
           4,

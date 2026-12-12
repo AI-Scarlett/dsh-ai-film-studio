@@ -1,3 +1,5 @@
+import { MOVES } from "./intent-rules.mjs"
+import { PHYSICAL_FIELDS, HANDOFF_ORDER } from "../rules-config.mjs"
 const REFERENCE_ROLES = new Set([
   "identity_face", "identity_side", "identity_back", "outfit", "scene", "prop",
   "composition", "first_frame", "last_frame", "voice",
@@ -7,7 +9,7 @@ const EMOTION_ONLY_ACTION = /(认真写字|伤心地走开|激烈打斗|优雅�
 const TRANSITION_TERMS = /(硬切|叠化|淡入淡出|闪回|蒙太奇|分屏|时间跳跃|上一镜|下一镜|\d+小时前|\d+小时后)/u
 
 export const CAMERA_MOVEMENTS = Object.freeze([
-  ["push", /(推近|推进|dolly\s*in|push\s*in)/iu],
+  ["push", /(缓推|推镜|推近|推进|dolly\s*in|push\s*in)/iu],
   ["pull", /(拉远|后拉|dolly\s*out|pull\s*out)/iu],
   ["pan", /(横摇|摇摄|\bpan(?:\s+(?:left|right))?\b)/iu],
   ["track", /(横移|跟移|tracking|truck\s*(?:left|right)?)/iu],
@@ -18,13 +20,13 @@ export const CAMERA_MOVEMENTS = Object.freeze([
   ["zoom", /(变焦|推焦|拉焦|\bzoom(?:\s+(?:in|out))?\b)/iu],
   ["dutch", /(荷兰角|倾斜角|dutch\s*(?:angle|tilt)?)/iu],
   ["whip", /(甩镜|快摇|whip\s*pan)/iu],
-  ["static", /(固定机位|固定镜头|定机|static\s*(?:camera|shot)?|locked\s*off)/iu],
+  ["static", /(固定|定机|fixed|static\s*(?:camera|shot)?|locked\s*off)/iu],
   ["rack_focus", /(移焦|跟焦|焦点转移|rack\s*focus|pull\s*focus)/iu],
 ])
 
 const STABILIZER_PATTERN = /(手持|稳定器|斯坦尼康|滑轨|handheld|steadicam|gimbal|slider)/iu
 
-const UNPUNCTUATED_ACTION_VERBS = /(起身|站起|坐下|拿起|放下|端起|推开|拉开|关上|打开|转身|回头|低头|抬头|走开|走进|走出|走向|跑向|伸手|递给|接过|收起|掀开|按住|扶住|拍下|举起|指向|挥手|点头|摇头|拥抱|推倒|拔出|刺向|跳跃|弯腰|跪下|躺下|放进|取出|推到|展开)/gu
+const UNPUNCTUATED_ACTION_VERBS = /(走到|放在|起身|站起|坐下|拿起|放下|端起|推开|拉开|关上|打开|转身|回头|低头|抬头|走开|走进|走出|走向|跑向|伸手|递给|接过|收起|掀开|按住|扶住|拍下|举起|指向|挥手|点头|摇头|拥抱|推倒|拔出|刺向|跳跃|弯腰|跪下|躺下|放进|取出|推到|展开)/gu
 
 function textOf(value) {
   if (Array.isArray(value)) return value.map(textOf).join(" ")
@@ -47,11 +49,13 @@ export function describeAction(action) {
     action.body_part ? `with ${action.body_part}` : "",
     action.verb || action.motion || "",
     action.target_id || action.target || "",
+
     action.source_position ? `from ${action.source_position}` : "",
     action.target_position ? `to ${action.target_position}` : "",
     action.state_before || action.state_after
       ? `(${action.state_before || ""} -> ${action.state_after || ""})`
       : "",
+    ...[...PHYSICAL_FIELDS,"direction","contact_points","interaction_order"].filter(key => action[key] != null).map(key => key+"="+textOf(action[key])),
   ].filter(Boolean)
   return parts.join(" ").trim()
 }
@@ -62,42 +66,25 @@ export function countActions(shot = {}) {
   }
   const raw = String(shot?.action || "").trim()
   if (!raw) return 0
-  const segments = raw.split(/[；;。]/u).map((item) => item.trim()).filter(Boolean)
-  if (segments.length > 1) return segments.length
-  const clauseSplits = raw.split(/(?:然后|接着|随后|再|并且)/u).map((item) => item.trim()).filter(Boolean)
-  if (clauseSplits.length > 1) return clauseSplits.length
+  const segments = raw.split(/[，,、；;。]|然后|接着|随后|并且/u).map((item) => item.trim()).filter(Boolean)
   const verbMatches = raw.match(UNPUNCTUATED_ACTION_VERBS) || []
   return Math.max(segments.length, verbMatches.length)
 }
 
 export function validateCameraMotion(shot = {}) {
   const errors = []
-  if (shot?.camera_motion && typeof shot.camera_motion === "object") {
-    const { primary, secondary, relation } = shot.camera_motion
-    if (!primary || !String(primary).trim()) {
-      errors.push("camera_motion.primary is required")
-    }
-    if (secondary && String(secondary).trim()) {
-      const validRelations = new Set(["stabilizer", "simultaneous_subtle", "sequential"])
-      if (!relation || !validRelations.has(String(relation))) {
-        errors.push("camera_motion with secondary move requires valid relation (stabilizer/simultaneous_subtle/sequential)")
-      }
-      if (String(primary) === "static" && String(relation) !== "stabilizer") {
-        errors.push("camera_motion static cannot combine with non-stabilizer secondary movement")
-      }
-    }
-    return errors
-  }
-
-  const camera = textOf(shot?.camera || shot?.camera_movement)
-  if (!camera) return errors
-  const cleaned = camera.replace(STABILIZER_PATTERN, " ")
-  const movements = CAMERA_MOVEMENTS
-    .filter(([, pattern]) => pattern.test(cleaned))
-    .map(([name]) => name)
-  if (new Set(movements).size > 1) {
-    errors.push(`camera must contain one primary movement; split compound camera moves (${[...new Set(movements)].join("+")})`)
-  }
+  const motion = shot.camera_motion || {}
+  const {primary,secondary,relation}=motion
+  if (!Object.hasOwn(MOVES,primary)) errors.push("camera_motion.primary 缺失或不在运镜词表")
+  if (secondary && !Object.hasOwn(MOVES,secondary)) errors.push("camera_motion.secondary 不在运镜词表")
+  if (!["simultaneous","sequential"].includes(relation)) errors.push("camera_motion.relation 必须为 simultaneous 或 sequential")
+  const camera = textOf(shot.camera || shot.camera_movement).replace(STABILIZER_PATTERN," ")
+  const moves=CAMERA_MOVEMENTS.filter(([,pattern])=>pattern.test(camera)).map(([key])=>key)
+  const normalized=key=>key==="follow" ? "track":key
+  const all=new Set([...moves,primary,secondary].filter(Boolean).map(normalized))
+  if (all.has("static") && all.size>1) errors.push("固定机位不能与移动运镜并用")
+  if (all.size>2 || motion.tertiary || moves.some(key=>![primary,secondary].map(normalized).includes(normalized(key)))) errors.push("camera must contain one primary movement and at most one declared secondary move")
+  if (/\d+(?:\.\d+)?\s*[%％]/u.test(textOf([camera,motion]))) errors.push("运镜不能写百分比")
   return errors
 }
 
@@ -126,7 +113,7 @@ export function validateShotIR(shot = {}, { durationSec = shot.duration_sec, max
   }
 
   const actionCount = countActions(shot)
-  if (actionCount > maxActions) errors.push(`core action count ${actionCount} exceeds max_actions ${maxActions}; split the shot`)
+  if (shot.actions?.every?.(item=>item && typeof item==="object") && actionCount > maxActions) errors.push(`core action count ${actionCount} exceeds max_actions ${maxActions}; split the shot`)
 
   const actionTexts = Array.isArray(shot.actions) && shot.actions.length
     ? shot.actions.map((item, idx) => {
@@ -151,6 +138,26 @@ export function validateShotIR(shot = {}, { durationSec = shot.duration_sec, max
     }
   }
 
+  const transfer = shot.handoff
+  const motion = [shot.action,...actionTexts].join(" ")
+  const handoff = transfer || /递给|交给|递交|转交|交接|接过|hands? (?:over|to)|passes? .+ to /iu.test(motion)
+  const phases = Array.isArray(shot.action_phases) ? shot.action_phases : []
+  if (handoff || shot.action_complexity === "complex" || /拧开|揭开|掀开|撬开|推开|拉开|开.{0,6}壶盖/u.test(motion)) {
+    const physical = [...phases,...(Array.isArray(shot.actions) ? shot.actions : [])].filter(a => a && typeof a === "object")
+    for (const key of [...PHYSICAL_FIELDS,"contact_points"]) {
+      if (!physical.some(a => textOf(a[key]).trim())) errors.push("动作物理过程缺少 "+key)
+    }
+  }
+  if (handoff) {
+    const {giver,receiver,object_id,final_holder,interaction_order,giver_contact,receiver_contact} = transfer || {}
+    const subjects = new Set((shot.subjects || []).flatMap(s => [s.asset_id,s.name,s.id]).filter(Boolean))
+    if (!giver || !receiver || giver === receiver || !subjects.has(giver) || !subjects.has(receiver) || !object_id || final_holder !== receiver)
+      errors.push("handoff 必须指定两位已登记主体、道具及最终归属")
+    if (!textOf(giver_contact) || !textOf(receiver_contact)) errors.push("handoff 必须写明双方手部和接触点 giver_contact / receiver_contact")
+    if (shot.prop_ids?.length && !shot.prop_ids.includes(object_id)) errors.push("handoff.object_id 未登记")
+    if (JSON.stringify(interaction_order) !== JSON.stringify(HANDOFF_ORDER)) errors.push("handoff.interaction_order 须依次接触、共同持有、松手、接收")
+    if (shot.end_state?.holder && shot.end_state.holder !== receiver) errors.push("handoff 与 end_state.holder 不一致")
+  }
   errors.push(...validateCameraMotion(shot))
 
   const references = Array.isArray(shot.reference_images)
@@ -180,7 +187,7 @@ export function validateShotIR(shot = {}, { durationSec = shot.duration_sec, max
     if (needsWide && /(close.?up|特写|腰部以上|胸像)/iu.test(framing)) errors.push("framing crops an element required by framing_must_include")
   }
 
-  const dialogue = typeof shot.dialogue === "object" ? shot.dialogue.text : shot.dialogue
+  const dialogue = shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
   if (String(dialogue || "").trim()) {
     const speaker = String(shot.dialogue_speaker || shot.speaker || shot.dialogue?.speaker || "").trim()
     if (!speaker || !(shot.subjects || []).some((subject) => [subject.asset_id, subject.id, subject.name, subject.label].some((value) => String(value || "").trim() === speaker))) {

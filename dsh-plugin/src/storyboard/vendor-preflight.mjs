@@ -30,6 +30,9 @@ export function preflight(profile, request = {}) {
   const errors = validateVendorProfile(profile).map((item) => `${profile?.id || "profile"}: ${item}`)
   const mode = String(request.mode || "")
   if (!(profile?.modes || []).includes(mode)) errors.push(`mode ${mode} is not supported`)
+  if (mode==="i2v" && !request.first_frame_image) errors.push("i2v requires a real first_frame_image")
+  if (["ref_video","multi_ref"].includes(mode) && !request.reference_images?.length) errors.push("reference_images required")
+  if (mode==="v2v" && !request.reference_videos?.length) errors.push("reference_videos required")
   const realStart = typeof request.first_frame_image === "string" ? request.first_frame_image : request.first_frame_image?.file
   const realEnd = typeof request.last_frame_image === "string" ? request.last_frame_image : request.last_frame_image?.file
   const hasRealStartAndEnd = Boolean(realStart && existsSync(realStart) && realEnd && existsSync(realEnd))
@@ -59,6 +62,8 @@ export function preflight(profile, request = {}) {
     const items = request[`reference_${kind}`] || []
     if (!Array.isArray(items)) { errors.push(`reference_${kind} must be an array`); continue }
     if (rule.max_count != null && items.length > rule.max_count) errors.push(`reference_${kind} ${items.length} > max ${rule.max_count}`)
+    const totalMb=items.reduce((sum,item)=>sum+Number(item?.size_mb || 0),0)
+    if (rule.max_total_mb != null && (items.some(item=>!(item?.size_mb>0)) || totalMb>rule.max_total_mb)) errors.push("reference_"+kind+" total size missing or exceeded")
     const total = items.reduce((sum, item) => sum + Number(item?.duration_sec || 0), 0)
     if (rule.max_total_sec != null && total > rule.max_total_sec) errors.push(`reference_${kind} total ${total}s > max ${rule.max_total_sec}s`)
     for (const item of items) {
@@ -169,7 +174,7 @@ export function mapVendorRequest(profile, values = {}) {
   for (const key of ["duration", "resolution", "aspect_ratio", "prompt", "negative_prompt", "seed", "task_type", "prompt_extend", "cfg_scale", "fps", "ingredients_mode", "reference_images", "reference_videos", "reference_audios", "first_frame_image", "last_frame_image", "multi_prompt"]) {
     const source = key === "duration" ? "duration_sec" : key
     const target = params[key]
-    if (target && values[source] !== undefined && !(typeof values[source] === "string" && !values[source].trim())) result[target] = values[source]
+    if (target && (!Array.isArray(values[source]) || values[source].length) && values[source] !== undefined && !(typeof values[source] === "string" && !values[source].trim())) result[target] = values[source]
   }
   for (const [target, definition] of Object.entries(profile?.combined_parameters || {})) {
     if (target === "size" && definition?.format === "resolution_aspect") {

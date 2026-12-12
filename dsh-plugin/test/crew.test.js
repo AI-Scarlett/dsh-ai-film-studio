@@ -57,7 +57,7 @@ test("a crew role output is versioned and stored per project", async () => {
       current: () => ({ provider: "p", model: "m" }),
       complete: async () => "```json\n{\"status\":\"DRAFT\",\"shot_id\":\"SHOT_001\",\"prompt\":\"固定机位\"}\n```",
     }
-    const first = await runCrewRole({
+    const first = await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试",
       bridge,
       store,
       roleId: "11",
@@ -68,7 +68,7 @@ test("a crew role output is versioned and stored per project", async () => {
     assert.equal(first.output.data.shot_id, "SHOT_001")
     assert.equal(first.output.version, 1)
     assert.equal(store.snapshot("project_1")["11"].version, 1)
-    const second = await runCrewRole({
+    const second = await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试",
       bridge,
       store,
       roleId: "11",
@@ -94,7 +94,7 @@ test("a truncated crew answer is retried with a compact delivery", async () => {
         return "```json\n{\"status\":\"REVISION_REQUIRED\",\"summary\":\"本批部分交付\",\"issues\":[{\"severity\":\"A\"}]}\n```"
       },
     }
-    const result = await runCrewRole({
+    const result = await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试",
       bridge,
       store,
       roleId: "02",
@@ -119,7 +119,7 @@ test("a malformed crew answer is kept as raw text with PARSE_ERROR", async () =>
       current: () => ({ provider: "p", model: "m" }),
       complete: async () => "这不是 JSON",
     }
-    const result = await runCrewRole({
+    const result = await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试",
       bridge,
       store,
       roleId: "12",
@@ -146,11 +146,11 @@ test("crew role outputs normalize fractional shot durations to integer seconds",
         shots: [{ shot_id: "SHOT_001", duration_sec: 4.6 }],
       }),
     }
-    const result = await runCrewRole({
+    const result = await runCrewRole({ skip_upstream_reason:"独立岗位草稿测试",
       bridge,
       store,
       roleId: "04",
-      project: { ...PROJECT, shots: [{ shot_id: "SHOT_001", scene_id: "SC1", action: "甲抬头" }] },
+      project: { ...PROJECT, shots: [{ shot_id: "SHOT_001", scene_id: "SC1",beat_id:"B1", action: "甲抬头" }] },
       model: { provider: "p", model: "m" },
     })
     assert.equal(result.output.data.shots[0].duration_sec, 5)

@@ -1,0 +1,95 @@
+import { POSTURES,MOVES } from "./intent-rules.mjs"
+import { PHYSICAL_FIELDS } from "../rules-config.mjs"
+
+const internal = /@R\d+|@?(?:CH|CHAR|BG|PROP|SCENE|SC|SHOT|ACT|ASSET|CHARACTER|OBJ|BEAT|VOICE)_[a-z\d_-]+|@(?:char|prop|scene)\d+|\b[A-Z]\d+\b/iu
+const cleanId = id => String(id || "").replace(/^@/,"")
+const flat = value => value == null ? "" : typeof value === "object" ? Object.values(value).map(flat).filter(Boolean).join("，") : String(value).trim()
+const lexicon = {pick_up:"拿起",put_down:"放下",turn_around:"转身",right_hand:"右手",left_hand:"左手",walk_to:"走到",hand_over:"递给",open:"打开",close:"合上",hold:"扶住"}
+export function resolver(shot,assets,lang) {
+  const labels = new Map()
+  for (const row of [...(assets.characters || []),...(assets.scenes || []),...(assets.props || []),...(shot.cast || []),...(shot.subjects || []),...(shot.reference_images || []),...(shot.prop_states || [])]) {
+    const label=String(row.name || row.display_name || "").trim()
+    if (!label || internal.test(label)) continue
+    for (const key of [row.asset_id,row.character_id,row.scene_id,row.prop_id,row.id].filter(Boolean)) labels.set(cleanId(key),label)
+  }
+  const ordered = [...labels].sort(([a],[b])=>b.length-a.length)
+  return value => {
+    let result=flat(value)
+    for (const [key,label] of ordered) {
+      if (key===label || !key) continue
+      const safe=key.replace(/[.*+?^$()|[\]\\]/g,"\\$&")
+      result=result.replace(new RegExp("(?<![a-zA-Z0-9_])@?"+safe+"(?![a-zA-Z0-9_])","gu"),()=>label)
+    }
+    if (lang==="zh") result=Object.hasOwn(lexicon,result) ? lexicon[result] : result
+    return result.replace(/\b([a-z]+(?:_[a-z]+)+)\b/g,token=>token.replaceAll("_"," "))
+  }
+}
+
+export function assembleBody(shot,capability,assets,references,silent,errors) {
+  const zh=capability.lang==="zh"
+  const render=resolver(shot,assets,capability.lang)
+  const separator=zh ? "。" : ". "
+  const join = values=>[...new Set(values.map(render).map(v=>v.replace(/[。.\s]+$/u,"")).filter(Boolean))].join(separator)
+  const named = new Set()
+  const defs=[],locks=[]
+  for (const [i,subject] of (shot.subjects || []).entries()) {
+    const id=subject.asset_id || subject.id
+    const label=render(subject.name || id)
+    if (!label || internal.test(label) || !subject.name && label===id || named.has(label)) {errors.push("主体缺少唯一可读名称 "+id); continue}
+    named.add(label)
+    const refs=references.filter(r=>cleanId(r.character_id || r.asset_id)===cleanId(id)).map(r=>r.label)
+    if (/^@?BG_/i.test(id) && !refs.length) errors.push("背景人物没有已绑定的独立参考图")
+    if (subject.kind==="voice") { defs.push((zh?"画外音 ":"Voice-over ")+label); continue }
+    const posture=zh ? POSTURES[subject.posture] : subject.posture
+    const appearance=shot.visual_dna?.find?.(r=>r && cleanId(r.character_id)===cleanId(id))?.anchors || subject.identity || subject.appearance
+    const index=capability.prompt_template==="h3_six_section" ? "<Subject "+(i+1)+">" : ""
+    defs.push([refs.join(" "),index,label,render(appearance),posture,render(subject.relative_position),render(subject.support),render(subject.contact_points)].filter(Boolean).join(" "))
+    locks.push(zh ? label+"在画面中只出现"+(subject.count===1?"一次":subject.count+"次")+"，不出现分身、镜像或重复主体" :
+      "Exactly "+subject.count+" instance"+(subject.count===1?"":"s")+" of "+label+", no duplicate or mirror copy")
+  }
+  const actions = (shot.actions || []).map(a=>{
+    if (!a || typeof a!=="object") return render(a)
+    const core=[a.actor_id,a.body_part,a.verb,a.target_id].map(render).join(zh && /[\u4e00-\u9fff]/u.test(render(a.verb))?"":" ")
+    return join([core,(zh?"从":"From ")+render(a.source_position)+(zh?"到":" to ")+render(a.target_position),
+      render(a.state_before)+(zh?"变为":" becomes ")+render(a.state_after),...PHYSICAL_FIELDS.map(k=>a[k]),a.contact_points])
+  })
+  const shown=new Set()
+  const phases=(shot.action_phases || []).map(p=>{
+    const index=shot.actions?.findIndex(a=>a.action_id===p.action_id)
+    const anchor=shown.has(index) ? "" : actions[index]
+    shown.add(index)
+    return p.t+" "+join([anchor,p.actor,p.moving_parts,p.motion,p.amplitude,p.speed,
+      p.still_parts?.length && (zh?"保持静止的部位为":"Keep still ")+render(p.still_parts),p.support,p.contact_points,...PHYSICAL_FIELDS.map(key=>p[key])])
+  })
+  const motion=shot.camera_motion || {}
+  const move=key=>zh ? MOVES[key] : key
+  const camera=join([shot.shot_size,shot.angle || shot.camera_angle,shot.composition,shot.focal_length,shot.depth_of_field,
+    move(motion.primary) || shot.camera,motion.secondary && (motion.relation==="sequential" ? (zh?"随后":"then ") : (zh?"同时":"while "))+move(motion.secondary),motion.stabilizer,motion.speed])
+  const line=shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
+  const speech=!silent && line ? [shot.voice_over && (zh?"画外音":"Voice-over"),shot.dialogue_speaker,shot.voice_profile?.timbre,shot.voice_profile?.speaking_rate,"“"+line+"”"].filter(Boolean).map(render).join(" ") : ""
+  const handoff=shot.handoff
+  const transfer=handoff && join([handoff.giver,handoff.giver_contact,handoff.receiver,handoff.receiver_contact,
+    zh?"双方短暂共同持有，交出方松手，接收方握稳":"Both hold together briefly, giver releases, recipient holds securely",handoff.final_holder,handoff.object_id])
+  const sections={
+    scene:join([typeof shot.global_env_lock==="object" ? ["location","time","weather","layout","fixed_objects","lighting","description","environment"].map(k=>shot.global_env_lock?.[k]) : shot.global_env_lock,shot.image_description,shot.lighting]),
+    subjects:join([...defs,shot.costume_anchors,shot.prop_anchors]), start:render(shot.start_state),
+    action:join([...(phases.length ? phases : actions),transfer]), camera,
+    performance:join([shot.expression,...(Array.isArray(shot.performance) ? shot.performance.map(p=>[p.character_id,p.start_pose,p.micro_timeline,p.end_pose,p.vocal_direction]) : [shot.performance])]),
+    speech,sound:silent ? (zh?"静音，后期配音":"Silent, dub in post") : render(shot.sfx),music:silent ? "" : render(shot.music),
+    end:render(shot.end_state), locks:join(locks),
+  }
+  const s=sections
+  const template=capability.prompt_template
+  const body = template==="h3_six_section" ? [
+    "subject_definitions: "+s.subjects,"summary: "+s.scene,"retention_analysis: "+s.locks,
+    "detailed_description: "+join([s.start,s.action,s.camera,s.performance,s.end]),
+    "overall_soundscape: "+join([s.speech,s.sound]),"non_diegetic_music: "+(s.music || "none"),
+  ].join("\n") : join(Object.values(sections))
+  return {body,sections,render,actions}
+}
+export function forbiddenBody(text) {
+  const errors=[]
+  if (internal.test(text) || /(?:shot_id|action_id|actor_id|start_state|end_state|camera_motion|moving_parts|held_props|body_part|state_after|reference_images|global_env_lock)\b/iu.test(text)) errors.push("正文含内部 ID 或字段名")
+  if (/不变|同位置|如前|同上|已截断|裁剪提示|truncated|\d+(?:\.\d+)?\s*[%％]|。。|\.\./iu.test(text)) errors.push("正文含占位、截断、百分比或双句号")
+  return errors
+}

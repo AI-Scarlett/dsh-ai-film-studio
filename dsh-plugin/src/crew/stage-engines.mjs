@@ -1,3 +1,4 @@
+import { physicalRules,narrativePolicy } from "../rules-config.mjs"
 import { buildStageContext } from "../context-manager.mjs"
 import { auditProductionArtifact, PRODUCTION_CONSTRAINTS } from "../production-constraints.mjs"
 import { auditGate, createNotRunAudit, shotsFingerprint } from "../audit-status.mjs"
@@ -17,7 +18,7 @@ const OUTPUT_SCHEMAS = {
 export function buildStagePrompt(stage, project = {}, { maxBytes = 24000, required = [] } = {}) {
   const context = buildStageContext(stage, project, { maxBytes, required })
   return {
-    system: `${STAGE_SYSTEMS[stage] || STAGE_SYSTEMS.director}\n${PRODUCTION_CONSTRAINTS.slice(0, 2500)}`,
+    system: `${STAGE_SYSTEMS[stage] || STAGE_SYSTEMS.director}\n${PRODUCTION_CONSTRAINTS}\n${physicalRules()}\n${narrativePolicy(project)}`,
     prompt: `输入完整性：${JSON.stringify(context.integrity)}\n项目工件：${JSON.stringify(context.context)}\n输出 JSON Schema 示例：${JSON.stringify(OUTPUT_SCHEMAS[stage] || OUTPUT_SCHEMAS.director)}\n只输出本岗位负责字段，保留 shot_id 和所有上游锁定值。`,
     context: context.context,
     input_completeness: context.integrity,
@@ -25,7 +26,7 @@ export function buildStagePrompt(stage, project = {}, { maxBytes = 24000, requir
   }
 }
 
-export async function runProductionStage({ bridge, stage, project, selection, signal, audit = true, humanApproval = null } = {}) {
+export async function runProductionStage({ bridge, stage, project, selection, signal, audit = true } = {}) {
   const contextProject = {
     ...project,
     screenplay: project?.screenplay || project?.screenplays?.at?.(-1) || null,
@@ -47,7 +48,7 @@ export async function runProductionStage({ bridge, stage, project, selection, si
     }
   }
   const request = buildStagePrompt(stage, contextProject, { required: stage === "director" ? ["project_id", "screenplay", "beats"] : ["project_id", "shots"] })
-  if (request.input_completeness.status === "blocked") {
+  if (request.input_completeness.status !== "complete") {
     return { stage, status: "blocked", input_completeness: request.input_completeness, output: null }
   }
   const started = Date.now()
@@ -77,24 +78,6 @@ export async function runProductionStage({ bridge, stage, project, selection, si
 
   const gate = auditGate(review)
   if (gate.status === "needs_review") {
-    const approved = humanApproval
-      && String(humanApproval.approved_by || "").trim()
-      && String(humanApproval.reason || "").trim()
-    if (approved) {
-      review.human_approval = {
-        approved_by: String(humanApproval.approved_by).trim(),
-        approved_at: humanApproval.approved_at || new Date().toISOString(),
-        reason: String(humanApproval.reason).trim(),
-      }
-      return {
-        stage,
-        status: request.input_completeness.status === "partial" ? "partial" : "completed",
-        output,
-        input_completeness: request.input_completeness,
-        audit: review,
-        metrics,
-      }
-    }
     return {
       stage,
       status: "needs_review",

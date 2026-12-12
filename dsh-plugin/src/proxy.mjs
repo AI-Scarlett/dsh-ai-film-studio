@@ -175,7 +175,10 @@ export function createProxyHandler({
     const bearer = await requireToken(res)
     if (bearer === undefined) return
     try {
+      const controller = new AbortController()
+      res.once?.("close",()=>{ if (!res.writableEnded) controller.abort() })
       const result = await gateway.callGateway({
+        signal:controller.signal,
         baseUrl, token: bearer, method: tool.method, path: tool.path, args, body, options,
         timeoutMs: timeoutForTool(tool.name, { timeoutMs, longTimeoutMs }),
       })

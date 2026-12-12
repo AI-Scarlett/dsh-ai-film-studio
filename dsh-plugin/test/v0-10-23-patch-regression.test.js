@@ -32,43 +32,7 @@ import {
 } from "../src/project-db.mjs"
 import { validShotIR } from "./fixtures/shot-ir.mjs"
 
-function validBible() {
-  const pad = "屋檐雨水顺着木窗格不断滑落，门外巷口路灯在积水中拉出细长倒影，木桌边茶壶余温尚在，茶馆里每个人的呼吸与脚步都清晰可辨，谁都没有先移开视线。"
-  return {
-    project_setup: { logline: "雨夜茶馆里，三个人围绕一只旧铜壶展开对峙。" },
-    era_env_lock: {
-      exact_era: "2024年秋",
-      region_and_climate: "南方沿海雨夜",
-      social_class_env: "老城区社区茶馆",
-      visual_tone: "冷蓝雨夜与暖黄室内灯对比",
-      era_tech_rules: { allowed_tech: ["智能手机"], anachronism_blacklist: ["飞船"] },
-      era_dialogue_rules: { register: "现代口语", forbidden_terms: ["竟然"] },
-    },
-    world_and_assets: {
-      characters: [
-        { id: "CHAR_001", name: "林晚", voice_profile: { timbre: "冷静" } },
-        { id: "CHAR_002", name: "周沉", voice_profile: { timbre: "低沉" } },
-        { id: "CHAR_003", name: "老陈", voice_profile: { timbre: "沙哑" } },
-      ],
-      core_scenes: [
-        { id: "SCENE_01", name: "老茶馆室内" },
-        { id: "SCENE_02", name: "雨夜巷口" },
-      ],
-      core_props: [{ id: "PROP_001", name: "铜壶", physical_material: "黄铜" }],
-    },
-    five_act_narrative: {
-      act_1_setup: `${pad}暴雨敲打老茶馆木窗，林晚推开木门，将湿透的黑伞靠在门框边，鞋底在青石板留下水痕。她抖落袖口雨水，穿过两排空木桌停在柜台前，目光扫过墙上泛黄的旧钟与半掩的后厨门，随后稳稳停在擦拭茶杯的老陈脸上。室内只有水壶咕嘟轻响与门外急促雨声交织，空气紧绷得几乎凝固。「账本呢？」`,
-      act_2_escalation: `${pad}角落木椅轻轻一响，周沉放下报纸站起身，理了理深色外套衣领，拎起一只沉甸甸的旧黄铜壶缓步走到方桌前，将壶底稳稳放在桌中央，金属摩擦木面发出一声低响。林晚微微侧身，没有立刻伸手，目光顺着壶嘴和壶身暗淡的刻纹仔细扫过，又抬头观察周沉的神情与站姿，确认周围没有其他同行者。「先验货。」`,
-      act_3_twist: `${pad}林晚伸出右手按住微凉的铜壶盖，指节微微发白，左手扶住桌沿稳住重心，借着斜射过来的桌灯光仔细辨认壶盖边缘的细微划痕。窗外一道闪电掠过，映亮她紧锁的眉头与周沉按在衣袋边的手腕。柜台后的老陈停下擦杯动作，缓缓放下瓷杯，转身伸手拉下柜台边那道锈迹斑斑的旧木闸。「壶里不是账本。」`,
-      act_4_climax: `${pad}暖黄色吊灯光线骤然落下，照亮木桌中央每一道纹理。林晚顺势掀开铜壶盖，动作平稳地从干燥的内胆夹层里取出一张折得方正的泛黄老照片，展开后轻轻推到桌灯正下方。周沉俯身靠近桌面，看清照片背面的手写日期与旧印章，呼吸明显一滞，手指收紧按住桌角，猛然抬眼看向柜台后的老陈。「真相在这。」`,
-      act_5_resolution: `${pad}老陈低头将抹布叠整齐放在木台面上，长长吐出一口气，没有再做任何辩解。周沉沉默两秒，伸手小心收起老照片放进外套内袋，朝林晚微微点头后转身拉开门走入雨夜巷口，背影很快融进湿漉漉的街灯里。木门轻轻合拢，林晚将铜壶盖回原位，站在暖灯下望向窗外渐弱的雨幕。「结束了。」`,
-    },
-    visual_events: [
-      { event_id: "EV_01", description: "林晚推门进入茶馆", scene_id: "SCENE_01" },
-      { event_id: "EV_02", description: "周沉交接铜壶", scene_id: "SCENE_01" },
-    ],
-  }
-}
+import { validBible } from "./fixtures/bible.mjs"
 
 function allPassedCrewAudits() {
   return Object.fromEntries(REQUIRED_ROLE_IDS.map((id) => [id, { status: "passed" }]))
@@ -95,7 +59,17 @@ function makeFormalProject({ modality = "t2v", shots = null, frameImages = [] } 
       review_status: "approved",
     }),
   ]
-  const compiled = shotList.map((s) => compileShotPrompt(s, { vendor: "happywan@replicate", modality }))
+  for (const s of shotList) {
+    s.source_version="test-version"
+    s.field_sources={action:{source_role:"04",source_version:1}}
+  }
+  const compiled = shotList.map((s) => {
+    const item=compileShotPrompt(s,{vendor:"happywan@replicate",modality})
+    item.semantic_review={status:"passed",fingerprint:"test",model:"mock"}
+    item.asset_delivery={ready:true}
+    for (const asset of item.asset_manifest) asset.delivery={status:"verified",expires_at:"2099-12-31T00:00:00Z"}
+    return item
+  })
   const project = {
     project_id: "proj_formal",
     name: "标准测试短剧",
@@ -158,16 +132,14 @@ test("P0-01: stage-engines & pipeline pause on needs_review, block on partial/no
   assert.equal(paused.pending_stage, "director")
   assert.equal(persisted.length, 0)
 
-  const resumed = await runProductionPipeline({
-    bridge: bridgeNeedsReview,
-    project,
-    human_approvals: {
-      director: { approved_by: "producer", reason: "已人工核实" },
-      camera: { approved_by: "producer", reason: "已人工核实" },
-      performance: { approved_by: "producer", reason: "已人工核实" },
-    },
-    persist: async (e) => persisted.push(e.stage),
-  })
+  let resumed = paused
+  for (const stage of ["director","camera","performance"]) {
+    assert.equal(resumed.pending_stage,stage)
+    const args={bridge:bridgeNeedsReview,project:resumed.project,start_stage:stage,persist:async e=>persisted.push(e.stage)}
+    const approval={approved_by:"producer",reason:"已人工核实"}
+    assert.equal((await runProductionPipeline({...args,human_approvals:{[stage]:approval}})).status,"needs_review")
+    resumed=await runProductionPipeline({...args,human_approvals:{[stage]:{...approval,fingerprint:resumed.fingerprint}}})
+  }
   assert.equal(resumed.status, "completed")
   assert.deepEqual(persisted, ["director", "camera", "performance"])
 })
@@ -236,7 +208,7 @@ test("P1 (3.2/3.3/3.4): unpunctuated 4-action count, expanded camera moves, and 
 
   const compoundCam = validateCameraMotion({ camera: "环绕+快速推近" })
   assert.ok(compoundCam.length > 0)
-  const stabilizerCam = validateCameraMotion({ camera: "手持缓慢推近" })
+  const stabilizerCam = validateCameraMotion({ camera: "手持缓慢推近",camera_motion:{primary:"push",relation:"simultaneous",stabilizer:"handheld"} })
   assert.equal(stabilizerCam.length, 0)
 
   const intentErrors = checkIntentPreservation(
@@ -250,7 +222,7 @@ test("P1 (3.2/3.3/3.4): unpunctuated 4-action count, expanded camera moves, and 
   assert.ok(intentErrors.some((e) => /left_pocket/.test(e)))
 })
 
-test("P1 (3.5/3.6/4.x): unified prompt measurement, HappyWan -1 & Seedance auto, and 6 deliverable vendors", () => {
+test("P1 (3.5/3.6/4.x): unified prompt measurement, HappyWan -1 & Seedance auto, and offline adapter readiness", () => {
   const unknownTokens = measurePrompt("hello world", "tokens")
   assert.equal(unknownTokens.unknown, true)
   assert.equal(unknownTokens.value, null)
@@ -267,8 +239,8 @@ test("P1 (3.5/3.6/4.x): unified prompt measurement, HappyWan -1 & Seedance auto,
   assert.equal(sdProfile.status_badge, "pending_limits")
 
   const deliverables = vendorCapabilities().filter((v) => v.deliverable).map((v) => v.id)
-  assert.equal(deliverables.length, 6)
-  for (const id of ["happywan@replicate", "wan27@aliyun-bailian", "minimax-h3@api", "kling30@fal", "veo31@gateway", "sora2@openai"]) {
+  assert.equal(deliverables.length, 3)
+  for (const id of ["happywan@replicate", "wan27@aliyun-bailian", "kling30@fal"]) {
     assert.ok(deliverables.includes(id), `expected ${id} to be deliverable`)
   }
 })
@@ -276,7 +248,7 @@ test("P1 (3.5/3.6/4.x): unified prompt measurement, HappyWan -1 & Seedance auto,
 test("P1 (Ch 6): multiview content inspection, view-derived roles, empty lock table warning, same-name scene ambiguity", () => {
   const sheet = inspectReferenceAsset({ asset_id: "A1", asset_type: "reference_image", width: 2560, height: 1024, reference_views: ["front", "side", "back"] })
   assert.equal(sheet.is_multiview, true)
-  assert.equal(sheet.split_items.length, 3)
+  assert.equal(sheet.split_items.length, 0)
   assert.equal(deriveReferenceRole({ view: "side" }, "char"), "identity_side")
   assert.equal(deriveReferenceRole({}, "char"), "")
 

@@ -50,8 +50,10 @@ test("vendor preflight validates complete profiles, source verification and exac
 })
 
 test("registered frame text is preserved without injecting a contradictory no-text rule", () => {
-  const result = compileShot(validShotIR({ text_in_frame: "EXIT 12", prompt: "show the registered sign" }), { vendor: "happywan@replicate" })
+  assert.equal(compileShot(validShotIR({text_in_frame:"EXIT 12"})).status,"failed")
+  const result = compileShot(validShotIR({ text_in_frame: "EXIT 12",text_delivery:"post", prompt: "show the registered sign" }), { vendor: "happywan@replicate" })
   assert.equal(result.status, "success", result.errors.join("; "))
-  assert.match(result.compiled_prompt, /EXIT 12/u)
-  assert.match(result.compiled_prompt, /no extra subtitles or watermark|无额外字幕或水印/iu)
+  assert.doesNotMatch(result.compiled_prompt, /EXIT 12/u)
+  assert.equal(result.text_overlay.text,"EXIT 12")
+  assert.match(result.compiled_prompt, /no (extra )?subtitles|无字幕/iu)
 })

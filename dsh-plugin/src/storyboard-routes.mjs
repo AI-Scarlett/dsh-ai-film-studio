@@ -358,7 +358,7 @@ export async function generateStoryboard({
     try {
       const knownOne = { characters: [{ name: character.name, description: character.description || "", ethnicity: character.ethnicity, cultural_style: character.cultural_style }], scenes: [], props: [] }
       const repairRequest = buildAssetPrompt({ rules, meta: { ...meta, production_findings: preflightFindings }, learned, existing: locked, known: knownOne, crewBrief, languageBrief, scene: { title: character.name, text } })
-      const repairedRaw = await bridge.completeJson({ selection: assetsModel, system: repairRequest.system, prompt: `${repairRequest.prompt}\n\n【质量修复】上次失败项：${character.prompt_quality.issues.join("；")}。只修复该人物英文资产提示词和五视图layout，必须通过机器校验，不得用中文填prompt_en。`, signal, maxTokens: 4096, label: `资产质量修复 · ${character.name}` })
+      const repairedRaw = await bridge.completeJson({ selection: assetsModel, system: repairRequest.system, prompt: `${repairRequest.prompt}\n\n【质量修复】上次失败项：${character.prompt_quality.issues.join("；")}。只修复该人物英文资产提示词和单角度视图 views，必须通过机器校验，不得用中文填prompt_en。`, signal, maxTokens: 4096, label: `资产质量修复 · ${character.name}` })
       const repaired = normalizeAssets(repairedRaw, locked, { known: knownOne, worldDefaults: axes.worldDefaults }).characters.find((item) => item.name === character.name)
       if (repaired?.prompt_quality?.valid) Object.assign(character, repaired, { id: character.id })
       else assetQualityFailures.push({ asset_id: character.id, name: character.name, issues: repaired?.prompt_quality?.issues || character.prompt_quality.issues })
@@ -669,7 +669,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       return
     }
   const requestedPath = String(req.url || "").slice(PREFIX.length).split("?")[0]
-  const localOnly = ["/recommend", "/choose-vendor", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision"].includes(requestedPath)
+  const localOnly = ["/recommend", "/choose-vendor", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision", "/keyframes/reference"].includes(requestedPath)
   if (!bridge && !String(req.url || "").startsWith(`${PREFIX}/audit`) && !localOnly) {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
@@ -793,7 +793,17 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         sendJson(res, 405, { ok: false, error: { code: "METHOD_NOT_ALLOWED", message: "该接口只支持 POST" } })
         return
       }
-      const body = await readJsonBody(req, MAX_BODY_BYTES)
+      const body = await readJsonBody(req, path==="/keyframes/reference" ? 12*1024*1024 : MAX_BODY_BYTES)
+      if (path==="/keyframes/reference") {
+        const updated=await store.approveReference(body)
+        const filmId=updated.meta?.filmProjectId || updated.meta?.projectId
+        const shot=updated.shots.find(s=>String(s.shot_id || s.id)===String(body.shot_id))
+        if (filmId && syncProject) await syncProject(filmId,{
+          storyboard_meta:{...updated.meta,board_id:updated.id},storyboard_shots:[shot],
+          storyboard_frame_images:(updated.frame_images || []).map(({prompt,...frame})=>frame),
+        })
+        return sendJson(res,200,{ok:true,result:{shot,frame_images:updated.frame_images || []}})
+      }
       if (path === "/keyframes/generate") {
         const projectId = String(body?.project_id || "")
         const shotId = String(body?.shot_id || "")
@@ -832,7 +842,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         const filmProjectId = savedProject?.meta?.filmProjectId || savedProject?.meta?.projectId || ""
         if (filmProjectId && typeof syncProject === "function") {
           await syncProject(filmProjectId, {
-            storyboard_meta: savedProject.meta || {},
+            storyboard_meta: {...savedProject.meta,board_id:savedProject.id},
             storyboard_frame_images: (savedProject.frame_images || []).map(({ prompt: _prompt, ...item }) => item),
             storyboard_shots: savedProject.shots || [],
           })
@@ -861,7 +871,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         const filmProjectId = updated?.meta?.filmProjectId || updated?.meta?.projectId || ""
         if (filmProjectId && typeof syncProject === "function") {
           await syncProject(filmProjectId, {
-            storyboard_meta: updated.meta || {},
+            storyboard_meta: {...updated.meta,board_id:updated.id},
             storyboard_frame_images: (updated.frame_images || []).map(({ prompt: _prompt, ...item }) => item),
             storyboard_shots: updated.shots || [],
           })
@@ -937,7 +947,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           const filmProjectId = body?.meta?.filmProjectId || body?.meta?.projectId
           if (filmProjectId && generated?.project?.meta && typeof syncProject === "function") {
             await syncProject(filmProjectId, {
-              storyboard_meta: generated.project.meta,
+              storyboard_meta: {...generated.project.meta,board_id:generated.project.id},
               storyboard_frame_images: (generated.project.frame_images || []).map(({ prompt: _prompt, ...item }) => item),
               storyboard_shots: generated.project.shots || [],
               constraint_audit: generated.constraint_audit || null,

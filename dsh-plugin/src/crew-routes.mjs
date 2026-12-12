@@ -10,6 +10,9 @@
 import { LlmBridgeError } from "./llm.mjs"
 import { readJsonBody } from "./proxy.mjs"
 import { publicRoles } from "./crew/roles.mjs"
+import { DIMENSIONS } from "./exporters/quality.mjs"
+import { publicVendorCatalog } from "./storyboard/vendor-capabilities.mjs"
+import { currentRoles, decideRole, reviewFields } from "./crew/workflow.mjs"
 import { runCrewRole } from "./crew/runner.mjs"
 
 function sendJson(res, status, payload) {
@@ -18,7 +21,7 @@ function sendJson(res, status, payload) {
   res.end(text)
 }
 
-export function createCrewHandler({ connection, bridge, store, ready, auditStore = null, logger }) {
+export function createCrewHandler({ connection, bridge, store, ready, readProject, auditStore = null, logger }) {
   const authorized = (req) => {
     if (!connection || typeof connection.requestRejection !== "function") return false
     return connection.requestRejection(req) === undefined
@@ -43,14 +46,35 @@ export function createCrewHandler({ connection, bridge, store, ready, auditStore
       const path = url.pathname.replace(/^\/film-studio\/crew/, "") || "/"
       if (req.method === "GET" && path === "/state") {
         const projectId = String(url.searchParams.get("project_id") || "")
+        const outputs = projectId ? store.snapshot(projectId) : {}
+        const readyRoles = projectId && readProject ? currentRoles(await readProject(projectId),outputs) : new Set()
+        for (const [id,out] of Object.entries(outputs)) {
+          out.current = readyRoles.has(id)
+          out.review_fields = reviewFields(out.data)
+        }
         sendJson(res, 200, {
           ok: true,
           result: {
             roles: publicRoles(),
-            outputs: projectId ? store.snapshot(projectId) : {},
+            storage: {lock_wait_ms:store.lockWaitMs || 0, contention:store.lockContention || 0},
+            outputs,
           },
         })
         return
+      }
+      if (req.method === "POST" && ["/cases","/result","/confirm"].includes(path)) {
+        const body = await readJsonBody(req,65536)
+        const project = await readProject(body.project_id)
+        const offset = Math.max(0,Number.parseInt(body.offset,10) || 0)
+        const result = path === "/cases" ? { dimensions:DIMENSIONS,
+          vendors:publicVendorCatalog().capabilities.map(({id,modes,evidence,deliverable,status_badge}) => ({id,modes,evidence,deliverable,status_badge})),
+          cases:store.listCases(project.project_id,String(body.case_id || ""),offset) } : path==="/confirm" ? store.confirmShot(project.project_id,body) : store.recordResult(project.project_id,body)
+        return sendJson(res,200,{ok:true,result})
+      }
+      if (req.method === "POST" && path === "/decide") {
+        const body = await readJsonBody(req, 65536)
+        const output = await decideRole(store,await readProject(body.project_id),body)
+        return sendJson(res,200,{ok:true,result:{output}})
       }
       if (req.method === "POST" && path === "/run") {
         const body = await readJsonBody(req, 4 * 1024 * 1024)
@@ -60,11 +84,14 @@ export function createCrewHandler({ connection, bridge, store, ready, auditStore
           sendJson(res, 400, { ok: false, error: { code: "BAD_REQUEST", message: "project_id is required" } })
           return
         }
+        const snapshot = readProject ? await readProject(projectId) : project
+        const controller = new AbortController()
+        res.once?.("close", () => { if (!res.writableEnded) controller.abort() })
         const run = () => runCrewRole({
           bridge,
           store,
           roleId: body?.role_id,
-          project: project || { project_id: projectId },
+          project: snapshot, enforceUpstream:Boolean(readProject), signal: controller.signal, skip_upstream_reason:body.skip_upstream_reason,
           model: body?.model,
           input: typeof body?.input === "string" ? body.input : "",
           auditStore,

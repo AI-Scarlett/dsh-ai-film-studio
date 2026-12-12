@@ -37,9 +37,10 @@ test("model compilation keeps reference assets and blocks an unsupported duratio
       subjects: [{ ...validShotIR().subjects[0], reference_ids: ["C1"] }],
     })
     const compiled = compileShot(shot, { vendor: "veo31@gateway", modality: "i2v" })
-    assert.equal(compiled.status, "success")
+    assert.equal(compiled.status, "failed")
+    assert.ok(compiled.errors.some(e=>/first_frame_image|首帧/.test(e)))
     assert.equal(compiled.asset_manifest[0].asset_id, "C1")
-    assert.match(compiled.prompt, /(无字幕|no subtitles)/iu)
+    assert.equal(compiled.prompt,"")
 
     const overlong = compileShot(validShotIR({ duration_sec: 9 }), { vendor: "veo31@gateway" })
     assert.equal(overlong.status, "failed")

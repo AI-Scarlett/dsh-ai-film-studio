@@ -19,7 +19,9 @@ function replaceExactlyOnce(source, marker, replacement, label) {
   return `${source.slice(0, first)}${replacement}${source.slice(first + marker.length)}`
 }
 
-let output = readFileSync(templatePath, "utf8")
+const lf = value => value.replace(/\r\n/g,"\n")
+let output = lf(readFileSync(templatePath, "utf8"))
+output = replaceExactlyOnce(output,"    /*__DELIVERY_CENTER__*/",lf(readFileSync(resolve(sourceDir,"delivery-center.js"),"utf8")).trimEnd(),"delivery center")
 const copySource = readFileSync(copyPath, "utf8").replace(/^([ \t]*)export\s+/gmu, "$1")
 const transportSource = readFileSync(transportPath, "utf8").replace(/^export\s+/mu, "")
 const transportNames = [
@@ -44,7 +46,8 @@ ${transportNames.map((name) => `      ${name},`).join("\n")}
 output = replaceExactlyOnce(output, copyMarker, copySource.trimEnd(), "client copy")
 output = replaceExactlyOnce(output, transportMarker, mount, "client transport")
 
-const existing = readFileSync(outputPath, "utf8")
+output = lf(output)
+const existing = lf(readFileSync(outputPath, "utf8"))
 if (process.argv.includes("--check")) {
   if (existing !== output) {
     process.stderr.write("dsh-plugin/src/client.js is stale; run npm run build:client.\n")

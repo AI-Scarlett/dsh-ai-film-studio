@@ -1,0 +1,81 @@
+import { referenceErrors,deriveReferenceRole } from "./reference-policy.mjs"
+
+export const ACTION_KEYS = ["action_id","actor_id","verb","body_part","target_id","source_position","target_position","state_before","state_after"]
+export const POSTURES = {standing:"站立",sitting:"坐姿",crouching:"蹲姿",lying:"躺卧",walking:"行走",running:"跑动"}
+export const MOVES = {push:"缓慢推近",pull:"缓慢拉远",pan:"水平摇摄",tilt:"垂直摇摄",track:"横向移动",follow:"跟拍",orbit:"环绕",crane:"升降",zoom:"变焦",rack_focus:"焦点转移",aerial:"航拍",slider:"滑轨移动",static:"固定机位"}
+export const actionLimit = seconds => seconds>0 && seconds<=3 ? 1 : seconds>0 && seconds<=5 ? 2 : 3
+export const slotRules = () => [
+  "只填镜头数据，禁止写最终提示词。actions 非空，每条逐项填写 "+ACTION_KEYS.join("、")+"，标识须引用已登记人物或物体。2–3秒最多1个主动作，4–5秒最多2个，6–8秒最多3个。静景用环境动态作为主体。",
+  "subjects 每项填 asset_id、name、count、posture、support 和 contact_points。人体姿态限 "+Object.keys(POSTURES).join("/")+"。环境主体标明 kind=environment。",
+  "camera_motion 必填 primary、relation（simultaneous/sequential），可选 secondary、stabilizer，主次运镜限 "+Object.keys(MOVES).join("/")+"，固定与移动互斥。起落状态写明位置、朝向、姿态、持物，禁止写不变或如前。",
+  "有台词提供 dialogue_speaker、voice_profile.timbre、voice_profile.speaking_rate，画外音标记 voice_over 并绑定音色或说话人参考。无台词 native_audio=false。时间段写 action_id 与 actor，不能重排动作。"
+].join("\n")
+const text = value => typeof value === "object" && value ? Object.values(value).map(text).join(" ") : String(value ?? "").trim()
+const norm = value => String(value || "").replace(/^@/,"")
+export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration,capability,audioMode,assets}={}) {
+  const errors=[],warnings=[]
+  const subjects = Array.isArray(shot.subjects) ? shot.subjects.filter(Boolean) : []
+  const actions = Array.isArray(shot.actions) ? shot.actions : []
+  const phases = Array.isArray(shot.action_phases) ? shot.action_phases : []
+  const refs = Array.isArray(shot.reference_images) ? shot.reference_images : []
+  const ids = new Set(subjects.flatMap(s=>[s?.asset_id,s?.id,s?.name]).filter(Boolean).map(norm))
+  const targets = new Set([...ids,...(Array.isArray(shot.prop_ids)?shot.prop_ids:[]).map(norm),...(Array.isArray(shot.refs)?shot.refs:[]).map(norm),
+    ...(assets?.props || []).flatMap(a=>[a.id,a.prop_id,a.name]).filter(Boolean).map(norm)])
+  if (!actions.length) errors.push("actions[] 缺失，静态场景也须指定可观察的环境动作")
+  if (actions.length>actionLimit(durationSec)) errors.push("超出本镜时长动作预算，须拆镜")
+  const seen=new Set()
+  for (const [i,a] of actions.entries()) {
+    if (!a || typeof a!=="object") {errors.push("actions["+i+"] 须是结构化动作");continue}
+    for (const field of ACTION_KEYS) if (typeof a[field] !== "string" || !a[field].trim()) errors.push("actions["+i+"]."+field+" 缺失")
+    if (seen.has(a.action_id)) errors.push("action_id 重复")
+    seen.add(a.action_id)
+    if (!ids.has(norm(a.actor_id))) errors.push("动作主体未定义 "+a.actor_id)
+    if (!targets.has(norm(a.target_id)) && /^(?:@|[A-Z]+_)/.test(a.target_id || "")) errors.push("动作目标未登记 "+a.target_id)
+    if (/拘谨|克制|悲伤|伤心|愤怒|紧张|优雅|情绪|双手动作/.test(a.verb+" "+a.body_part)) errors.push("情绪或含糊描述不能代替动作")
+    if (i>0 && text(actions[i-1]?.state_after)!==text(a.state_before) && !/handoff|交接|递给|接过/.test(a.verb)) errors.push("相邻动作起落状态不衔接")
+  }
+  const phaseIds = phases.map(p=>p?.action_id)
+  if (phases.length && (phaseIds.some(id=>!seen.has(id)) || JSON.stringify(phaseIds.filter((id,i)=>id!==phaseIds[i-1]))!==JSON.stringify(actions.map(a=>a?.action_id)))) errors.push("时间轴与 actions 顺序或覆盖不一致")
+  for (const p of phases) {
+    const a = actions.find(row=>row?.action_id===p?.action_id)
+    if (a && norm(p?.actor)!==norm(a.actor_id)) errors.push("时间轴动作主体不一致")
+    if (p?.start_posture && !Object.hasOwn(POSTURES,p.start_posture) || p?.end_posture && !Object.hasOwn(POSTURES,p.end_posture)) errors.push("时间轴姿态枚举无效")
+  }
+  if (phases.length>=3 && new Set(phases.map(p=>text(p?.contact_points))).size===1) errors.push("各阶段接触点重复，请按实际动作更新")
+  const description = text([shot.action,shot.image_description,shot.start_state,shot.end_state])
+  if (/不变|同位置|如前|同上|unchanged|as before|same position/i.test(text([shot.start_state,shot.end_state,actions,phases]))) errors.push("起落状态必须具体，禁止不变、同位置、如前")
+  for (const key of ["start_state","end_state"]) {
+    const state=shot[key]
+    if (typeof state==="object" && state && (!text(state.position_facing || state.position) || !text(state.posture) || !Object.hasOwn(state,"held_props"))) errors.push(key+" 须有站位朝向、姿态、持物")
+    if (typeof state==="string" && state.trim().length<5) errors.push(key+" 缺乏可执行的状态描述")
+  }
+  const human = subjects.filter(s=>!["environment","object","prop","vehicle","voice"].includes(s.kind))
+  for (const subject of human) {
+    if (!Object.hasOwn(POSTURES,subject.posture)) errors.push("姿态枚举无效 "+subject.posture)
+    if (!subject.support || !subject.contact_points?.length) errors.push("主体缺少支撑面或接触点")
+    if (human.length===1 && ["crouching","sitting"].includes(subject.posture) && /\bstanding\b|站立/i.test(description) && !/起身|站起|坐下|蹲下|stands up|sits down/i.test(description)) errors.push("主体姿态与站立描述冲突")
+    if (human.length===1 && subject.posture==="standing" && /蹲|坐姿|坐着|坐在|crouching|seated|sitting/i.test(description) && !/起身|站起|坐下|蹲下|stands up|sits down/i.test(description)) errors.push("蹲坐姿态与 standing 冲突")
+    if (subject.count!==1) errors.push("具名人物须逐一登记，每个主体只能出现一次")
+  }
+  if (/写字|书写|拿杯|扶拐杖|writing|holds? a cup/i.test(description)) {
+    if (/远景|long shot|extreme wide/i.test(shot.shot_size)) errors.push("精细手部动作禁止使用远景")
+    if (!/手|hand/i.test(text([shot.framing_must_include,shot.composition])) || !/手|hand/i.test(text(subjects.map(s=>s.contact_points)))) warnings.push("精细动作须确认手部构图与目标物接触")
+  }
+  if (/(特写|近景|远景|全景).{0,8}(转|切|变|到).{0,5}(特写|近景|远景|全景)|溶解|分屏|蒙太奇/.test(text([shot.shot_size,shot.camera,shot.action,shot.image_description,phases]))) errors.push("单镜不得变景别或出现转场")
+  const dialogue=text(shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue)
+  const native = audioMode!=="silent_for_dubbing" && (shot.native_audio===true || Boolean(dialogue) && shot.native_audio!==false)
+  if (!dialogue && (shot.native_audio || /开口(?:说|道)?|张嘴说|begins? to speak/i.test(description))) errors.push("无台词不可开口或开启 native_audio")
+  if (native && (!shot.voice_profile?.timbre || !shot.voice_profile?.speaking_rate || !shot.dialogue_speaker)) errors.push("原生对白缺少说话人、音色或语速")
+  if (dialogue && isSpecialDuration && !Number.isFinite(capability?.max_duration_sec)) errors.push("特殊时长缺少对白可行性上限")
+  if (shot.voice_over && ![...refs,...(shot.reference_audios || [])].some(r=>norm(r.character_id || r.asset_id)===norm(shot.dialogue_speaker))) errors.push("画外音缺少说话人或音色参考")
+  if (shot.text_in_frame && !["post","first_frame"].includes(shot.text_delivery)) errors.push("画面文字须选择后期或已带字首帧")
+  if (shot.text_in_frame && (shot.no_text || shot.text_delivery==="first_frame" && !shot.first_frame_image)) errors.push("画面文字与禁字要求或首帧冲突")
+  if (["ref_video","multi_ref"].includes(modality)) {
+    if (!refs.length) errors.push("参考模式缺少参考图")
+    const people = new Set(refs.filter(r=>deriveReferenceRole(r).startsWith("identity")).map(r=>norm(r.character_id || r.asset_id)))
+    if (human.some(s=>!people.has(norm(s.asset_id || s.id))) || people.size!==human.length) errors.push("主体与人物参考图数量或身份不匹配")
+  }
+  for (const ref of refs) if (!["t2v","start_end","i2v"].includes(modality)) errors.push(...referenceErrors(ref))
+  for (const kind of ["videos","audios"]) for (const asset of shot["reference_"+kind] || []) errors.push(...referenceErrors(asset,kind))
+  return {errors,warnings}
+}

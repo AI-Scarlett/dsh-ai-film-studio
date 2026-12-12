@@ -183,18 +183,19 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
 }
 
 function normalizeModelFindings(raw, stage, text, deterministic, { model = null, errors = [], context = {} } = {}) {
+  if (model && (!Array.isArray(raw?.findings) || raw.findings.length > MAX_FINDINGS)) errors.push("审核结果缺失或超出完整处理上限")
   const findings = [...deterministic]
   const seen = new Map(findings.map((item, index) => [`${item.category}\n${item.evidence}`, index]))
   for (const [index, item] of (Array.isArray(raw?.findings) ? raw.findings : []).slice(0, MAX_FINDINGS).entries()) {
     const category = String(item?.category || "logic_consistency").slice(0, 64)
     const evidence = String(item?.evidence || "").trim().slice(0, 1000)
-    if (!evidence || !text.includes(evidence)) continue // Require a verbatim source quote.
+    if (!evidence || !text.includes(evidence)) { errors.push("审核问题缺少逐字证据"); continue }
     const key = `${category}\n${evidence}`
     if (seen.has(key)) {
       const existing = findings[seen.get(key)]
       existing.claim = String(item?.claim || item?.problem || existing.claim).slice(0, 500)
       existing.suggestion = String(item?.suggestion || existing.suggestion).slice(0, 800).trim()
-      existing.severity = SEVERITY.has(String(item?.severity || "").toLowerCase()) ? String(item.severity).toLowerCase() : existing.severity
+      existing.severity = existing.severity === "blocker" ? "blocker" : SEVERITY.has(String(item?.severity || "").toLowerCase()) ? String(item.severity).toLowerCase() : existing.severity
       existing.source = "rule+model"
       existing.confidence = String(item?.confidence || "medium").slice(0, 32)
       existing.location = String(item?.location || existing.location || "").slice(0, 120)
@@ -241,18 +242,18 @@ function normalizeModelFindings(raw, stage, text, deterministic, { model = null,
 function auditPrompt({ stage, text, context, deterministic }) {
   const compactContext = {
     world_defaults: context?.world_defaults || {},
-    synopsis: String(context?.synopsis || context?.brief || "").slice(0, 4000),
-    characters: (context?.characters || []).slice(0, 80),
-    costumes: (context?.costumes || []).slice(0, 80),
-    locations: (context?.locations || context?.scenes || []).slice(0, 80),
-    shots: (context?.shots || []).slice(0, 80),
+    synopsis: String(context?.synopsis || context?.brief || ""),
+    characters: (context?.characters || []),
+    costumes: (context?.costumes || []),
+    locations: (context?.locations || context?.scenes || []),
+    shots: context?.shots || [], previous_shot:context?.previous_shot,
     assets: context?.assets ? {
-      characters: (context.assets.characters || []).slice(0, 80),
-      scenes: (context.assets.scenes || []).slice(0, 80),
-      props: (context.assets.props || []).slice(0, 80),
+      characters: (context.assets.characters || []),
+      scenes: (context.assets.scenes || []),
+      props: (context.assets.props || []),
     } : undefined,
   }
-  return `检查生产流程的约束一致性。只报告有明确原文证据的问题。意图不明时标 review，不要擅自把创作选择当错误。将确定矛盾标 blocker；需要用户澄清标 review；可优化项标 warning。服装指代、人物外貌 DNA、场次服饰、道具交互、物品状态、天气/内外景/时间/环境匹配是重点。\n\n阶段：${stage}\n当前产物（最多 ${MAX_AUDIT_TEXT} 字符）：\n${text}\n\n可用上游上下文（JSON）：\n${JSON.stringify(compactContext).slice(0, 16000)}\n\n规则引擎已发现的候选（仅供复核，不要盲目重复）：\n${JSON.stringify(deterministic).slice(0, 12000)}\n\n输出 JSON：{"summary":"不超过 300 字","generation_contract":"下一阶段必须遵守的简明硬约束","findings":[{"category":"wardrobe_reference|weather_environment|costume_change|action_object_affordance|state_continuity|scene_continuity|character_identity|logic_consistency|other","severity":"blocker|review|warning|info","claim":"问题说明","evidence":"从当前产物逐字复制的一段连续文本","suggestion":"最小修复或需确认事项","location":"可选场景/镜头/模块","confidence":"high|medium|low"}]}\n禁止输出无逐字 evidence 的推断。` 
+  return `检查生产流程的约束一致性。只报告有明确原文证据的问题。意图不明时标 review，不要擅自把创作选择当错误。将确定矛盾标 blocker；需要用户澄清标 review；可优化项标 warning。服装指代、人物外貌 DNA、场次服饰、道具交互、物品状态、天气/内外景/时间/环境匹配是重点。\n\n阶段：${stage}\n当前产物（最多 ${MAX_AUDIT_TEXT} 字符）：\n${text}\n\n可用上游上下文（JSON）：\n${JSON.stringify(compactContext,(key,value) => /^(file|path|url|base64|token|api_key|first_frame_image|last_frame_image)$/i.test(key) ? undefined:value)}\n\n规则引擎已发现的候选（仅供复核，不要盲目重复）：\n${JSON.stringify(deterministic)}\n\n输出 JSON：{"summary":"不超过 300 字","generation_contract":"下一阶段必须遵守的简明硬约束","findings":[{"category":"wardrobe_reference|weather_environment|costume_change|action_object_affordance|state_continuity|scene_continuity|character_identity|logic_consistency|other","severity":"blocker|review|warning|info","claim":"问题说明","evidence":"从当前产物逐字复制的一段连续文本","suggestion":"最小修复或需确认事项","location":"可选场景/镜头/模块","confidence":"high|medium|low"}]}\n禁止输出无逐字 evidence 的推断。`
 }
 
 /**
@@ -261,7 +262,8 @@ function auditPrompt({ stage, text, context, deterministic }) {
  */
 export async function auditProductionArtifact({ bridge, stage, text, context = {}, selection, signal } = {}) {
   const validStage = CONSTRAINT_STAGES.includes(stage) ? stage : "screenplay"
-  const content = String(textOf(text)).slice(0, MAX_AUDIT_TEXT)
+  const content = String(textOf(text))
+  if (content.length > MAX_AUDIT_TEXT) return { stage: validStage, status:"partial", model_checked:false, findings:[], errors:["审核内容超限，须分段复审"] }
   if (!content.trim()) throw Object.assign(new Error("待检查内容为空"), { code: "BAD_REQUEST" })
     const deterministic = detectDeterministicFindings({ stage: validStage, text: content, context })
   if (!bridge) {
@@ -274,6 +276,7 @@ export async function auditProductionArtifact({ bridge, stage, text, context = {
   let raw
   try {
     raw = await bridge.completeJson({
+      project_id:context.project_id,
       selection: chosen,
       system: `你是影视制作流程的连续性与逻辑审校员。只审核，不改写。生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。所有 finding.evidence 必须是当前产物的逐字连续引用。没有证据的不输出。重点：服装状态、道具交接、环境锁、相邻镜起止状态。`,
       prompt: `${context?.world_defaults ? `【世界观默认族裔与文化服饰基调】${formatWorldDefaultsBrief(context.world_defaults)}\n` : ""}${auditPrompt({ stage: validStage, text: content, context, deterministic })}`,
@@ -369,6 +372,6 @@ export class ProductionAuditStore {
   }
 
   static fingerprint(stage, text) {
-    return createHash("sha256").update(`${stage}\n${String(textOf(text)).slice(0, MAX_AUDIT_TEXT)}`).digest("hex")
+    return createHash("sha256").update(`${stage}\n${String(textOf(text))}`).digest("hex")
   }
 }

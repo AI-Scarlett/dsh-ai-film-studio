@@ -6,14 +6,14 @@ export function validShotIR(overrides = {}) {
     duration_sec: 4,
     shot_size: "medium shot",
     angle: "eye level",
-    camera: "fixed medium shot",
+    camera: "fixed medium shot",camera_motion:{primary:"static",relation:"simultaneous"},sfx:"",ai_mode:"t2v",
     composition: "Lin stands beside a desk, door visible in the background",
     image_description: "Lin stands beside the desk facing the closed door",
     action: "Lin raises her right hand and points toward the closed door",
-    actions: ["Lin raises her right hand and points toward the closed door"],
+    actions: [{action_id:"A1",actor_id:"C1",body_part:"right hand",verb:"points toward",target_id:"the closed door",source_position:"beside her hip",target_position:"chest height",state_before:"hand lowered",state_after:"index finger extended"}],
     action_phases: [{
       t: "0-4s",
-      actor: "C1",
+      actor: "C1",action_id:"A1",
       moving_parts: ["right forearm", "right index finger"],
       motion: "raises the right hand and points toward the closed door",
       amplitude: "small",
@@ -45,6 +45,14 @@ export function validShotIR(overrides = {}) {
   const merged = { ...shot, ...overrides }
   if (overrides.duration_sec != null && !overrides.action_phases) {
     merged.action_phases = shot.action_phases.map((phase) => ({ ...phase, t: `0-${merged.duration_sec}s` }))
+  }
+  if (merged.duration_sec >= 8 && !overrides.action_phases) {
+    const mid = merged.duration_sec / 2
+    const phase = shot.action_phases[0]
+    merged.action_phases = [
+      {...phase,t:"0-"+mid+"s",motion:"lifts the forearm"},
+      {...phase,t:mid+"-"+merged.duration_sec+"s",motion:"extends the index finger",still_parts:["right elbow"],contact_points:["heels on the floor","toes on the tile"]},
+    ]
   }
   return merged
 }

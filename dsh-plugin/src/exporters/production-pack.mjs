@@ -1,3 +1,6 @@
+import { inheritProject } from "../crew/inheritance.mjs"
+import { reviewDelivery } from "./quality.mjs"
+import { deliverAssets } from "./asset-delivery.mjs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { join, relative, resolve, isAbsolute } from "node:path"
@@ -45,10 +48,23 @@ function mergeStoryboard(project, storyboard) {
     }
     return merged
   })
+  const assetQualityFailures = ["characters", "scenes", "props"].flatMap((kind) =>
+    (project.assets?.[kind] || storyboard?.assets?.[kind] || [])
+      .filter((asset) => asset?.status === "rejected" || asset?.prompt_quality?.valid === false || asset?.missing_anchors)
+      .map((asset) => `${kind}:${asset.id || asset.asset_id || asset.name || "unknown"}`))
+  const meta = {
+    ...current,
+    ...incoming,
+    partial: false,
+    blocked_shots: shots.filter((shot) => shot.generation_status === "blocked").map((shot) => shot.shot_id),
+    compiler_reports: shots.flatMap((shot) => shot.compilation_reports || []),
+    retry_pending: shots.flatMap((shot) => shot.retry_plan || []),
+    asset_quality_failures: assetQualityFailures,
+  }
   return {
     ...project,
-    meta: { ...current, ...incoming },
-    storyboard_meta: { ...current, ...incoming },
+    meta,
+    storyboard_meta: meta,
     shots,
     storyboard_frame_images: frameImages,
     assets: project.assets && !Array.isArray(project.assets) ? project.assets : storyboard?.assets || project.assets || {},
@@ -186,13 +202,21 @@ function requireSeparator() {
 }
 
 function usePackageAssetPaths(pack, pathMap) {
-  const mapPath = (value) => typeof value === "string" ? pathMap.get(resolve(value)) || value : value
+  const mapPath = (value) => {
+    if (typeof value !== "string") return value
+    const mapped = pathMap.get(resolve(value))
+    if (mapped) return mapped
+    return isAbsolute(value) || /^[A-Za-z]:[\\/]/u.test(value) || /^file:\/\//iu.test(value) ? "" : value
+  }
   const mapAssetValue = (value) => Array.isArray(value)
     ? value.map(mapAssetValue)
     : value && typeof value === "object"
       ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapAssetValue(item)]))
       : mapPath(value)
   for (const shot of pack.shots || []) {
+    for (const key of ["reference_images","reference_assets","reference_videos","reference_audios","compiled_prompts"]) {
+      if (shot[key]) shot[key] = mapAssetValue(shot[key])
+    }
     shot.first_frame_image = mapPath(shot.first_frame_image)
     shot.last_frame_image = mapPath(shot.last_frame_image)
   }
@@ -201,6 +225,8 @@ function usePackageAssetPaths(pack, pathMap) {
     item.compiled_parameters = mapAssetValue(item.compiled_parameters || {})
     item.asset_manifest = (item.asset_manifest || []).map((asset) => ({ ...asset, file: mapPath(asset.file) }))
   }
+  pack.assets = mapAssetValue(pack.assets || {})
+  pack.crew = mapAssetValue(pack.crew || {})
 }
 
 function vendorFolder(id) {
@@ -213,8 +239,18 @@ function requiredSection(label, value, field) {
 }
 
 export function buildProductionPack(inputProject = {}, vendor = "happywan@replicate", options = {}) {
-  const project = mergeStoryboard(inputProject, options.storyboard)
-  const prompts = compileProjectPrompts(project, vendor, options)
+  const inherited = inheritProject(mergeStoryboard(inputProject, options.storyboard),options.crewOutputs,options.originalProject || inputProject)
+  const prompts = compileProjectPrompts(inherited, vendor, options)
+  const reportRows = prompts.map(({shot_id,vendor_id,status,errors,warnings,preflight}) => ({shot_id,vendor_id,status,errors,warnings,preflight}))
+  const failed = new Set(prompts.filter(item=>item.status!=="success").map(item=>item.shot_id))
+  const meta = {
+    ...(inherited.storyboard_meta || inherited.meta || {}),
+    partial:false,
+    blocked_shots:[...failed],
+    compiler_reports:reportRows,
+    retry_pending:prompts.filter(item=>item.status!=="success").map(item=>({shot_id:item.shot_id,vendor:item.vendor_id,status:"PENDING",errors:item.errors})),
+  }
+  const project = {...inherited,meta,storyboard_meta:meta}
   const gate = evaluateDeliveryGate(project, prompts, { modality: options.modality || null, vendorProfile: capabilityFor(vendor), artifacts: options.artifacts || null })
   const formal = gate.status === "ready"
   const screenplay = latest(project.screenplays)
@@ -235,7 +271,7 @@ export function buildProductionPack(inputProject = {}, vendor = "happywan@replic
     review,
     score_report: review?.score_report || report?.score_report || null,
     beats: report?.beats || [],
-    crew: { director_plan: project.director_plan || null, camera_plan: project.camera_plan || null, performance_plan: project.performance_plan || null },
+    crew: { versions:project.crew_versions, director_plan: project.director_plan || null, camera_plan: project.camera_plan || null, performance_plan: project.performance_plan || null },
     assets,
     shots: project.shots || [],
     storyboard_frame_images: (project.storyboard_frame_images || []).map(({ package_file: _packageFile, relative_path: _relativePath, ...item }) => item),
@@ -286,10 +322,27 @@ async function writeJson(path, value) {
 export async function writeProductionPack(project, destination, vendor = "happywan@replicate", options = {}) {
   const base = join(destination, "Production_Package")
   await Promise.all(PACKAGE_DIRS.map((directory) => mkdir(join(base, directory), { recursive: true })))
-  const prepared = await prepareFrameAssets(project, base, options.frameImageRoot || destination)
-  const pack = buildProductionPack(prepared.project, vendor, options)
+  const merged = mergeStoryboard(project,options.storyboard)
+  const prepared = await prepareFrameAssets(merged, base, options.frameImageRoot || destination)
+  const pack = buildProductionPack(prepared.project, vendor, {...options,storyboard:null,originalProject:project})
   const referenceFailures = await packageReferenceAssets(pack, base, options.frameImageRoot || destination, prepared.pathMap)
   usePackageAssetPaths(pack, prepared.pathMap)
+  await deliverAssets(pack.prompts,base,options)
+  const finalProject = { ...inheritProject(prepared.project,options.crewOutputs,project), shots:pack.shots }
+  finalProject.constraint_audit = await reviewDelivery(finalProject,pack.prompts,options)
+  if (options.currentCrew && JSON.stringify(options.currentCrew()) !== JSON.stringify(options.crewOutputs))
+    finalProject.inheritance_issues.push("导出期间岗位版本已变化，请重新审核")
+  const gate = evaluateDeliveryGate(finalProject,pack.prompts,{modality:options.modality,vendorProfile:capabilityFor(vendor)})
+  pack.delivery_gate = gate
+  pack.constraint_audit = finalProject.constraint_audit
+  pack.draft = gate.status !== "ready"
+  pack.pack_kind = gate.pack_kind
+  pack.artifacts[0].status = pack.draft ? "draft":"approved"
+  pack.artifacts[0].content.gate_status = gate.status
+  for (const item of pack.prompts) {
+    item.submittable = !pack.draft
+    if (pack.draft) item.request = {}
+  }
   const name = (file) => markDraftFilename(file, pack.delivery_gate)
   const files = {
     json: join(base, "10_delivery", name("production-pack.json")),
@@ -323,6 +376,7 @@ export async function writeProductionPack(project, destination, vendor = "happyw
     const draftSuffix = pack.draft ? ".DRAFT" : ""
     await writeJson(join(profileDir, `${shotId}${draftSuffix}.json`), {
       shot_id: item.shot_id || item.source_prompt_id || "",
+      source_version: item.source_version, submittable:item.submittable,
       vendor_profile: item.vendor_id || vendor,
       mode: item.modality || "",
       request: item.request || item.compiled_parameters || {},
@@ -338,6 +392,8 @@ export async function writeProductionPack(project, destination, vendor = "happyw
   await writeFile(join(profileDir, "README.md"), `# ${vendor}\n\n档案：${vendor}\n请求文件以每镜单独 JSON 保存。只提交预检通过的请求包。\n`, "utf8")
   await writeFile(join(base, "08_prompts", "README.md"), "# 提示词目录\n\n最终逐镜请求包位于 `07_prompts/<vendor>/`。\n", "utf8")
   await writeJson(files.gate, pack.delivery_gate)
+  await writeJson(join(base,"09_qc","shot-reviews.json"),pack.prompts.map(({shot_id,source_version,structured_review,semantic_review,rework_tasks,prompt_measure,vendor_evidence,asset_delivery}) =>
+    ({shot_id,source_version,structured_review,semantic_review,rework_tasks,prompt_measure,vendor_evidence,asset_delivery})))
   await writeJson(join(base, "09_qc", "compiler-reports.json"), pack.prompts.map(({ shot_id, vendor_id, status, errors, warnings, preflight }) => ({ shot_id, vendor_id, status, errors, warnings, preflight })))
   await writeFile(join(base, "09_qc", "failure-playbook.md"), "# 生成失败最小复现\n\n1. 保存请求字段、参考素材清单、提交时间与平台任务 ID。\n2. 用纯文本和默认参数验证账号与渠道。\n3. 逐项加入参考图、首尾帧、音频和更长时长，记录首次失败的字段。\n4. 修复该字段后再提交；同一请求不要原样重提超过一次。\n", "utf8")
   await writeJson(files.manifest, { schema_version: pack.schema_version, project_id: pack.project.project_id, exported_at: pack.exported_at, pack_kind: pack.pack_kind, gate: "09_qc/delivery-gate.json", directories: PACKAGE_DIRS, prompt_count: pack.prompts.length })

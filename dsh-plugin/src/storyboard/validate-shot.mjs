@@ -2,6 +2,7 @@
  * Single unified shot validation entry shared by engine.mjs,
  * video-prompt-compiler.mjs, and delivery-gate.mjs.
  */
+import { validateIntentSlots } from "./intent-rules.mjs"
 import { validateShotIR, countActions } from "./shot-contract.mjs"
 
 export const REQUIRED_DELIVERY_SHOT_FIELDS = Object.freeze([
@@ -59,10 +60,10 @@ export function validateActionPhases(phases, duration, { isSpecialDuration = fal
       errors.push(`action_phases[${index}] 坐/站/躺姿态必须提供 support 和至少两个 contact_points`)
     }
   }
-  if (!isSpecialDuration && Number.isFinite(Number(duration)) && Math.round(total) !== Number(duration)) {
+  if (!isSpecialDuration && Number.isFinite(Number(duration)) && Math.abs(total - Number(duration)) > 0.01) {
     errors.push(`action_phases 总时长 ${total}s 与 duration_sec ${duration}s 不一致`)
   }
-  ranges.sort((left, right) => left.start - right.start)
+
   for (let index = 0; index < ranges.length; index += 1) {
     if (index === 0 && ranges[index].start !== 0) errors.push("action_phases 必须从 0 秒开始")
     if (index > 0 && Math.abs(ranges[index].start - ranges[index - 1].end) > 0.01) {
@@ -77,40 +78,28 @@ export function validateActionPhases(phases, duration, { isSpecialDuration = fal
 
 export function timelinePolicyForDuration(durationSec, shot = {}) {
   const duration = Number(durationSec)
-  const complex = countActions(shot) > 1 || shot?.action_complexity === "complex"
+  const complex = shot?.action_complexity === "complex" || Boolean(shot.handoff)
   if (!Number.isFinite(duration) || duration <= 0) return { mode: "optional", minPhases: 0 }
   if (duration <= 3 && !complex) return { mode: "none", minPhases: 0 }
-  if (duration <= 5 && !complex) return { mode: "optional", minPhases: 0 }
+  if (duration <= 5 && (!complex || duration > 3)) return { mode: "optional", minPhases: 0 }
   if (duration >= 8) return { mode: "required", minPhases: 2 }
   return { mode: "required", minPhases: 1 }
 }
 
 export function validateActionPhasesByDuration(phases, durationSec, shot = {}, { isSpecialDuration = false } = {}) {
-  const hasPhases = Array.isArray(phases) && phases.length > 0
-  if (isSpecialDuration) {
-    return hasPhases ? validateActionPhases(phases, durationSec, { isSpecialDuration: true }) : []
-  }
-  const duration = Number(durationSec)
-  const complex = countActions(shot) > 1 || shot?.action_complexity === "complex"
-  if (Number.isFinite(duration) && duration <= 3 && !complex) {
-    return hasPhases ? validateActionPhases(phases, duration, { isSpecialDuration: false }) : []
-  }
-  if (Number.isFinite(duration) && duration <= 5 && !complex && !hasPhases) {
-    return []
-  }
-  if (!hasPhases) {
-    return [`${durationSec}s 镜头须有 action_phases 动作时间轴`]
-  }
-  return validateActionPhases(phases, duration, { isSpecialDuration: false })
+  const policy = timelinePolicyForDuration(durationSec, shot)
+  const count = Array.isArray(phases) ? phases.length : 0
+  if (!isSpecialDuration && count < policy.minPhases) return [String(durationSec)+"s 镜头须有 action_phases 动作时间轴，至少 "+policy.minPhases+" 段"]
+  return count ? validateActionPhases(phases,durationSec,{isSpecialDuration}) : []
 }
 
 export function validateShotForDelivery(shot = {}, {
   durationSec = shot?.duration_sec,
   modality = "",
-  maxActions = 2,
+  maxActions = 3,
   require15Fields = true,
   isSpecialDuration = false,
-  knownAssetIds = null,
+  knownAssetIds = null, capability, audioMode, assets,
 } = {}) {
   const errors = []
   const warnings = []
@@ -133,7 +122,10 @@ export function validateShotForDelivery(shot = {}, {
     warnings.push("transition 含剪辑转场，已移至剪辑表，不进单镜提示词")
   }
 
-  const ir = validateShotIR(shot, { durationSec, maxActions, knownAssetIds })
+  const slots=validateIntentSlots(shot,{durationSec,modality,isSpecialDuration,capability,audioMode,assets})
+  errors.push(...slots.errors)
+  warnings.push(...slots.warnings)
+  const ir = validateShotIR(shot, { durationSec:isSpecialDuration ? capability?.max_duration_sec : durationSec, maxActions, knownAssetIds })
   errors.push(...ir.errors)
 
   errors.push(...validateActionPhasesByDuration(shot?.action_phases, durationSec, shot, { isSpecialDuration }))

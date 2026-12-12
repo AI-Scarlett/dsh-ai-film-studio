@@ -110,7 +110,7 @@ export function resolveDataDir(config = {}) {
 
 export const PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
-export const UPLOAD_EXTENSIONS = new Set([".json", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp"])
+export const UPLOAD_EXTENSIONS = new Set([".json", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".mp3", ".wav", ".m4a", ".aac", ".mp4", ".mov"])
 
 export function assertApprovable(report, { screenplayVersion, expectedVersion, reviewerNotes = "", passThreshold = 80 } = {}) {
   if (!report || typeof report !== "object") throw localError("review_required", "no score report is attached to this screenplay", 409)
@@ -318,7 +318,7 @@ export function createLocalBackend(config = {}) {
     })
   }
 
-  async function callGateway({ method, path, args = {}, body } = {}) {
+  async function callGateway({ method, path, args = {}, body, signal } = {}) {
     await open()
     let resolvedPath = String(path || "")
     for (const [key, value] of Object.entries(args)) {
@@ -381,10 +381,10 @@ export function createLocalBackend(config = {}) {
           if (!body[key] || typeof body[key] !== "object" || Array.isArray(body[key])) throw localError("invalid_payload", `${key} must be an object`, 400)
           project[key] = body[key]
         }
+      }
       if (body?.storyboard_frame_images !== undefined) {
         if (!Array.isArray(body.storyboard_frame_images)) throw localError("invalid_payload", "storyboard_frame_images must be an array", 400)
         project.storyboard_frame_images = body.storyboard_frame_images
-      }
       }
       if (body?.story_development !== undefined) {
         if (!body.story_development || typeof body.story_development !== "object") throw localError("invalid_payload", "story_development must be an object", 400)
@@ -649,12 +649,16 @@ export function createLocalBackend(config = {}) {
 
     if (url.pathname === `/api/projects/${projectId}/export` && methodName === "POST") {
       return mutateProject(projectId, "project_exported", async (project) => {
-      const destination = join(dataDir, "exports", projectId)
+      const exportId = newId("export")
+      const destination = join(dataDir, "exports", projectId, exportId)
+      const runtime = await config.deliveryRuntime?.(projectId,body?.review_intent === true)
       const written = await writeProductionPack(project, destination, body?.vendor || "happywan@replicate", {
+        ...runtime,signal,
         modality: body?.modality || "t2v",
         frameImageRoot,
       })
-      const record = { export_id: newId("export"), path: written.files.json, files: written.files, status: written.gate?.pack_kind === "formal" ? "completed" : "draft_preview", gate: written.gate, created_at: now() }
+      await runtime?.recordCases?.(project,written.pack,exportId)
+      const record = { export_id: exportId, path: written.files.json, files: written.files, status: written.gate?.pack_kind === "formal" ? "completed" : "draft_preview", gate: written.gate, created_at: now() }
       project.delivery_gate_result = written.gate
       project.production_pack_manifest = { export_id: record.export_id, path: written.files.json, pack_kind: written.gate?.pack_kind || "draft_preview" }
       project.exports.push(record)
