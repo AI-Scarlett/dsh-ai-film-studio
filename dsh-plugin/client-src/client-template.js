@@ -6585,28 +6585,43 @@ window.__ModuleLoader__.load({
         ? `${t("update.versionRunning", { version: runningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
         : t("update.versionHostPending")
 
-      const requestPluginUpdate = () => {
-        setConfirmModal({
-          title: t("update.confirmTitle"),
-          prompt: t("update.confirmPrompt"),
-          confirmText: t("update.confirmAction"),
-          onConfirm: async () => {
-            setUpdating(true)
-            notify("ok", t("update.inProgress"))
-            try {
-              const res = await apiUpdatePlugin()
-              const first = res && Array.isArray(res.results) ? res.results[0] : null
-              const ver = first && first.updatedVersion ? ` (v${first.updatedVersion})` : ""
-              const commit = first && first.commit ? ` [${String(first.commit).slice(0, 7)}]` : ""
-              notify("ok", t("update.success", { ver, commit }), { reload: true })
-              void refresh({ silent: true })
-            } catch (error) {
-              notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
-            } finally {
-              setUpdating(false)
-            }
-          },
-        })
+      const requestPluginUpdate = async () => {
+        setUpdating(true)
+        try {
+          const plan = await apiCreateUpdatePlan()
+          const profiles = (plan.profiles || []).map((item) => `${item.name} (v${item.currentVersion})`).join(", ")
+          const planDetails = t("update.planDetails", {
+            version: plan.version || "fixed commit",
+            tag: plan.tag || "commit-pinned source",
+            commit: plan.commit,
+            profiles,
+          })
+          setConfirmModal({
+            title: t("update.confirmTitle"),
+            prompt: `${t("update.confirmPrompt")}\n\n${planDetails}`,
+            confirmText: t("update.confirmAction"),
+            onConfirm: async () => {
+              setUpdating(true)
+              notify("ok", t("update.inProgress"))
+              try {
+                const res = await apiUpdatePlugin(plan.planId)
+                const first = res && Array.isArray(res.results) ? res.results[0] : null
+                const ver = first && first.updatedVersion ? ` (v${first.updatedVersion})` : ""
+                const commit = first && first.commit ? ` [${String(first.commit).slice(0, 7)}]` : ""
+                notify("ok", t("update.success", { ver, commit }), { reload: true })
+                void refresh({ silent: true })
+              } catch (error) {
+                notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+              } finally {
+                setUpdating(false)
+              }
+            },
+          })
+        } catch (error) {
+          notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+        } finally {
+          setUpdating(false)
+        }
       }
 
       return h("section", { className: "fs-root", "aria-label": t("title") },

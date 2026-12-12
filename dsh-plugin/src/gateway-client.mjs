@@ -184,11 +184,3 @@ export async function callGatewayRaw({
     throw error
   }
 }
-
-export function presentResult(result) {
-  const status = result?.system_status || result?.status || result?.project_id || "ok"
-  return {
-    render: `Film Studio: ${status}`,
-    presentationMeta: { status: String(status).slice(0, 80) },
-  }
-}

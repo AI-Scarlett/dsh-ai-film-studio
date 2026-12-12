@@ -882,10 +882,11 @@ window.__ModuleLoader__.load({
       "update.updating": "⏳ 正在通过 DSH 更新...",
       "update.confirmTitle": "一键自动更新插件",
       "update.confirmPrompt": "是否自动更新插件？\n\n更新器会先查询 GitHub 最新的正式 Release，然后通过 DSH 内置包管理器按固定版本标签安装。不会使用浮动的 main/latest 代码；更新后请完全退出并重启 DSH。",
+      "update.planDetails": "目标版本：v{version}（{tag}）\n固定 commit：{commit}\n将更新 Profile：{profiles}\n计划有效 5 分钟；如果 Profile 在确认前发生变化，更新会取消。",
       "update.confirmAction": "开始自动更新",
       "update.inProgress": "正在查询 GitHub 正式 Release 并安装固定版本标签，请稍候...",
       "update.success": "🎉 插件已成功通过 DSH 更新{ver}{commit}！请完全退出并重启 DSH 激活宿主端最新修复（仅按 Cmd+R 不会重载宿主端 AI 代码）。",
-      "update.failed": "自动更新失败：{message}。你可打开 release页面： https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.19 。",
+      "update.failed": "自动更新失败：{message}。你可打开 release页面： https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.22 。",
       "update.reloadNow": "立即刷新网页",
     }
 
@@ -1727,10 +1728,11 @@ window.__ModuleLoader__.load({
       "update.updating": "⏳ Updating via DSH...",
       "update.confirmTitle": "One-Click Plugin Update",
       "update.confirmPrompt": "Update this plugin now?\n\nThe updater first resolves GitHub's latest stable Release, then installs its fixed version tag through DSH's package manager. It never installs floating main/latest code. Restart DSH completely after updating.",
+      "update.planDetails": "Target version: v{version} ({tag})\nPinned commit: {commit}\nProfiles to update: {profiles}\nThis plan expires in 5 minutes. Any Profile change before confirmation cancels the update.",
       "update.confirmAction": "Start Update",
       "update.inProgress": "Resolving the latest stable GitHub Release and installing its pinned tag...",
       "update.success": "🎉 Plugin updated via DSH{ver}{commit}! Restart DSH completely to activate host-side fixes (Cmd+R only reloads the UI).",
-      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install a pinned tag such as github:AI-Scarlett/dsh-ai-film-studio#v0.10.19 in DSH Plugin Manager.",
+      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install a pinned tag such as github:AI-Scarlett/dsh-ai-film-studio#v0.10.22 in DSH Plugin Manager.",
       "update.reloadNow": "Reload Now",
     }
 
@@ -1779,11 +1781,22 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       return envelope.result
     }
 
-    async function apiUpdatePlugin() {
+    async function apiCreateUpdatePlan() {
+      const response = await fetch("/film-studio/api/update-plan", { headers: { accept: "application/json" } })
+      const envelope = await readEnvelope(response)
+      if (!response.ok || !envelope || envelope.ok !== true) {
+        const error = new Error(envelope?.error?.message || `Film Studio update plan answered ${response.status}`)
+        error.code = envelope?.error?.code || "UPDATE_PLAN_FAILED"
+        throw error
+      }
+      return envelope.result
+    }
+
+    async function apiUpdatePlugin(planId) {
       const response = await fetch("/film-studio/api/update-plugin", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ confirm: true }),
+        body: JSON.stringify({ confirm: true, planId }),
       })
       const envelope = await readEnvelope(response)
       if (!response.ok) {
@@ -2140,6 +2153,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       readEnvelope,
       apiCall,
       apiState,
+      apiCreateUpdatePlan,
       apiUpdatePlugin,
       apiAiModels,
       startAiJob,
@@ -2182,6 +2196,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       readEnvelope,
       apiCall,
       apiState,
+      apiCreateUpdatePlan,
       apiUpdatePlugin,
       apiAiModels,
       startAiJob,
@@ -8763,28 +8778,43 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         ? `${t("update.versionRunning", { version: runningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
         : t("update.versionHostPending")
 
-      const requestPluginUpdate = () => {
-        setConfirmModal({
-          title: t("update.confirmTitle"),
-          prompt: t("update.confirmPrompt"),
-          confirmText: t("update.confirmAction"),
-          onConfirm: async () => {
-            setUpdating(true)
-            notify("ok", t("update.inProgress"))
-            try {
-              const res = await apiUpdatePlugin()
-              const first = res && Array.isArray(res.results) ? res.results[0] : null
-              const ver = first && first.updatedVersion ? ` (v${first.updatedVersion})` : ""
-              const commit = first && first.commit ? ` [${String(first.commit).slice(0, 7)}]` : ""
-              notify("ok", t("update.success", { ver, commit }), { reload: true })
-              void refresh({ silent: true })
-            } catch (error) {
-              notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
-            } finally {
-              setUpdating(false)
-            }
-          },
-        })
+      const requestPluginUpdate = async () => {
+        setUpdating(true)
+        try {
+          const plan = await apiCreateUpdatePlan()
+          const profiles = (plan.profiles || []).map((item) => `${item.name} (v${item.currentVersion})`).join(", ")
+          const planDetails = t("update.planDetails", {
+            version: plan.version || "fixed commit",
+            tag: plan.tag || "commit-pinned source",
+            commit: plan.commit,
+            profiles,
+          })
+          setConfirmModal({
+            title: t("update.confirmTitle"),
+            prompt: `${t("update.confirmPrompt")}\n\n${planDetails}`,
+            confirmText: t("update.confirmAction"),
+            onConfirm: async () => {
+              setUpdating(true)
+              notify("ok", t("update.inProgress"))
+              try {
+                const res = await apiUpdatePlugin(plan.planId)
+                const first = res && Array.isArray(res.results) ? res.results[0] : null
+                const ver = first && first.updatedVersion ? ` (v${first.updatedVersion})` : ""
+                const commit = first && first.commit ? ` [${String(first.commit).slice(0, 7)}]` : ""
+                notify("ok", t("update.success", { ver, commit }), { reload: true })
+                void refresh({ silent: true })
+              } catch (error) {
+                notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+              } finally {
+                setUpdating(false)
+              }
+            },
+          })
+        } catch (error) {
+          notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+        } finally {
+          setUpdating(false)
+        }
       }
 
       return h("section", { className: "fs-root", "aria-label": t("title") },

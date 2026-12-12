@@ -1,15 +1,17 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import {
   DEFAULT_UPDATE_REPO,
+  createPluginUpdatePlan,
   resolvePinnedUpdateSpec,
   resolveLatestUpdate,
   executePluginUpdate,
   readPluginVersion,
+  resolveDshCli,
   resolveDshPnpm,
   resolveDshProfiles,
 } from "../src/updater.mjs"
@@ -19,6 +21,23 @@ const updateFetch = (release) => async (url) => ({
   ok: true,
   json: async () => String(url).includes("/commits/") ? { sha: PINNED_SHA } : release,
 })
+
+function prepareProfile(dir, name, version, spec = `${DEFAULT_UPDATE_REPO}#v${version}`) {
+  const profile = join(dir, "profiles", name)
+  const packageDir = join(profile, "node_modules", "dsh-ai-film-studio")
+  mkdirSync(packageDir, { recursive: true })
+  writeFileSync(join(profile, "package.json"), JSON.stringify({ dependencies: { "dsh-ai-film-studio": spec } }))
+  writeFileSync(join(profile, "pnpm-lock.yaml"), `lockfileVersion: '9.0'\n# ${version}\n`)
+  writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version }))
+  return { profile, packageDir }
+}
+
+function prepareDshCli(dir) {
+  const cli = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "cli", "bin", "dsh")
+  mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "cli", "bin"), { recursive: true })
+  writeFileSync(cli, "")
+  return cli
+}
 
 test("readPluginVersion reads the root package version and handles missing files", () => {
   const version = readPluginVersion()
@@ -46,7 +65,7 @@ test("resolveDshProfiles targets profiles that install dsh-ai-film-studio", () =
   }
 })
 
-test("resolveDshProfiles falls back to all existing profiles when none explicitly list the plugin", () => {
+test("resolveDshProfiles never adds the plugin to Profiles that do not already install it", () => {
   const dir = mkdtempSync(join(tmpdir(), "film-studio-profiles-fallback-"))
   try {
     const desktop = join(dir, "profiles", "desktop")
@@ -56,10 +75,7 @@ test("resolveDshProfiles falls back to all existing profiles when none explicitl
     writeFileSync(join(desktop, "package.json"), "{}")
     writeFileSync(join(web, "package.json"), "{}")
     const profiles = resolveDshProfiles({ dshHome: dir })
-    assert.deepEqual(profiles, [
-      { name: "desktop", dir: desktop },
-      { name: "web", dir: web },
-    ])
+    assert.deepEqual(profiles, [])
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -75,6 +91,19 @@ test("resolveDshPnpm locates the bundled pnpm script under DSH_HOME", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("resolveDshCli locates the official DSH CLI under DSH_HOME and app resources", () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-cli-"))
+  try {
+    const bundled = prepareDshCli(dir)
+    assert.equal(resolveDshCli({ dshHome: dir, env: {}, resourcesPath: "" }), bundled)
+    const resources = join(dir, "app-resources")
+    const appCli = join(resources, "runtime", "cli", "bin", "dsh")
+    mkdirSync(join(resources, "runtime", "cli", "bin"), { recursive: true })
+    writeFileSync(appCli, "")
+    assert.equal(resolveDshCli({ dshHome: join(dir, "empty-home"), env: {}, resourcesPath: resources }), appCli)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 test("release resolver pins the latest stable tag and treats malformed metadata as blocked", async () => {
@@ -93,18 +122,8 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
   const dir = mkdtempSync(join(tmpdir(), "film-studio-update-"))
   try {
     const desktop = join(dir, "profiles", "desktop")
-    const pkgDir = join(desktop, "node_modules", "dsh-ai-film-studio")
-    const pnpmBin = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin", "pnpm.mjs")
-    const nodeBin = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "node", "bin", "node")
-    mkdirSync(pkgDir, { recursive: true })
-    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin"), { recursive: true })
-    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "node", "bin"), { recursive: true })
-    writeFileSync(pnpmBin, "")
-    writeFileSync(nodeBin, "")
-    writeFileSync(join(desktop, "package.json"), JSON.stringify({
-      dependencies: { "dsh-ai-film-studio": `${DEFAULT_UPDATE_REPO}#v0.10.17` },
-    }))
-
+    const { packageDir: pkgDir } = prepareProfile(dir, "desktop", "0.10.19", `${DEFAULT_UPDATE_REPO}#v0.10.17`)
+    const cliBin = prepareDshCli(dir)
     const calls = []
     const result = await executePluginUpdate({
       currentVersion: "0.10.19",
@@ -125,8 +144,8 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
     })
 
     assert.equal(calls.length, 1)
-    assert.equal(calls[0].command, nodeBin)
-    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.21`])
+    assert.equal(calls[0].command, cliBin)
+    assert.deepEqual(calls[0].args, ["plugin", "--profile", "desktop", "add", `${DEFAULT_UPDATE_REPO}#v0.10.21`])
     assert.equal(result.success, true)
     assert.equal(result.targetSpec, `${DEFAULT_UPDATE_REPO}#v0.10.21`)
     assert.equal(result.release.version, "0.10.21")
@@ -142,15 +161,8 @@ test("default auto-update repairs a floating legacy Profile spec even when the r
   const dir = mkdtempSync(join(tmpdir(), "film-studio-legacy-update-"))
   try {
     const desktop = join(dir, "profiles", "desktop")
-    const packageDir = join(desktop, "node_modules", "dsh-ai-film-studio")
-    const pnpmBin = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin", "pnpm.mjs")
-    const nodeBin = join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "node", "bin", "node")
-    mkdirSync(packageDir, { recursive: true })
-    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "pnpm", "bin"), { recursive: true })
-    mkdirSync(join(dir, "dsh-runtimes", "dsh-primary-runtime", "dependencies", "node", "bin"), { recursive: true })
-    writeFileSync(pnpmBin, "")
-    writeFileSync(nodeBin, "")
-    writeFileSync(join(desktop, "package.json"), JSON.stringify({ dependencies: { ["dsh-ai-film-studio"]: DEFAULT_UPDATE_REPO } }))
+    const { packageDir } = prepareProfile(dir, "desktop", "0.10.21", DEFAULT_UPDATE_REPO)
+    const cliBin = prepareDshCli(dir)
     const calls = []
     const result = await executePluginUpdate({
       dshHome: dir,
@@ -166,7 +178,8 @@ test("default auto-update repairs a floating legacy Profile spec even when the r
       },
     })
     assert.equal(calls.length, 1)
-    assert.deepEqual(calls[0].args, [pnpmBin, "--dir", desktop, "add", `${DEFAULT_UPDATE_REPO}#v0.10.21`])
+    assert.equal(calls[0].command, cliBin)
+    assert.deepEqual(calls[0].args, ["plugin", "--profile", "desktop", "add", `${DEFAULT_UPDATE_REPO}#v0.10.21`])
     assert.equal(result.success, true)
     assert.equal(result.release.version, "0.10.21")
   } finally { rmSync(dir, { recursive: true, force: true }) }
@@ -175,10 +188,92 @@ test("default auto-update repairs a floating legacy Profile spec even when the r
 test("executePluginUpdate rejects invalid repo specs and missing profiles", async () => {
   const emptyDir = mkdtempSync(join(tmpdir(), "film-studio-empty-"))
   try {
-    await assert.rejects(() => executePluginUpdate({ repoSpec: "bad spec with spaces", dshHome: emptyDir }), /锁定 commit|Invalid plugin repository/)
-    await assert.rejects(() => executePluginUpdate({ repoSpec: DEFAULT_UPDATE_REPO, dshHome: emptyDir }), /锁定 commit/)
-    await assert.rejects(() => executePluginUpdate({ repoSpec: `${DEFAULT_UPDATE_REPO}#v0.10.17`, dshHome: emptyDir }), /未检测到 DSH 本地 Profile/)
+    await assert.rejects(() => executePluginUpdate({ repoSpec: "bad spec with spaces", dshHome: emptyDir }), /固定 GitHub 标签或 commit|Invalid plugin repository/)
+    await assert.rejects(() => executePluginUpdate({ repoSpec: DEFAULT_UPDATE_REPO, dshHome: emptyDir }), /固定 GitHub 标签或 commit/)
+    await assert.rejects(() => executePluginUpdate({ repoSpec: `${DEFAULT_UPDATE_REPO}#v0.10.17`, dshHome: emptyDir }), (error) => error.code === "DSH_PLUGIN_NOT_INSTALLED")
   } finally {
     rmSync(emptyDir, { recursive: true, force: true })
   }
+})
+
+test("update plans bind the fixed release, installed Profiles, and file preconditions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-update-plan-"))
+  try {
+    prepareProfile(dir, "web", "0.10.21", `${DEFAULT_UPDATE_REPO}#v0.10.21`)
+    const plan = await createPluginUpdatePlan({
+      dshHome: dir,
+      currentVersion: "0.10.22",
+      fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }),
+    })
+    assert.equal(plan.summary.version, "0.10.22")
+    assert.equal(plan.summary.tag, "v0.10.22")
+    assert.equal(plan.summary.commit, PINNED_SHA)
+    assert.deepEqual(plan.summary.profiles, [{ name: "web", currentVersion: "0.10.21" }])
+    assert.match(plan.snapshots[0].packageJson.hash, /^[a-f0-9]{64}$/)
+    assert.match(plan.snapshots[0].lock.hash, /^[a-f0-9]{64}$/)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("a changed Profile invalidates its plan before the package manager runs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-stale-plan-"))
+  try {
+    const { profile } = prepareProfile(dir, "web", "0.10.21")
+    prepareDshCli(dir)
+    const plan = await createPluginUpdatePlan({ dshHome: dir, currentVersion: "0.10.21", fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }) })
+    writeFileSync(join(profile, "pnpm-lock.yaml"), "concurrent package-manager change\n")
+    let calls = 0
+    await assert.rejects(() => executePluginUpdate({ plan, dshHome: dir, fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }), execFileImpl: (...args) => { calls += 1; args.at(-1)(null, "", "") } }), (error) => error.code === "UPDATE_PLAN_STALE")
+    assert.equal(calls, 0)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("a failed update rolls changed Profile files and installed package back", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-update-rollback-"))
+  try {
+    const { profile, packageDir } = prepareProfile(dir, "web", "0.10.21")
+    prepareDshCli(dir)
+    const originalManifest = readFileSync(join(profile, "package.json"), "utf8")
+    const originalLock = readFileSync(join(profile, "pnpm-lock.yaml"), "utf8")
+    const plan = await createPluginUpdatePlan({ dshHome: dir, currentVersion: "0.10.21", fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }) })
+    await assert.rejects(() => executePluginUpdate({
+      plan, dshHome: dir, fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }),
+      env: {}, resourcesPath: "", execFileImpl: (_command, args, _opts, callback) => {
+        if (args.includes("add")) {
+          writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version: "0.10.22" }))
+          writeFileSync(join(profile, "pnpm-lock.yaml"), `dsh-ai-film-studio@https://codeload.github.com/AI-Scarlett/dsh-ai-film-studio/tar.gz/${PINNED_SHA}:\n`)
+          callback(new Error("simulated package-manager failure"), "", "private output must not escape")
+        } else {
+          writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version: "0.10.21" }))
+          callback(null, "restored", "")
+        }
+      },
+    }), (error) => error.code === "UPDATE_INSTALL_FAILED" && /已恢复/.test(error.message))
+    assert.equal(readFileSync(join(profile, "package.json"), "utf8"), originalManifest)
+    assert.equal(readFileSync(join(profile, "pnpm-lock.yaml"), "utf8"), originalLock)
+    assert.equal(JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")).version, "0.10.21")
+    const journal = JSON.parse(readFileSync(join(dir, "plugin-update-transactions", "current.json"), "utf8"))
+    assert.equal(journal.status, "rolled-back")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("failed rollback records recovery-required and blocks another update", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "film-studio-update-recovery-"))
+  try {
+    const { profile, packageDir } = prepareProfile(dir, "web", "0.10.21")
+    prepareDshCli(dir)
+    const plan = await createPluginUpdatePlan({ dshHome: dir, currentVersion: "0.10.21", fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }) })
+    await assert.rejects(() => executePluginUpdate({
+      plan, dshHome: dir, fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }), env: {}, resourcesPath: "",
+      execFileImpl: (_command, args, _opts, callback) => {
+        if (args.includes("add")) {
+          writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version: "0.10.22" }))
+          writeFileSync(join(profile, "pnpm-lock.yaml"), "wrong pinned commit\n")
+          callback(null, "", "")
+        } else callback(new Error("rollback fault"), "", "")
+      },
+    }), (error) => error.code === "UPDATE_RECOVERY_REQUIRED")
+    const journal = JSON.parse(readFileSync(join(dir, "plugin-update-transactions", "current.json"), "utf8"))
+    assert.equal(journal.status, "recovery-required")
+    await assert.rejects(() => createPluginUpdatePlan({ dshHome: dir, currentVersion: "0.10.21", fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }) }), (error) => error.code === "UPDATE_RECOVERY_REQUIRED")
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })

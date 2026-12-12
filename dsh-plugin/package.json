@@ -44,7 +44,9 @@
     ".": "./src/index.mjs",
     "./client": "./src/client.js",
     "./icon": "./icon.png",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/en.json": "./locale/en.json",
+    "./locale/zh.json": "./locale/zh.json",
+    "./locale/zh-CN.json": "./locale/zh-CN.json"
   },
   "engines": {
     "node": ">=22"
@@ -53,7 +55,7 @@
     "build:client": "node ../scripts/build-client.mjs",
     "lint": "node ../scripts/build-client.mjs --check && node --check client-src/client-copy.mjs && node --check client-src/client-transport.mjs && node --check src/index.mjs && node --check src/local-backend.mjs && node --check src/ai.mjs && node --check src/storyboard/video-prompt-compiler.mjs && node --check src/storyboard/vendor-preflight.mjs && node --check src/exporters/production-pack.mjs && node --check src/proxy.mjs && node --check src/updater.mjs",
     "test": "node ../scripts/build-client.mjs && node --test test/*.test.js",
-    "release:artifact": "node ../scripts/release-artifact.mjs ../release/0.10.21/artifacts",
-    "verify:release:artifact": "node ../scripts/release-artifact.mjs ../release/0.10.21/artifacts verify"
+    "release:artifact": "node ../scripts/release-artifact.mjs",
+    "verify:release:artifact": "node ../scripts/release-artifact.mjs verify"
   }
 }

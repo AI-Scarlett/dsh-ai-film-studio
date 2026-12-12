@@ -23,7 +23,7 @@ let output = readFileSync(templatePath, "utf8")
 const copySource = readFileSync(copyPath, "utf8").replace(/^([ \t]*)export\s+/gmu, "$1")
 const transportSource = readFileSync(transportPath, "utf8").replace(/^export\s+/mu, "")
 const transportNames = [
-  "readEnvelope", "apiCall", "apiState", "apiUpdatePlugin", "apiAiModels", "startAiJob", "getAiJob",
+  "readEnvelope", "apiCall", "apiState", "apiCreateUpdatePlan", "apiUpdatePlugin", "apiAiModels", "startAiJob", "getAiJob",
   "loadAiJobRecord", "saveAiJobRecord", "clearAiJobRecord", "loadWriterJobRecord", "saveWriterJobRecord", "clearWriterJobRecord",
   "loadDecomposeJobRecord", "saveDecomposeJobRecord", "clearDecomposeJobRecord", "apiStoryboardBootstrap", "apiCrewState", "apiCrewRun",
   "streamStoryboard", "postStoryboard", "auditProductionArtifact", "decideProductionAudit", "loadProductionAudits", "getStoryboard", "downloadText",

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import { deflateRawSync } from "node:zlib"
@@ -14,11 +14,14 @@ const tag = `v${version}`
 const archiveName = `${packageJson.name}-${version}.zip`
 const shaName = `${archiveName}.sha256`
 const manifestPath = join(root, "release", version, "manifest.json")
-const outputDir = resolve(process.argv[2] || join(root, "release", version, "artifacts"))
+const cliArgs = process.argv.slice(2)
+const mode = cliArgs.includes("verify") ? "verify" : "build"
+const outputArgument = cliArgs.find((argument) => argument !== "verify")
+const outputDir = resolve(outputArgument || join(root, "release", version, "artifacts"))
 const archivePath = join(outputDir, archiveName)
 const shaPath = join(outputDir, shaName)
-const mode = process.argv[3] || "build"
-if (process.argv[2] && !resolve(process.argv[2]).startsWith(join(root, "release", version, "artifacts"))) throw new Error("release artifacts must stay under the versioned release directory")
+const expectedOutputDir = resolve(root, "release", version, "artifacts")
+if (outputDir !== expectedOutputDir && !outputDir.startsWith(`${expectedOutputDir}/`)) throw new Error("release artifacts must stay under the versioned release directory")
 
 function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex") }
 function dosDateTime(date = new Date("2026-01-01T00:00:00Z")) {
@@ -111,7 +114,20 @@ async function build() {
     const manifestText = `${JSON.stringify(manifest, null, 2)}\n`
     await writeFile(manifestPath, manifestText)
     await writeFile(join(outputDir, "manifest.json"), manifestText)
-    console.log(JSON.stringify({ version, tag, archivePath, bytes: archiveBytes.length, files: files.length, sha256: digest, manifestPath, releaseManifest: join(outputDir, "manifest.json") }, null, 2))
+    const releaseReadme = [
+      `${packageJson.name} ${version} release assets`,
+      "",
+      "Installable product: package/ (DSH Bundle)",
+      `Use the official DSH plugin manager with the fixed source: ${manifest.source.installSpec}`,
+      `License: ${manifest.license.file} (${manifest.license.spdxId})`,
+      `Source: ${manifest.source.repository}/tree/${tag}`,
+      "Install guide: INSTALL.md",
+      "Release manifest: manifest.json",
+      `Checksum: ${shaName}`,
+      "",
+    ].join("\n")
+    await writeFile(join(outputDir, "README.txt"), releaseReadme)
+    console.log(JSON.stringify({ version, tag, archivePath, bytes: archiveBytes.length, files: files.length, sha256: digest, manifestPath, releaseManifest: join(outputDir, "manifest.json"), releaseReadme: join(outputDir, "README.txt") }, null, 2))
   } finally {
     await rm(scratch, { recursive: true, force: true })
   }
@@ -130,8 +146,37 @@ async function verify() {
   if (manifest.artifact.downloadUrl !== `https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/${tag}/${archiveName}`) errors.push("download URL mismatch")
   if (manifest.release.manifestUrl !== `https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/${tag}/release/${version}/manifest.json`) errors.push("manifest URL mismatch")
   if (manifest.source.installSpec !== `github:AI-Scarlett/dsh-ai-film-studio#${tag}`) errors.push("fixed install spec mismatch")
+  if (!/^[a-f0-9]{64}$/.test(manifest.artifact.sha256 || "")) errors.push("invalid SHA-256")
+  if (manifest.license.file !== "package/dsh-plugin/LICENSE") errors.push("license file path mismatch")
+  if (manifest.license.url !== `https://github.com/AI-Scarlett/dsh-ai-film-studio/blob/${tag}/dsh-plugin/LICENSE`) errors.push("license URL mismatch")
   const releaseCopy = JSON.parse(await readFile(join(outputDir, "manifest.json"), "utf8"))
   if (JSON.stringify(releaseCopy) !== JSON.stringify(manifest)) errors.push("release manifest copy mismatch")
+  const releaseReadme = await readFile(join(outputDir, "README.txt"), "utf8")
+  for (const value of [version, tag, manifest.source.installSpec, manifest.license.spdxId, shaName]) {
+    if (!releaseReadme.includes(value)) errors.push(`release README is missing ${value}`)
+  }
+  const names = execFileSync("unzip", ["-Z1", archivePath], { encoding: "utf8" }).trim().split(/\r?\n/u).filter(Boolean)
+  if (names.length !== manifest.artifact.regularFileCount) errors.push("archive file count mismatch")
+  if (names.some((name) => name.startsWith("/") || name.split("/").includes("..") || /(^|\/)(?:\.git|node_modules|\.env|\.dsh)(?:\/|$)|\.(?:token|sqlite|log)$/iu.test(name))) errors.push("archive contains a private or unsafe path")
+  if (!names.includes("package/dsh-plugin/LICENSE") || !names.includes("INSTALL.md") || !names.includes("package/README.md")) errors.push("archive is missing license, install guide, or README")
+  const scratch = await mkdtemp(join(tmpdir(), "film-studio-verify-"))
+  try {
+    execFileSync("unzip", ["-q", archivePath, "-d", scratch], { stdio: "pipe" })
+    const bundledPackage = JSON.parse(await readFile(join(scratch, "package", "package.json"), "utf8"))
+    const installGuide = await readFile(join(scratch, "INSTALL.md"), "utf8")
+    const readme = await readFile(join(scratch, "package", "README.md"), "utf8")
+    const pluginReadme = await readFile(join(scratch, "package", "dsh-plugin", "README.md"), "utf8")
+    if (bundledPackage.version !== version) errors.push("archive package version mismatch")
+    for (const [label, content] of [["INSTALL", installGuide], ["README", readme], ["plugin README", pluginReadme]]) {
+      if (!content.includes(version) || !content.includes(tag)) errors.push(`${label} version/tag mismatch`)
+    }
+    for (const [label, content] of [["INSTALL", installGuide], ["README", readme], ["plugin README", pluginReadme]]) {
+      if (!content.includes(manifest.artifact.sha256Url) || !content.includes("MIT")) errors.push(`${label} checksum/license link mismatch`)
+    }
+    if (!readme.includes(manifest.source.repository) || !pluginReadme.includes(manifest.source.repository)) errors.push("source repository link missing")
+  } finally {
+    await rm(scratch, { recursive: true, force: true })
+  }
   if (errors.length) throw new Error(errors.join("; "))
   console.log(JSON.stringify({ verified: true, tag, archive: archiveName, bytes: archiveBytes.length, sha256: digest }, null, 2))
 }

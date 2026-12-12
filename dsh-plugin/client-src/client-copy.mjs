@@ -837,10 +837,11 @@
       "update.updating": "⏳ 正在通过 DSH 更新...",
       "update.confirmTitle": "一键自动更新插件",
       "update.confirmPrompt": "是否自动更新插件？\n\n更新器会先查询 GitHub 最新的正式 Release，然后通过 DSH 内置包管理器按固定版本标签安装。不会使用浮动的 main/latest 代码；更新后请完全退出并重启 DSH。",
+      "update.planDetails": "目标版本：v{version}（{tag}）\n固定 commit：{commit}\n将更新 Profile：{profiles}\n计划有效 5 分钟；如果 Profile 在确认前发生变化，更新会取消。",
       "update.confirmAction": "开始自动更新",
       "update.inProgress": "正在查询 GitHub 正式 Release 并安装固定版本标签，请稍候...",
       "update.success": "🎉 插件已成功通过 DSH 更新{ver}{commit}！请完全退出并重启 DSH 激活宿主端最新修复（仅按 Cmd+R 不会重载宿主端 AI 代码）。",
-      "update.failed": "自动更新失败：{message}。你可打开 release页面： https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.19 。",
+      "update.failed": "自动更新失败：{message}。你可打开 release页面： https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.22 。",
       "update.reloadNow": "立即刷新网页",
     }
 
@@ -1682,9 +1683,10 @@
       "update.updating": "⏳ Updating via DSH...",
       "update.confirmTitle": "One-Click Plugin Update",
       "update.confirmPrompt": "Update this plugin now?\n\nThe updater first resolves GitHub's latest stable Release, then installs its fixed version tag through DSH's package manager. It never installs floating main/latest code. Restart DSH completely after updating.",
+      "update.planDetails": "Target version: v{version} ({tag})\nPinned commit: {commit}\nProfiles to update: {profiles}\nThis plan expires in 5 minutes. Any Profile change before confirmation cancels the update.",
       "update.confirmAction": "Start Update",
       "update.inProgress": "Resolving the latest stable GitHub Release and installing its pinned tag...",
       "update.success": "🎉 Plugin updated via DSH{ver}{commit}! Restart DSH completely to activate host-side fixes (Cmd+R only reloads the UI).",
-      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install a pinned tag such as github:AI-Scarlett/dsh-ai-film-studio#v0.10.19 in DSH Plugin Manager.",
+      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install a pinned tag such as github:AI-Scarlett/dsh-ai-film-studio#v0.10.22 in DSH Plugin Manager.",
       "update.reloadNow": "Reload Now",
     }

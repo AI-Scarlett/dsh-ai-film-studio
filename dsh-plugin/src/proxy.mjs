@@ -11,7 +11,7 @@
  */
 
 import { callGateway, callGatewayRaw, findTool, toolCatalog, timeoutForTool } from "./gateway-client.mjs"
-import { DEFAULT_UPDATE_REPO, executePluginUpdate, readPluginVersion, resolveLatestUpdate } from "./updater.mjs"
+import { createPluginUpdatePlan, DEFAULT_UPDATE_REPO, executePluginUpdate, readPluginVersion, resolveLatestUpdate } from "./updater.mjs"
 
 // Version of the code actually running in Host memory. Re-reading package.json
 // for diskVersion lets the panel spot an updated disk copy awaiting reload.
@@ -117,6 +117,7 @@ export function createProxyHandler({
   readVersion = readPluginVersion,
   loadedVersion = LOADED_VERSION,
   updatePlugin = executePluginUpdate,
+  createUpdatePlan = createPluginUpdatePlan,
 } = {}) {
   const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const options = {
@@ -124,6 +125,7 @@ export function createProxyHandler({
     allowedHosts: Array.isArray(config.allowedGatewayHosts) ? config.allowedGatewayHosts : [],
   }
   const token = () => (typeof resolveToken === "function" ? resolveToken(config) : "")
+  const pendingUpdatePlans = new Map()
 
   async function requireToken(res) {
     if (localMode) return "local"
@@ -241,9 +243,15 @@ export function createProxyHandler({
       fail(res, 409, "CONFIRMATION_REQUIRED", "The plugin update requires an explicit confirm=true request.")
       return
     }
+    const planId = typeof payload.planId === "string" ? payload.planId : ""
+    const plan = pendingUpdatePlans.get(planId)
+    pendingUpdatePlans.delete(planId)
+    if (!plan) {
+      fail(res, 409, "UPDATE_PLAN_NOT_FOUND", "该更新计划已用过或已过期，请重新检查版本并确认。")
+      return
+    }
     try {
-      const repoSpec = config.updateRepo || DEFAULT_UPDATE_REPO
-      const result = await updatePlugin({ repoSpec: config.updateRepo ? repoSpec : "" })
+      const result = await updatePlugin({ plan, fetchImpl })
       json(res, 200, { ok: true, result })
     } catch (error) {
       logger?.warn?.(`film-studio proxy: plugin update failed: ${error?.message || error}`)
@@ -262,6 +270,22 @@ export function createProxyHandler({
       const method = (req.method || "GET").toUpperCase()
       const isRead = method === "GET" || method === "HEAD"
       if (isRead) {
+        if (route === "/api/update-plan") {
+          if (!authorized(req, res)) return
+          try {
+            const now = Date.now()
+            for (const [id, plan] of pendingUpdatePlans) if (plan.expiresAt <= now) pendingUpdatePlans.delete(id)
+            const plan = await createUpdatePlan({ repoSpec: config.updateRepo || "", fetchImpl })
+            pendingUpdatePlans.set(plan.id, plan)
+            while (pendingUpdatePlans.size > 8) pendingUpdatePlans.delete(pendingUpdatePlans.keys().next().value)
+            json(res, 200, { ok: true, result: plan.summary })
+          } catch (error) {
+            const code = error?.code || "UPDATE_PLAN_FAILED"
+            const status = code === "UPDATE_RECOVERY_REQUIRED" || code === "UPDATE_BUSY" ? 409 : 502
+            json(res, status, { ok: false, error: { code, message: String(error?.message || error) } })
+          }
+          return
+        }
         if (route === "/api/state") {
           if (!authorized(req, res)) return
           json(res, 200, {
@@ -271,7 +295,7 @@ export function createProxyHandler({
               pluginVersion: loadedVersion,
               diskVersion: readVersion(),
               updateRepo: config.updateRepo || DEFAULT_UPDATE_REPO,
-              updateTargetPolicy: config.updateRepo ? "configured-pinned-source-required" : "resolve-github-latest-release-tag-on-click",
+              updateTargetPolicy: config.updateRepo ? "configured-pinned-source-required" : "resolve-github-latest-release-tag-before-confirmation",
               ...(config.updateRepo ? {} : { latestRelease: await resolveLatestUpdate().catch((error) => ({ available: false, error: error.code || "RELEASE_LOOKUP_FAILED" })) }),
             },
           })

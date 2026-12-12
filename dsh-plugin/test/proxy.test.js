@@ -291,9 +291,15 @@ test("readJsonBody parses a JSON object and rejects malformed input", async () =
 
 test("state reports running and disk plugin versions and update-plugin invokes the updater", async () => {
   const seen = []
+  const plan = {
+    id: "plan-1",
+    expiresAt: Date.now() + 60_000,
+    summary: { planId: "plan-1", version: "0.10.2", tag: "v0.10.2", commit: "a".repeat(40), profiles: [{ name: "desktop", currentVersion: "0.10.1" }] },
+  }
   const h = handler({
     loadedVersion: "0.10.1",
     readVersion: () => "0.10.2",
+    createUpdatePlan: async () => plan,
     updatePlugin: async (opts) => {
       seen.push(opts)
       return { success: true, results: [{ profile: "desktop", updatedVersion: "0.10.2", commit: "abcdef1" }] }
@@ -310,6 +316,12 @@ test("state reports running and disk plugin versions and update-plugin invokes t
   assert.equal(state.result.diskVersion, "0.10.2")
   assert.equal(state.result.updateRepo, "github:AI-Scarlett/dsh-ai-film-studio")
 
+  const updatePlanRes = new FakeResponse()
+  await h(fakeRequest({ method: "GET", url: `${ROUTE_PREFIX}/api/update-plan` }), updatePlanRes)
+  await settle(updatePlanRes)
+  assert.equal(updatePlanRes.status, 200)
+  assert.equal(updatePlanRes.json().result.planId, "plan-1")
+
   const rejected = new FakeResponse()
   await handler({ connection: { requestRejection: () => 403 }, updatePlugin: async () => ({}) })(
     fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: {} }), rejected)
@@ -324,24 +336,50 @@ test("state reports running and disk plugin versions and update-plugin invokes t
   assert.equal(missingConfirm.json().error.code, "CONFIRMATION_REQUIRED")
   assert.equal(seen.length, 0)
 
-  await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: { confirm: true } }), updateRes)
+  await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: { confirm: true, planId: "plan-1" } }), updateRes)
   await settle(updateRes)
   assert.equal(updateRes.status, 200)
-  assert.deepEqual(seen, [{ repoSpec: "" }])
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].plan.id, "plan-1")
+  assert.equal(typeof seen[0].fetchImpl, "function")
   assert.equal(updateRes.json().ok, true)
   assert.equal(updateRes.json().result.results[0].updatedVersion, "0.10.2")
 
+  const replayRes = new FakeResponse()
+  await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: { confirm: true, planId: "plan-1" } }), replayRes)
+  await settle(replayRes)
+  assert.equal(replayRes.status, 409)
+  assert.equal(replayRes.json().error.code, "UPDATE_PLAN_NOT_FOUND")
+
   const failingHandler = handler({
+    createUpdatePlan: async () => ({ ...plan, id: "plan-2", summary: { ...plan.summary, planId: "plan-2" } }),
     updatePlugin: async () => {
       throw new Error("network unreachable")
     },
   })
   const failRes = new FakeResponse()
-  await failingHandler(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: { confirm: true } }), failRes)
+  const failPlanRes = new FakeResponse()
+  await failingHandler(fakeRequest({ method: "GET", url: `${ROUTE_PREFIX}/api/update-plan` }), failPlanRes)
+  await settle(failPlanRes)
+  await failingHandler(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: { confirm: true, planId: "plan-2" } }), failRes)
   await settle(failRes)
   assert.equal(failRes.status, 502)
   assert.equal(failRes.json().ok, false)
   assert.match(failRes.json().error.message, /network unreachable/)
+})
+
+test("update plan and execution routes enforce both authentication failures", async () => {
+  for (const status of [401, 403]) {
+    const h = handler({ connection: { requestRejection: () => status }, createUpdatePlan: async () => { throw new Error("must not run") }, updatePlugin: async () => { throw new Error("must not run") } })
+    const planRes = new FakeResponse()
+    await h(fakeRequest({ method: "GET", url: `${ROUTE_PREFIX}/api/update-plan` }), planRes)
+    await settle(planRes)
+    assert.equal(planRes.status, status)
+    const updateRes = new FakeResponse()
+    await h(fakeRequest({ method: "POST", url: `${ROUTE_PREFIX}/api/update-plugin`, body: { confirm: true, planId: "guess" } }), updateRes)
+    await settle(updateRes)
+    assert.equal(updateRes.status, status)
+  }
 })
 
 

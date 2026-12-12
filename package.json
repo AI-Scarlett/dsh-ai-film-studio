@@ -52,7 +52,9 @@
     ".": "./src/index.mjs",
     "./client": "./dsh-plugin/src/client.js",
     "./icon": "./dsh-plugin/icon.png",
-    "./locale/*.json": "./dsh-plugin/locale/*.json"
+    "./locale/en.json": "./dsh-plugin/locale/en.json",
+    "./locale/zh.json": "./dsh-plugin/locale/zh.json",
+    "./locale/zh-CN.json": "./dsh-plugin/locale/zh-CN.json"
   },
   "engines": {
     "node": ">=22"
@@ -62,6 +64,6 @@
     "lint": "node scripts/build-client.mjs --check && node --check dsh-plugin/client-src/client-copy.mjs && node --check dsh-plugin/client-src/client-transport.mjs && node --check dsh-plugin/src/index.mjs && node --check dsh-plugin/src/local-backend.mjs && node --check dsh-plugin/src/ai.mjs && node --check dsh-plugin/src/storyboard/video-prompt-compiler.mjs && node --check dsh-plugin/src/storyboard/vendor-preflight.mjs && node --check dsh-plugin/src/exporters/production-pack.mjs && node --check dsh-plugin/src/proxy.mjs && node --check dsh-plugin/src/updater.mjs",
     "test": "node scripts/build-client.mjs && node --test dsh-plugin/test/*.test.js",
     "release:artifact": "node scripts/release-artifact.mjs",
-    "verify:release:artifact": "node scripts/release-artifact.mjs release/0.10.21/artifacts verify"
+    "verify:release:artifact": "node scripts/release-artifact.mjs verify"
   }
 }

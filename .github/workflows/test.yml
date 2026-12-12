@@ -16,6 +16,7 @@ jobs:
       - run: npm test
       - run: npm run lint
       - run: npm pack --dry-run
+      - run: npm run verify:release:artifact
   python:
     runs-on: ubuntu-latest
     steps:
