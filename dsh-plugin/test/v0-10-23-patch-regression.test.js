@@ -267,8 +267,9 @@ test("P1 (Ch 6): multiview content inspection, view-derived roles, empty lock ta
 
 test("P2 (Ch 7): 19 artifact types, recursive invalidation on screenplay v2, dialogueOnly exemption, and EVENT->SHOT coverage", async () => {
   const dir = await mkdtemp(join(tmpdir(), "film-p2-db-"))
+  let db
   try {
-    const db = openProjectDb(dir)
+    db = openProjectDb(dir)
     const { project } = makeFormalProject()
     project.narrative_design = { theme: "trust" }
     project.director_plan = { shots: project.shots }
@@ -309,14 +310,16 @@ test("P2 (Ch 7): 19 artifact types, recursive invalidation on screenplay v2, dia
     assert.equal(cov.ok, false)
     assert.deepEqual(cov.missing_events, ["EV_02"])
   } finally {
+    db?.close()
     await rm(dir, { recursive: true, force: true })
   }
 })
 
 test("P3 (Ch 8): job interruption recovery, generation feedback loop, extended metrics, and 10-shot 3-mode standard project", async () => {
   const dir = await mkdtemp(join(tmpdir(), "film-p3-"))
+  let db
   try {
-    const db = openProjectDb(dir)
+    db = openProjectDb(dir)
     saveJobRecord(db, { job_id: "job_1", project_id: "p1", kind: "compile", status: "running" })
     assert.equal(markInterruptedJobs(db), 1)
 
@@ -366,6 +369,7 @@ test("P3 (Ch 8): job interruption recovery, generation feedback loop, extended m
       assert.equal(gate.pack_kind, "formal")
     }
   } finally {
+    db?.close()
     await rm(dir, { recursive: true, force: true })
   }
 })
