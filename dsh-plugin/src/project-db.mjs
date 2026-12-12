@@ -2,8 +2,9 @@ import { createHash, randomUUID } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import { roleForReviewIssue } from "./storyboard/shot-contract.mjs"
 
-const SCHEMA = `
+export const PROJECT_DB_SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS projects (
   project_id TEXT PRIMARY KEY,
@@ -62,6 +63,18 @@ CREATE TABLE IF NOT EXISTS outcome_feedback (
   reason TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS generation_feedback (
+  feedback_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  shot_id TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  modality TEXT NOT NULL,
+  issue_type TEXT NOT NULL,
+  responsible_role TEXT NOT NULL,
+  notes TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS generation_feedback_project_role ON generation_feedback(project_id, responsible_role, created_at DESC);
 CREATE TABLE IF NOT EXISTS run_metrics (
   metric_id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
@@ -74,6 +87,13 @@ CREATE TABLE IF NOT EXISTS run_metrics (
   output_chars INTEGER NOT NULL,
   elapsed_ms INTEGER NOT NULL,
   retries INTEGER NOT NULL,
+  tokens_used INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0,
+  compile_ms INTEGER NOT NULL DEFAULT 0,
+  compression_ratio REAL NOT NULL DEFAULT 0,
+  compile_failed INTEGER NOT NULL DEFAULT 0,
+  audit_blocked INTEGER NOT NULL DEFAULT 0,
+  formal_passed INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS score_cache (
@@ -106,19 +126,60 @@ CREATE TABLE IF NOT EXISTS learned_prompt_links (
 CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at);
 `
 
+const LATEST_SCHEMA_VERSION = 4
+const MAX_ARTIFACT_VERSIONS = 20
+
+function ensureColumn(db, table, column, definition) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name)
+  if (!cols.includes(column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
+  }
+}
+
+const MIGRATIONS = {
+  2: (db) => {
+    db.exec("CREATE INDEX IF NOT EXISTS artifacts_project_type_version ON artifacts(project_id,artifact_type,version DESC)")
+  },
+  3: (db) => {
+    db.exec("CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at)")
+  },
+  4: (db) => {
+    ensureColumn(db, "run_metrics", "tokens_used", "INTEGER NOT NULL DEFAULT 0")
+    ensureColumn(db, "run_metrics", "cost_usd", "REAL NOT NULL DEFAULT 0")
+    ensureColumn(db, "run_metrics", "compile_ms", "INTEGER NOT NULL DEFAULT 0")
+    ensureColumn(db, "run_metrics", "compression_ratio", "REAL NOT NULL DEFAULT 0")
+    ensureColumn(db, "run_metrics", "compile_failed", "INTEGER NOT NULL DEFAULT 0")
+    ensureColumn(db, "run_metrics", "audit_blocked", "INTEGER NOT NULL DEFAULT 0")
+    ensureColumn(db, "run_metrics", "formal_passed", "INTEGER NOT NULL DEFAULT 0")
+    db.exec(`CREATE TABLE IF NOT EXISTS generation_feedback (
+      feedback_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      shot_id TEXT NOT NULL,
+      vendor TEXT NOT NULL,
+      modality TEXT NOT NULL,
+      issue_type TEXT NOT NULL,
+      responsible_role TEXT NOT NULL,
+      notes TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )`)
+    db.exec("CREATE INDEX IF NOT EXISTS generation_feedback_project_role ON generation_feedback(project_id, responsible_role, created_at DESC)")
+  },
+}
+
 export function openProjectDb(dataDir) {
   mkdirSync(dataDir, { recursive: true })
   const db = new DatabaseSync(join(dataDir, "film-studio.sqlite"))
-  db.exec(SCHEMA)
+  db.exec(PROJECT_DB_SCHEMA)
   const version = db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()
   if (!version) db.prepare("INSERT INTO meta (key, value) VALUES ('schema_version', '1')").run()
   const currentVersion = Number(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value || 1)
-  if (!Number.isInteger(currentVersion) || currentVersion > 3) throw new Error(`unsupported project database schema version ${currentVersion}`)
-  for (let next = currentVersion + 1; next <= 3; next += 1) {
+  if (!Number.isInteger(currentVersion) || currentVersion > LATEST_SCHEMA_VERSION) {
+    throw new Error(`unsupported project database schema version ${currentVersion}`)
+  }
+  for (let next = currentVersion + 1; next <= LATEST_SCHEMA_VERSION; next += 1) {
     db.exec("BEGIN IMMEDIATE")
     try {
-      if (next === 2) db.exec("CREATE INDEX IF NOT EXISTS artifacts_project_type_version ON artifacts(project_id,artifact_type,version DESC)")
-      if (next === 3) db.exec("CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at)")
+      if (typeof MIGRATIONS[next] === "function") MIGRATIONS[next](db)
       db.prepare("INSERT INTO meta(key,value) VALUES('schema_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(String(next))
       db.exec("COMMIT")
     } catch (error) {
@@ -148,16 +209,33 @@ function importJsonProjects(db, projectsRoot) {
 
 export function saveProjectRecord(db, project) {
   const serialized = JSON.stringify(project)
-  db.prepare(`INSERT INTO projects (project_id, name, document, updated_at)
-    VALUES (?, ?, ?, ?)
-    ON CONFLICT(project_id) DO UPDATE SET name = excluded.name, document = excluded.document, updated_at = excluded.updated_at`)
-    .run(project.project_id, project.name || "", serialized, project.updated_at || "")
-  const row = db.prepare("SELECT document FROM projects WHERE project_id=?").get(project.project_id)
-  const mirrored = row ? JSON.parse(row.document) : null
-  if (!mirrored || Number(mirrored.revision || 0) !== Number(project.revision || 0) || JSON.stringify(mirrored) !== serialized) {
-    throw new Error(`project JSON/SQLite mirror mismatch for ${project.project_id}`)
+  db.exec("BEGIN IMMEDIATE")
+  try {
+    db.prepare(`INSERT INTO projects (project_id, name, document, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(project_id) DO UPDATE SET name = excluded.name, document = excluded.document, updated_at = excluded.updated_at`)
+      .run(project.project_id, project.name || "", serialized, project.updated_at || "")
+    const row = db.prepare("SELECT document FROM projects WHERE project_id=?").get(project.project_id)
+    const mirrored = row ? JSON.parse(row.document) : null
+    if (!mirrored || Number(mirrored.revision || 0) !== Number(project.revision || 0) || JSON.stringify(mirrored) !== serialized) {
+      throw new Error(`project JSON/SQLite mirror mismatch for ${project.project_id}`)
+    }
+    persistProjectArtifacts(db, project)
+    db.exec("COMMIT")
+  } catch (error) {
+    try { db.exec("ROLLBACK") } catch { /* ignore rollback error */ }
+    throw error
   }
-  persistProjectArtifacts(db, project)
+}
+
+function latestArtifactVersion(db, projectId, artifactId) {
+  const row = db.prepare("SELECT MAX(version) AS version FROM artifacts WHERE project_id=? AND artifact_id=?").get(projectId, artifactId)
+  return Number(row?.version || 0)
+}
+
+function depIfPresent(db, projectId, artifactId) {
+  const v = latestArtifactVersion(db, projectId, artifactId)
+  return v > 0 ? [{ artifact_id: artifactId, version: v }] : []
 }
 
 export function persistProjectArtifacts(db, project) {
@@ -182,22 +260,131 @@ export function persistProjectArtifacts(db, project) {
     saveArtifact(db, artifact)
     snapshots.push(artifact)
   }
+
   const story = project.story_development
   const storyContent = story?.bible || story
-  if (storyContent) add("story_bible", "story_bible", storyContent, story?.status === "COMPLETED" ? "approved" : "draft")
-  if (project.narrative_design) add("narrative_design", "narrative_design", project.narrative_design, "draft", storyContent ? [{ artifact_id: "story_bible", version: latestArtifactVersion(db, projectId, "story_bible") }] : [])
-  const report = project.analysis_reports?.at(-1)
-  if (report) add("beat_sheet", "beat_sheet", { beats: report.beats || [], episode_outlines: report.episode_outlines || [] }, report.status === "approved" ? "approved" : "draft", project.screenplays?.length ? [{ artifact_id: "screenplay", version: latestArtifactVersion(db, projectId, "screenplay") }] : [])
-  const screenplay = project.screenplays?.at(-1)
-  if (screenplay) add("screenplay", "screenplay", screenplay, screenplay.status === "approved" || screenplay.status === "locked" ? "approved" : "draft", project.narrative_design ? [{ artifact_id: "narrative_design", version: latestArtifactVersion(db, projectId, "narrative_design") }] : [])
-  if (project.characters?.length || project.locations?.length || project.assets?.length) add("visual_assets", "visual_assets", { characters: project.characters || [], locations: project.locations || [], assets: project.assets || [] }, "draft", report ? [{ artifact_id: "beat_sheet", version: latestArtifactVersion(db, projectId, "beat_sheet") }] : [])
-  if (project.shots?.length) add("storyboard", "storyboard", project.shots, "draft", report ? [{ artifact_id: "beat_sheet", version: latestArtifactVersion(db, projectId, "beat_sheet") }] : [])
+  if (storyContent) {
+    add("story_bible", "story_bible", storyContent, story?.status === "COMPLETED" ? "approved" : "draft")
+  }
+  if (project.narrative_design) {
+    add("narrative_design", "narrative_design", project.narrative_design, "draft", depIfPresent(db, projectId, "story_bible"))
+  }
+  const screenplay = project.screenplays?.at?.(-1)
+  if (screenplay) {
+    add("screenplay", "screenplay", screenplay, screenplay.status === "approved" || screenplay.status === "locked" ? "approved" : "draft", depIfPresent(db, projectId, "narrative_design"))
+  }
+  const report = project.analysis_reports?.at?.(-1)
+  if (report) {
+    add("beat_sheet", "beat_sheet", { beats: report.beats || [], episode_outlines: report.episode_outlines || [] }, report.status === "approved" ? "approved" : "draft", depIfPresent(db, projectId, "screenplay"))
+  }
+  const hasAssets = Boolean(
+    project.characters?.length || project.locations?.length
+    || (Array.isArray(project.assets) ? project.assets.length
+      : project.assets && typeof project.assets === "object" && (project.assets.characters?.length || project.assets.scenes?.length || project.assets.props?.length)),
+  )
+  if (hasAssets) {
+    add("visual_assets", "visual_assets", { characters: project.characters || [], locations: project.locations || [], assets: project.assets || {} }, "draft", depIfPresent(db, projectId, "beat_sheet"))
+  }
+  if (project.director_plan) {
+    add("director_plan", "director_plan", project.director_plan, "draft", depIfPresent(db, projectId, "beat_sheet"))
+  }
+  if (project.shots?.length) {
+    add("storyboard", "storyboard", project.shots, "draft", [...depIfPresent(db, projectId, "beat_sheet"), ...depIfPresent(db, projectId, "director_plan")])
+  }
+  if (project.camera_plan) {
+    add("camera_plan", "camera_plan", project.camera_plan, "draft", depIfPresent(db, projectId, "storyboard"))
+  }
+  if (project.performance_plan) {
+    add("performance_plan", "performance_plan", project.performance_plan, "draft", depIfPresent(db, projectId, "storyboard"))
+  }
+  if (project.audio_plan) {
+    add("audio_plan", "audio_plan", project.audio_plan, "draft", depIfPresent(db, projectId, "storyboard"))
+  }
+  if (project.image_prompts?.length) {
+    add("image_prompts", "image_prompts", project.image_prompts, "draft", [...depIfPresent(db, projectId, "storyboard"), ...depIfPresent(db, projectId, "visual_assets")])
+  }
+  if (project.storyboard_frame_images?.length || project.frame_images?.length) {
+    add("frame_images", "frame_images", project.storyboard_frame_images || project.frame_images, "draft", depIfPresent(db, projectId, "image_prompts"))
+  }
+  if (project.video_prompts?.length) {
+    add("video_prompts", "video_prompts", project.video_prompts, "draft", [...depIfPresent(db, projectId, "storyboard"), ...depIfPresent(db, projectId, "camera_plan"), ...depIfPresent(db, projectId, "performance_plan")])
+  }
+  if (project.compiled_prompts?.length) {
+    add("compiled_prompts", "compiled_prompts", project.compiled_prompts, "draft", [...depIfPresent(db, projectId, "video_prompts"), ...depIfPresent(db, projectId, "storyboard")])
+  }
+  if (project.constraint_audit || project.continuity_review) {
+    const qc = project.constraint_audit || project.continuity_review
+    add("qc_report", "qc_report", qc, qc?.status === "passed" || qc?.status === "passed_with_warnings" ? "approved" : "draft", depIfPresent(db, projectId, "storyboard"))
+  }
+  if (project.continuity_report) {
+    add("continuity_report", "continuity_report", project.continuity_report, "draft", depIfPresent(db, projectId, "storyboard"))
+  }
+  if (project.edit_list) {
+    add("edit_list", "edit_list", project.edit_list, "draft", depIfPresent(db, projectId, "storyboard"))
+  }
+  if (project.delivery_gate_result) {
+    const gate = project.delivery_gate_result
+    add("delivery_gate", "delivery_gate", gate, gate?.status === "ready" ? "approved" : "draft", [...depIfPresent(db, projectId, "compiled_prompts"), ...depIfPresent(db, projectId, "qc_report")])
+  }
+  if (project.production_pack_manifest) {
+    add("production_pack", "production_pack", project.production_pack_manifest, "draft", depIfPresent(db, projectId, "delivery_gate"))
+  }
   return snapshots
 }
 
-function latestArtifactVersion(db, projectId, artifactId) {
-  const row = db.prepare("SELECT MAX(version) AS version FROM artifacts WHERE project_id=? AND artifact_id=?").get(projectId, artifactId)
-  return Number(row?.version || 1)
+export function invalidateDependents(db, projectId, artifactId, newVersion, { dialogueOnly = false } = {}) {
+  const invalidated = []
+  const visited = new Set([artifactId])
+  const queue = [{ id: artifactId, version: newVersion }]
+
+  while (queue.length > 0) {
+    const current = queue.shift()
+    const rows = db.prepare(`SELECT DISTINCT artifact_id, version FROM artifact_dependencies
+      WHERE project_id=? AND depends_on_id=? AND (? IS NULL OR depends_on_version < ?)`).all(
+      projectId,
+      current.id,
+      current.version ?? null,
+      current.version ?? null,
+    )
+    for (const row of rows) {
+      if (dialogueOnly && row.artifact_id === "visual_assets") continue
+      db.prepare(`UPDATE artifact_dependencies SET status='stale'
+        WHERE project_id=? AND artifact_id=? AND version=? AND depends_on_id=?`).run(
+        projectId, row.artifact_id, row.version, current.id,
+      )
+      const latestRow = db.prepare("SELECT version, document FROM artifacts WHERE project_id=? AND artifact_id=? ORDER BY version DESC LIMIT 1").get(projectId, row.artifact_id)
+      if (latestRow) {
+        const doc = JSON.parse(latestRow.document)
+        doc.status = "stale"
+        doc.updated_at = new Date().toISOString()
+        db.prepare("UPDATE artifacts SET status='stale', document=?, updated_at=? WHERE project_id=? AND artifact_id=? AND version=?")
+          .run(JSON.stringify(doc), doc.updated_at, projectId, row.artifact_id, latestRow.version)
+      }
+      if (!visited.has(row.artifact_id)) {
+        visited.add(row.artifact_id)
+        invalidated.push(row.artifact_id)
+        queue.push({ id: row.artifact_id, version: null })
+      }
+    }
+  }
+  return invalidated
+}
+
+export function markDependentsStale(db, projectId, artifactId, newVersion, options = {}) {
+  return invalidateDependents(db, projectId, artifactId, newVersion, options).length
+}
+
+function pruneOldArtifactVersions(db, projectId, artifactId) {
+  const rows = db.prepare("SELECT version FROM artifacts WHERE project_id=? AND artifact_id=? ORDER BY version DESC").all(projectId, artifactId)
+  if (rows.length <= MAX_ARTIFACT_VERSIONS) return 0
+  const toDelete = rows.slice(MAX_ARTIFACT_VERSIONS).map((r) => r.version)
+  const delArt = db.prepare("DELETE FROM artifacts WHERE project_id=? AND artifact_id=? AND version=?")
+  const delDep = db.prepare("DELETE FROM artifact_dependencies WHERE project_id=? AND artifact_id=? AND version=?")
+  for (const v of toDelete) {
+    delArt.run(projectId, artifactId, v)
+    delDep.run(projectId, artifactId, v)
+  }
+  return toDelete.length
 }
 
 export function saveJobRecord(db, job) {
@@ -207,11 +394,33 @@ export function saveJobRecord(db, job) {
     .run(job.job_id, job.project_id || "", job.kind || "", job.status || "", JSON.stringify(job), job.updated_at || new Date().toISOString())
 }
 
-export function saveArtifact(db, artifact) {
+export function markInterruptedJobs(db) {
+  const now = new Date().toISOString()
+  const rows = db.prepare("SELECT job_id, payload FROM jobs WHERE status IN ('running', 'queued', 'in_progress')").all()
+  const update = db.prepare("UPDATE jobs SET status='interrupted', payload=?, updated_at=? WHERE job_id=?")
+  for (const row of rows) {
+    let payload = {}
+    try { payload = JSON.parse(row.payload) } catch { /* ignore */ }
+    payload.status = "interrupted"
+    payload.interrupted_at = now
+    update.run(JSON.stringify(payload), now, row.job_id)
+  }
+  return rows.length
+}
+
+export function cleanupJobs(db, { olderThanDays = 30 } = {}) {
+  const cutoff = new Date(Date.now() - olderThanDays * 86400_000).toISOString()
+  const res = db.prepare("DELETE FROM jobs WHERE status IN ('completed', 'failed', 'cancelled', 'interrupted') AND updated_at < ?").run(cutoff)
+  return res.changes
+}
+
+export function saveArtifact(db, artifact, { dialogueOnly = false } = {}) {
   const projectId = String(artifact?.project_id || "")
   const artifactId = String(artifact?.artifact_id || "")
   const version = Number(artifact?.version || 1)
-  if (!projectId || !artifactId || !Number.isInteger(version) || version < 1) throw new Error("artifact requires project_id, artifact_id and positive integer version")
+  if (!projectId || !artifactId || !Number.isInteger(version) || version < 1) {
+    throw new Error("artifact requires project_id, artifact_id and positive integer version")
+  }
   const hash = createHash("sha256").update(JSON.stringify(artifact.content || {})).digest("hex")
   const tx = db.prepare(`INSERT INTO artifacts (artifact_id, project_id, artifact_type, version, status, document, input_hash, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -226,7 +435,11 @@ export function saveArtifact(db, artifact) {
     if (!dependency?.artifact_id || !Number.isInteger(Number(dependency.version))) continue
     insertDependency.run(projectId, artifactId, version, String(dependency.artifact_id), Number(dependency.version))
   }
-  return { changes: tx.changes, input_hash: hash }
+  pruneOldArtifactVersions(db, projectId, artifactId)
+  const invalidated = version > 1
+    ? invalidateDependents(db, projectId, artifactId, version, { dialogueOnly })
+    : []
+  return { changes: tx.changes, input_hash: hash, invalidated }
 }
 
 export function getArtifact(db, projectId, artifactId, version = null) {
@@ -240,12 +453,6 @@ export function listArtifacts(db, projectId, { type = "", status = "" } = {}) {
   const rows = db.prepare(`SELECT document FROM artifacts WHERE project_id=? AND (?='' OR artifact_type=?) AND (?='' OR status=?) ORDER BY artifact_type, artifact_id, version DESC`)
     .all(projectId, type, type, status, status)
   return rows.map((row) => JSON.parse(row.document))
-}
-
-export function markDependentsStale(db, projectId, artifactId, newVersion) {
-  const result = db.prepare(`UPDATE artifact_dependencies SET status='stale'
-    WHERE project_id=? AND depends_on_id=? AND depends_on_version < ?`).run(projectId, artifactId, newVersion)
-  return result.changes
 }
 
 export function saveCheckpoint(db, { checkpointId, projectId, kind, inputHash, document }) {
@@ -280,8 +487,35 @@ export function outcomeRates(db, { vendor = "", genre = "", modality = "" } = {}
   return { counts, total, success_rate: total ? (counts.success || 0) / total : null }
 }
 
+export function recordGenerationFeedback(db, feedback = {}) {
+  const feedbackId = String(feedback.feedback_id || randomUUID())
+  const issueType = String(feedback.issue_type || "silent_failure")
+  const responsibleRole = String(feedback.responsible_role || roleForReviewIssue(issueType))
+  const createdAt = feedback.created_at || new Date().toISOString()
+  db.prepare(`INSERT INTO generation_feedback (feedback_id, project_id, shot_id, vendor, modality, issue_type, responsible_role, notes, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(feedbackId, feedback.project_id || "", feedback.shot_id || "", feedback.vendor || "", feedback.modality || "", issueType, responsibleRole, feedback.notes || "", createdAt)
+  return {
+    feedback_id: feedbackId,
+    project_id: feedback.project_id || "",
+    shot_id: feedback.shot_id || "",
+    vendor: feedback.vendor || "",
+    modality: feedback.modality || "",
+    issue_type: issueType,
+    responsible_role: responsibleRole,
+    notes: feedback.notes || "",
+    created_at: createdAt,
+  }
+}
+
+export function listGenerationFeedback(db, { projectId = "", roleId = "", vendor = "" } = {}) {
+  return db.prepare(`SELECT * FROM generation_feedback
+    WHERE (?='' OR project_id=?) AND (?='' OR responsible_role=?) AND (?='' OR vendor=?)
+    ORDER BY created_at DESC`).all(projectId, projectId, roleId, roleId, vendor, vendor)
+}
+
 export function getScoreCache(db, fingerprint) {
-  const row = db.prepare('SELECT response FROM score_cache WHERE fingerprint=?').get(fingerprint)
+  const row = db.prepare("SELECT response FROM score_cache WHERE fingerprint=?").get(fingerprint)
   return row ? JSON.parse(row.response) : null
 }
 
@@ -299,22 +533,52 @@ export function recordScoreCalibration(db, { modelId, benchmarkId, expectedScore
   return { model_id: modelId, benchmark_id: benchmarkId, deviation }
 }
 
-export function scoreCalibrationSummary(db, modelId = '') {
+export function scoreCalibrationSummary(db, modelId = "") {
   const rows = db.prepare(`SELECT model_id,COUNT(*) AS samples,AVG(deviation) AS mean_deviation FROM score_calibration WHERE (?='' OR model_id=?) GROUP BY model_id`).all(modelId, modelId)
   return rows
 }
 
 export function recordRunMetric(db, metric) {
   const id = String(metric.metric_id || randomUUID())
-  db.prepare(`INSERT INTO run_metrics (metric_id, project_id, stage, vendor, genre, modality, status, input_chars, output_chars, elapsed_ms, retries, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(id, metric.project_id || "", metric.stage || "", metric.vendor || "", metric.genre || "", metric.modality || "", metric.status || "", Number(metric.input_chars || 0), Number(metric.output_chars || 0), Number(metric.elapsed_ms || 0), Number(metric.retries || 0), metric.created_at || new Date().toISOString())
+  db.prepare(`INSERT INTO run_metrics (metric_id, project_id, stage, vendor, genre, modality, status, input_chars, output_chars, elapsed_ms, retries, tokens_used, cost_usd, compile_ms, compression_ratio, compile_failed, audit_blocked, formal_passed, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(
+      id,
+      metric.project_id || "",
+      metric.stage || "",
+      metric.vendor || "",
+      metric.genre || "",
+      metric.modality || "",
+      metric.status || "",
+      Number(metric.input_chars || 0),
+      Number(metric.output_chars || 0),
+      Number(metric.elapsed_ms || 0),
+      Number(metric.retries || 0),
+      Number(metric.tokens_used || 0),
+      Number(metric.cost_usd || 0),
+      Number(metric.compile_ms || 0),
+      Number(metric.compression_ratio || 0),
+      metric.compile_failed ? 1 : 0,
+      metric.audit_blocked ? 1 : 0,
+      metric.formal_passed ? 1 : 0,
+      metric.created_at || new Date().toISOString(),
+    )
   return id
 }
 
 export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "", modality = "" } = {}) {
-  const rows = db.prepare(`SELECT stage, status, COUNT(*) AS count, AVG(input_chars) AS avg_input_chars,
-    AVG(output_chars) AS avg_output_chars, AVG(elapsed_ms) AS avg_elapsed_ms, SUM(retries) AS retries
+  const rows = db.prepare(`SELECT stage, status, COUNT(*) AS count,
+    AVG(input_chars) AS avg_input_chars,
+    AVG(output_chars) AS avg_output_chars,
+    AVG(elapsed_ms) AS avg_elapsed_ms,
+    SUM(retries) AS retries,
+    SUM(tokens_used) AS total_tokens,
+    SUM(cost_usd) AS total_cost_usd,
+    AVG(compile_ms) AS avg_compile_ms,
+    AVG(compression_ratio) AS avg_compression_ratio,
+    AVG(compile_failed) AS compile_failure_rate,
+    AVG(audit_blocked) AS audit_block_rate,
+    AVG(formal_passed) AS formal_delivery_pass_rate
     FROM run_metrics WHERE (?='' OR project_id=?) AND (?='' OR vendor=?) AND (?='' OR genre=?) AND (?='' OR modality=?)
     GROUP BY stage, status`).all(projectId, projectId, vendor, vendor, genre, genre, modality, modality)
   return rows

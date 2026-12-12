@@ -1,5 +1,6 @@
 import { buildStageContext } from "../context-manager.mjs"
 import { auditProductionArtifact, PRODUCTION_CONSTRAINTS } from "../production-constraints.mjs"
+import { auditGate, createNotRunAudit, shotsFingerprint } from "../audit-status.mjs"
 
 const STAGE_SYSTEMS = {
   director: "你是总导演。为每镜定义戏剧目的、观众焦点、视觉优先级、动作起势/过程/落点、起止状态和剪辑理由。不更改剧本事实。输出 JSON。",
@@ -24,7 +25,7 @@ export function buildStagePrompt(stage, project = {}, { maxBytes = 24000, requir
   }
 }
 
-export async function runProductionStage({ bridge, stage, project, selection, signal, audit = true } = {}) {
+export async function runProductionStage({ bridge, stage, project, selection, signal, audit = true, humanApproval = null } = {}) {
   const contextProject = {
     ...project,
     screenplay: project?.screenplay || project?.screenplays?.at?.(-1) || null,
@@ -33,7 +34,17 @@ export async function runProductionStage({ bridge, stage, project, selection, si
   }
   const directorReady = stage === "director" && Boolean(contextProject.screenplay?.body) && Array.isArray(contextProject.beats) && contextProject.beats.length > 0
   if (!project?.project_id || (!directorReady && (!Array.isArray(project?.shots) || project.shots.length === 0))) {
-    return { stage, status: "blocked", input_completeness: { status: "blocked", missing: [!project?.project_id ? "project_id" : stage === "director" ? "screenplay, beats" : "shots"], truncated: [], conflicts: [] }, output: null }
+    return {
+      stage,
+      status: "blocked",
+      input_completeness: {
+        status: "blocked",
+        missing: [!project?.project_id ? "project_id" : stage === "director" ? "screenplay, beats" : "shots"],
+        truncated: [],
+        conflicts: [],
+      },
+      output: null,
+    }
   }
   const request = buildStagePrompt(stage, contextProject, { required: stage === "director" ? ["project_id", "screenplay", "beats"] : ["project_id", "shots"] })
   if (request.input_completeness.status === "blocked") {
@@ -51,13 +62,70 @@ export async function runProductionStage({ bridge, stage, project, selection, si
   })
   const review = audit
     ? await auditProductionArtifact({ bridge, stage, text: output, context: request.context, selection, signal })
-    : null
+    : createNotRunAudit({
+      stage,
+      reason: "调用方跳过审核 (audit=false)",
+      screenplay_version: contextProject.screenplay?.version ?? null,
+      shots_fingerprint: shotsFingerprint(contextProject),
+    })
+
+  const metrics = {
+    input_chars: request.prompt.length,
+    output_chars: JSON.stringify(output).length,
+    elapsed_ms: Date.now() - started,
+  }
+
+  const gate = auditGate(review)
+  if (gate.status === "needs_review") {
+    const approved = humanApproval
+      && String(humanApproval.approved_by || "").trim()
+      && String(humanApproval.reason || "").trim()
+    if (approved) {
+      review.human_approval = {
+        approved_by: String(humanApproval.approved_by).trim(),
+        approved_at: humanApproval.approved_at || new Date().toISOString(),
+        reason: String(humanApproval.reason).trim(),
+      }
+      return {
+        stage,
+        status: request.input_completeness.status === "partial" ? "partial" : "completed",
+        output,
+        input_completeness: request.input_completeness,
+        audit: review,
+        metrics,
+      }
+    }
+    return {
+      stage,
+      status: "needs_review",
+      output: null,
+      pending_output: output,
+      input_completeness: request.input_completeness,
+      audit: review,
+      gate_reason: gate.reason,
+      metrics,
+    }
+  }
+
+  if (!gate.may_proceed) {
+    return {
+      stage,
+      status: "blocked",
+      output: null,
+      pending_output: output,
+      input_completeness: request.input_completeness,
+      audit: review,
+      gate_reason: gate.reason,
+      metrics,
+    }
+  }
+
   return {
     stage,
-    status: review?.status === "blocked" ? "blocked" : request.input_completeness.status === "partial" ? "partial" : "completed",
+    status: request.input_completeness.status === "partial" ? "partial" : "completed",
     output,
     input_completeness: request.input_completeness,
     audit: review,
-    metrics: { input_chars: request.prompt.length, output_chars: JSON.stringify(output).length, elapsed_ms: Date.now() - started },
+    metrics,
   }
 }

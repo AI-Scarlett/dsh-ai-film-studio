@@ -20,7 +20,7 @@ import { ProductionAuditStore, auditProductionArtifact } from "./production-cons
 import { compileImagePrompt } from "./storyboard/image-prompt-compiler.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 import { runProductionStage } from "./crew/stage-engines.mjs"
-import { runProductionPipeline } from "./crew/pipeline.mjs"
+import { persistStagePlan, runProductionPipeline } from "./crew/pipeline.mjs"
 import { validateScreenplayReview } from "./screenplay-review.mjs"
 import { createArtifact } from "./artifact-contracts.mjs"
 
@@ -450,7 +450,7 @@ export function apply(ctx, config = {}) {
       if (storyboardStore && projectId && result.output) {
         const artifact = createArtifact({
           artifactId: `${stage}:${projectId}`,
-          artifactType: stage === "director" ? "storyboard" : stage === "camera" ? "camera_plan" : "performance_plan",
+          artifactType: stage === "director" ? "director_plan" : stage === "camera" ? "camera_plan" : "performance_plan",
           projectId,
           version: storyboardStore.listArtifacts(projectId).filter((item) => item.artifact_id === `${stage}:${projectId}`).reduce((max, item) => Math.max(max, item.version), 0) + 1,
           status: result.status === "completed" ? "pending_review" : "blocked",
@@ -460,6 +460,7 @@ export function apply(ctx, config = {}) {
           inputCompleteness: result.input_completeness,
           quality: { score: null, review_status: result.audit?.status || "pending" },
         })
+        persistStagePlan(args.project, stage, result.output)
         storyboardStore.saveArtifactRecord(artifact)
         storyboardStore.recordMetric({ project_id: projectId, stage, status: result.status, input_chars: result.metrics.input_chars, output_chars: result.metrics.output_chars, elapsed_ms: result.metrics.elapsed_ms })
         result.artifact = artifact
@@ -480,7 +481,7 @@ export function apply(ctx, config = {}) {
         selections: args.models || {},
         signal: args.signal,
         persist: async ({ stage, result, project: working }) => {
-          const artifactType = stage === "director" ? "storyboard" : stage === "camera" ? "camera_plan" : "performance_plan"
+          const artifactType = stage === "director" ? "director_plan" : stage === "camera" ? "camera_plan" : "performance_plan"
           const artifactId = `${artifactType}:${project.project_id}`
           const prior = storyboardStore.listArtifacts(project.project_id).filter((item) => item.artifact_id === artifactId)
           const version = prior.reduce((max, item) => Math.max(max, item.version), 0) + 1

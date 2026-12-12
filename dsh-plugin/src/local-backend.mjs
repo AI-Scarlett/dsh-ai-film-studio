@@ -19,7 +19,7 @@ import { homedir } from "node:os"
 import { join, resolve, relative, isAbsolute } from "node:path"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { normalizeWorldDefaults } from "./character-profile.mjs"
-import { openProjectDb, saveProjectRecord } from "./project-db.mjs"
+import { openProjectDb, saveProjectRecord, markInterruptedJobs } from "./project-db.mjs"
 import { writeProductionPack } from "./exporters/production-pack.mjs"
 import { recordOutcomeFeedback } from "./project-db.mjs"
 import { SHOT_REVIEW_ISSUES, repairHintForReviewIssue } from "./storyboard/shot-contract.mjs"
@@ -112,12 +112,12 @@ export const PROJECT_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 export const UPLOAD_EXTENSIONS = new Set([".json", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp"])
 
-export function assertApprovable(report, { screenplayVersion, expectedVersion, reviewerNotes = "" } = {}) {
+export function assertApprovable(report, { screenplayVersion, expectedVersion, reviewerNotes = "", passThreshold = 80 } = {}) {
   if (!report || typeof report !== "object") throw localError("review_required", "no score report is attached to this screenplay", 409)
   if (Number(screenplayVersion) !== Number(expectedVersion)) throw localError("screenplay_version_mismatch", "score report does not match the current screenplay version", 409)
   const score = Number(report.total_score ?? report.average ?? report.score)
   if (!Number.isFinite(score)) throw localError("review_incomplete", "score report has no numeric total score", 409)
-  if (score < 80) throw localError("score_below_threshold", `score ${score} < 80`, 409)
+  if (score < passThreshold) throw localError("score_below_threshold", `score ${score} < ${passThreshold}`, 409)
   if (report.format_passed !== true && report.format_ok !== true) throw localError("format_check_failed", "format check failed", 409)
   if (report.compliance_veto === true) throw localError("compliance_veto", "compliance veto", 409)
   const checks = Array.isArray(report.ai_checks) ? report.ai_checks : Array.isArray(report.results) ? report.results : null
@@ -169,11 +169,31 @@ export function createLocalBackend(config = {}) {
   const projectFile = (projectId) => join(projectDir(projectId), "project.json")
   const revisionsDir = (projectId) => join(projectDir(projectId), "revisions")
 
+  async function recoverPreparedJournals() {
+    let entries = []
+    try { entries = await readdir(projectsRoot, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const jPath = join(projectsRoot, entry.name, ".journal.json")
+      if (!existsSync(jPath)) continue
+      try {
+        const journal = JSON.parse(await readFile(jPath, "utf8"))
+        if (journal?.state === "prepared" && existsSync(join(projectsRoot, entry.name, "project.json"))) {
+          const project = JSON.parse(await readFile(join(projectsRoot, entry.name, "project.json"), "utf8"))
+          saveProjectRecord(db, project)
+        }
+        await unlink(jPath).catch(() => {})
+      } catch { /* ignore malformed journal */ }
+    }
+  }
+
   let opened = null
   async function open() {
     if (!opened) {
       opened = (async () => {
         await mkdir(projectsRoot, { recursive: true })
+        try { markInterruptedJobs(db) } catch { /* best-effort recovery */ }
+        await recoverPreparedJournals()
         return dataDir
       })()
     }
@@ -235,6 +255,8 @@ export function createLocalBackend(config = {}) {
       project.revision = revision
       project.updated_at = now()
       await mkdir(projectDir(project.project_id), { recursive: true })
+      const journalPath = join(projectDir(project.project_id), ".journal.json")
+      await atomicWrite(journalPath, JSON.stringify({ state: "prepared", project_id: project.project_id, revision, at: project.updated_at }))
       await atomicWrite(projectFile(project.project_id), JSON.stringify(project, null, 2))
       await mkdir(revisionsDir(project.project_id), { recursive: true })
       const snapshot = { revision, event, at: project.updated_at, counts: projectCounts(project), project: clone(project) }
@@ -242,6 +264,8 @@ export function createLocalBackend(config = {}) {
       await atomicWrite(join(revisionsDir(project.project_id), `${String(revision).padStart(4, "0")}-${eventName}.json`), JSON.stringify(snapshot, null, 2))
       await pruneRevisions(project.project_id)
       saveProjectRecord(db, project)
+      await atomicWrite(journalPath, JSON.stringify({ state: "committed", project_id: project.project_id, revision, at: now() }))
+      await unlink(journalPath).catch(() => {})
       return project
   }
 
@@ -631,6 +655,8 @@ export function createLocalBackend(config = {}) {
         frameImageRoot,
       })
       const record = { export_id: newId("export"), path: written.files.json, files: written.files, status: written.gate?.pack_kind === "formal" ? "completed" : "draft_preview", gate: written.gate, created_at: now() }
+      project.delivery_gate_result = written.gate
+      project.production_pack_manifest = { export_id: record.export_id, path: written.files.json, pack_kind: written.gate?.pack_kind || "draft_preview" }
       project.exports.push(record)
       project.stage = written.gate?.status === "ready" ? "exported" : "export_draft"
       return record

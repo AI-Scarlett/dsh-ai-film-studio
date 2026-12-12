@@ -13,8 +13,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm test
       - run: npm run lint
+      - run: npm test
       - run: npm pack --dry-run
       - run: npm run verify:release:artifact
   windows-node:
@@ -26,7 +26,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run test:updater
+      - run: npm run lint
+      - run: npm test
   python:
     runs-on: ubuntu-latest
     steps:

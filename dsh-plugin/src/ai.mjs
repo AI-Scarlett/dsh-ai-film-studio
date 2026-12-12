@@ -1549,11 +1549,18 @@ export function repairDialogueCoverage(document) {
 
 export function buildSceneRegistry(merged) {
   const registry = new Map()
+  const nameToIds = new Map()
   for (const scene of merged.scenes || []) {
     const id = String(scene.id || scene.scene_id || "")
     if (!id) continue
-    const existing = registry.get(id) || { scene_id: id, scene_name: scene.name || "", opening_anchor: scene.opening_anchor || {}, characters: [], last_end_state: "" }
-    existing.scene_name ||= scene.name || ""
+    const name = String(scene.name || "").trim()
+    if (name) {
+      const ids = nameToIds.get(name) || []
+      if (!ids.includes(id)) ids.push(id)
+      nameToIds.set(name, ids)
+    }
+    const existing = registry.get(id) || { scene_id: id, scene_name: name, opening_anchor: scene.opening_anchor || {}, characters: [], last_end_state: "" }
+    existing.scene_name ||= name
     existing.opening_anchor = existing.opening_anchor?.location ? existing.opening_anchor : (scene.opening_anchor || existing.opening_anchor)
     registry.set(id, existing)
   }
@@ -1568,8 +1575,35 @@ export function buildSceneRegistry(merged) {
     row.characters = [...new Set([...row.characters, ...(shot.character_ids || []), ...(shot.characters || [])].map((item) => typeof item === "string" ? item : item?.name).filter(Boolean))]
     row.last_end_state = shot.end_state || shot.action || row.last_end_state
   }
+  const ambiguous_scenes = [...nameToIds.entries()].filter(([, ids]) => ids.length > 1).map(([name, scene_ids]) => ({ name, scene_ids }))
   const lastShot = (merged.shots || []).at(-1)
-  return { version: 1, scenes: [...registry.values()], global_character_registry: dedupeByName(merged.characters || []).map((item) => ({ id: item.id, name: item.name })) , last_shot_id: lastShot?.shot_id || lastShot?.id || "" }
+  return { version: 1, scenes: [...registry.values()], ambiguous_scenes, global_character_registry: dedupeByName(merged.characters || []).map((item) => ({ id: item.id, name: item.name })), last_shot_id: lastShot?.shot_id || lastShot?.id || "" }
+}
+
+export function buildEventCoverageMatrix({ visual_events = [], shots = [], knownAssets = {} } = {}) {
+  const events = Array.isArray(visual_events) ? visual_events : []
+  const shotList = Array.isArray(shots) ? shots : []
+  const covered = new Set(shotList.map((s) => String(s?.event_id || "")).filter(Boolean))
+  const missing_events = events.map((e) => String(e?.event_id || "")).filter((id) => id && !covered.has(id))
+  const eventIds = new Set(events.map((e) => String(e?.event_id || "")).filter(Boolean))
+  const unmapped_shots = shotList.filter((s) => !s?.event_id || (eventIds.size > 0 && !eventIds.has(String(s.event_id)))).map((s) => s?.shot_id || s?.id || "")
+  const knownIds = new Set(["characters", "scenes", "props"].flatMap((k) => (knownAssets?.[k] || []).map((a) => String(a?.id || a?.asset_id || ""))))
+  const unknown_asset_refs = []
+  if (knownIds.size > 0) {
+    for (const s of shotList) {
+      for (const ref of [...(s?.character_ids || []), ...(s?.prop_ids || []), ...(s?.scene_id ? [s.scene_id] : [])]) {
+        if (ref && !knownIds.has(String(ref))) unknown_asset_refs.push({ shot_id: s?.shot_id || s?.id || "", asset_id: String(ref) })
+      }
+    }
+  }
+  return {
+    ok: missing_events.length === 0 && unknown_asset_refs.length === 0,
+    total_events: events.length,
+    covered_events: events.length - missing_events.length,
+    missing_events,
+    unmapped_shots,
+    unknown_asset_refs,
+  }
 }
 
 function compactRegistryValue(value, limit = 80) {
@@ -1587,7 +1621,7 @@ export function chunkRelayHeader(merged, maxChars = 6000) {
     id: scene.scene_id,
     full: `${scene.scene_id}｜${scene.scene_name}｜锚点:${compactRegistryValue(scene.opening_anchor, 120)}｜人物:${scene.characters.join("、")}｜最后状态:${compactRegistryValue(scene.last_end_state, 80)}`,
     brief: `${scene.scene_id}｜${compactRegistryValue(scene.scene_name, 24)}｜人物:${scene.characters.slice(0, 4).join("、")}｜状态:${compactRegistryValue(scene.last_end_state, 24)}`,
-    idOnly: `${scene.scene_id}｜${compactRegistryValue(scene.scene_name, 16)}`,
+    idOnly: `${scene.scene_id}｜${compactRegistryValue(scene.scene_name, 16)}${scene.last_end_state ? `｜${compactRegistryValue(scene.last_end_state, 18)}` : ""}`,
   }))
   const characterLine = `全局人物ID注册表：${compactRegistryValue(characters || "无", 240)}`
   const render = (tier) => {

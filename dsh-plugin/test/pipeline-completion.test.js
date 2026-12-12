@@ -70,10 +70,21 @@ test("image prompt compiler separates asset and keyframe modes and marks missing
 
 test("isolated director-camera-performance pipeline blocks missing inputs and serializes stages", async () => {
   const calls = []
-  const bridge = { completeJson: async (request) => { calls.push(request.label); return { shots: [validShotIR()] } } }
+  const bridge = {
+    current: () => ({ provider: "p", model: "m" }),
+    completeJson: async (request) => {
+      if (String(request.label || "").startsWith("生产约束检查")) return { summary: "ok", findings: [] }
+      calls.push(request.label)
+      return { shots: [validShotIR()] }
+    },
+  }
   const blocked = await runProductionPipeline({ bridge, project: { project_id: "p" } })
   assert.equal(blocked.status, "blocked")
-  const result = await runProductionPipeline({ bridge, project: { project_id: "p", screenplay: { body: "Lin points at the door." }, beats: [{ beat_id: "B1" }], shots: [validShotIR()], assets: { characters: [], scenes: [], props: [] }, characters: [], locations: [] }, audit: false })
+  const baseProject = { project_id: "p", screenplay: { body: "Lin points at the door." }, beats: [{ beat_id: "B1" }], shots: [validShotIR()], assets: { characters: [], scenes: [], props: [] }, characters: [], locations: [] }
+  const notRunBlocked = await runProductionPipeline({ bridge, project: structuredClone(baseProject), audit: false })
+  assert.equal(notRunBlocked.status, "blocked")
+  calls.length = 0
+  const result = await runProductionPipeline({ bridge, project: structuredClone(baseProject), audit: true })
   assert.equal(result.status, "completed")
   assert.deepEqual(calls.slice(0, 3), ["制作流水线 · director", "制作流水线 · camera", "制作流水线 · performance"])
 })

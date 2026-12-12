@@ -21,7 +21,7 @@ export const STORY_BIBLE_JSON_SCHEMA = Object.freeze({
         era_dialogue_rules: { type: "object", additionalProperties: false, required: ["register", "forbidden_terms"], properties: { register: { type: "string", minLength: 1 }, forbidden_terms: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } } } },
       } },
       five_act_narrative: { type: "object", required: ACT_KEYS, properties: Object.fromEntries(ACT_KEYS.map((key) => [key, { type: "string" }])) },
-      visual_events: { type: "array" },
+      visual_events: { type: "array", minItems: 1, items: { type: "object", required: ["event_id", "description", "scene_id"], properties: { event_id: { type: "string", minLength: 1 }, description: { type: "string", minLength: 1 }, scene_id: { type: "string", minLength: 1 } } } },
     },
   },
 })

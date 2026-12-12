@@ -134,6 +134,7 @@ async function resolveLatestReleaseFromRedirect({ fetchImpl, repo = DEFAULT_UPDA
   const response = await fetchImpl(latestUrl, {
     redirect: "follow",
     headers: { accept: "text/html", "user-agent": "dsh-ai-film-studio-updater" },
+    signal: AbortSignal.timeout(30_000),
   })
   if (!response?.ok) throw Object.assign(new Error(`GitHub releases/latest lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
   let finalUrl
@@ -188,7 +189,7 @@ async function resolvePinnedCommit(spec, fetchImpl = globalThis.fetch, execFileI
   let apiError
   try {
     const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits/${encodeURIComponent(parsed.ref)}`
-    const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
+    const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(30_000) })
     if (!response?.ok) throw Object.assign(new Error(`GitHub commit lookup failed (${response?.status || "network"}).`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
     const payload = await response.json()
     const sha = String(payload?.sha || "").toLowerCase()
@@ -238,7 +239,7 @@ export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, execFi
   let release
   let apiError
   try {
-    const response = await fetchImpl(apiUrl, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" } })
+    const response = await fetchImpl(apiUrl, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(30_000) })
     if (!response?.ok) throw Object.assign(new Error(`GitHub latest release lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
     release = await response.json()
   } catch (error) {

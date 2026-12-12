@@ -53,8 +53,18 @@ function validateProfiles(catalog) {
   return profiles
 }
 
+export function computeDeliverability(profile) {
+  if (profile?.source_verified !== true) return { deliverable: false, status_badge: "unverified" }
+  const modes = Array.isArray(profile?.modes) ? profile.modes : []
+  const hasVerifiedLimit = modes.some((m) => Number.isFinite(Number(profile?.prompt_limits?.[m])) && Number(profile.prompt_limits[m]) > 0)
+  if (!hasVerifiedLimit) return { deliverable: false, status_badge: "pending_limits" }
+  if (profile?.prompt_counting === "tokens") return { deliverable: false, status_badge: "pending_tokenizer" }
+  return { deliverable: true, status_badge: "deliverable" }
+}
+
 export function vendorCapabilities(catalog = loadVendorCatalog()) {
   return validateProfiles(catalog).map((profile) => ({
+    ...computeDeliverability(profile),
     ...profile,
     vendor_id: profile.id,
     profile_id: profile.id,

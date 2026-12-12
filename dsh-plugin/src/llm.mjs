@@ -364,6 +364,7 @@ export class LlmBridge {
     this.projectBudgetChars = Number(config.projectBudgetChars ?? 500_000)
     this.contextStorage = new AsyncLocalStorage()
     this.reservedChars = new Map()
+    this._unattributedUsedChars = 0
   }
 
   /** Carry a project and pipeline-stage label through nested streamed calls. */
@@ -449,22 +450,26 @@ export class LlmBridge {
       ? configuredBudget === null ? requestedBudget : Math.min(configuredBudget, requestedBudget)
       : configuredBudget
     let reservation = 0
-    if (budget !== null && projectId) {
-      if (this.usageReady) await this.usageReady
-      if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
-        throw Object.assign(new Error("项目用量记账不可用，已停止本次模型调用"), { code: "USAGE_STORE_UNAVAILABLE" })
+    const budgetKey = projectId || "__unattributed__"
+    if (budget !== null) {
+      let used = this._unattributedUsedChars
+      if (projectId) {
+        if (this.usageReady) await this.usageReady
+        if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
+          throw Object.assign(new Error("项目用量记账不可用，已停止本次模型调用"), { code: "USAGE_STORE_UNAVAILABLE" })
+        }
+        const rows = this.usageStore.summarizeMetrics({ projectId })
+        used = rows.reduce((sum, row) => sum + Number(row.count || 0) * (Number(row.avg_input_chars || 0) + Number(row.avg_output_chars || 0)), 0)
       }
-      const rows = this.usageStore.summarizeMetrics({ projectId })
-      const used = rows.reduce((sum, row) => sum + Number(row.count || 0) * (Number(row.avg_input_chars || 0) + Number(row.avg_output_chars || 0)), 0)
       reservation = inputChars + Math.max(0, Number(request.maxTokens || 0)) * 4
-      const reserved = this.reservedChars.get(projectId) || 0
+      const reserved = this.reservedChars.get(budgetKey) || 0
       if (used + reserved + reservation > budget) {
         throw Object.assign(new Error(`项目文本用量预算已触顶：已用约 ${Math.round(used)} 字符，本次至少需 ${Math.ceil(inputChars)} 字符，预算 ${budget} 字符。请提高 projectBudgetChars 或减少本次输入。`), {
           code: "BUDGET_EXCEEDED",
-          details: { project_id: projectId, used_chars: Math.round(used), requested_chars: inputChars, reserved_chars: reserved, budget_chars: budget },
+          details: { project_id: projectId || budgetKey, used_chars: Math.round(used), requested_chars: inputChars, reserved_chars: reserved, budget_chars: budget },
         })
       }
-      this.reservedChars.set(projectId, reserved + reservation)
+      this.reservedChars.set(budgetKey, reserved + reservation)
     }
 
     const startedAt = Date.now()
@@ -517,10 +522,11 @@ export class LlmBridge {
         // Usage persistence must not hide a successful provider response. A
         // budgeted call fails closed before generation if the store is absent.
       }
-      if (reservation && projectId) {
-        const remaining = Math.max(0, (this.reservedChars.get(projectId) || 0) - reservation)
-        if (remaining) this.reservedChars.set(projectId, remaining)
-        else this.reservedChars.delete(projectId)
+      if (!projectId) this._unattributedUsedChars += inputChars + text.length
+      if (reservation) {
+        const remaining = Math.max(0, (this.reservedChars.get(budgetKey) || 0) - reservation)
+        if (remaining) this.reservedChars.set(budgetKey, remaining)
+        else this.reservedChars.delete(budgetKey)
       }
     }
   }

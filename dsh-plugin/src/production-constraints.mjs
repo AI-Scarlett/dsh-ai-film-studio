@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { formatWorldDefaultsBrief } from "./character-profile.mjs"
+import { shotsFingerprint } from "./audit-status.mjs"
 
 const MAX_AUDIT_TEXT = 48_000
 const MAX_FINDINGS = 80
@@ -73,6 +74,9 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
   const contextEntries = referencedEntries.map((entry) => ({ searchable: textOf(entry) })).filter((item) => item.searchable)
   const garmentSource = contextEntries.map((item) => item.searchable).join("\n")
   const findings = []
+  if (stage === "continuity" && stateTables.costume_locks.length === 0 && stateTables.prop_locks.length === 0 && stateTables.environment_locks.length === 0) {
+    findings.push({ id: stableId(stage, "lock_table_missing", source.slice(0, 80)), stage, category: "lock_table_missing", severity: "review", claim: "连续性检查缺少服装锁、道具锁与环境锁表", evidence: source.slice(0, 120), suggestion: "先补齐状态锁表再执行连续性审核。", source: "state-machine", confidence: "deterministic" })
+  }
   const push = (category, severity, claim, suggestion, match) => {
     const evidence = evidenceExcerpt(source, match)
     findings.push({ id: stableId(stage, category, evidence), stage, category, severity, claim, evidence, suggestion, source: "state-machine", confidence: "candidate" })
@@ -85,7 +89,8 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
     const end = shot?.end_state && typeof shot.end_state === "object" ? shot.end_state : null
     const evidence = JSON.stringify(shot)
     if (previousEndState && start && JSON.stringify(start) !== JSON.stringify(previousEndState)) {
-      findings.push({ id: stableId(stage, "state_transition", evidence), stage, category: "state_transition", severity: "blocker", claim: `第${index + 1}镜start_state未承接前镜end_state`, evidence, suggestion: "恢复上镜终态，或标明引发此状态变化的动作/事件。", source: "state-machine", confidence: "deterministic" })
+      const changedFields = Object.keys({ ...previousEndState, ...start }).filter((k) => JSON.stringify(start[k]) !== JSON.stringify(previousEndState[k]))
+      findings.push({ id: stableId(stage, "state_transition", evidence), stage, category: "state_transition", severity: "blocker", claim: `第${index + 1}镜start_state未承接前镜end_state${changedFields.length ? `（差异字段：${changedFields.join("、")}）` : ""}`, evidence, suggestion: "恢复上镜终态，或标明引发此状态变化的动作/事件。", source: "state-machine", confidence: "deterministic" })
     }
     const stateText = `${JSON.stringify(start || {})} ${JSON.stringify(end || {})} ${String(shot?.action || "")}`
     const costumeField = (state, identity, field) => {
@@ -177,7 +182,7 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
   return findings.slice(0, MAX_FINDINGS)
 }
 
-function normalizeModelFindings(raw, stage, text, deterministic, { model = null, errors = [] } = {}) {
+function normalizeModelFindings(raw, stage, text, deterministic, { model = null, errors = [], context = {} } = {}) {
   const findings = [...deterministic]
   const seen = new Map(findings.map((item, index) => [`${item.category}\n${item.evidence}`, index]))
   for (const [index, item] of (Array.isArray(raw?.findings) ? raw.findings : []).slice(0, MAX_FINDINGS).entries()) {
@@ -226,6 +231,9 @@ function normalizeModelFindings(raw, stage, text, deterministic, { model = null,
     generation_contract: String(raw?.generation_contract || "").slice(0, 1200),
     model_checked: Boolean(model),
     ...(model ? { model: { provider: String(model.provider || "").slice(0, 100), model: String(model.model || "").slice(0, 160) } } : {}),
+    screenplay_version: context?.screenplay?.version ?? context?.screenplay_version ?? null,
+    shots_fingerprint: Array.isArray(context?.shots) ? shotsFingerprint({ shots: context.shots }) : null,
+    covered_artifact_ids: Array.isArray(context?.covered_artifact_ids) ? context.covered_artifact_ids : [],
     checked_at: new Date().toISOString(),
   }
 }
@@ -257,11 +265,11 @@ export async function auditProductionArtifact({ bridge, stage, text, context = {
   if (!content.trim()) throw Object.assign(new Error("待检查内容为空"), { code: "BAD_REQUEST" })
     const deterministic = detectDeterministicFindings({ stage: validStage, text: content, context })
   if (!bridge) {
-    return normalizeModelFindings({ summary: "仅执行本地确定性规则；未配置模型，语义核验未运行。" }, validStage, content, deterministic, { errors: ["LLM_UNAVAILABLE"] })
+    return normalizeModelFindings({ summary: "仅执行本地确定性规则；未配置模型，语义核验未运行。" }, validStage, content, deterministic, { errors: ["LLM_UNAVAILABLE"], context })
   }
   const chosen = selection || bridge.current?.()
   if (!chosen) {
-    return normalizeModelFindings({ summary: "仅执行本地确定性规则；未选择模型，语义核验未运行。" }, validStage, content, deterministic, { errors: ["LLM_NO_MODEL"] })
+    return normalizeModelFindings({ summary: "仅执行本地确定性规则；未选择模型，语义核验未运行。" }, validStage, content, deterministic, { errors: ["LLM_NO_MODEL"], context })
   }
   let raw
   try {
@@ -279,10 +287,10 @@ export async function auditProductionArtifact({ bridge, stage, text, context = {
       validStage,
       content,
       deterministic,
-      { errors: [error?.message || error?.code || "LLM_FAILED"] },
+      { errors: [error?.message || error?.code || "LLM_FAILED"], context },
     )
   }
-  return normalizeModelFindings(raw, validStage, content, deterministic, { model: chosen })
+  return normalizeModelFindings(raw, validStage, content, deterministic, { model: chosen, context })
 }
 
 export class ProductionAuditStore {

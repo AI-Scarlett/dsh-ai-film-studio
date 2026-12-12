@@ -12,7 +12,8 @@ import { normalizeSelection } from "../ai.mjs"
 import { parseDurationInteger } from "../storyboard/timing.mjs"
 import { buildCrewContext, buildCrewPrompt, GLOBAL_RULES, ROLES } from "./roles.mjs"
 import { assertContextReady } from "../context-manager.mjs"
-import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "../production-constraints.mjs"
+import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore } from "../production-constraints.mjs"
+import { auditGate } from "../audit-status.mjs"
 
 function normalizeCrewDurations(value) {
   if (!value || typeof value !== "object") return value
@@ -88,7 +89,7 @@ function summaryOf(role, data, raw) {
 /**
  * @param {object} options `{ bridge, store, roleId, project, model, input, signal }`.
  */
-export async function runCrewRole({ bridge, store, roleId, project, model, input = "", signal, auditStore = null } = {}) {
+export async function runCrewRole({ bridge, store, roleId, project, model, input = "", signal, auditStore = null, enforceUpstream = false, skip_upstream_reason = "" } = {}) {
   const role = findRole(roleId)
   if (!project || typeof project !== "object") {
     throw new LlmBridgeError("缺少项目快照；先选择项目再运行岗位", "BAD_REQUEST")
@@ -102,10 +103,17 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     throw new LlmBridgeError(`${error.message}；岗位 ${role.id} ${role.name} 未执行`, error.code || "CONTEXT_BLOCKED", { missing: error.missing, conflicts: error.conflicts })
   }
   const outputs = store.snapshot(projectId)
+  if (enforceUpstream && !String(skip_upstream_reason || "").trim() && Array.isArray(role.upstream) && role.upstream.length) {
+    const missing = role.upstream.filter((id) => !outputs[id])
+    if (missing.length) throw new LlmBridgeError(`上游岗位未运行：${missing.join("、")}`, "UPSTREAM_REQUIRED")
+    const blockedUp = role.upstream.filter((id) => ["REVISION_REQUIRED", "PARSE_ERROR"].includes(outputs[id]?.status))
+    if (blockedUp.length) throw new LlmBridgeError(`上游岗位未通过审核：${blockedUp.join("、")}`, "UPSTREAM_BLOCKED")
+  }
   const prompt = buildCrewPrompt(role, { project, outputs, input })
   const system = `${GLOBAL_RULES}\n\n【你的岗位】${role.id} ${role.name}（${role.dept}）\n${role.system}`
   const upstreamText = JSON.stringify({ project: roleContext.context, outputs })
-  const preflightFindings = detectDeterministicFindings({ stage: role.stage, text: upstreamText, context: { ...roleContext.context, crew_outputs: outputs, costumes: project.costumes || [], characters: project.characters || [] } })
+  const allPreflight = detectDeterministicFindings({ stage: role.stage, text: upstreamText, context: { ...roleContext.context, crew_outputs: outputs, costumes: project.costumes || [], characters: project.characters || [] } })
+  const preflightFindings = allPreflight.filter((f) => !f.stage || f.stage === role.stage || f.stage === role.audit_stage || f.severity === "blocker")
   const generationPrompt = `${prompt}\n\n【本次上游生产约束候选】\n${preflightFindings.length ? JSON.stringify(preflightFindings).slice(0, 8000) : "没有本地规则候选；仍请按生成约束核对上游证据。"}\n任何候选必须结合证据/意图决定，不得无依据改写。`
   let raw = ""
   let data = null
@@ -173,7 +181,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const declaredStatus = typeof data?.status === "string" && VALID_STATUSES.has(data.status)
     ? data.status
     : null
-  const status = data?.partial_delivery ? "REVISION_REQUIRED" : parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
+  let status = data?.partial_delivery ? "REVISION_REQUIRED" : parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
   let postflightAudit = null
   if (data && typeof data === "object" && !parseError) {
     const stage = role.audit_stage || role.stage
@@ -226,6 +234,18 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
         })
       }
     } catch { data.production_constraint_findings = [] }
+    if (postflightAudit) {
+      const gate = auditGate(postflightAudit)
+      data.audit_status = gate.status
+      data.gate_reason = gate.reason
+      if (!gate.may_proceed && gate.status !== "needs_review") {
+        status = "REVISION_REQUIRED"
+        data.status = "REVISION_REQUIRED"
+      } else if (gate.status === "needs_review" && ["APPROVED", "LOCKED", "DRAFT"].includes(status)) {
+        status = "REVIEW"
+        data.status = "REVIEW"
+      }
+    }
   }
   const screenplays = Array.isArray(project.screenplays) ? project.screenplays : []
   const latest = screenplays.length ? screenplays[screenplays.length - 1] : null
@@ -238,6 +258,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     dept: role.dept,
     kind: role.kind,
     status,
+    audit_status: postflightAudit ? auditGate(postflightAudit).status : "not_run",
     model: `${selection.provider}/${selection.model}`,
     source_ids: {
       project_id: projectId,

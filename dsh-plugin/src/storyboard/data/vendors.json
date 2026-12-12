@@ -71,6 +71,12 @@
         "max": 45,
         "special_values": [
           -1
+        ],
+        "special_modes": [
+          "t2v",
+          "i2v",
+          "ref_video",
+          "start_end"
         ]
       },
       "resolutions": [
@@ -482,6 +488,13 @@
         "max": 15,
         "special_values": [
           "auto"
+        ],
+        "special_modes": [
+          "t2v",
+          "i2v",
+          "ref_video",
+          "start_end",
+          "multi_ref"
         ]
       },
       "resolutions": [
@@ -699,15 +712,15 @@
         "multi_ref"
       ],
       "prompt_limits": {
-        "t2v": 1024,
-        "i2v": 1024,
+        "t2v": 4096,
+        "i2v": 4096,
         "v2v": null,
         "ref_video": null,
-        "start_end": 1024,
-        "multi_ref": 1024,
+        "start_end": 4096,
+        "multi_ref": 4096,
         "multi_shot": null
       },
-      "prompt_counting": "tokens",
+      "prompt_counting": "characters",
       "duration": {
         "enum": [
           4,

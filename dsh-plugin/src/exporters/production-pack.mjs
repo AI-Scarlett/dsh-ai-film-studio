@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { join, relative, resolve, isAbsolute } from "node:path"
 import { realpath, stat } from "node:fs/promises"
 import { compileProjectPrompts } from "../storyboard/video-prompt-compiler.mjs"
+import { capabilityFor } from "../storyboard/vendor-capabilities.mjs"
 import { evaluateDeliveryGate, markDraftFilename } from "../delivery-gate.mjs"
 import { createArtifact } from "../artifact-contracts.mjs"
 
@@ -214,7 +215,7 @@ function requiredSection(label, value, field) {
 export function buildProductionPack(inputProject = {}, vendor = "happywan@replicate", options = {}) {
   const project = mergeStoryboard(inputProject, options.storyboard)
   const prompts = compileProjectPrompts(project, vendor, options)
-  const gate = evaluateDeliveryGate(project, prompts)
+  const gate = evaluateDeliveryGate(project, prompts, { modality: options.modality || null, vendorProfile: capabilityFor(vendor), artifacts: options.artifacts || null })
   const formal = gate.status === "ready"
   const screenplay = latest(project.screenplays)
   const review = latest(project.reviews)

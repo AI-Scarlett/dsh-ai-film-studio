@@ -15,7 +15,7 @@ import { access, copyFile, mkdir, readFile, realpath, rename, stat, unlink, writ
 import { homedir } from 'node:os'
 import { extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createArtifact } from '../artifact-contracts.mjs'
-import { recordOutcomeFeedback, outcomeRates, recordRunMetric, summarizeRunMetrics, getScoreCache, saveScoreCache, recordScoreCalibration, scoreCalibrationSummary } from '../project-db.mjs'
+import { PROJECT_DB_SCHEMA, recordOutcomeFeedback, outcomeRates, recordRunMetric, summarizeRunMetrics, getScoreCache, saveScoreCache, recordScoreCalibration, scoreCalibrationSummary } from '../project-db.mjs'
 
 const INITIAL = {
   projects: { version: 1, schema_version: 2, items: {} },
@@ -76,20 +76,7 @@ export class StorageManager {
     }
     if (!this.db) {
       this.db = new DatabaseSync(join(this.dir, 'film-studio.sqlite'))
-      this.db.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS projects_index (id TEXT PRIMARY KEY, document TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS artifacts (artifact_id TEXT NOT NULL, project_id TEXT NOT NULL, artifact_type TEXT NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL, document TEXT NOT NULL, input_hash TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(project_id,artifact_id,version));
-        CREATE INDEX IF NOT EXISTS artifacts_latest ON artifacts(project_id,artifact_type,version DESC);
-        CREATE TABLE IF NOT EXISTS artifact_dependencies (project_id TEXT NOT NULL,artifact_id TEXT NOT NULL,version INTEGER NOT NULL,depends_on_id TEXT NOT NULL,depends_on_version INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'valid',PRIMARY KEY(project_id,artifact_id,version,depends_on_id,depends_on_version));
-        CREATE TABLE IF NOT EXISTS checkpoints (checkpoint_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,kind TEXT NOT NULL,input_hash TEXT NOT NULL,document TEXT NOT NULL,updated_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS outcome_feedback (feedback_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,prompt_id TEXT NOT NULL,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,outcome TEXT NOT NULL,reason TEXT NOT NULL,created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS learned_prompt_links (sample_id TEXT NOT NULL,prompt_id TEXT NOT NULL,PRIMARY KEY(sample_id,prompt_id));
-        CREATE TABLE IF NOT EXISTS run_metrics (metric_id TEXT PRIMARY KEY,project_id TEXT NOT NULL,stage TEXT NOT NULL,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,status TEXT NOT NULL,input_chars INTEGER NOT NULL,output_chars INTEGER NOT NULL,elapsed_ms INTEGER NOT NULL,retries INTEGER NOT NULL,created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS score_cache (fingerprint TEXT PRIMARY KEY,response TEXT NOT NULL,created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS learned_genes (sample_id TEXT PRIMARY KEY,vendor TEXT NOT NULL,genre TEXT NOT NULL,modality TEXT NOT NULL,genes TEXT NOT NULL,created_at TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS learned_prompt_links (sample_id TEXT NOT NULL,prompt_id TEXT NOT NULL,PRIMARY KEY(sample_id,prompt_id));
-        CREATE TABLE IF NOT EXISTS score_calibration (model_id TEXT NOT NULL,benchmark_id TEXT NOT NULL,expected_score REAL NOT NULL,actual_score REAL NOT NULL,deviation REAL NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(model_id,benchmark_id));`)
+      this.db.exec(PROJECT_DB_SCHEMA)
       this.#migrateLegacyDatabase()
       const schema = this.db.prepare("SELECT value FROM meta WHERE key='storyboard_schema_version'").get()
       if (!schema) this.db.prepare("INSERT INTO meta(key,value) VALUES('storyboard_schema_version','2')").run()

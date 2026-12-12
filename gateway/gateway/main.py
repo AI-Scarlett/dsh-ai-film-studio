@@ -1,6 +1,8 @@
 from __future__ import annotations
+import json
 import os
 import re
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -256,8 +258,10 @@ def create_app(config=None, repository=None):
         destination = Path(app.state.config["paths"]["data_root"]) / "exports" / project_id
         destination.mkdir(parents=True, exist_ok=True)
         target = destination / "project.json"
-        target.write_text(__import__("json").dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
-        return app.state.repo.record_export(project_id, {"path": str(target), "status": "completed"})
+        tmp = target.with_name(f"project.{uuid.uuid4().hex}.tmp")
+        tmp.write_text(json.dumps(project, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(target)
+        return app.state.repo.record_export(project_id, {"path": str(target), "status": "raw_export"})
 
     @app.post("/api/agent/authorize")
     def agent_authorize(body: PermissionIn):

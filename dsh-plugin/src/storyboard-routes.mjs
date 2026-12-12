@@ -540,13 +540,13 @@ export async function generateStoryboard({
   })
   const continuityText = JSON.stringify({ script: text, assets, shots })
   const constraintAudit = audit
-    ? await auditProductionArtifact({ bridge, stage: "continuity", text: continuityText, context: { planShots: plan, world_defaults: axes.worldDefaults }, selection: audit.selection, signal })
+    ? await auditProductionArtifact({ bridge, stage: "continuity", text: continuityText, context: { assets, shots, planShots: plan, world_defaults: axes.worldDefaults }, selection: audit.selection, signal })
     : {
       version: 1,
       stage: "continuity",
       status: "pending",
       summary: "分镜已生成，尚未进行语义后置审校。",
-      findings: detectDeterministicFindings({ stage: "continuity", text: continuityText, context: { planShots: plan, world_defaults: axes.worldDefaults } }),
+      findings: detectDeterministicFindings({ stage: "continuity", text: continuityText, context: { assets, shots, planShots: plan, world_defaults: axes.worldDefaults } }),
       counts: {},
       model_checked: false,
     }

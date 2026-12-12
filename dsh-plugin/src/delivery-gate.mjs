@@ -1,4 +1,21 @@
 import { isApproved } from "./artifact-contracts.mjs"
+import { auditGate, shotsFingerprint } from "./audit-status.mjs"
+import { validateShotForDelivery } from "./storyboard/validate-shot.mjs"
+import { validateStoryBible } from "./story-development.mjs"
+
+export const REQUIRED_ROLE_IDS = Object.freeze([
+  "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12",
+])
+
+export const FRAME_REQUIREMENTS = Object.freeze({
+  t2v: Object.freeze({ frames: [], video_required: false, ref_images_required: false }),
+  i2v: Object.freeze({ frames: ["start"], video_required: false, ref_images_required: false }),
+  v2v: Object.freeze({ frames: [], video_required: true, ref_images_required: false }),
+  start_end: Object.freeze({ frames: ["start", "end"], video_required: false, ref_images_required: false }),
+  ref_video: Object.freeze({ frames: [], video_required: false, ref_images_required: true }),
+  multi_ref: Object.freeze({ frames: [], video_required: false, ref_images_required: true }),
+  multi_shot: Object.freeze({ frames: [], video_required: false, ref_images_required: false }),
+})
 
 function hasText(value) {
   if (typeof value === "string") return Boolean(value.trim())
@@ -11,7 +28,19 @@ function latest(items) {
   return Array.isArray(items) ? items.at(-1) || null : null
 }
 
-export function evaluateDeliveryGate(project = {}, compiled = []) {
+function collectKnownAssetIds(assets) {
+  const ids = new Set()
+  if (!assets || Array.isArray(assets) || typeof assets !== "object") return ids
+  for (const kind of ["characters", "scenes", "props"]) {
+    for (const item of Array.isArray(assets[kind]) ? assets[kind] : []) {
+      const id = String(item?.id || item?.asset_id || "").trim()
+      if (id) ids.add(id)
+    }
+  }
+  return ids
+}
+
+export function evaluateDeliveryGate(project = {}, compiled = [], { modality = null, vendorProfile = null, artifacts = null } = {}) {
   const shots = (Array.isArray(project.shots) ? project.shots : []).map((source) => {
     const nested = source?.parameters?.storyboard && typeof source.parameters.storyboard === "object"
       ? source.parameters.storyboard
@@ -25,6 +54,12 @@ export function evaluateDeliveryGate(project = {}, compiled = []) {
   const screenplay = latest(project.screenplays)
   const report = latest(project.analysis_reports)
   const storyStatus = String(story?.status || "").toUpperCase()
+  const effectiveModality = String(modality || project.delivery_modality || shots[0]?.ai_mode || "start_end")
+  const frameReq = FRAME_REQUIREMENTS[effectiveModality] || FRAME_REQUIREMENTS.start_end
+
+  if (vendorProfile && vendorProfile.deliverable === false) {
+    failures.push(`目标厂商 ${vendorProfile.id || vendorProfile.name || "unknown"} 当前不可正式交付`)
+  }
 
   for (const [key, value] of Object.entries({ project_id: project.project_id, name: project.name, brief: project.brief })) {
     if (!hasText(value)) missing.push(key)
@@ -32,7 +67,14 @@ export function evaluateDeliveryGate(project = {}, compiled = []) {
   if (!story) missing.push("story_development")
   else if (storyStatus === "ABORTED") failures.push("故事开发已 ABORTED")
   else if (storyStatus !== "COMPLETED") failures.push("故事开发尚未完成")
-  if (!story?.bible) missing.push("story_development.bible")
+  if (!story?.bible) {
+    missing.push("story_development.bible")
+  } else {
+    const bibleCheck = validateStoryBible(story.bible)
+    if (bibleCheck && bibleCheck.ok === false) {
+      for (const err of bibleCheck.errors || []) failures.push(`故事圣经校验失败：${err}`)
+    }
+  }
   if (!story?.handoff?.screenwriter) missing.push("story_development.handoff.screenwriter")
   if (!screenplay?.body) missing.push("screenplays.latest.body")
   if (screenplay && !isApproved({ status: screenplay.status })) {
@@ -67,6 +109,24 @@ export function evaluateDeliveryGate(project = {}, compiled = []) {
     if (item?.preflight?.ok !== true) failures.push(`镜头 ${id || "unknown"} 厂商预检未通过`)
   }
 
+  const assets = project.assets
+  if (Array.isArray(assets)) {
+    failures.push("project.assets 必须为规范化的对象结构 { characters, scenes, props }，不可为原始数组")
+  } else if (assets && typeof assets === "object") {
+    for (const kind of ["characters", "scenes", "props"]) {
+      const list = Array.isArray(assets[kind]) ? assets[kind] : []
+      for (const item of list) {
+        if (item?.status === "rejected" || item?.prompt_quality?.valid === false || item?.missing_anchors) {
+          failures.push(`${kind} 资产 ${item.id || item.asset_id || item.name || "unknown"} 未通过校验`)
+        }
+        if (item?.status && !["ready", "approved", "locked"].includes(item.status)) {
+          failures.push(`${kind} 资产 ${item.id || item.asset_id || "unknown"} 状态为 ${item.status}`)
+        }
+      }
+    }
+  }
+  const knownAssetIds = collectKnownAssetIds(assets)
+
   const seen = new Set()
   const frameImages = Array.isArray(project.storyboard_frame_images)
     ? project.storyboard_frame_images
@@ -81,11 +141,28 @@ export function evaluateDeliveryGate(project = {}, compiled = []) {
     if (shot.placeholder_anchors || shot.missing_anchors) failures.push(`镜头 ${id} 有占位锚点`)
     if (!byShot.has(id)) failures.push(`镜头 ${id} 缺少成功的厂商编译包`)
     if (shot.generation_status === "blocked") failures.push(`镜头 ${id} 处于 blocked 状态`)
+
+    const isSpecialDuration = shot.duration_sec === -1 || shot.duration_sec === "auto"
+    const shotCheck = validateShotForDelivery(shot, {
+      durationSec: shot.duration_sec,
+      modality: effectiveModality,
+      isSpecialDuration,
+      knownAssetIds: knownAssetIds.size ? knownAssetIds : null,
+    })
+    if (!shotCheck.ok) {
+      for (const err of shotCheck.errors) failures.push(`镜头 ${id} 校验失败：${err}`)
+    }
+    if (!["approved", "locked"].includes(shot.review_status)) {
+      failures.push(`镜头 ${id} 尚未通过审核 (${shot.review_status || "missing"})`)
+    }
+
     const forShot = frameImages.filter((frame) => String(frame?.shot_id) === id)
     const latestFrame = (boundary) => forShot
       .filter((frame) => frame.boundary === boundary)
       .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0]
-    for (const [boundary, label] of [["start", "首帧"], ["end", "尾帧"]]) {
+
+    for (const boundary of frameReq.frames) {
+      const label = boundary === "start" ? "首帧" : "尾帧"
       const frame = latestFrame(boundary)
       if (!frame) {
         missing.push(`镜头 ${id} ${label}`)
@@ -97,27 +174,54 @@ export function evaluateDeliveryGate(project = {}, compiled = []) {
       if (frame.file_verified === false) failures.push(`镜头 ${id} ${label} 文件缺失或完整性校验失败`)
       if (frame.review_status !== "approved") failures.push(`镜头 ${id} ${label} 尚未通过人工检查`)
     }
-    const start = latestFrame("start"), end = latestFrame("end")
-    if (start && end && (Number(start.width) !== Number(end.width) || Number(start.height) !== Number(end.height))) {
-      failures.push(`镜头 ${id} 首尾帧分辨率不一致`)
+    if (frameReq.frames.includes("start") && frameReq.frames.includes("end")) {
+      const start = latestFrame("start")
+      const end = latestFrame("end")
+      if (start && end && (Number(start.width) !== Number(end.width) || Number(start.height) !== Number(end.height))) {
+        failures.push(`镜头 ${id} 首尾帧分辨率不一致`)
+      }
+    }
+    if (frameReq.video_required && !hasText(shot.source_video || shot.input_video)) {
+      missing.push(`镜头 ${id} 参考视频 (v2v)`)
+    }
+    if (frameReq.ref_images_required && (!Array.isArray(shot.reference_images) || !shot.reference_images.length)) {
+      missing.push(`镜头 ${id} 参考图 (${effectiveModality})`)
     }
   }
 
-  const assets = project.assets || {}
-  for (const kind of ["characters", "scenes", "props"]) {
-    const list = Array.isArray(assets[kind]) ? assets[kind] : []
-    for (const item of list) {
-      if (item?.status === "rejected" || item?.prompt_quality?.valid === false || item?.missing_anchors) {
-        failures.push(`${kind} 资产 ${item.id || item.asset_id || item.name || "unknown"} 未通过校验`)
-      }
-      if (item?.status && !["ready", "approved", "locked"].includes(item.status)) failures.push(`${kind} 资产 ${item.id || item.asset_id || "unknown"} 状态为 ${item.status}`)
+  const audit = project.constraint_audit || project.continuity_review || null
+  const mainAuditGate = auditGate(audit)
+  if (!mainAuditGate.may_formal_deliver) {
+    failures.push(`连续性/生产约束审核未通过：${mainAuditGate.status}（${mainAuditGate.reason || "未通过"}）`)
+  } else {
+    if (screenplay && audit?.screenplay_version != null && Number(audit.screenplay_version) !== Number(screenplay.version)) {
+      failures.push(`审核报告 screenplay_version (${audit.screenplay_version}) 与最新剧本版本 (${screenplay.version}) 不一致`)
+    }
+    const currentFp = shotsFingerprint({ shots })
+    if (!audit?.shots_fingerprint) {
+      failures.push("审核报告缺少 shots_fingerprint，无法确认覆盖当前分镜版本")
+    } else if (audit.shots_fingerprint !== currentFp) {
+      failures.push("审核报告 shots_fingerprint 与当前分镜不一致，需重新审核")
     }
   }
-  const unreviewedShots = shots.filter((shot) => shot.review_status && !["approved", "locked"].includes(shot.review_status))
-  if (unreviewedShots.length) failures.push(`未审核镜头 ${unreviewedShots.length} 个`)
-  const audit = project.constraint_audit || project.continuity_review || null
-  if (audit?.status === "blocked") failures.push("连续性/生产约束审核阻断")
-  else if (audit?.status === "pending" || audit?.status === "partial") failures.push("连续性/生产约束语义审核未完成")
+
+  const crewAudits = project.crew_audits && typeof project.crew_audits === "object" ? project.crew_audits : {}
+  for (const roleId of REQUIRED_ROLE_IDS) {
+    const roleGate = auditGate(crewAudits[roleId])
+    if (!roleGate.may_formal_deliver) {
+      failures.push(`岗位 ${roleId} 审核未通过：${roleGate.status}`)
+    }
+  }
+
+  if (Array.isArray(artifacts)) {
+    for (const artifact of artifacts) {
+      if (artifact?.status === "stale") {
+        failures.push(`工件 ${artifact.artifact_id || artifact.artifact_type} 处于 stale 状态，需重新生成`)
+      } else if (artifact?.status === "blocked") {
+        failures.push(`工件 ${artifact.artifact_id || artifact.artifact_type} 处于 blocked 状态`)
+      }
+    }
+  }
 
   const uniqueFailures = [...new Set(failures)]
   const uniqueMissing = [...new Set(missing)]
@@ -125,6 +229,7 @@ export function evaluateDeliveryGate(project = {}, compiled = []) {
   return {
     status: ready ? "ready" : "blocked",
     pack_kind: ready ? "formal" : "draft_preview",
+    modality: effectiveModality,
     hard_failures: uniqueFailures,
     missing: uniqueMissing,
     warnings,

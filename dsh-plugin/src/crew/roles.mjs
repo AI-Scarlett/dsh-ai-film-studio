@@ -6,7 +6,6 @@
  * prepends GLOBAL_RULES to every role before calling the model.
  */
 import { formatWorldDefaultsBrief } from "../character-profile.mjs"
-import { PRODUCTION_CONSTRAINTS } from "../production-constraints.mjs"
 import { buildShortDramaLawsText, resolveDialogueBudget, resolveDurationPolicy } from "../rules-config.mjs"
 import { buildStageContext } from "../context-manager.mjs"
 
@@ -26,7 +25,7 @@ C. TEMPORARY：只服务当前单镜头的瞬时情绪、动作、临时道具�
 【交付格式】
 只输出一个 JSON。决策摘要、自检和遗留问题写进 summary 与 open_questions，不要在 JSON 外面写说明。所有 JSON 必须带 project_id、version、status（DRAFT/REVIEW/APPROVED/LOCKED/REVISION_REQUIRED/ARCHIVED）、source_ids、updated_at。
 
-【输出预算】单次交付必须完整闭合。内容过多时只交付本批最重要的 5–10 条，在 summary 里写“本批部分交付，下一批继续”，绝不输出半截 JSON；长剧本/多镜头请按集或按 10–20 镜分批运行。`
+【输出预算】单次交付必须完整闭合，绝不输出半截 JSON。长剧本或多镜头按集或每批 8 镜分批运行，并在 summary 中标明批次进度。`
 
 const dept = {
   script: "剧本创作部",
@@ -206,7 +205,7 @@ export const ROLES = [
   },
   {
     id: "10",
-    context: ["shots", "assets"], stage: "image_prompts", audit_stage: "storyboard_assets", llm_audit: true,
+    context: ["shots", "assets", "camera_plan", "performance_plan"], stage: "image_prompts", audit_stage: "storyboard_assets", llm_audit: true,
     key: "image_prompt",
     name: "AI 图像提示词工程师",
     dept: dept.ai,

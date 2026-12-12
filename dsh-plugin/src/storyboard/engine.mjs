@@ -29,6 +29,38 @@ import {
  * and `shot_id` are assigned by the engine; the rest are written by 04/11.
  * `dialogue`/`sfx` may legitimately be empty, but the field must exist.
  */
+export function deriveReferenceRole(asset = {}, kind = "") {
+  const explicit = String(asset?.reference_role || asset?.role || "").trim()
+  if (explicit) return explicit
+  const view = String(asset?.view || "").trim().toLowerCase()
+  const viewMap = { front: "identity_face", face: "identity_face", side: "identity_side", back: "identity_back", outfit: "outfit", headless: "outfit", scene: "scene", prop: "prop" }
+  if (view && viewMap[view]) return viewMap[view]
+  if (kind === "scene") return "scene"
+  if (kind === "prop") return "prop"
+  return ""
+}
+
+export function inspectReferenceAsset(asset = {}) {
+  const assetType = String(asset?.asset_type || "").toLowerCase()
+  const views = Array.isArray(asset?.reference_views) ? asset.reference_views.map(String).filter(Boolean) : []
+  const width = Number(asset?.width || 0)
+  const height = Number(asset?.height || 0)
+  const ratio = width > 0 && height > 0 ? width / height : 0
+  const isMultiview = ["contact_sheet", "multiview", "setting_sheet"].includes(assetType) || views.length > 1 || (width >= 1800 && ratio >= 2.2)
+  if (!isMultiview) return { is_multiview: false, split_items: [] }
+  const splitViews = views.length > 1 ? views : ["front", "side", "back"]
+  return {
+    is_multiview: true,
+    split_items: splitViews.map((view, idx) => ({
+      ...asset,
+      asset_id: `${asset?.asset_id || asset?.id || "ref"}_${view}_${idx + 1}`,
+      asset_type: "reference_image",
+      view,
+      role: deriveReferenceRole({ view }, "char") || "identity_face",
+    })),
+  }
+}
+
 export const SHOT_FIELDS = [
   { key: 'scene_id', label: '场景ID', required: true },
   { key: 'shot_id', label: '镜头ID', required: true },
@@ -1212,7 +1244,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
           const entry = catalog.get(assetId)
           if (!entry) return { asset_id: assetId, asset_type: "reference_image" }
           const item = entry.item
-          const role = item.reference_role || item.role || (entry.kind === "char" ? "identity_face" : entry.kind === "scene" ? "scene" : "prop")
+          const role = deriveReferenceRole(item, entry.kind)
           const file = item.reference_file || item.image_path || item.file || item.path || item.url || ""
           return {
             ...item,
@@ -1281,6 +1313,10 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       })
       if (!compiledByModality[slot.modality]) compiledByModality[slot.modality] = {}
       compiledByModality[slot.modality][slot.vendor.id] = compiled
+      if (compiled.status === "success" && compiled.compiled_prompt) {
+        if (!prompts[slot.modality]) prompts[slot.modality] = {}
+        prompts[slot.modality][slot.vendor.id] = compiled.compiled_prompt
+      }
       compilationReports.push(compiled)
     }
     const boundaryFrames = {
@@ -1361,6 +1397,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     shot.field_check = fields.field_check
     shot.missing_fields = fields.missing_fields
     if (fields.missing_fields.length > 0) {
+      shot.generation_status = 'blocked'
       notices.push(`第${shotId}镜缺少分镜字段：${fields.missing_fields.join('、')}`)
     }
     shots.push(shot)

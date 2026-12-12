@@ -7,7 +7,9 @@ import { createHash } from "node:crypto"
 import { capabilityFor, normalizeModality } from "./vendor-capabilities.mjs"
 import { mapVendorRequest, preflight } from "./vendor-preflight.mjs"
 import { languageProfile } from "./language.mjs"
-import { validateShotIR } from "./shot-contract.mjs"
+import { countActions, describeAction, validateShotIR } from "./shot-contract.mjs"
+import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
+import { validateActionPhasesByDuration } from "./validate-shot.mjs"
 
 const I2V_STATIC_NOISE = /(全身正面|侧面全身|背面全身|白底无背景|站在画面中央|定妆|四视图|外貌锚点)/g
 
@@ -25,8 +27,43 @@ function joinParts(parts, lang, language = languageProfile(lang)) {
 }
 
 function actionsOf(shot) {
-  if (Array.isArray(shot?.actions) && shot.actions.length) return shot.actions.map(String).filter(Boolean)
+  if (Array.isArray(shot?.actions) && shot.actions.length) return shot.actions.map((item) => typeof item === "string" ? item : describeAction(item)).filter(Boolean)
   return String(shot?.action || "").split(/[；;。]/).map((part) => part.trim()).filter(Boolean)
+}
+
+export function checkIntentPreservation(shot, compiledPrompt, assets = {}) {
+  const errors = []
+  if (!Array.isArray(shot?.actions) || !shot.actions.length) return errors
+  const haystack = String(compiledPrompt || "").toLowerCase()
+  const labelOf = new Map()
+  for (const kind of ["characters", "scenes", "props"]) {
+    for (const item of assets?.[kind] || []) {
+      const id = String(item?.id || item?.asset_id || "")
+      if (id && item?.name) labelOf.set(id, String(item.name))
+    }
+  }
+  const hasToken = (raw) => {
+    const text = String(raw || "").trim()
+    if (!text) return true
+    if (haystack.includes(text.toLowerCase())) return true
+    const mapped = labelOf.get(text)
+    if (mapped && haystack.includes(mapped.toLowerCase())) return true
+    return false
+  }
+  for (const action of shot.actions) {
+    if (!action || typeof action !== "object") continue
+    for (const field of ["body_part", "target_position", "source_position", "state_after"]) {
+      if (action[field] && !hasToken(action[field])) {
+        errors.push(`结构化动作 ${action.action_id || ""} 细节缺失：${field}=${action[field]}`)
+      }
+    }
+    for (const refField of ["actor_id", "target_id"]) {
+      if (action[refField] && !hasToken(action[refField])) {
+        errors.push(`结构化动作 ${action.action_id || ""} 主体/目标缺失：${refField}=${action[refField]}`)
+      }
+    }
+  }
+  return errors
 }
 
 function intentText(value) {
@@ -230,10 +267,13 @@ export function compileShotPrompt(shot, {
   const lang = capability?.lang || ""
   const language = languageProfile(lang)
   if (capability && !language) errors.push(`vendors.json ${vendor} uses unregistered language ${lang || "<empty>"}`)
-  const duration = Number(shot?.duration_sec)
+  const resolvedDur = capability ? resolveDuration(capability, mode, shot?.duration_sec) : { ok: false, special: null, seconds: null }
+  const isSpecialDuration = resolvedDur.ok && resolvedDur.special !== null
+  const duration = isSpecialDuration ? resolvedDur.special : Number(shot?.duration_sec)
   const actions = actionsOf(shot)
+  const actionCount = countActions(shot)
   const intents = deriveIntents(shot)
-  const durationExceeded = Number.isFinite(duration) && Boolean(capability?.max_duration_sec && duration > capability.max_duration_sec)
+  const durationExceeded = !isSpecialDuration && Number.isFinite(duration) && Boolean(capability?.max_duration_sec && duration > capability.max_duration_sec)
   if (!capability) {
     return {
       compilation_id: `CMP_${vendor}_${shot?.shot_id || "unknown"}`,
@@ -261,12 +301,12 @@ export function compileShotPrompt(shot, {
     errors.push(`${vendor} 单镜时长超限：${duration}秒，最多${capability.max_duration_sec}秒，超出${duration - capability.max_duration_sec}秒`)
     transformed.push({ field: "duration_sec", from: duration, to: null, reason: "禁止静默截短；拆成两镜、换模型或缩短动作" })
   }
-  if (actions.length > capability.max_actions) {
-    errors.push(`${vendor} 单镜动作数 ${actions.length} 超过上限 ${capability.max_actions}，须拆镜`)
+  if (actionCount > capability.max_actions) {
+    errors.push(`${vendor} 单镜动作数 ${actionCount} 超过上限 ${capability.max_actions}，须拆镜`)
   }
-  const shotContract = validateShotIR(shot, { durationSec: duration, maxActions: capability.max_actions })
+  const shotContract = validateShotIR(shot, { durationSec: isSpecialDuration ? undefined : duration, maxActions: capability.max_actions })
   errors.push(...shotContract.errors.map((message) => `${shot?.shot_id || "shot"}: ${message}`))
-  if (!Number.isInteger(duration) || duration <= 0) errors.push("duration_sec must be an explicit positive integer; do not infer a default")
+  if (!isSpecialDuration && (!Number.isInteger(duration) || duration <= 0)) errors.push("duration_sec must be an explicit positive integer; do not infer a default")
   if (audioMode === "native_sync" && shot?.dialogue && !capability.supports_audio) {
     dropped.push("native_audio")
     errors.push(`${vendor} 不支持原生音频；改用支持音频的模型或拆分后期配音`)
@@ -343,12 +383,14 @@ export function compileShotPrompt(shot, {
     ? language?.code === "zh" ? `画面文字仅呈现已登记内容：${String(shot.text_in_frame)}` : `Registered on-screen text: ${String(shot.text_in_frame)}`
     : ""
   const compiledPrompt = mapAssetPlaceholders([sourceText, registeredText, purity].filter(Boolean).join(language?.separator || "。"), mapping)
-  if (Number.isFinite(Number(limit)) && Number(limit) > 0 && measure(compiledPrompt, capability.prompt_counting) > Number(limit)) errors.push(`prompt length ${measure(compiledPrompt, capability.prompt_counting)} > ${limit} for ${mode}; 禁止截断，须拆镜或精简`)
+  const promptMeasure = measurePrompt(compiledPrompt, capability.prompt_counting || "characters")
+  if (promptMeasure.unknown) errors.push(`vendor ${vendor} prompt_counting ${promptMeasure.counting} lacks official tokenizer`)
+  else if (Number.isFinite(Number(limit)) && Number(limit) > 0 && promptMeasure.value > Number(limit)) errors.push(`prompt length ${promptMeasure.value} > ${limit} for ${mode}; 禁止截断，须拆镜或精简`)
   if (/@R\d+|\bGLOBAL\b/i.test(sourceText)) errors.push("prompt contains a legacy @Rxx or GLOBAL reference; recompile from asset IDs and shot-local context")
   if (/(硬切|叠化|淡入淡出|闪回|蒙太奇|分屏|时间跳跃)/u.test(sourceText)) errors.push("prompt contains a transition instruction; transitions belong in the edit plan, not a single-shot prompt")
   if (/(认真写字|伤心地走开|激烈打斗|优雅地|迅速地)/u.test(String(shot?.action || ""))) errors.push("action is expressed as emotion or degree; provide body part, direction, contact and landing state")
   if (/字幕浮现|片尾字幕|根据真实事件改编/u.test(sourceText) && !String(shot?.text_in_frame || "").trim()) errors.push("on-screen text requires a registered text_in_frame field")
-  errors.push(...validateActionPhases(shot?.action_phases, duration))
+  errors.push(...validateActionPhasesByDuration(shot?.action_phases, duration, shot, { isSpecialDuration }))
   if (Array.isArray(shot?.subjects) && shot.subjects.some((subject) => !Number.isInteger(subject?.count) || subject.count < 1)) errors.push("subjects[].count must be an integer >= 1")
   if ((shot?.subjects || []).some((subject) => ["seated_on_chair", "standing", "lying"].includes(subject?.posture) && (!subject.support || (subject.contact_points || []).length < 2))) errors.push("posture requires support and at least two contact_points")
   const declaredSubjects = Array.isArray(shot?.subjects) ? shot.subjects : []
@@ -435,6 +477,7 @@ export function compileShotPrompt(shot, {
     ] : [],
     preflight: { ...preflightResult, ok: errors.length === 0, status: errors.length ? "failed" : "success", errors: [...new Set(errors)] },
     shot_contract: shotContract,
+    prompt_measure: promptMeasure,
     preserved_intents: Object.keys(requiredIntents).filter((key) => !missingIntents.includes(key)),
     missing_intents: missingIntents,
     transformed_fields: transformed,

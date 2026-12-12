@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs"
+import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
 
 const MODES = ["t2v", "i2v", "v2v", "ref_video", "start_end", "multi_ref", "multi_shot"]
 
@@ -33,10 +34,8 @@ export function preflight(profile, request = {}) {
   const realEnd = typeof request.last_frame_image === "string" ? request.last_frame_image : request.last_frame_image?.file
   const hasRealStartAndEnd = Boolean(realStart && existsSync(realStart) && realEnd && existsSync(realEnd))
   if (nonempty(request.boundary_frames) && !hasRealStartAndEnd) errors.push("boundary_frames text is not a deliverable asset; provide real first/last frame files or remove it")
-  if (!Number.isFinite(Number(request.duration_sec)) || Number(request.duration_sec) <= 0) errors.push("duration_sec must be a positive number")
-  const duration = profile?.duration || {}
-  if (Array.isArray(duration.enum) && !duration.enum.includes(request.duration_sec)) errors.push(`duration_sec ${request.duration_sec} is not in ${duration.enum.join(",")}`)
-  else if (duration.min != null && (Number(request.duration_sec) < duration.min || Number(request.duration_sec) > duration.max) && !(duration.special_values || []).includes(request.duration_sec)) errors.push(`duration_sec ${request.duration_sec} is outside ${duration.min}-${duration.max}`)
+  const resolvedDur = resolveDuration(profile, mode, request.duration_sec)
+  if (!resolvedDur.ok) errors.push(resolvedDur.error)
   if (Array.isArray(profile?.resolutions) && profile.resolutions.length && !profile.resolutions.includes(request.resolution)) errors.push(`resolution ${request.resolution} is not in ${profile.resolutions.join(",")}`)
   if (Array.isArray(profile?.aspect_ratios) && profile.aspect_ratios.length && !profile.aspect_ratios.includes(request.aspect_ratio)) errors.push(`aspect_ratio ${request.aspect_ratio} is not in the profile enum`)
   const limit = profile?.prompt_limits?.[mode]
@@ -45,8 +44,9 @@ export function preflight(profile, request = {}) {
     const multi = Array.isArray(request.multi_prompt) ? request.multi_prompt.map((item) => String(item?.prompt || "")).join("\n") : ""
     const prompt = String(request.prompt || multi)
     if (!prompt.trim()) errors.push("prompt or multi_prompt is required")
-    const measured = profile.prompt_counting === "tokens" ? prompt.match(/[\p{L}\p{N}]+|[^\s\p{L}\p{N}]/gu)?.length || 0 : [...prompt].length
-    if (measured > limit) errors.push(`prompt length ${measured} > ${limit} ${profile.prompt_counting || "characters"}; split the shot or shorten it, never truncate`)
+    const measured = measurePrompt(prompt, profile.prompt_counting || "characters")
+    if (measured.unknown) errors.push(`prompt_counting ${measured.counting} lacks official tokenizer; cannot verify limit ${limit}`)
+    else if (measured.value > limit) errors.push(`prompt length ${measured.value} > ${limit} ${measured.counting}; split the shot or shorten it, never truncate`)
   }
   for (const group of profile?.mutual_exclusions || []) {
     const present = group.filter((key) => key === "boundary_frames"
