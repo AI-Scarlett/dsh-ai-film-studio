@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
-import { deflateRawSync } from "node:zlib"
+import { deflateRawSync, inflateRawSync } from "node:zlib"
 import { fileURLToPath } from "node:url"
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)))
@@ -24,6 +24,38 @@ const expectedOutputDir = resolve(root, "release", version, "artifacts")
 if (outputDir !== expectedOutputDir && !outputDir.startsWith(`${expectedOutputDir}/`)) throw new Error("release artifacts must stay under the versioned release directory")
 
 function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex") }
+function zipEntries(bytes) {
+  let end = -1
+  for (let offset = bytes.length - 22; offset >= Math.max(0, bytes.length - 65_557); offset -= 1) {
+    if (bytes.readUInt32LE(offset) === 0x06054b50) { end = offset; break }
+  }
+  if (end < 0) throw new Error("ZIP end-of-central-directory record is missing")
+  const count = bytes.readUInt16LE(end + 10)
+  let cursor = bytes.readUInt32LE(end + 16)
+  const entries = new Map()
+  for (let index = 0; index < count; index += 1) {
+    if (bytes.readUInt32LE(cursor) !== 0x02014b50) throw new Error(`invalid ZIP central directory entry ${index}`)
+    const method = bytes.readUInt16LE(cursor + 10)
+    const compressedSize = bytes.readUInt32LE(cursor + 20)
+    const uncompressedSize = bytes.readUInt32LE(cursor + 24)
+    const nameLength = bytes.readUInt16LE(cursor + 28)
+    const extraLength = bytes.readUInt16LE(cursor + 30)
+    const commentLength = bytes.readUInt16LE(cursor + 32)
+    const localOffset = bytes.readUInt32LE(cursor + 42)
+    const name = bytes.subarray(cursor + 46, cursor + 46 + nameLength).toString("utf8")
+    if (bytes.readUInt32LE(localOffset) !== 0x04034b50) throw new Error(`invalid ZIP local header for ${name}`)
+    const localNameLength = bytes.readUInt16LE(localOffset + 26)
+    const localExtraLength = bytes.readUInt16LE(localOffset + 28)
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength
+    const compressed = bytes.subarray(dataStart, dataStart + compressedSize)
+    const data = method === 0 ? Buffer.from(compressed) : method === 8 ? inflateRawSync(compressed) : null
+    if (!data) throw new Error(`unsupported ZIP compression method ${method} for ${name}`)
+    if (data.length !== uncompressedSize) throw new Error(`ZIP size mismatch for ${name}`)
+    entries.set(name, data)
+    cursor += 46 + nameLength + extraLength + commentLength
+  }
+  return entries
+}
 function dosDateTime(date = new Date("2026-01-01T00:00:00Z")) {
   const year = Math.max(1980, date.getUTCFullYear())
   return { date: ((year - 1980) << 9) | ((date.getUTCMonth() + 1) << 5) | date.getUTCDate(), time: (date.getUTCHours() << 11) | (date.getUTCMinutes() << 5) | (date.getUTCSeconds() >> 1) }
@@ -155,28 +187,23 @@ async function verify() {
   for (const value of [version, tag, manifest.source.installSpec, manifest.license.spdxId, shaName]) {
     if (!releaseReadme.includes(value)) errors.push(`release README is missing ${value}`)
   }
-  const names = execFileSync("unzip", ["-Z1", archivePath], { encoding: "utf8" }).trim().split(/\r?\n/u).filter(Boolean)
+  const extractedEntries = zipEntries(archiveBytes)
+  const names = [...extractedEntries.keys()]
   if (names.length !== manifest.artifact.regularFileCount) errors.push("archive file count mismatch")
   if (names.some((name) => name.startsWith("/") || name.split("/").includes("..") || /(^|\/)(?:\.git|node_modules|\.env|\.dsh)(?:\/|$)|\.(?:token|sqlite|log)$/iu.test(name))) errors.push("archive contains a private or unsafe path")
   if (!names.includes("package/dsh-plugin/LICENSE") || !names.includes("INSTALL.md") || !names.includes("package/README.md")) errors.push("archive is missing license, install guide, or README")
-  const scratch = await mkdtemp(join(tmpdir(), "film-studio-verify-"))
-  try {
-    execFileSync("unzip", ["-q", archivePath, "-d", scratch], { stdio: "pipe" })
-    const bundledPackage = JSON.parse(await readFile(join(scratch, "package", "package.json"), "utf8"))
-    const installGuide = await readFile(join(scratch, "INSTALL.md"), "utf8")
-    const readme = await readFile(join(scratch, "package", "README.md"), "utf8")
-    const pluginReadme = await readFile(join(scratch, "package", "dsh-plugin", "README.md"), "utf8")
-    if (bundledPackage.version !== version) errors.push("archive package version mismatch")
-    for (const [label, content] of [["INSTALL", installGuide], ["README", readme], ["plugin README", pluginReadme]]) {
-      if (!content.includes(version) || !content.includes(tag)) errors.push(`${label} version/tag mismatch`)
-    }
-    for (const [label, content] of [["INSTALL", installGuide], ["README", readme], ["plugin README", pluginReadme]]) {
-      if (!content.includes(manifest.artifact.sha256Url) || !content.includes("MIT")) errors.push(`${label} checksum/license link mismatch`)
-    }
-    if (!readme.includes(manifest.source.repository) || !pluginReadme.includes(manifest.source.repository)) errors.push("source repository link missing")
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
+  const bundledPackage = JSON.parse(extractedEntries.get("package/package.json")?.toString("utf8") || "null")
+  const installGuide = extractedEntries.get("INSTALL.md")?.toString("utf8") || ""
+  const readme = extractedEntries.get("package/README.md")?.toString("utf8") || ""
+  const pluginReadme = extractedEntries.get("package/dsh-plugin/README.md")?.toString("utf8") || ""
+  if (bundledPackage?.version !== version) errors.push("archive package version mismatch")
+  for (const [label, content] of [["INSTALL", installGuide], ["README", readme], ["plugin README", pluginReadme]]) {
+    if (!content.includes(version) || !content.includes(tag)) errors.push(`${label} version/tag mismatch`)
   }
+  for (const [label, content] of [["INSTALL", installGuide], ["README", readme], ["plugin README", pluginReadme]]) {
+    if (!content.includes(manifest.artifact.sha256Url) || !content.includes("MIT")) errors.push(`${label} checksum/license link mismatch`)
+  }
+  if (!readme.includes(manifest.source.repository) || !pluginReadme.includes(manifest.source.repository)) errors.push("source repository link missing")
   if (errors.length) throw new Error(errors.join("; "))
   console.log(JSON.stringify({ verified: true, tag, archive: archiveName, bytes: archiveBytes.length, sha256: digest }, null, 2))
 }
