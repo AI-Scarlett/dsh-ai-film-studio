@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.36
+
+- Replace automatic update's local `dsh` executable lookup with DSH 0.3's authenticated Connection Fetch route and official `ctx.pluginManager.updateBundle()` API.
+- Resolve stable GitHub Releases to full commit SHAs, bind a single-use confirmation plan to the current Profile's installed source/version, and let DSH own compatibility checks, package locking, HMR, and rollback.
+- Require one manual migration for existing tag-pinned installs: install the new release by full commit SHA through DSH Plugin Manager so later updates qualify for DSH's official Git update path.
+- Restrict the automatic operation to the currently active Profile; other Profiles remain unchanged.
+
 ## 0.10.35
 
 - Accept the authenticated owner Peer supplied by DSH 0.3.0-rc.1 WebServer routes, while retaining `requestRejection()` for older DSH Hosts; keep every workbench route owner-only.

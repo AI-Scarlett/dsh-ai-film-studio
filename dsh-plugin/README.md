@@ -2,9 +2,9 @@
 
 A standalone-by-default short-drama production workbench for DeepSeek Harness (DSH). It combines a visual sidebar, an embedded project backend, DSH-routed AI assistance, 12 virtual production roles, and a storyboard prompt workshop.
 
-**Current release: 0.10.35** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.35) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.35/dsh-ai-film-studio-0.10.35.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.35/dsh-ai-film-studio-0.10.35.zip.sha256) · MIT License
+**Current release: 0.10.36** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.36) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.36/dsh-ai-film-studio-0.10.36.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.36/dsh-ai-film-studio-0.10.36.zip.sha256) · MIT License
 
-**Compatibility boundary:** the DSH 0.3.0-rc.1 WebServer owner-Peer contract is supported, with legacy authentication fallback retained. Only `web` is declared in `compatibility.profiles`; DSH Desktop runtime acceptance has not been performed.
+**Compatibility boundary:** DSH 0.3.0-rc.1 WebServer owner-Peer and official Plugin Manager contracts are supported, with legacy authentication fallback retained. Only `web` is declared in `compatibility.profiles`; DSH Desktop runtime acceptance has not been performed.
 
 
 - Repository: <https://github.com/AI-Scarlett/dsh-ai-film-studio>
@@ -33,13 +33,15 @@ The effective value for a field is character override first, then project defaul
 
 ## Install in DSH
 
-Use the official DSH plugin manager / GitHub bundle installation flow. For the 0.10.35 release, install the immutable version ref:
+Use the official DSH plugin manager / GitHub bundle installation flow. For the 0.10.36 release, the version tag below is a fixed install source:
 
 ```text
-github:AI-Scarlett/dsh-ai-film-studio#v0.10.35
+github:AI-Scarlett/dsh-ai-film-studio#v0.10.36
 ```
 
-Release assets and SHA-256 are listed at [the 0.10.35 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.35); the download archive does not itself install or mutate a DSH Profile.
+Release assets and SHA-256 are listed at [the 0.10.36 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.36); the download archive does not itself install or mutate a DSH Profile.
+
+For Film Studio's automatic updater to work, install the same release using its full 40-character commit SHA in the Git source. DSH's `updateBundle()` API only updates Git bundles pinned to a full commit. Existing tag-pinned installations need this one-time manual migration; after that, Film Studio updates the current Profile through DSH's official plugin manager.
 
 If the installer accepts a URL, use:
 
@@ -105,7 +107,7 @@ The repository root is the installable package; implementation is under `dsh-plu
 ## Security and data handling
 
 - The browser Client sends requests to same-origin DSH Host routes; it does not store model-provider keys or Gateway bearer tokens.
-- Automatic update checks and confirmed installs use DSH's authenticated Connection Fetch route (`/api/dsh-ai-film-studio/update`) so the updater does not depend on the legacy browser Connection method.
+- Automatic update checks use DSH's authenticated Connection Fetch route (`/api/dsh-ai-film-studio/update`); confirmed installs call the official `ctx.pluginManager.updateBundle()` service and never search for a `dsh` CLI executable. The first migration from an older version-tag install must be installed once from a full commit SHA, which enables DSH's safe Git update path.
 - Local mode writes project-owned data under DSH home; it does not contact an external Gateway.
 - Optional remote mode uses a bounded API allowlist, Host/Origin and browser-session checks, host allowlisting, and request size limits. See [`SECURITY.md`](SECURITY.md).
 - No DSH core code or official DSH package is modified or shadowed.

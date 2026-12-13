@@ -479,6 +479,197 @@ export async function createPluginUpdatePlan({
   }
 }
 
+function parseFilmStudioGitSource(value) {
+  const spec = String(value || "").trim()
+  let match = spec.match(/^github:([^/#]+)\/([^/#]+)#([^#]+)$/iu)
+  let owner, repo, fragment
+  if (match) {
+    ;[, owner, repo, fragment] = match
+  } else {
+    match = spec.match(/^git@github\.com:([^/]+)\/([^#]+)#([^#]+)$/iu)
+    if (match) {
+      ;[, owner, repo, fragment] = match
+    } else {
+      try {
+        const url = new URL(spec.replace(/^git\+/iu, ""))
+        if (!["https:", "ssh:"].includes(url.protocol) || url.hostname.toLowerCase() !== "github.com" || !url.hash) return null
+        const parts = url.pathname.replace(/\.git$/iu, "").split("/").filter(Boolean)
+        if (parts.length !== 2) return null
+        ;[owner, repo] = parts
+        fragment = url.hash.slice(1)
+      } catch { return null }
+    }
+  }
+  repo = String(repo || "").replace(/\.git$/iu, "")
+  const fragments = String(fragment || "").split("&")
+  if (fragments.length !== 1 || owner?.toLowerCase() !== "ai-scarlett" || repo?.toLowerCase() !== "dsh-ai-film-studio") return null
+  const ref = decodeURIComponent(fragments[0])
+  if (/^v?\d+\.\d+\.\d+$/u.test(ref)) return { ref, version: ref.replace(/^v/u, ""), kind: "tag" }
+  if (/^[a-f0-9]{40}$/iu.test(ref)) return { ref: ref.toLowerCase(), version: "", kind: "commit" }
+  return null
+}
+
+function compareStableVersions(left, right) {
+  const parse = value => /^\d+\.\d+\.\d+$/u.test(String(value || "")) ? String(value).split(".").map(Number) : null
+  const a = parse(left), b = parse(right)
+  if (!a || !b) return null
+  for (let index = 0; index < 3; index += 1) {
+    if (a[index] !== b[index]) return a[index] > b[index] ? 1 : -1
+  }
+  return 0
+}
+
+async function readManagedFilmStudioBundle(pluginManager) {
+  if (!pluginManager || typeof pluginManager.listBundles !== "function" || typeof pluginManager.updateBundle !== "function") {
+    throw Object.assign(new Error("当前 DSH Host 未提供官方插件管理器更新接口。请在 DSH 插件管理器中安装固定版本后再试。"), { code: "DSH_PLUGIN_MANAGER_UNAVAILABLE" })
+  }
+  let bundles
+  try { bundles = await pluginManager.listBundles({ names: [PACKAGE_NAME] }) } catch {
+    throw Object.assign(new Error("无法读取当前 DSH Profile 的插件状态，请在 DSH 插件管理器中检查 Film Studio 安装。"), { code: "DSH_PLUGIN_STATE_UNAVAILABLE" })
+  }
+  const bundle = Array.isArray(bundles) ? bundles.find(item => item?.name === PACKAGE_NAME) : null
+  if (!bundle?.installed || bundle.availability !== "profile" || bundle.official || !bundle.source || !bundle.version) {
+    throw Object.assign(new Error("当前 DSH Profile 中没有可更新的 Film Studio 安装，请先通过 DSH 插件管理器安装固定版本。"), { code: "DSH_PLUGIN_NOT_INSTALLED" })
+  }
+  if (bundle.readOnlyReason || bundle.removable !== true) {
+    throw Object.assign(new Error("DSH 插件管理器将此 Film Studio 安装标记为只读，无法安全更新。"), { code: "DSH_PLUGIN_NOT_REMOVABLE" })
+  }
+  const source = parseFilmStudioGitSource(bundle.source)
+  if (!source || source.kind !== "commit" || bundle.update !== "git") {
+    throw Object.assign(new Error("当前安装仍固定在版本标签。请通过 DSH 插件管理器手动安装一次最新正式版的完整 commit；之后自动更新会通过 DSH 官方插件管理器执行。"), { code: "DSH_PLUGIN_SOURCE_TAGGED" })
+  }
+  return { bundle, source }
+}
+
+export async function createManagedPluginUpdatePlan({
+  pluginManager,
+  repoSpec = "",
+  fetchImpl = globalThis.fetch,
+  execFileImpl = execFile,
+  now = Date.now,
+} = {}) {
+  const { bundle, source } = await readManagedFilmStudioBundle(pluginManager)
+  let target
+  if (repoSpec) {
+    const requested = parseGitHubRef(repoSpec)
+    if (!requested || requested.owner.toLowerCase() !== "ai-scarlett" || requested.repo.toLowerCase() !== "dsh-ai-film-studio") {
+      throw Object.assign(new Error("自动更新只允许使用 AI-Scarlett/dsh-ai-film-studio 的正式版本。"), { code: "UPDATE_SOURCE_MISMATCH" })
+    }
+    target = await updateTargetFromRepoSpec(repoSpec, fetchImpl, execFileImpl)
+  } else {
+    const release = await resolveLatestUpdate({ fetchImpl, execFileImpl, currentVersion: bundle.version })
+    target = {
+      spec: release.spec,
+      tag: release.tag,
+      version: release.version,
+      commit: release.commit,
+      latestRelease: release,
+    }
+  }
+  const versionOrder = compareStableVersions(target.version, bundle.version)
+  if (versionOrder === null || versionOrder <= 0 || !/^[a-f0-9]{40}$/iu.test(target.commit || "")) {
+    throw Object.assign(new Error(versionOrder === 0
+      ? `Film Studio 已是最新版本 v${bundle.version}。`
+      : "目标 Release 不是比当前安装更新的、带固定 commit 的正式版本。"), { code: versionOrder === 0 ? "UPDATE_UP_TO_DATE" : "INVALID_UPDATE_TARGET" })
+  }
+  const sourceCommit = source.ref
+  const id = randomUUID()
+  const createdAt = now()
+  const installSpec = `${DEFAULT_UPDATE_REPO}#${target.commit}`
+  const plan = {
+    id,
+    createdAt,
+    expiresAt: createdAt + UPDATE_PLAN_TTL_MS,
+    hostManaged: true,
+    target: {
+      ...target,
+      commit: target.commit.toLowerCase(),
+      installSpec,
+      currentVersion: bundle.version,
+      currentSource: bundle.source,
+      currentSourceCommit: sourceCommit,
+      currentEnabled: bundle.enabled === true,
+      currentUpdate: bundle.update || "",
+    },
+  }
+  plan.summary = {
+    planId: id,
+    currentVersion: bundle.version,
+    version: target.version,
+    tag: target.tag,
+    commit: plan.target.commit,
+    targetSpec: installSpec,
+    profiles: [{ name: "当前运行的 Profile", currentVersion: bundle.version }],
+    expiresAt: plan.expiresAt,
+  }
+  return plan
+}
+
+function managedOperationError(result, fallback) {
+  const code = result?.error?.code || result?.packageResult?.kind || "operation-error"
+  return Object.assign(new Error(`${fallback}（${code}）。请在 DSH 插件管理器查看安装结果。`), { code: "DSH_MANAGER_OPERATION_FAILED", managerCode: code })
+}
+
+function managedSuccess(change, expectedVersion) {
+  return Boolean(change && ["applied", "restart-required"].includes(change.application)
+    && (!change.version || change.version === expectedVersion))
+}
+
+export async function executeManagedPluginUpdate({
+  plan,
+  pluginManager,
+  fetchImpl = globalThis.fetch,
+  execFileImpl = execFile,
+  now = Date.now,
+} = {}) {
+  if (!plan?.hostManaged || typeof plan.id !== "string" || plan.expiresAt <= now()) {
+    throw Object.assign(new Error("插件更新计划已过期或无效，请重新检查并确认。"), { code: "UPDATE_PLAN_EXPIRED" })
+  }
+  const target = plan.target
+  if (!target?.installSpec || !/^\d+\.\d+\.\d+$/u.test(target.version || "") || !/^[a-f0-9]{40}$/iu.test(target.commit || "")) {
+    throw Object.assign(new Error("固定版本更新计划无效。"), { code: "INVALID_UPDATE_PLAN" })
+  }
+  if (target.latestRelease) {
+    const latest = await resolveLatestUpdate({ fetchImpl, execFileImpl, currentVersion: "" })
+    if (latest.tag !== target.tag || latest.version !== target.version || latest.commit !== target.commit) {
+      throw Object.assign(new Error("GitHub 正式版在确认后发生变化，请重新检查并确认更新计划。"), { code: "UPDATE_PLAN_STALE" })
+    }
+  } else if (await resolvePinnedCommit(target.spec, fetchImpl, execFileImpl) !== target.commit) {
+    throw Object.assign(new Error("固定 GitHub 引用已变化，请重新检查并确认更新计划。"), { code: "UPDATE_PLAN_STALE" })
+  }
+  const { bundle, source } = await readManagedFilmStudioBundle(pluginManager)
+  if (bundle.version !== target.currentVersion || bundle.source !== target.currentSource || (bundle.enabled === true) !== target.currentEnabled || (bundle.update || "") !== target.currentUpdate) {
+    throw Object.assign(new Error("当前 Profile 的插件状态在确认后发生变化，请重新检查并确认。"), { code: "UPDATE_PLAN_STALE" })
+  }
+  if (source.ref !== target.currentSourceCommit) {
+    throw Object.assign(new Error("当前安装源在确认后发生变化，请重新检查并确认。"), { code: "UPDATE_PLAN_STALE" })
+  }
+
+  const result = await pluginManager.updateBundle(PACKAGE_NAME, target.version, {
+    spec: target.installSpec,
+    requestId: plan.id,
+  })
+  if (!managedSuccess(result?.result, target.version)) {
+    if (result?.restore && !managedSuccess(result.restore, target.currentVersion)) {
+      throw Object.assign(new Error("更新失败，DSH 插件管理器也未能恢复原版本。请在插件管理器重新安装更新前版本。"), { code: "UPDATE_RECOVERY_REQUIRED" })
+    }
+    throw managedOperationError(result?.result, "DSH 插件管理器未完成更新")
+  }
+  return {
+    success: true,
+    targetSpec: target.installSpec,
+    release: { version: target.version, tag: target.tag, htmlUrl: target.latestRelease?.htmlUrl || "" },
+    results: [{
+      profile: "当前运行的 Profile",
+      updatedVersion: target.version,
+      commit: target.commit,
+      application: result.result.application,
+      restartRequired: result.result.application === "restart-required",
+    }],
+    note: "更新通过 DSH 官方插件管理器应用到当前运行的 Profile。",
+  }
+}
+
 function execPackageManager(execFileImpl, command, args, env, dshHome, timeoutMs, profileName, label) {
   return new Promise((resolve, reject) => {
     execFileImpl(command, args, {

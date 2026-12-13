@@ -631,6 +631,7 @@ export function apply(ctx, config = {}) {
       config: localMode ? { ...config, gatewayBaseUrl: "local" } : config,
       resolveToken: (current) => resolveToken(current),
       connection: webCtx.connection,
+      pluginManager: webCtx.get?.("pluginManager"),
       gateway: localMode ? localBackend : undefined,
       localMode,
       logger: webCtx.logger ?? ctx.logger,
@@ -657,6 +658,7 @@ export function apply(ctx, config = {}) {
       requestBody: "buffered",
       fetch: createPluginUpdateFetchHandler({
         config,
+        pluginManager: updateCtx.get?.("pluginManager"),
         logger: updateCtx.logger ?? ctx.logger,
       }),
     })

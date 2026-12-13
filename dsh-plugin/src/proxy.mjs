@@ -11,7 +11,15 @@
  */
 
 import { callGateway, callGatewayRaw, findTool, toolCatalog, timeoutForTool } from "./gateway-client.mjs"
-import { createPluginUpdatePlan, DEFAULT_UPDATE_REPO, executePluginUpdate, readPluginVersion, resolveLatestUpdate } from "./updater.mjs"
+import {
+  createManagedPluginUpdatePlan,
+  createPluginUpdatePlan,
+  DEFAULT_UPDATE_REPO,
+  executeManagedPluginUpdate,
+  executePluginUpdate,
+  readPluginVersion,
+  resolveLatestUpdate,
+} from "./updater.mjs"
 import { authorizeOwnerRequest } from "./request-auth.mjs"
 
 // Version of the code actually running in Host memory. Re-reading package.json
@@ -120,9 +128,16 @@ export function createProxyHandler({
   longTimeoutMs = 180000,
   readVersion = readPluginVersion,
   loadedVersion = LOADED_VERSION,
-  updatePlugin = executePluginUpdate,
-  createUpdatePlan = createPluginUpdatePlan,
+  pluginManager,
+  updatePlugin,
+  createUpdatePlan,
 } = {}) {
+  const planUpdate = createUpdatePlan || (pluginManager ? createManagedPluginUpdatePlan : createPluginUpdatePlan)
+  const applyUpdate = updatePlugin || (pluginManager
+    ? options => options.plan?.hostManaged
+      ? executeManagedPluginUpdate({ ...options, pluginManager })
+      : executePluginUpdate(options)
+    : executePluginUpdate)
   const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const options = {
     allowRemote: config.allowRemoteGateway === true,
@@ -258,7 +273,7 @@ export function createProxyHandler({
       return
     }
     try {
-      const result = await updatePlugin({ plan, fetchImpl })
+      const result = await applyUpdate({ plan, fetchImpl, pluginManager })
       json(res, 200, { ok: true, result })
     } catch (error) {
       logger?.warn?.(`film-studio proxy: plugin update failed: ${error?.message || error}`)
@@ -282,7 +297,7 @@ export function createProxyHandler({
           try {
             const now = Date.now()
             for (const [id, plan] of pendingUpdatePlans) if (plan.expiresAt <= now) pendingUpdatePlans.delete(id)
-            const plan = await createUpdatePlan({ repoSpec: config.updateRepo || "", fetchImpl })
+            const plan = await planUpdate({ repoSpec: config.updateRepo || "", fetchImpl, pluginManager })
             pendingUpdatePlans.set(plan.id, plan)
             while (pendingUpdatePlans.size > 8) pendingUpdatePlans.delete(pendingUpdatePlans.keys().next().value)
             json(res, 200, { ok: true, result: plan.summary })
@@ -347,12 +362,19 @@ export function createProxyHandler({
  */
 export function createPluginUpdateFetchHandler({
   config = {},
+  pluginManager,
   fetchImpl = fetch,
   logger,
-  createUpdatePlan = createPluginUpdatePlan,
-  updatePlugin = executePluginUpdate,
+  createUpdatePlan,
+  updatePlugin,
   now = Date.now,
 } = {}) {
+  const planUpdate = createUpdatePlan || (pluginManager ? createManagedPluginUpdatePlan : createPluginUpdatePlan)
+  const applyUpdate = updatePlugin || (pluginManager
+    ? options => options.plan?.hostManaged
+      ? executeManagedPluginUpdate({ ...options, pluginManager })
+      : executePluginUpdate(options)
+    : executePluginUpdate)
   const pendingUpdatePlans = new Map()
   const headers = {
     "content-type": "application/json; charset=utf-8",
@@ -370,7 +392,7 @@ export function createPluginUpdateFetchHandler({
         for (const [id, plan] of pendingUpdatePlans) {
           if (plan.expiresAt <= timestamp) pendingUpdatePlans.delete(id)
         }
-        const plan = await createUpdatePlan({ repoSpec: config.updateRepo || "", fetchImpl })
+        const plan = await planUpdate({ repoSpec: config.updateRepo || "", fetchImpl, pluginManager })
         pendingUpdatePlans.set(plan.id, plan)
         while (pendingUpdatePlans.size > 8) pendingUpdatePlans.delete(pendingUpdatePlans.keys().next().value)
         return respond(200, { ok: true, result: plan.summary })
@@ -409,7 +431,7 @@ export function createPluginUpdateFetchHandler({
       return respond(409, { ok: false, error: { code: "UPDATE_PLAN_NOT_FOUND", message: "该更新计划已用过或已过期，请重新检查版本并确认。" } })
     }
     try {
-      const result = await updatePlugin({ plan, fetchImpl })
+      const result = await applyUpdate({ plan, fetchImpl, pluginManager })
       return respond(200, { ok: true, result })
     } catch (error) {
       logger?.warn?.(`film-studio updater: install failed: ${error?.message || error}`)
