@@ -16,6 +16,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm pack --dry-run
+      - run: npm run release:artifact
       - run: npm run verify:release:artifact
   windows-node:
     runs-on: windows-latest
@@ -29,6 +30,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm pack --dry-run
+      - run: npm run release:artifact
       - run: npm run verify:release:artifact
       - run: npm run test:updater
   python:

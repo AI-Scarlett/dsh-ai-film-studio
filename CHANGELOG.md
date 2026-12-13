@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+
+- Publish the 0.11 production-quality update as a fixed, checksummed DSH Bundle release.
+- Build the release archive and manifest in Linux and Windows CI before verifying them, so clean checkouts do not fail because generated artifacts are absent.
+
 ## 0.11.0
 
 - **Baseline Quality Repair**: Repaired all 37 pre-existing Node test failures on the v0.10.37 baseline across `llm.mjs`, `shot-contract.mjs`, `ai.mjs`, `validate-shot.mjs`, `continuity-state.mjs`, `vendor-capabilities.mjs`, `video-prompt-compiler.mjs`, `storyboard-routes.mjs`, `prompt-body.mjs`, `intent-rules.mjs`, `delivery-gate.mjs`, and `vendor-selector.mjs` without removing tests or weakening gates.
