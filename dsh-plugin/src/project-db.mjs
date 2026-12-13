@@ -124,9 +124,23 @@ CREATE TABLE IF NOT EXISTS prompt_compile_cache (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS run_metrics_project_created ON run_metrics(project_id,created_at);
+CREATE TABLE IF NOT EXISTS rework_records (
+  rework_id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  issue_id TEXT NOT NULL DEFAULT '',
+  artifact_id TEXT NOT NULL,
+  shot_id TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL,
+  scope TEXT NOT NULL DEFAULT 'artifact',
+  before_version INTEGER NOT NULL DEFAULT 0,
+  after_version INTEGER NOT NULL DEFAULT 0,
+  reaudit_status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS rework_project_created ON rework_records(project_id,created_at DESC);
 `
 
-const LATEST_SCHEMA_VERSION = 6
+const LATEST_SCHEMA_VERSION = 7
 const MAX_ARTIFACT_VERSIONS = 20
 
 function ensureColumn(db, table, column, definition) {
@@ -171,6 +185,28 @@ const MIGRATIONS = {
       normalize.run(JSON.stringify(project), row.project_id)
     }
   },
+  7: (db) => {
+    for (const [column, definition] of Object.entries({
+      role_id: "TEXT NOT NULL DEFAULT ''",
+      shot_id: "TEXT NOT NULL DEFAULT ''",
+      cache_hit: "INTEGER NOT NULL DEFAULT 0",
+      rework_count: "INTEGER NOT NULL DEFAULT 0",
+    })) ensureColumn(db, "run_metrics", column, definition)
+    db.exec(`CREATE TABLE IF NOT EXISTS rework_records (
+      rework_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      issue_id TEXT NOT NULL DEFAULT '',
+      artifact_id TEXT NOT NULL,
+      shot_id TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'artifact',
+      before_version INTEGER NOT NULL DEFAULT 0,
+      after_version INTEGER NOT NULL DEFAULT 0,
+      reaudit_status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS rework_project_created ON rework_records(project_id,created_at DESC);`)
+  },
 }
 
 export function normalizeProjectAssets(value) {
@@ -202,10 +238,25 @@ export function transaction(db, apply) {
   }
 }
 
+export function classifyDbError(error) {
+  const raw = String(error?.code || "") + " " + String(error?.errstr || "") + " " + String(error?.message || error || "")
+  if (/SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked|busy/i.test(raw)) {
+    return { code: "DB_LOCKED", retryable: true, message: String(error?.message || "SQLite 数据库被锁定") }
+  }
+  if (/EACCES|EPERM|EROFS|SQLITE_READONLY|SQLITE_PERM|permission denied|readonly/i.test(raw)) {
+    return { code: "DB_PERMISSION_DENIED", retryable: false, message: String(error?.message || "SQLite 数据库目录或文件无读写权限") }
+  }
+  if (/SQLITE_CORRUPT|SQLITE_NOTADB|malformed|file is not a database|corrupt/i.test(raw)) {
+    return { code: "DB_CORRUPT", retryable: false, message: String(error?.message || "SQLite 数据库文件已损坏") }
+  }
+  return { code: "DB_INIT_FAILED", retryable: false, message: String(error?.message || "SQLite 数据库初始化失败") }
+}
+
 export function openProjectDb(dataDir) {
-  mkdirSync(dataDir, { recursive: true })
-  const db = new DatabaseSync(join(dataDir, "film-studio.sqlite"))
+  let db = null
   try {
+    mkdirSync(dataDir, { recursive: true })
+    db = new DatabaseSync(join(dataDir, "film-studio.sqlite"))
     db.exec("PRAGMA busy_timeout=5000")
     transaction(db, () => {
       db.exec(PROJECT_DB_SCHEMA)
@@ -222,8 +273,14 @@ export function openProjectDb(dataDir) {
     })
     return db
   } catch (error) {
-    db.close()
-    throw error
+    try { db?.close() } catch { /* ignore */ }
+    const classified = classifyDbError(error)
+    throw Object.assign(new Error(`[${classified.code}] ${classified.message}`), {
+      code: classified.code,
+      retryable: classified.retryable,
+      db_error: classified,
+      cause: error,
+    })
   }
 }
 
@@ -413,10 +470,41 @@ export function persistProjectArtifacts(db, project) {
   return snapshots
 }
 
-export function invalidateDependents(db, projectId, artifactId, newVersion, { dialogueOnly = false } = {}) {
+const FIELD_INVALIDATION_SCOPE = Object.freeze({
+  dialogue: new Set(["screenplay_review", "performance_bible", "performance_plan", "audio_plan", "video_prompts", "compiled_prompts", "qc_report", "delivery_gate", "production_pack"]),
+  lines: new Set(["screenplay_review", "performance_bible", "performance_plan", "audio_plan", "video_prompts", "compiled_prompts", "qc_report", "delivery_gate", "production_pack"]),
+  voice: new Set(["audio_plan", "video_prompts", "compiled_prompts", "delivery_gate", "production_pack"]),
+  audio: new Set(["audio_plan", "video_prompts", "compiled_prompts", "delivery_gate", "production_pack"]),
+  sfx: new Set(["audio_plan", "video_prompts", "compiled_prompts", "delivery_gate", "production_pack"]),
+  music: new Set(["audio_plan", "video_prompts", "compiled_prompts", "delivery_gate", "production_pack"]),
+  lighting: new Set(["camera_plan", "image_prompts", "frame_images", "video_prompts", "compiled_prompts", "qc_report", "delivery_gate", "production_pack"]),
+  color: new Set(["camera_plan", "image_prompts", "frame_images", "video_prompts", "compiled_prompts", "qc_report", "delivery_gate", "production_pack"]),
+  camera: new Set(["camera_plan", "image_prompts", "frame_images", "video_prompts", "compiled_prompts", "qc_report", "delivery_gate", "production_pack"]),
+  lens: new Set(["camera_plan", "image_prompts", "frame_images", "video_prompts", "compiled_prompts", "qc_report", "delivery_gate", "production_pack"]),
+  performance: new Set(["performance_bible", "performance_plan", "video_prompts", "compiled_prompts", "qc_report", "delivery_gate", "production_pack"]),
+  expression: new Set(["performance_bible", "performance_plan", "video_prompts", "compiled_prompts", "qc_report", "delivery_gate", "production_pack"]),
+  props: new Set(["visual_assets", "image_prompts", "frame_images", "video_prompts", "compiled_prompts", "continuity_report", "qc_report", "delivery_gate", "production_pack"]),
+  costume: new Set(["visual_assets", "image_prompts", "frame_images", "video_prompts", "compiled_prompts", "continuity_report", "qc_report", "delivery_gate", "production_pack"]),
+  appearance: new Set(["visual_assets", "image_prompts", "frame_images", "video_prompts", "compiled_prompts", "continuity_report", "qc_report", "delivery_gate", "production_pack"]),
+})
+
+function resolveFieldInvalidationScope(changedFields = []) {
+  const fields = (Array.isArray(changedFields) ? changedFields : []).map(f => String(f || "").trim().toLowerCase()).filter(Boolean)
+  if (!fields.length) return null
+  const scoped = new Set()
+  for (const field of fields) {
+    const targets = FIELD_INVALIDATION_SCOPE[field]
+    if (!targets) return null
+    for (const target of targets) scoped.add(target)
+  }
+  return scoped
+}
+
+export function invalidateDependents(db, projectId, artifactId, newVersion, { dialogueOnly = false, changedFields = [] } = {}) {
   const invalidated = []
   const visited = new Set([artifactId])
   const queue = [{ id: artifactId, version: newVersion }]
+  const allowedTargets = resolveFieldInvalidationScope(changedFields)
 
   while (queue.length > 0) {
     const current = queue.shift()
@@ -431,22 +519,25 @@ export function invalidateDependents(db, projectId, artifactId, newVersion, { di
     )
     for (const row of rows) {
       if (dialogueOnly && row.artifact_id === "visual_assets") continue
-      db.prepare(`UPDATE artifact_dependencies SET status='stale'
-        WHERE project_id=? AND artifact_id=? AND version=? AND depends_on_id=?`).run(
-        projectId, row.artifact_id, row.version, current.id,
-      )
-      const latestRow = db.prepare("SELECT version, document FROM artifacts WHERE project_id=? AND artifact_id=? ORDER BY version DESC LIMIT 1").get(projectId, row.artifact_id)
-      if (latestRow) {
-        const doc = JSON.parse(latestRow.document)
-        doc.status = "stale"
-        doc.quality = { ...doc.quality, review_status: "stale", invalidated_by: current.id }
-        doc.updated_at = new Date().toISOString()
-        db.prepare("UPDATE artifacts SET status='stale', document=?, updated_at=? WHERE project_id=? AND artifact_id=? AND version=?")
-          .run(JSON.stringify(doc), doc.updated_at, projectId, row.artifact_id, latestRow.version)
+      const shouldInvalidate = !allowedTargets || allowedTargets.has(row.artifact_id)
+      if (shouldInvalidate) {
+        db.prepare(`UPDATE artifact_dependencies SET status='stale'
+          WHERE project_id=? AND artifact_id=? AND version=? AND depends_on_id=?`).run(
+          projectId, row.artifact_id, row.version, current.id,
+        )
+        const latestRow = db.prepare("SELECT version, document FROM artifacts WHERE project_id=? AND artifact_id=? ORDER BY version DESC LIMIT 1").get(projectId, row.artifact_id)
+        if (latestRow) {
+          const doc = JSON.parse(latestRow.document)
+          doc.status = "stale"
+          doc.quality = { ...doc.quality, review_status: "stale", invalidated_by: current.id, invalidated_fields: changedFields.length ? changedFields : undefined }
+          doc.updated_at = new Date().toISOString()
+          db.prepare("UPDATE artifacts SET status='stale', document=?, updated_at=? WHERE project_id=? AND artifact_id=? AND version=?")
+            .run(JSON.stringify(doc), doc.updated_at, projectId, row.artifact_id, latestRow.version)
+        }
+        if (!invalidated.includes(row.artifact_id)) invalidated.push(row.artifact_id)
       }
       if (!visited.has(row.artifact_id)) {
         visited.add(row.artifact_id)
-        invalidated.push(row.artifact_id)
         queue.push({ id: row.artifact_id, version: null })
       }
     }
@@ -505,7 +596,7 @@ export function saveArtifact(db, artifact, options = {}) {
   return transaction(db, () => insertArtifact(db, artifact, options))
 }
 
-function insertArtifact(db, artifact, { dialogueOnly = false } = {}) {
+function insertArtifact(db, artifact, { dialogueOnly = false, changedFields = [] } = {}) {
   const projectId = String(artifact?.project_id || "")
   const artifactId = String(artifact?.artifact_id || "")
   const version = Number(artifact?.version || 1)
@@ -529,7 +620,7 @@ function insertArtifact(db, artifact, { dialogueOnly = false } = {}) {
   }
   pruneOldArtifactVersions(db, projectId, artifactId)
   const invalidated = version > 1
-    ? invalidateDependents(db, projectId, artifactId, version, { dialogueOnly })
+    ? invalidateDependents(db, projectId, artifactId, version, { dialogueOnly, changedFields })
     : []
   return { changes: tx.changes, input_hash: hash, invalidated }
 }
@@ -646,8 +737,8 @@ export function recordRunMetric(db, metric) {
   const estimatedTokens = tokenCountStatus === "estimated" ? Number(metric.estimated_tokens) : null
   const observedCost = costStatus === "observed" ? Number(metric.observed_cost_usd ?? metric.cost_usd) : null
   const estimatedCost = costStatus === "estimated" ? Number(metric.estimated_cost_usd) : null
-  db.prepare(`INSERT INTO run_metrics (metric_id, project_id, stage, vendor, genre, modality, status, input_chars, output_chars, elapsed_ms, retries, tokens_used, cost_usd, compile_ms, compression_ratio, compile_failed, audit_blocked, formal_passed, created_at, observed_tokens, estimated_tokens, token_count_status, tokenizer_id, observed_cost_usd, estimated_cost_usd, cost_status, pricing_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  db.prepare(`INSERT INTO run_metrics (metric_id, project_id, stage, vendor, genre, modality, status, input_chars, output_chars, elapsed_ms, retries, tokens_used, cost_usd, compile_ms, compression_ratio, compile_failed, audit_blocked, formal_passed, created_at, observed_tokens, estimated_tokens, token_count_status, tokenizer_id, observed_cost_usd, estimated_cost_usd, cost_status, pricing_id, role_id, shot_id, cache_hit, rework_count)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(
       id,
       metric.project_id || "__unattributed__",
@@ -676,11 +767,15 @@ export function recordRunMetric(db, metric) {
       estimatedCost,
       costStatus,
       String(metric.pricing_id || ""),
+      String(metric.role_id || ""),
+      String(metric.shot_id || ""),
+      metric.cache_hit ? 1 : 0,
+      Number(metric.rework_count || 0),
     )
   return id
 }
 
-export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "", modality = "", since = "" } = {}) {
+export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "", modality = "", roleId = "", since = "" } = {}) {
   const rows = db.prepare(`SELECT stage, status, COUNT(*) AS count,
     AVG(input_chars) AS avg_input_chars,
     AVG(output_chars) AS avg_output_chars,
@@ -698,11 +793,48 @@ export function summarizeRunMetrics(db, { projectId = "", vendor = "", genre = "
     AVG(compression_ratio) AS avg_compression_ratio,
     AVG(compile_failed) AS compile_failure_rate,
     AVG(audit_blocked) AS audit_block_rate,
-    AVG(formal_passed) AS formal_delivery_pass_rate
-    FROM run_metrics WHERE (?='' OR project_id=?) AND (?='' OR vendor=?) AND (?='' OR genre=?) AND (?='' OR modality=?)
+    AVG(formal_passed) AS formal_delivery_pass_rate,
+    AVG(cache_hit) AS cache_hit_rate,
+    SUM(rework_count) AS total_rework_count
+    FROM run_metrics WHERE (?='' OR project_id=?) AND (?='' OR vendor=?) AND (?='' OR genre=?) AND (?='' OR modality=?) AND (?='' OR role_id=?)
       AND created_at>=?
-    GROUP BY stage, status`).all(projectId, projectId, vendor, vendor, genre, genre, modality, modality, since)
+    GROUP BY stage, status`).all(projectId, projectId, vendor, vendor, genre, genre, modality, modality, roleId, roleId, since)
   return rows
+}
+
+export function recordRework(db, record = {}) {
+  const reworkId = String(record.rework_id || randomUUID())
+  const projectId = String(record.project_id || "")
+  const artifactId = String(record.artifact_id || "")
+  const reason = String(record.reason || "").trim()
+  if (!projectId || !artifactId || !reason) {
+    throw new Error("rework record requires project_id, artifact_id, and reason")
+  }
+  const createdAt = record.created_at || new Date().toISOString()
+  const row = {
+    rework_id: reworkId,
+    project_id: projectId,
+    issue_id: String(record.issue_id || ""),
+    artifact_id: artifactId,
+    shot_id: String(record.shot_id || ""),
+    reason,
+    scope: String(record.scope || "artifact"),
+    before_version: Number(record.before_version || 0),
+    after_version: Number(record.after_version || 0),
+    reaudit_status: String(record.reaudit_status || "pending"),
+    created_at: createdAt,
+  }
+  db.prepare(`INSERT INTO rework_records (rework_id, project_id, issue_id, artifact_id, shot_id, reason, scope, before_version, after_version, reaudit_status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(row.rework_id, row.project_id, row.issue_id, row.artifact_id, row.shot_id, row.reason, row.scope, row.before_version, row.after_version, row.reaudit_status, row.created_at)
+  return row
+}
+
+export function listReworkRecords(db, { projectId = "", artifactId = "", shotId = "", reauditStatus = "" } = {}) {
+  return db.prepare(`SELECT rework_id, project_id, issue_id, artifact_id, shot_id, reason, scope, before_version, after_version, reaudit_status, created_at
+    FROM rework_records
+    WHERE (?='' OR project_id=?) AND (?='' OR artifact_id=?) AND (?='' OR shot_id=?) AND (?='' OR reaudit_status=?)
+    ORDER BY created_at DESC`).all(projectId, projectId, artifactId, artifactId, shotId, shotId, reauditStatus, reauditStatus)
 }
 
 export function getPromptCompileCache(db, cacheKey) {

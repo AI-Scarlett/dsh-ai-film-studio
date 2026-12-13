@@ -1,7 +1,9 @@
 import { POSTURES,MOVES } from "./intent-rules.mjs"
 import { PHYSICAL_FIELDS } from "../rules-config.mjs"
 
-const internal = /@R\d+|@?(?:CH|CHAR|BG|PROP|SCENE|SC|SHOT|ACT|ASSET|CHARACTER|OBJ|BEAT|VOICE)_[a-z\d_-]+|@(?:char|prop|scene)\d+|\b[A-Z]\d+\b/iu
+const internalCaseInsensitive = /@R\d+|@?(?:CH|CHAR|BG|PROP|SCENE|SC|SHOT|ACT|ASSET|CHARACTER|OBJ|BEAT|VOICE)_[a-z\d_-]+|@(?:char|prop|scene)\d+/iu
+const internalUppercaseId = /\b[A-Z]\d+\b/u
+const isInternalId = (value) => internalCaseInsensitive.test(value) || internalUppercaseId.test(value)
 const cleanId = id => String(id || "").replace(/^@/,"")
 const flat = value => value == null ? "" : typeof value === "object" ? Object.values(value).map(flat).filter(Boolean).join("，") : String(value).trim()
 const lexicon = {
@@ -22,7 +24,7 @@ export function resolver(shot,assets,lang) {
   const labels = new Map()
   for (const row of [...(assets.characters || []),...(assets.scenes || []),...(assets.props || []),...(shot.cast || []),...(shot.subjects || []),...(shot.reference_images || []),...(shot.prop_states || [])]) {
     const label=String(row.name || row.display_name || "").trim()
-    if (!label || internal.test(label)) continue
+    if (!label || isInternalId(label)) continue
     for (const key of [row.asset_id,row.character_id,row.scene_id,row.prop_id,row.id].filter(Boolean)) labels.set(cleanId(key),label)
   }
   const ordered = [...labels].sort(([a],[b])=>b.length-a.length)
@@ -34,7 +36,7 @@ export function resolver(shot,assets,lang) {
       result=result.replace(new RegExp("(?<![a-zA-Z0-9_])@?"+safe+"(?![a-zA-Z0-9_])","gu"),()=>label)
     }
     if (lang==="zh") {
-      result=result.replace(/\b([a-z]+(?:_[a-z]+)+)\b/giu,token=>{
+      result=result.replace(/\b([a-z]+(?:_[a-z]+)+)\b/gu,token=>{
         const normalized=token.toLowerCase()
         if (Object.hasOwn(lexicon,normalized)) return lexicon[normalized]
         return token.replaceAll("_"," ")
@@ -54,7 +56,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
   for (const [i,subject] of (shot.subjects || []).entries()) {
     const id=subject.asset_id || subject.id
     const label=render(subject.name || id)
-    if (!label || internal.test(label) || !subject.name && label===id || named.has(label)) {errors.push("主体缺少唯一可读名称 "+id); continue}
+    if (!label || isInternalId(label) || !subject.name && label===id || named.has(label)) {errors.push("主体缺少唯一可读名称 "+id); continue}
     named.add(label)
     const refs=references.filter(r=>cleanId(r.character_id || r.asset_id)===cleanId(id)).map(r=>r.label)
     if (/^@?BG_/i.test(id) && !refs.length) errors.push("背景人物没有已绑定的独立参考图")
@@ -121,7 +123,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
 }
 export function forbiddenBody(text) {
   const errors=[]
-  if (internal.test(text) || /(?:shot_id|action_id|actor_id|start_state|end_state|camera_motion|moving_parts|held_props|body_part|state_after|reference_images|global_env_lock)\b/iu.test(text)) errors.push("正文含内部 ID 或字段名")
+  if (isInternalId(text) || /(?:shot_id|action_id|actor_id|start_state|end_state|camera_motion|moving_parts|held_props|body_part|state_after|reference_images|global_env_lock)\b/iu.test(text)) errors.push("正文含内部 ID 或字段名")
   if (/不变|同位置|如前|同上|已截断|裁剪提示|truncated|\d+(?:\.\d+)?\s*[%％]|。。|\.\./iu.test(text)) errors.push("正文含占位、截断、百分比或双句号")
   return errors
 }

@@ -56,12 +56,15 @@ function runCase(item) {
   for (const phrase of expectation.forbidden_terms || []) if (prompt.includes(phrase)) failures.push(`forbidden term is present: ${phrase}`)
   return {
     case_id: item.case_id,
+    category: item.category || "uncategorized",
     source_ref: item.source_ref || null,
     pass: failures.length === 0,
     compiler_status: compiled.status,
     executability: {
       executable: audit.executable === true,
       score: Number.isFinite(Number(audit.score)) ? Number(audit.score) : null,
+      prompt_quality_score: Number.isFinite(Number(audit.prompt_quality_score)) ? Number(audit.prompt_quality_score) : null,
+      execution_feasibility_score: Number.isFinite(Number(audit.execution_feasibility_score)) ? Number(audit.execution_feasibility_score) : null,
       dimensions: audit.dimensions || [],
       blocker_types: [...blockers],
       prompt_fingerprint: audit.prompt_fingerprint || null,
@@ -73,19 +76,50 @@ function runCase(item) {
   }
 }
 
+function summarizeByCategory(cases) {
+  const buckets = new Map()
+  for (const item of cases) {
+    const key = item.category || "uncategorized"
+    if (!buckets.has(key)) buckets.set(key, [])
+    buckets.get(key).push(item)
+  }
+  const result = {}
+  for (const [category, items] of buckets.entries()) {
+    const passed = items.filter(c => c.pass).length
+    const pqScores = items.map(c => c.executability.prompt_quality_score).filter(v => Number.isFinite(v))
+    const efScores = items.map(c => c.executability.execution_feasibility_score).filter(v => Number.isFinite(v))
+    result[category] = {
+      total: items.length,
+      passed,
+      failed: items.length - passed,
+      pass_rate: items.length ? Number((passed / items.length).toFixed(4)) : 0,
+      avg_prompt_quality_score: pqScores.length ? Number((pqScores.reduce((a, b) => a + b, 0) / pqScores.length).toFixed(2)) : null,
+      avg_execution_feasibility_score: efScores.length ? Number((efScores.reduce((a, b) => a + b, 0) / efScores.length).toFixed(2)) : null,
+    }
+  }
+  return result
+}
+
 const options = args(process.argv.slice(2))
 const inputPath = resolve(options.input)
 const document = JSON.parse(await readFile(inputPath, "utf8"))
 validateDocument(document)
 const cases = document.cases.map(runCase)
+const passed = cases.filter(item => item.pass).length
+const pqAll = cases.map(c => c.executability.prompt_quality_score).filter(v => Number.isFinite(v))
+const efAll = cases.map(c => c.executability.execution_feasibility_score).filter(v => Number.isFinite(v))
 const report = {
   schema_version: 1,
   benchmark_id: document.benchmark_id,
   compiler_version: PROMPT_COMPILER_VERSION,
   generated_at: new Date().toISOString(),
   case_count: cases.length,
-  passed: cases.filter(item => item.pass).length,
-  failed: cases.filter(item => !item.pass).length,
+  passed,
+  failed: cases.length - passed,
+  pass_rate: cases.length ? Number((passed / cases.length).toFixed(4)) : 0,
+  avg_prompt_quality_score: pqAll.length ? Number((pqAll.reduce((a, b) => a + b, 0) / pqAll.length).toFixed(2)) : null,
+  avg_execution_feasibility_score: efAll.length ? Number((efAll.reduce((a, b) => a + b, 0) / efAll.length).toFixed(2)) : null,
+  by_category: summarizeByCategory(cases),
   cases,
 }
 const serialized = `${JSON.stringify(report, null, 2)}\n`

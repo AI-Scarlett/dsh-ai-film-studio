@@ -52,7 +52,7 @@ test("model compilation keeps reference assets and blocks an unsupported duratio
 })
 
 test("production pack exports csv from the same prompt source", () => {
-  const pack = buildProductionPack({ project_id: "p", name: "片", shots: [{ shot_id: "S1", action: "推门", dialogue: "走。" }] })
+  const pack = buildProductionPack({ project_id: "p", name: "片", shots: [{ shot_id: "S1", action: "推门", dialogue: "走。" }] }, "happywan@replicate", { modality: "t2v" })
   const csv = renderPackCsv(pack)
   assert.match(csv, /S1,,t2v,happywan@replicate/)
   assert.doesNotMatch(csv, /NaN/)

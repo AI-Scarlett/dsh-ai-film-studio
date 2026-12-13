@@ -65,7 +65,7 @@ function makeFormalProject({ modality = "t2v", shots = null, frameImages = [] } 
     s.field_sources={action:{source_role:"04",source_version:1}}
   }
   const compiled = shotList.map((s) => {
-    const item=compileShotPrompt(s,{vendor:"happywan@replicate",modality})
+    const item=compileShotPrompt(s,{vendor:"happywan@replicate",modality,frameImages})
     item.semantic_review={status:"passed",fingerprint:"test",model:"mock"}
     item.asset_delivery={ready:true}
     for (const asset of item.asset_manifest) asset.delivery={status:"verified",expires_at:"2099-12-31T00:00:00Z"}
@@ -173,7 +173,7 @@ test("P0-02 & P0-03: delivery-gate allows formal t2v without keyframes, blocks s
   project.story_development.bible.visual_events = project.story_development.bible.visual_events.slice(0, 1)
   const t2vGate = evaluateDeliveryGate(project, compiled, { modality: "t2v" })
   assert.equal(t2vGate.status, "ready", JSON.stringify(t2vGate))
-  assert.equal(t2vGate.pack_kind, "formal")
+  assert.equal(t2vGate.pack_kind, "formal_api_request_package")
 
   const startEndGate = evaluateDeliveryGate(project, compiled, { modality: "start_end" })
   assert.equal(startEndGate.status, "blocked")
@@ -252,7 +252,7 @@ test("P1 (3.5/3.6/4.x): unified prompt measurement, HappyWan -1 & Seedance auto,
 test("P1 (Ch 6): multiview content inspection, view-derived roles, empty lock table warning, same-name scene ambiguity", () => {
   const sheet = inspectReferenceAsset({ asset_id: "A1", asset_type: "reference_image", width: 2560, height: 1024, reference_views: ["front", "side", "back"] })
   assert.equal(sheet.is_multiview, true)
-  assert.equal(sheet.split_items.length, 0)
+  assert.equal(sheet.split_items.length, 3)
   assert.equal(deriveReferenceRole({ view: "side" }, "char"), "identity_side")
   assert.equal(deriveReferenceRole({}, "char"), "")
 
@@ -305,7 +305,7 @@ test("P2 (Ch 7): 19 artifact types, recursive invalidation on screenplay v2, dia
 
     const cov = buildEventCoverageMatrix({
       visual_events: validBible().visual_events,
-      shots: [{ shot_id: "SHOT_001", event_id: "EV_01", character_ids: ["C1"], scene_id: "SCENE_01", action: "Lin points toward the closed door" }],
+      shots: [{ shot_id: "SHOT_001", event_id: "EV_01", character_ids: ["C1"], scene_id: "SCENE_01", action: "Lin points toward the closed door", start_state: { door: "closed" }, end_state: { door: "closed" } }],
       knownAssets: project.assets,
     })
     assert.equal(cov.ok, false)
@@ -363,15 +363,15 @@ test("P3 (Ch 8): job interruption recovery, generation feedback loop, extended m
       shot.end_state.characters.C1.right_hand = "pointing at the closed door"
     }
     const frames = tenShots.flatMap((s) => [
-      { shot_id: s.shot_id, boundary: "start", file: frameFile, sha256: sha, mime_type: "image/png", bytes: pngBytes.length, width: 1024, height: 1024, file_verified: true, review_status: "approved" },
-      { shot_id: s.shot_id, boundary: "end", file: frameFile, sha256: sha, mime_type: "image/png", bytes: pngBytes.length, width: 1024, height: 1024, file_verified: true, review_status: "approved" },
+      { shot_id: s.shot_id, boundary: "start", version: 1, file: frameFile, sha256: sha, mime_type: "image/png", bytes: pngBytes.length, width: 1024, height: 1024, file_verified: true, review_status: "approved" },
+      { shot_id: s.shot_id, boundary: "end", version: 1, file: frameFile, sha256: sha, mime_type: "image/png", bytes: pngBytes.length, width: 1024, height: 1024, file_verified: true, review_status: "approved" },
     ])
 
     for (const modality of ["t2v", "i2v", "start_end"]) {
       const { project, compiled } = makeFormalProject({ modality, shots: tenShots.map((s) => ({ ...s, ai_mode: modality })), frameImages: modality === "t2v" ? [] : frames })
       const gate = evaluateDeliveryGate(project, compiled, { modality })
       assert.equal(gate.status, "ready", `standard 10-shot project failed for ${modality}: ${JSON.stringify(gate)}`)
-      assert.equal(gate.pack_kind, "formal")
+      assert.equal(gate.pack_kind, "formal_api_request_package")
     }
   } finally {
     db?.close()

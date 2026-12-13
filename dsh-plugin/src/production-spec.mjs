@@ -5,8 +5,78 @@
 import { createHash } from "node:crypto"
 
 export const PRODUCTION_SPEC_VERSION = "1.0.0"
-export const PRODUCTION_RULES_VERSION = "1.1.0"
-export const PROMPT_COMPILER_VERSION = "2.2.0"
+export const PRODUCTION_RULES_VERSION = "1.2.0"
+export const PROMPT_COMPILER_VERSION = "2.3.0"
+
+export const FIELD_LOCKS = Object.freeze({
+  plot_lock: Object.freeze({
+    id: "plot_lock",
+    label: "剧情事实锁",
+    fields: ["visual_events", "five_act_narrative", "ending", "core_conflict", "event_id", "beat_id"],
+    description: "已锁定的核心剧情事件、结局与因果链，下游无变更单严禁改写。",
+  }),
+  character_identity_lock: Object.freeze({
+    id: "character_identity_lock",
+    label: "人物身份锁",
+    fields: ["character_id", "name", "ethnicity", "appearance", "visual_dna_locked", "voice_profile", "relationships"],
+    description: "人物稳定 ID、外貌 DNA、声纹与核心人物关系，下游不得漂移或覆盖。",
+  }),
+  visual_asset_lock: Object.freeze({
+    id: "visual_asset_lock",
+    label: "视觉资产锁",
+    fields: ["asset_id", "sha256", "reference_views", "anchors", "era_env_lock", "visual_tone"],
+    description: "已审批视觉资产、参考视图与时代视觉锁，未经重新审批不得替换。",
+  }),
+  prop_lock: Object.freeze({
+    id: "prop_lock",
+    label: "道具状态锁",
+    fields: ["prop_id", "physical_material", "initial_state", "holder", "prop_states"],
+    description: "道具稳定 ID、材质属性与跨镜持有人链，不得凭空改变或丢弃。",
+  }),
+  narrative_intent_lock: Object.freeze({
+    id: "narrative_intent_lock",
+    label: "叙事意图锁",
+    fields: ["narrative_purpose", "dramatic_turn", "emotion_arc", "required_visual_evidence"],
+    description: "单镜叙事目的与核心情绪转折，编译与优化不得消解。",
+  }),
+  action_outcome_lock: Object.freeze({
+    id: "action_outcome_lock",
+    label: "动作结果锁",
+    fields: ["start_state", "end_state", "action_result", "state_after", "final_holder", "handoff"],
+    description: "镜头起落状态、动作结果与交接最终持有人，不得在下游被省略或反转。",
+  }),
+})
+
+export function validateFieldLockCompliance(previous = {}, next = {}, { locks = Object.keys(FIELD_LOCKS), changeRequest = null } = {}) {
+  const violations = []
+  const approvedChange = Boolean(
+    changeRequest
+    && changeRequest.approved === true
+    && String(changeRequest.approved_by || "").trim()
+    && String(changeRequest.reason || "").trim(),
+  )
+  const approvedFields = new Set(Array.isArray(changeRequest?.fields) ? changeRequest.fields.map(String) : [])
+  const prevObj = previous && typeof previous === "object" ? previous : {}
+  const nextObj = next && typeof next === "object" ? next : {}
+  for (const lockKey of locks) {
+    const lock = FIELD_LOCKS[lockKey]
+    if (!lock) continue
+    for (const field of lock.fields) {
+      if (!Object.hasOwn(prevObj, field) || prevObj[field] === undefined) continue
+      const before = JSON.stringify(prevObj[field])
+      const after = JSON.stringify(nextObj[field])
+      if (before === after) continue
+      if (approvedChange && (!approvedFields.size || approvedFields.has(field) || approvedFields.has(lockKey))) continue
+      violations.push({
+        lock: lockKey,
+        label: lock.label,
+        field,
+        message: `锁定字段 ${field}（${lock.label}）未经变更审批被修改`,
+      })
+    }
+  }
+  return { ok: violations.length === 0, violations }
+}
 
 export const PRODUCTION_STAGES = Object.freeze({
   story: Object.freeze({ id: "P01", inputs: ["brief"], outputs: ["story"], review: true }),

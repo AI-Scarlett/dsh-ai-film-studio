@@ -369,6 +369,7 @@ export class LlmBridge {
     this.temperature = Number(config.temperature ?? 0.6)
     this.usageStore = deps.usageStore || null
     this.usageReady = deps.usageReady || null
+    this.explicitBudgetChars = config.projectBudgetChars !== undefined && config.projectBudgetChars !== null
     this.projectBudgetChars = Number(config.projectBudgetChars ?? 500_000)
     this.projectBudgetTokens = Number(config.projectBudgetTokens ?? 0)
     this.dailyBudgetTokens = Number(config.dailyBudgetTokens ?? 0)
@@ -479,8 +480,9 @@ export class LlmBridge {
     let usageRows = null
     const callCostLimit = Number(request.maxCostUsd ?? 0)
     const hasCallCostLimit = Number.isFinite(callCostLimit) && callCostLimit > 0
-    const needsUsageLedger = budget !== null || this.projectBudgetTokens > 0 || this.dailyBudgetTokens > 0
-      || this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit
+    const needsUsageLedger = Boolean(this.usageStore || this.usageReady || this.explicitBudgetChars || hasCallBudget
+      || this.projectBudgetTokens > 0 || this.dailyBudgetTokens > 0
+      || this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit)
     if (needsUsageLedger) {
       if (this.usageReady) await this.usageReady
       if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
@@ -488,6 +490,8 @@ export class LlmBridge {
       }
       const ledgerProjectId = projectId || "__unattributed__"
       usageRows = this.usageStore.summarizeMetrics({ projectId: ledgerProjectId, modality: "text" })
+    } else {
+      usageRows = []
     }
     if (budget !== null) {
       const used = usageRows.reduce((sum, row) => sum + Number(row.count || 0) * (Number(row.avg_input_chars || 0) + Number(row.avg_output_chars || 0)), 0)

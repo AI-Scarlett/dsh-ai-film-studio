@@ -84,7 +84,10 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   } else {
     const bibleCheck = validateStoryBible(story.bible)
     if (bibleCheck && bibleCheck.ok === false) {
-      for (const err of bibleCheck.errors || []) failures.push(`故事圣经校验失败：${err}`)
+      for (const err of bibleCheck.errors || []) {
+        const msg = typeof err === "string" ? err : (err?.message || JSON.stringify(err))
+        failures.push(`故事圣经校验失败：${msg}`)
+      }
     }
   }
   if (!story?.handoff?.screenwriter) missing.push("story_development.handoff.screenwriter")

@@ -51,7 +51,8 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
     const matched = actions.filter((action) => norm(action?.actor_id) === key).map((action) => text([action.verb, action.body_part, action.target_id]))
     const subjectName = String(subject.name || subject.display_name || "").trim()
     const clauses = String(shot.image_description || "").split(/[，,。；;\n]/u).map(value=>value.trim()).filter(Boolean)
-    const descriptionForSubject = subjectName ? clauses.filter(value=>value.includes(subjectName)).join(" ")
+    const matchedClauses = subjectName ? clauses.filter(value => value.includes(subjectName)) : []
+    const descriptionForSubject = matchedClauses.length ? matchedClauses.join(" ")
       : human.length === 1 ? String(shot.image_description || "") : ""
     return [descriptionForSubject,...matched].filter(Boolean).join(" ")
   }

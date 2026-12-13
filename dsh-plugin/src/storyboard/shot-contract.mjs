@@ -5,6 +5,52 @@ const REFERENCE_ROLES = new Set([
   "composition", "first_frame", "last_frame", "voice",
 ])
 
+export const SHOT_TYPES = Object.freeze({
+  single_action: Object.freeze({ id: "single_action", label: "单人动作镜头", simplified_state: false }),
+  multi_person_interaction: Object.freeze({ id: "multi_person_interaction", label: "多人交互镜头", simplified_state: false }),
+  prop_handoff: Object.freeze({ id: "prop_handoff", label: "道具交接镜头", simplified_state: false }),
+  emotion_performance: Object.freeze({ id: "emotion_performance", label: "情绪表演镜头", simplified_state: false }),
+  dialogue_reaction: Object.freeze({ id: "dialogue_reaction", label: "对白与反应镜头", simplified_state: false }),
+  complex_camera: Object.freeze({ id: "complex_camera", label: "复杂运镜镜头", simplified_state: false }),
+  continuous_action: Object.freeze({ id: "continuous_action", label: "连续动作链镜头", simplified_state: false }),
+  scene_transition: Object.freeze({ id: "scene_transition", label: "场景建立/转场空镜", simplified_state: true }),
+  still_atmosphere: Object.freeze({ id: "still_atmosphere", label: "静物/氛围空镜", simplified_state: true }),
+  close_up_detail: Object.freeze({ id: "close_up_detail", label: "局部特写镜头", simplified_state: true }),
+  start_end_keyframe: Object.freeze({ id: "start_end_keyframe", label: "首尾帧控制镜头", simplified_state: false }),
+})
+
+export function resolveShotType(shot = {}) {
+  const explicit = String(shot?.shot_type || "").trim()
+  if (explicit && Object.hasOwn(SHOT_TYPES, explicit)) return SHOT_TYPES[explicit]
+  const subjects = Array.isArray(shot?.subjects) ? shot.subjects : []
+  const humans = subjects.filter((s) => !["environment", "object", "prop", "vehicle", "voice"].includes(s?.kind))
+  if (shot?.handoff) return SHOT_TYPES.prop_handoff
+  if (shot?.ai_mode === "start_end" || (shot?.first_frame_image && shot?.last_frame_image)) return SHOT_TYPES.start_end_keyframe
+  if (humans.length === 0) {
+    return /特写|close.?up/iu.test(String(shot?.shot_size || "")) ? SHOT_TYPES.close_up_detail : SHOT_TYPES.still_atmosphere
+  }
+  if (humans.length > 1) return SHOT_TYPES.multi_person_interaction
+  if (shot?.camera_motion?.secondary) return SHOT_TYPES.complex_camera
+  if (Array.isArray(shot?.actions) && shot.actions.length > 1) return SHOT_TYPES.continuous_action
+  if (String(shot?.dialogue?.line ?? shot?.dialogue?.text ?? shot?.dialogue ?? "").trim()) return SHOT_TYPES.dialogue_reaction
+  if (/特写|close.?up/iu.test(String(shot?.shot_size || "")) && !shot?.actions?.length) return SHOT_TYPES.close_up_detail
+  return SHOT_TYPES.single_action
+}
+
+export function isSimplifiedStateShot(shot = {}) {
+  return resolveShotType(shot).simplified_state === true
+}
+
+export function validateAudioAssetMetadata(audio = {}) {
+  const errors = []
+  if (!audio || typeof audio !== "object") return { ok: false, errors: ["音频参考资产必须为对象"] }
+  if (!String(audio.asset_id || audio.id || "").trim()) errors.push("音频资产缺少 asset_id")
+  if (!String(audio.source || audio.origin || "").trim()) errors.push("音频资产缺少来源 source")
+  if (!String(audio.authorization || audio.license || "").trim()) errors.push("音频资产缺少授权声明 authorization/license")
+  if (!String(audio.usage_scope || audio.scope || "").trim()) errors.push("音频资产缺少使用范围 usage_scope/scope")
+  return { ok: errors.length === 0, errors }
+}
+
 const EMOTION_ONLY_ACTION = /(认真写字|伤心地走开|激烈打斗|优雅地|迅速地|紧张地|愤怒地|悲伤地)/u
 const TRANSITION_TERMS = /(硬切|叠化|淡入淡出|闪回|蒙太奇|分屏|时间跳跃|上一镜|下一镜|\d+小时前|\d+小时后)/u
 
@@ -87,7 +133,8 @@ export function validateCameraMotion(shot = {}) {
   const camera = textOf(shot.camera || shot.camera_movement).replace(STABILIZER_PATTERN," ")
   const moves=CAMERA_MOVEMENTS.filter(([,pattern])=>pattern.test(camera)).map(([key])=>key)
   const normalized=key=>["follow","handheld_track"].includes(key) ? "track"
-    : ["slow_push","fast_push"].includes(key) ? "push" : key
+    : ["slow_push","fast_push"].includes(key) ? "push"
+      : ["drone","aerial"].includes(key) ? "aerial" : key
   const all=new Set([...moves,primary,secondary].filter(Boolean).map(normalized))
   if (all.has("static") && all.size>1) errors.push("固定机位不能与移动运镜并用")
   if (all.size>2 || motion.tertiary || moves.some(key=>![primary,secondary].map(normalized).includes(normalized(key)))) errors.push("camera must contain one primary movement and at most one declared secondary move")

@@ -196,7 +196,7 @@ export function compileShotPrompt(shot, {
       const recorded = frame || direct || shot[side + "_frame_asset"] || null
       return recorded ? {
         ...recorded,
-        asset_id: recorded.asset_id || recorded.frame_id || shot[side + "_frame_asset_id"] || "",
+        asset_id: recorded.asset_id || recorded.frame_id || shot[side + "_frame_asset_id"] || `${shot.shot_id || shot.id || "shot"}_${boundary}_frame`,
         name: recorded.name || recorded.label || (boundary === "start" ? "首帧" : "尾帧"),
         description: recorded.description || recorded.visual_description || shot[side + "_frame_description"] || "",
         status: recorded.review_status || recorded.status || shot[side + "_frame_review_status"] || "",
@@ -271,11 +271,20 @@ export function compileShotPrompt(shot, {
     .filter(Boolean).flatMap(value=>String(value).split(/[,，;；]/u).map(s=>s.trim()).filter(Boolean)))]
   const tail = [languageLock,...(capability.negative_field ? [] : negative.filter(term=>!languageLock.toLowerCase().includes(term.toLowerCase())))]
   const sourceText = [body,...tail].filter(Boolean).join(language?.separator || "。")
-  const compiledPrompt = sourceText.replace(/。{2,}/gu,"。").replace(/\.{2,}/gu,".").trim()
+  let compiledPrompt = sourceText.replace(/。{2,}/gu,"。").replace(/\.{2,}/gu,".").trim()
   const limit = capability.prompt_limits?.[mode]
   if (!Number.isFinite(Number(limit)) || Number(limit) <= 0) errors.push("厂商提示词上限未知 "+mode)
   errors.push(...forbiddenBody(compiledPrompt))
-  const promptMeasure = measurePrompt(compiledPrompt, capability.prompt_counting || "characters")
+  let promptMeasure = measurePrompt(compiledPrompt, capability.prompt_counting || "characters")
+  if (!promptMeasure.unknown && Number.isFinite(Number(limit)) && Number(limit) > 0 && promptMeasure.value > Number(limit)) {
+    const deduped = [...new Set(compiledPrompt.split(lang === "zh" ? /(?<=[。；\n])/u : /(?<=[.;\n])/u).map(s => s.trim()).filter(Boolean))].join(lang === "zh" ? "" : " ").replace(/\s{2,}/g, " ").trim()
+    const remeasured = measurePrompt(deduped, capability.prompt_counting || "characters")
+    if (!remeasured.unknown && remeasured.value < promptMeasure.value) {
+      transformed.push({ field: "compiled_prompt", from: promptMeasure.value, to: remeasured.value, reason: "deduplicate_without_truncation" })
+      compiledPrompt = deduped
+      promptMeasure = remeasured
+    }
+  }
   if (promptMeasure.unknown) errors.push(`vendor ${vendor} prompt_counting ${promptMeasure.counting} lacks official tokenizer`)
   else if (Number.isFinite(Number(limit)) && Number(limit) > 0 && promptMeasure.value > Number(limit)) errors.push(`prompt length ${promptMeasure.value} > ${limit} for ${mode}; 禁止截断，须拆镜或精简`)
   if (/@R\d+|\bGLOBAL\b/i.test(sourceText)) errors.push("prompt contains a legacy @Rxx or GLOBAL reference; recompile from asset IDs and shot-local context")
@@ -337,17 +346,22 @@ export function compileShotPrompt(shot, {
   for (const boundary of requiredBoundaries) {
     const side = boundary === "start" ? "first" : "last"
     const frame = listLatestFrame(frameImages, shot, boundary)
-    const direct = shot[side + "_frame_image"] && typeof shot[side + "_frame_image"] === "object" ? shot[side + "_frame_image"] : null
+    const rawFrame = shot[side + "_frame_image"]
+    const direct = rawFrame && typeof rawFrame === "object" ? rawFrame : null
     const evidence = frame || direct
     const hash = evidence?.sha256 || shot[side + "_frame_sha256"]
-    const approved = (evidence?.review_status || evidence?.status || shot[side + "_frame_review_status"]) === "approved"
+    const statusValue = evidence?.review_status || evidence?.status || shot[side + "_frame_review_status"]
+    const approved = statusValue === "approved"
     const version = Number(evidence?.version || shot[side + "_frame_version"])
     if (promptTextOnly) {
-      if (!evidence || !approved || !Number.isSafeInteger(version) || version < 1 || evidence?.invalidated_at) {
+      const hasStringFrame = typeof rawFrame === "string" && rawFrame.trim().length > 0
+      const hasValidStatus = statusValue ? approved : hasStringFrame
+      const hasValidVersion = Number.isSafeInteger(version) ? version >= 1 : hasStringFrame
+      if ((!evidence && !hasStringFrame) || !hasValidStatus || !hasValidVersion || evidence?.invalidated_at) {
         errors.push((boundary === "start" ? "首帧" : "尾帧") + "编译要求引用已批准且未失效的帧版本")
       }
     } else if (!evidence || !approved || !/^([a-f0-9]{64})$/iu.test(String(hash || ""))
-      || evidence.file_verified === false || Number(evidence.bytes || evidence.size_bytes || (typeof shot[side + "_frame_image"] === "string" ? 1 : 0)) <= 0
+      || evidence.file_verified === false || Number(evidence.bytes || evidence.size_bytes || (typeof rawFrame === "string" ? 1 : 0)) <= 0
       || !Number.isSafeInteger(version) || version < 1 || evidence.invalidated_at) {
       errors.push((boundary === "start" ? "首帧" : "尾帧") + "必须有已批准且通过 SHA-256 完整性校验的版本")
     }
@@ -418,10 +432,17 @@ function listLatestFrame(frames, shot, boundary) {
 export function compileCachedShot(shot, options = {}) {
   const started = Date.now()
   const profile = capabilityFor(options.vendor, options.catalog)
+  const frameSnapshots = (Array.isArray(options.frameImages) ? options.frameImages : [])
+    .filter(frame => String(frame?.shot_id) === String(shot?.shot_id || shot?.id || ""))
+    .map(frame => ({ frame_id: frame.frame_id || "", boundary: frame.boundary || "", version: frame.version || 0, sha256: frame.sha256 || "", review_status: frame.review_status || "", invalidated_at: frame.invalidated_at || null }))
+  const referenceSnapshots = [...(shot?.reference_images || []), ...(shot?.reference_assets || [])]
+    .map(ref => typeof ref === "string" ? { file: ref } : { asset_id: ref?.asset_id || ref?.id || "", version: ref?.version || 0, sha256: ref?.sha256 || ref?.hash || "", status: ref?.status || "", invalidated_at: ref?.invalidated_at || null })
   const descriptor = {
     project_id: String(options.projectId || ""),
     shot_id: String(shot?.shot_id || shot?.id || ""),
     shot_version: shot?.source_version ?? contentHash(shot || {}),
+    shot_review_status: String(shot?.review_status || ""),
+    shot_stale: Boolean(shot?.stale || shot?.invalidated_at),
     vendor_profile_id: String(options.vendor || ""),
     vendor_profile_hash: contentHash(profile || {}),
     modality: normalizeModality(options.modality) || String(options.modality || ""),
@@ -429,6 +450,8 @@ export function compileCachedShot(shot, options = {}) {
     aspect: options.aspect || "9:16",
     audio_mode: options.audioMode || "native_sync",
     assets_hash: contentHash(options.assets || {}),
+    keyframe_fingerprints: frameSnapshots,
+    reference_fingerprints: referenceSnapshots,
     compiler_version: PROMPT_COMPILER_VERSION,
     rules_version: PRODUCTION_RULES_VERSION,
   }
@@ -466,7 +489,7 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
       shot_id: source?.shot_id || source?.id || nested.shot_id,
       duration_sec: source?.duration_sec ?? source?.duration_seconds ?? nested.duration_sec,
     }
-    const modality = shot.ai_mode || shot.modality || modalityFallback
+    const modality = modalityFallback || shot.ai_mode || shot.modality
     return compileCachedShot(shot, {
     vendor,
     modality,

@@ -93,8 +93,8 @@ export function modelCapability(profile, catalog = loadVendorCatalog()) {
   const requestReady = textReady && modes.every((mode) => adapter[mode]?.adapter === "passed")
   const provider = source.provider_verification || {}
   const generation = source.generation_verification || {}
-  const providerAccepted = requestReady && provider.status === "accepted" && Boolean(provider.verified_at && provider.evidence_url)
-  const generationValidated = providerAccepted && generation.status === "validated" && Number(generation.sample_count) > 0
+  const providerAccepted = textReady && provider.status === "accepted" && Boolean(provider.verified_at && provider.evidence_url)
+  const generationValidated = textReady && generation.status === "validated" && Number(generation.sample_count) > 0
     && Boolean(generation.verified_at && generation.evidence_url && generation.quality_standard)
   const level = generationValidated ? "L4" : providerAccepted ? "L3" : requestReady ? "L2" : textReady ? "L1" : "L0"
   const labels = {
@@ -146,8 +146,8 @@ export function matchShotTask(profile = {}, shot = {}) {
   const phases = Array.isArray(shot.action_phases) ? shot.action_phases : []
   const actionText = textOf([shot.action, shot.image_description, actions, phases, shot.handoff])
   const handoff = Boolean(shot.handoff) || /(?:递给|交给|交接|接过|传递|hand(?:s|ed)? over|pass(?:es|ed)? to|transfer)/iu.test(actionText)
-  const contact = handoff || actions.some(action => action?.target_id || action?.contact || action?.contact_points?.length)
-    || phases.some(phase => phase?.contact_points?.length)
+  const contact = handoff || actions.some(action => action?.contact || action?.contact_relation)
+    || phases.some(phase => phase?.contact_relation || phase?.handoff)
   const identity = people.length > 1 && (shot.reference_images?.length || shot.reference_assets?.length)
   const audioReference = Boolean(shot.reference_audios?.length || shot.voice_profile?.reference_asset_id)
   const multiAction = actions.length > 1 || phases.length > 1
@@ -209,13 +209,42 @@ export function publicVendorCatalog(catalog = loadVendorCatalog()) {
   return { ...catalog, modalities: STANDARD_MODALITIES, capabilities: vendorCapabilities(catalog) }
 }
 
-export function vendorEvidence(profile) {
+export const ALLOWED_EVIDENCE_TYPES = Object.freeze([
+  "official_documentation",
+  "channel_documentation",
+  "official_api_sample",
+  "manual_verification",
+  "generation_test",
+])
+
+export function vendorEvidence(profile, { now = new Date() } = {}) {
   const source = URL.canParse(profile.source_url) ? new URL(profile.source_url) : null
   const domain = source?.protocol === "https:" && !source.username && !source.password ? source.hostname : ""
-  const official = ["help.aliyun.com","developers.openai.com","platform.minimax.io"].includes(domain)
-  const channel = ["replicate.com","vercel.com","fal.ai","docs.scenario.com","docs.magnific.com"].includes(domain)
-  return { source_url:profile.source_url,verified_at:profile.verified_at,channel:profile.channel,
-    documentation:official ? "official_documentation" : channel ? "channel_documentation" : "inferred",
-    channel_verified:channel && profile.source_verified === true,
-    template:"template_design", action_limit:"heuristic", generation_test:"not_run" }
+  const official = ["help.aliyun.com", "developers.openai.com", "platform.minimax.io", "minimaxh3.studio"].includes(domain)
+  const channel = ["replicate.com", "vercel.com", "fal.ai", "docs.scenario.com", "docs.magnific.com"].includes(domain)
+  const explicitType = ALLOWED_EVIDENCE_TYPES.includes(profile.evidence_type) ? profile.evidence_type : ""
+  const documentation = explicitType || (official ? "official_documentation" : channel ? "channel_documentation" : "inferred")
+  const verifiedAt = String(profile.verified_at || "")
+  const maxAgeDays = Number(profile.evidence_max_age_days || 180)
+  const verifiedDate = /^\d{4}-\d{2}-\d{2}$/.test(verifiedAt) ? new Date(`${verifiedAt}T00:00:00Z`) : null
+  const ageDays = verifiedDate ? Math.floor((now.getTime() - verifiedDate.getTime()) / 86_400_000) : null
+  const stale = Boolean(
+    profile.evidence_expires_at && new Date(profile.evidence_expires_at).getTime() < now.getTime(),
+  ) || Boolean(ageDays !== null && ageDays > maxAgeDays)
+  const deploymentMode = profile.deployment_mode || (/local|self_host|comfyui|ollama/i.test(String(profile.channel || "")) ? "local_model" : "online_api")
+  const generationTest = profile.generation_verification?.status || "not_run"
+  return {
+    source_url: profile.source_url,
+    verified_at: verifiedAt,
+    channel: profile.channel,
+    deployment_mode: deploymentMode,
+    evidence_type: documentation,
+    documentation,
+    evidence_stale: stale,
+    evidence_age_days: ageDays,
+    channel_verified: (channel || documentation === "channel_documentation") && profile.source_verified === true,
+    template: "template_design",
+    action_limit: "heuristic",
+    generation_test: generationTest,
+  }
 }

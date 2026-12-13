@@ -213,3 +213,58 @@ export function buildEventCoverageMatrix({ visual_events = [], shots = [], known
     duplicate_event_ids: [...new Set(duplicate_event_ids)], out_of_order_events, unmapped_shots, unknown_asset_refs, unknown_event_refs, coverage, event_reviews: reviews,
   }
 }
+
+/**
+ * Full-chain Narrative Event ID traceability:
+ * story_event -> screenplay_scene -> beat -> storyboard/shot_ir -> compiled_prompt.
+ */
+export function buildNarrativeTraceChain({
+  visual_events = [],
+  screenplay_scenes = [],
+  beats = [],
+  shots = [],
+  compiled = [],
+} = {}) {
+  const events = list(visual_events).filter(dictionary)
+  const sceneList = list(screenplay_scenes).filter(dictionary)
+  const beatList = list(beats).filter(dictionary)
+  const shotList = list(shots).filter(dictionary)
+  const compiledByShot = new Map(list(compiled).map((item) => [idOf(item), item]))
+  const broken_links = []
+  const chains = events.map((event) => {
+    const id = eventId(event)
+    const matchedScenes = sceneList.filter((s) =>
+      ref(s.scene_id || s.id) === ref(event.scene_id) || list(s.event_ids).map(text).includes(id))
+    const matchedBeats = beatList.filter((b) =>
+      text(b.event_id) === id || list(b.event_ids).map(text).includes(id))
+    const matchedShots = shotList.filter((s) => links(s).includes(id))
+    const matchedPrompts = matchedShots
+      .map((s) => compiledByShot.get(idOf(s)))
+      .filter((c) => c && c.status === "success" && text(c.compiled_prompt || c.prompt))
+    const missingStages = []
+    if (sceneList.length && !matchedScenes.length) missingStages.push("screenplay_scene")
+    if (beatList.length && !matchedBeats.length) missingStages.push("beat")
+    if (!matchedShots.length) missingStages.push("shot_ir")
+    if (compiled.length && !matchedPrompts.length) missingStages.push("compiled_prompt")
+    if (missingStages.length) {
+      broken_links.push({ event_id: id, missing_stages: missingStages })
+    }
+    return {
+      event_id: id,
+      scene_id: text(event.scene_id),
+      screenplay_scene_ids: matchedScenes.map((s) => text(s.scene_id || s.id)).filter(Boolean),
+      beat_ids: [...new Set([...matchedBeats.map((b) => text(b.beat_id || b.id)), ...matchedShots.map((s) => text(s.beat_id))].filter(Boolean))],
+      shot_ids: matchedShots.map(idOf).filter(Boolean),
+      compiled_prompt_ids: matchedPrompts.map((c) => text(c.compilation_id || idOf(c))).filter(Boolean),
+      complete: missingStages.length === 0,
+      missing_stages: missingStages,
+    }
+  })
+  return {
+    ok: broken_links.length === 0,
+    total_events: chains.length,
+    complete_chains: chains.filter((c) => c.complete).length,
+    broken_links,
+    chains,
+  }
+}

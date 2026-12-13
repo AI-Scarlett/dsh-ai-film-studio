@@ -314,7 +314,7 @@ test("storyboard manual audit route validates, persists, and returns evidence-ba
   })
   const bad = fakeRes()
   await handler(fakeReq({ method: "POST", url: "/film-studio/storyboard/audit", body: { stage: "continuity", text: "" } }), bad)
-  assert.equal(bad.statusCode, 500, bad.chunks.join(""))
+  assert.equal(bad.statusCode, 400, bad.chunks.join(""))
 
   const text = "第一场：林晚穿着那件洗得发白的雨衣走进会议室。"
   const auditRes = fakeRes()
