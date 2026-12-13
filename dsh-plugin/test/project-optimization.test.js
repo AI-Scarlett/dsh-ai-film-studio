@@ -46,6 +46,46 @@ test("stage context includes the shared contract and never invents a token count
   assert.equal(result.token_estimate_status, "unknown_tokenizer")
 })
 
+test("stage context loads only requested shot entities and their related assets", () => {
+  const source = {
+    project_id: "p1", screenplay: { body: "story" },
+    shots: [
+      { shot_id: "S1", scene_id: "SC1", beat_id: "B1", subjects: [{ asset_id: "C1" }] },
+      { shot_id: "S2", scene_id: "SC2", beat_id: "B2", subjects: [{ asset_id: "C2" }], asset_refs: ["P2"] },
+    ],
+    beats: [{ beat_id: "B1" }, { beat_id: "B2" }],
+    characters: [{ character_id: "C1" }, { character_id: "C2" }],
+    locations: [{ scene_id: "SC1" }, { scene_id: "SC2" }],
+    assets: {
+      characters: [{ asset_id: "C1" }, { asset_id: "C2" }],
+      scenes: [{ asset_id: "SC1" }, { asset_id: "SC2" }],
+      props: [{ asset_id: "P1" }, { asset_id: "P2" }],
+    },
+  }
+  const result = buildStageContext("storyboard", source, { required: ["shots"], entityScope: { shot_ids: ["S2"] } })
+  assert.equal(result.integrity.status, "complete")
+  assert.deepEqual(result.context.shots.map((row) => row.shot_id), ["S2"])
+  assert.deepEqual(result.context.beats.map((row) => row.beat_id), ["B2"])
+  assert.deepEqual(result.context.characters.map((row) => row.character_id), ["C2"])
+  assert.deepEqual(result.context.locations.map((row) => row.scene_id), ["SC2"])
+  assert.deepEqual(result.context.assets.props.map((row) => row.asset_id), ["P2"])
+  assert.deepEqual(result.integrity.included_entities.shots, ["S2"])
+})
+
+test("entity context rejects unknown IDs and reports entities omitted by the byte budget", () => {
+  const missing = buildStageContext("director", { project_id: "p1", shots: [{ shot_id: "S1" }] }, { entityScope: { shot_ids: ["S404"] } })
+  assert.equal(missing.integrity.status, "blocked")
+  assert.deepEqual(missing.integrity.missing, ["shot:S404"])
+  assert.throws(() => buildStageContext("director", {}, { entityScope: { shot_ids: ["S1"], typo: ["x"] } }), (error) => error.code === "CONTEXT_SCOPE_INVALID")
+
+  const crowded = buildStageContext("director", { project_id: "p1", shots: [{ shot_id: "S1", detail: "x".repeat(600) }, { shot_id: "S2" }] }, {
+    maxBytes: 260, required: ["shots"], entityScope: { shot_ids: ["S1", "S2"] },
+  })
+  assert.equal(crowded.integrity.status, "blocked")
+  assert.ok(crowded.integrity.truncated.includes("shots:S1"))
+  assert.deepEqual(crowded.context.shots.map((row) => row.shot_id), ["S2"])
+})
+
 test("event coverage requires every declared visual proof and preserves ordered mapping", () => {
   const visual_events = [{ event_id: "EV1", description: "The grandmother gives the bowl", required_visual_evidence: ["bowl moves from grandmother to child", "child receives the bowl"] }]
   const incomplete = buildEventCoverageMatrix({ visual_events, shots: [{ shot_id: "S1", event_id: "EV1", action: "Grandmother holds a bowl" }] })

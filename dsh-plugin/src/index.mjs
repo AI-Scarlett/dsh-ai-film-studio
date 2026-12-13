@@ -21,6 +21,8 @@ import { compileImagePrompt } from "./storyboard/image-prompt-compiler.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 import { currentRoles } from "./crew/workflow.mjs"
 import { validateScreenplayReview } from "./screenplay-review.mjs"
+import { ExtensionRegistry } from "./extension-registry.mjs"
+import { STANDARD_MODALITIES } from "./storyboard/modalities.mjs"
 
 export const name = "dsh-ai-film-studio"
 export const inject = ["tools"]
@@ -285,6 +287,10 @@ export function apply(ctx, config = {}) {
     crewReady.catch(() => { /* reported when a route or tool asks */ })
   }
   const tools = toolCatalog()
+  const extensionRegistry = new ExtensionRegistry()
+  for (const modality of STANDARD_MODALITIES) extensionRegistry.register("modalities", modality)
+  for (const role of publicRoles()) extensionRegistry.register("roles", role)
+  for (const tool of tools) extensionRegistry.register("tools", { ...tool, kind: "gateway" })
   const productionAuditStore = new ProductionAuditStore({ dataDir: config.auditDataDir || sharedStoreDir, legacyDataDir: config.auditDataDir ? "" : join(config.dshHome || process.env.DSH_HOME || join(homedir(), ".dsh"), "film-studio-audits") })
   const productionAuditReady = productionAuditStore.open()
   productionAuditReady.catch((error) => {
@@ -360,24 +366,29 @@ export function apply(ctx, config = {}) {
     })
   })
   let aiCtxDefaultModel = null
-  const registerAiTool = (name, description, run) => {
+  const aiToolRegistry = []
+  const registerAiTool = (name, description, run) => aiToolRegistry.push({ name, description, kind: "ai", handler: run })
+  const installRegisteredAiTools = () => {
+    const definitions = aiToolRegistry.map((row) => extensionRegistry.register("tools", row))
     if (!ctx.tools || typeof ctx.tools.register !== "function") return
-    ctx.tools.register({
-      name,
-      description,
-      parameters: { type: "object", additionalProperties: true },
-      output: GATEWAY_OUTPUT,
-      async execute(args = {}) {
-        const bridge = await waitForLlm()
-        if (!bridge) {
-          const error = new Error("The DSH llm service is unavailable; configure a model route first.")
-          error.code = "LLM_UNAVAILABLE"
-          throw error
-        }
-        const projectId = args.project_id || args.projectId || args.project?.project_id || args.meta?.filmProjectId || ""
-        return bridge.withContext({ projectId, stage: name }, () => run(bridge, args))
-      },
-    })
+    for (const definition of definitions) {
+      ctx.tools.register({
+        name: definition.name,
+        description: definition.description,
+        parameters: { type: "object", additionalProperties: true },
+        output: GATEWAY_OUTPUT,
+        async execute(args = {}) {
+          const bridge = await waitForLlm()
+          if (!bridge) {
+            const error = new Error("The DSH llm service is unavailable; configure a model route first.")
+            error.code = "LLM_UNAVAILABLE"
+            throw error
+          }
+          const projectId = args.project_id || args.projectId || args.project?.project_id || args.meta?.filmProjectId || ""
+          return bridge.withContext({ projectId, stage: definition.name }, () => definition.handler(bridge, args))
+        },
+      })
+    }
   }
   registerAiTool(
     "film_score_screenplay",
@@ -401,7 +412,7 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_run_crew_role",
-    "Run one virtual-crew role for a project. Args: project_id, role_id (01–12 or key), model {provider,model}, input (extra instruction/synopsis), optional skip_upstream_reason for draft only. Uses the saved project; returns {output,state}.",
+    "Run one virtual-crew role for a project. Args: project_id, role_id (01–12 or key), model {provider,model}, input, optional context_scope {shot_ids,scene_ids,beat_ids,character_ids,asset_ids} to load only selected entities (scoped runs are draft-only), and optional skip_upstream_reason for draft only. Uses the saved project; returns {output,state}.",
     async (bridge, args = {}) => {
       if (!crewStore) {
         const error = new Error("The crew data directory is unavailable; check DSH_HOME permissions.")
@@ -415,6 +426,7 @@ export function apply(ctx, config = {}) {
         store: crewStore,
         roleId: args.role_id,
         skip_upstream_reason: args.skip_upstream_reason,
+        context_scope: args.context_scope || args.contextScope || {},
         project,
         model: args.model || args.selection,
         input: typeof args.input === "string" ? args.input : "",
@@ -597,6 +609,7 @@ export function apply(ctx, config = {}) {
       })
     },
   )
+  installRegisteredAiTools()
   const remote = options.allowRemote && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/.test(baseUrl)
   // Browser half of the plugin (src/client.js): the workbench page lives in the
   // same window as the rest of DSH, so it reaches the gateway through this

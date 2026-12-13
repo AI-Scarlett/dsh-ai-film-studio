@@ -4,7 +4,7 @@
 
 **AI 短剧生产工作台**：作为 DSH 侧边栏插件，为从故事构思、剧本创作到分镜提示词提供连贯的可视化制作流程。默认在 DSH Host 内运行项目后端，不要求另起网关服务。
 
-**最新版本：0.10.32** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.32) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.32/dsh-ai-film-studio-0.10.32.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.32/dsh-ai-film-studio-0.10.32.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.32/release/0.10.32/manifest.json) · MIT License
+**最新版本：0.10.33** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.33) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.33/dsh-ai-film-studio-0.10.33.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.33/dsh-ai-film-studio-0.10.33.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.33/release/0.10.33/manifest.json) · MIT License
 
 **验收边界：**已准备源码、构建和发布包校验；未在 DSH Desktop 实机安装验收，也未调用真实视频模型验证生成效果。厂商文档数值未联网复核。
 
@@ -34,6 +34,8 @@
 - **全流程生产约束**：剧本/拆解/资产/镜头提示词均有上游预检与生成约束注入，生成后做语义审计；系统页和 Storyboard 页提供人工复核及逐条结论保存。覆盖衣物引用、道具动作、状态变化、天气/环境和镜头锚点。每项问题须有原文证据；模型缺失或失败时标记 `partial`，不会冒充通过。审计仅保存报告和有限证据摘录，不保存完整源文。修复草稿需显式授权，不会自动覆盖剧本。
 - **提示词可执行性**：最终模型提示词按八个维度评分，绑定镜头版本、厂商档案和提示词指纹；维护者可用 [Prompt Delivery Benchmark](docs/prompt-delivery-benchmark.md) 对审核过的真实镜头集做版本对比。
 - **工具调用**：向 DSH Agent 暴露项目、AI 编剧、审核、拆解、分镜和虚拟剧组等操作。
+- **可扩展注册表**：模态、虚拟岗位和 Host 工具使用带重复项校验的注册表；岗位、模态及网关工具定义以数据表维护。剧组可按镜头、场景、节拍或资产 ID 加载局部上下文，范围化运行只生成草稿。
+- **参考图检查**：JPEG/WebP 在浏览器解码并转成 PNG，服务端再检查转码图的像素、布局和尺寸后保存。
 - **端到端逻辑约束**：生成前预检、生成中注入上游事实与连续性规则、生成后语义审计、手动复核与项目内审计历史；覆盖人物衣着引用、状态变化、道具交互、天气/环境与镜头锚点。每个候选附原文证据，语义审计失败显示 partial，不会假报通过，也不会自动覆盖剧本。
 
 ### 角色字段的边界

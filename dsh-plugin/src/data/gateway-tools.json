@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "film_create_project",
+      "method": "POST",
+      "path": "/api/projects",
+      "long_running": false
+    },
+    {
+      "name": "film_get_project",
+      "method": "GET",
+      "path": "/api/projects/{project_id}",
+      "long_running": false
+    },
+    {
+      "name": "film_update_project",
+      "method": "PUT",
+      "path": "/api/projects/{project_id}",
+      "long_running": false
+    },
+    {
+      "name": "film_list_projects",
+      "method": "GET",
+      "path": "/api/projects",
+      "long_running": false
+    },
+    {
+      "name": "film_import_analysis",
+      "method": "POST",
+      "path": "/api/projects/{project_id}/analysis",
+      "long_running": true
+    },
+    {
+      "name": "film_skip_stage",
+      "method": "POST",
+      "path": "/api/projects/{project_id}/skip",
+      "long_running": false
+    },
+    {
+      "name": "film_update_screenplay",
+      "method": "PUT",
+      "path": "/api/projects/{project_id}/screenplay",
+      "long_running": false
+    },
+    {
+      "name": "film_update_cast",
+      "method": "PUT",
+      "path": "/api/projects/{project_id}/characters",
+      "long_running": false
+    },
+    {
+      "name": "film_update_locations",
+      "method": "PUT",
+      "path": "/api/projects/{project_id}/scenes",
+      "long_running": false
+    },
+    {
+      "name": "film_create_storyboard",
+      "method": "POST",
+      "path": "/api/projects/{project_id}/storyboards",
+      "long_running": true
+    },
+    {
+      "name": "film_update_shot",
+      "method": "PUT",
+      "path": "/api/projects/{project_id}/shots/{shot_id}",
+      "long_running": false
+    },
+    {
+      "name": "film_apply_shot_prompts",
+      "method": "POST",
+      "path": "/api/projects/{project_id}/shots/apply",
+      "long_running": true
+    },
+    {
+      "name": "film_review_shot",
+      "method": "POST",
+      "path": "/api/reviews?project_id={project_id}",
+      "long_running": false
+    },
+    {
+      "name": "film_list_revisions",
+      "method": "GET",
+      "path": "/api/projects/{project_id}/revisions",
+      "long_running": false
+    },
+    {
+      "name": "film_restore_revision",
+      "method": "POST",
+      "path": "/api/projects/{project_id}/revisions/{revision}/restore",
+      "long_running": false
+    },
+    {
+      "name": "film_export_project",
+      "method": "POST",
+      "path": "/api/projects/{project_id}/export",
+      "long_running": true
+    }
+  ]
+}

@@ -118,6 +118,20 @@ test("real PNG registration rejects relabeled panels and stores only the confirm
   assert.equal(compiled.asset_manifest[0].role,"identity_face")
   await assert.rejects(store.approveReference({...input,png:bytes.toString("base64")}),/版本/)
 })
+
+test("transcoded WebP output is pixel-scanned and saved as an immutable PNG reference",async t=>{
+  const store=await new StorageManager({dataDir:await temp(t)}).open()
+  await store.saveProject({id:"webp-board",shots:[validShotIR()],assets,meta:{}})
+  const bytes=png(1)
+  await assert.rejects(store.approveReference({project_id:"webp-board",shot_id:"S1",asset_id:"C1",view:"front",confirmed:true,
+    source_image:{format:"gif",width:200,height:200},png:bytes.toString("base64")}),/原始图片格式/)
+  const saved=await store.approveReference({project_id:"webp-board",shot_id:"S1",asset_id:"C1",view:"front",confirmed:true,
+    source_image:{format:"webp",width:200,height:200},png:bytes.toString("base64")})
+  const reference=saved.shots[0].reference_images[0]
+  assert.deepEqual(reference.transcode.source,{format:"webp",width:200,height:200,metadata_source:"browser_file_header"})
+  assert.equal(reference.transcode.inspection,"server_decoded_pixel_scan")
+  assert.deepEqual((await store.readReferenceImage({projectId:"webp-board",shotId:"S1",assetId:"C1"})).bytes,bytes)
+})
 const scores=Object.fromEntries(Object.keys(DIMENSIONS).map(k=>[k,90]))
 const bridge={
   current:()=>({provider:"test",model:"mock"}),

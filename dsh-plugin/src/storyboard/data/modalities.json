@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "modalities": [
+    {
+      "id": "t2v",
+      "zh": "文生视频",
+      "en": "Text to video",
+      "aliases": [
+        "text_to_video"
+      ],
+      "frames": []
+    },
+    {
+      "id": "i2v",
+      "zh": "图生视频",
+      "en": "Image to video",
+      "aliases": [
+        "image_to_video",
+        "参考图生视频"
+      ],
+      "frames": [
+        "start"
+      ]
+    },
+    {
+      "id": "v2v",
+      "zh": "视频生视频",
+      "en": "Video to video",
+      "aliases": [
+        "video_to_video"
+      ],
+      "frames": [],
+      "video_required": true
+    },
+    {
+      "id": "ref_video",
+      "zh": "参考视频",
+      "en": "Reference video",
+      "aliases": [
+        "reference_video"
+      ],
+      "frames": [],
+      "ref_images_required": true
+    },
+    {
+      "id": "start_end",
+      "zh": "首尾帧",
+      "en": "First and last frame",
+      "aliases": [
+        "first_last"
+      ],
+      "frames": [
+        "start",
+        "end"
+      ]
+    },
+    {
+      "id": "multi_ref",
+      "zh": "多参考",
+      "en": "Multi-reference",
+      "aliases": [],
+      "frames": [],
+      "ref_images_required": true
+    },
+    {
+      "id": "multi_shot",
+      "zh": "多镜头",
+      "en": "Multi-shot",
+      "aliases": [],
+      "frames": []
+    }
+  ]
+}

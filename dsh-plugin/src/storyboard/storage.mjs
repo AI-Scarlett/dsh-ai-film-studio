@@ -282,7 +282,7 @@ export class StorageManager {
     return { frame, bytes }
   }
 
-  async approveReference({project_id:id,shot_id:key,asset_id:assetId,view,png,face_count,confirmed,version}) {
+  async approveReference({project_id:id,shot_id:key,asset_id:assetId,view,png,face_count,confirmed,version,source_image}) {
     const reject=message=>{throw Object.assign(new Error(message),{status:400,code:"INVALID_REFERENCE"})}
     const project=this.getProject(id)
     const shot=project?.shots?.find(row=>String(row.shot_id || row.id)===String(key))
@@ -299,8 +299,15 @@ export class StorageManager {
     if (Number(previous?.version || 0)!==Number(version || 0)) reject("参考图版本已变化，请刷新")
     const bytes=Buffer.from(String(png || ""),"base64")
     const info=inspectReferencePng(bytes)
+    const sourceFormat=String(source_image?.format || "").toLowerCase()
+    const sourceWidth=Number(source_image?.width),sourceHeight=Number(source_image?.height)
+    const sourceMetadata=["png","jpeg","webp"].includes(sourceFormat)&&Number.isInteger(sourceWidth)&&Number.isInteger(sourceHeight)
+      &&sourceWidth>=16&&sourceHeight>=16&&sourceWidth<=16384&&sourceHeight<=16384&&sourceWidth*sourceHeight<=40*1024*1024
+      ? {format:sourceFormat,width:sourceWidth,height:sourceHeight,metadata_source:"browser_file_header"} : null
+    if (source_image != null && !sourceMetadata) reject("原始图片格式或尺寸信息无效，请重新选择并转码")
     const asset={...info,asset_id:assetId,asset_type:"reference_image",view,role,name:subject?.name || project.assets?.[kind]?.find(matches)?.name,
       single_subject:true,clean_background:true,face_count:Number.isInteger(face_count)?face_count:null,
+      transcode:{output_format:"png",source:sourceMetadata,inspection:"server_decoded_pixel_scan"},
       status:"approved",approved_at:new Date().toISOString(),version:Number(version || 0)+1,approval_source:"host_review"}
     const errors=referenceErrors(asset)
     if (errors.length) reject(errors.join("，"))

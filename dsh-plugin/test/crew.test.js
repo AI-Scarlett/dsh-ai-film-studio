@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { mkdtemp } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { buildCrewPrompt, GLOBAL_RULES, publicRoles, ROLES } from "../src/crew/roles.mjs"
+import { buildCrewContext, buildCrewPrompt, GLOBAL_RULES, publicRoles, ROLES } from "../src/crew/roles.mjs"
 import { CrewStore } from "../src/crew/store.mjs"
 import { runCrewRole } from "../src/crew/runner.mjs"
 
@@ -48,6 +48,38 @@ test("the crew prompt carries the project and upstream outputs", () => {
   assert.match(prompt, /旧琴箱/)
   assert.match(prompt, /赵明：这可是乐团首席用过的琴箱/)
   assert.match(prompt, /11 交付/)
+})
+
+test("crew contexts resolve an explicit entity scope down to related shot data", () => {
+  const project = {
+    ...PROJECT,
+    shots: [
+      { shot_id: "S1", scene_id: "SC1", beat_id: "B1", subjects: [{ asset_id: "C1" }] },
+      { shot_id: "S2", scene_id: "SC2", beat_id: "B2", subjects: [{ asset_id: "C2" }] },
+    ],
+    assets: { characters: [{ asset_id: "C1" }, { asset_id: "C2" }], scenes: [], props: [] },
+    camera_plan: { shots: [{ shot_id: "S1" }, { shot_id: "S2" }] },
+    performance_plan: { shots: [{ shot_id: "S1" }, { shot_id: "S2" }] },
+  }
+  const context = buildCrewContext(ROLES.find((role) => role.id === "11"), project, { entityScope: { shot_ids: ["S2"] } })
+  assert.equal(context.integrity.status, "complete")
+  assert.deepEqual(context.context.shots.map((shot) => shot.shot_id), ["S2"])
+  assert.deepEqual(context.context.camera_plan.shots.map((shot) => shot.shot_id), ["S2"])
+  assert.deepEqual(context.context.assets.characters.map((asset) => asset.asset_id), ["C2"])
+})
+
+test("entity-scoped crew runs cannot be saved as full-project formal deliveries", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "film-crew-scoped-formal-"))
+  try {
+    const store = await new CrewStore({ dataDir: dir }).open()
+    const bridge = { current: () => ({ provider: "p", model: "m" }) }
+    await assert.rejects(
+      runCrewRole({ bridge, store, roleId: "11", project: PROJECT, context_scope: { shot_ids: ["S1"] } }),
+      (error) => error.code === "CONTEXT_SCOPE_REVIEW_ONLY",
+    )
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 test("a crew role output is versioned and stored per project", async () => {

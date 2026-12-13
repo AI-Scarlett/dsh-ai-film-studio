@@ -49,7 +49,10 @@ export function batchScope(project, outputs, batch) {
   const rows = [...batch, ...director]
   const first = project.shots.findIndex(s => shotId(s) === shotId(batch[0]))
   const prev = first > 0 ? project.shots[first-1] : null
-  const refs = new Set(rows.flatMap(s => [s.scene_id, s.scene_block_id, s.beat_id, ...[s.refs,s.character_ids,s.prop_ids].flatMap(list => Array.isArray(list) ? list : [])]).filter(Boolean).map(v => String(v).replace(/^@/, "")))
+  const refs = new Set(rows.flatMap(s => [s.scene_id, s.scene_block_id, s.beat_id,
+    ...[s.refs,s.asset_refs,s.asset_ids,s.character_ids,s.prop_ids,s.subjects,s.reference_images,s.reference_assets].flatMap(list => Array.isArray(list) ? list : list == null ? [] : [list])
+      .map(value => typeof value === "string" ? value : value?.asset_id || value?.character_id || value?.scene_id || value?.id)]
+    .filter(Boolean).map(v => String(v).replace(/^@/, ""))))
   function filter(data) {
     if (!data) return data
     const copy = { ...data }

@@ -96,6 +96,7 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
           store,
           roleId: body?.role_id,
           project: snapshot, enforceUpstream:true, signal: controller.signal, skip_upstream_reason:body.skip_upstream_reason,
+          context_scope: body?.context_scope || {},
           model: body?.model,
           input: typeof body?.input === "string" ? body.input : "",
           auditStore,

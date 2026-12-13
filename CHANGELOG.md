@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.33
+
+- Transcode PNG, JPEG, and WebP reference selections to bounded PNG output; check source headers before browser decode and scan the decoded PNG pixels on the Host before saving.
+- Move modality, virtual-role, and Gateway tool definitions into versioned data registries; validate duplicate IDs and Host tool names before exposing AI tools, and provide a readable registry formatter.
+- Add entity-scoped stage context for shot, scene, beat, character, and asset IDs; preserve related entities, report omissions, cap registry metadata, and keep scoped crew runs draft-only.
+- Add regression coverage for entity selection, registry collisions, PNG output scanning, and WebP source provenance.
+
 ## 0.10.32
 
 - Add an eight-dimension prompt executability audit bound to the shot version, vendor profile, and prompt fingerprint; add a maintainer benchmark runner and dataset schema.

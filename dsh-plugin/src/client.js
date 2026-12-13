@@ -3527,8 +3527,53 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             : null))
     }
 
+    function inspectImageHeader(file) {
+      const fail=()=>{throw new Error("图片格式无效；请使用未损坏的 PNG、JPEG 或 WebP 图片")}
+      const cap=40*1024*1024
+      if (!file || file.size<32 || file.size>20*1024*1024) throw new Error("请选择 20 MiB 以内的有效图片")
+      return file.slice(0,Math.min(file.size,512*1024)).arrayBuffer().then(buffer=>{
+        const b=new Uint8Array(buffer),u24=(i)=>b[i]|(b[i+1]<<8)|(b[i+2]<<16)
+        let format="",width=0,height=0
+        if (b[0]===137&&b[1]===80&&b[2]===78&&b[3]===71&&b[4]===13&&b[5]===10&&b[6]===26&&b[7]===10) {
+          format="png"
+          const v=new DataView(buffer)
+          width=v.getUint32(16);height=v.getUint32(20)
+        } else if (b[0]===255&&b[1]===216) {
+          format="jpeg"
+          let i=2
+          while (i+4<b.length) {
+            if (b[i]!==255) {i++;continue}
+            while (b[i]===255) i++
+            const marker=b[i++]
+            if (marker===0xda||marker===0xd9) break
+            if ([0xd8,0x01,0xd0,0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7].includes(marker)) continue
+            const length=(b[i]<<8)|b[i+1]
+            if (length<2||i+length>b.length) break
+            if ([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker)) {
+              height=(b[i+3]<<8)|b[i+4];width=(b[i+5]<<8)|b[i+6];break
+            }
+            i+=length
+          }
+        } else if (String.fromCharCode(...b.slice(0,4))==="RIFF"&&String.fromCharCode(...b.slice(8,12))==="WEBP") {
+          format="webp"
+          const kind=String.fromCharCode(...b.slice(12,16))
+          if (kind==="VP8X"&&b.length>=30) {width=1+u24(24);height=1+u24(27)}
+          else if (kind==="VP8 "&&b.length>=30&&b[23]===0x9d&&b[24]===0x01&&b[25]===0x2a) {
+            width=((b[27]&0x3f)<<8)|b[26];height=((b[29]&0x3f)<<8)|b[28]
+          } else if (kind==="VP8L"&&b.length>=25&&b[20]===0x2f) {
+            width=1+(((b[22]&0x3f)<<8)|b[21]);height=1+(((b[24]&0x0f)<<10)|(b[23]<<2)|((b[22]&0xc0)>>6))
+          }
+        }
+        const mime={png:"image/png",jpeg:"image/jpeg",webp:"image/webp"}[format]
+        if (!format||!width||!height||(file.type&&file.type!==mime)) fail()
+        if (width<16||height<16||width>16384||height>16384||width*height>cap) throw new Error("原图尺寸超过 40 MP 安全上限")
+        return {format,width,height}
+      })
+    }
+
     function ReferencePicker({projectId,shotKey,reference,onSaved}) {
       const [image,setImage]=useState(null)
+      const [sourceImage,setSourceImage]=useState(null)
       const [crop,setCrop]=useState(0)
       const [view,setView]=useState(reference.view || "")
       const [preview,setPreview]=useState("")
@@ -3543,29 +3588,42 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         setPreview("")
         if (!image) return
         const canvas=document.createElement("canvas")
-        const width=crop?Math.floor(image.width/5):image.width
-        const scale=Math.min(1,1800/Math.max(width,image.height))
+        const bitmap=image.bitmap
+        const width=crop?Math.floor(bitmap.width/5):bitmap.width
+        const scale=Math.min(1,1800/Math.max(width,bitmap.height))
         canvas.width=Math.round(width*scale)
-        canvas.height=Math.round(image.height*scale)
-        canvas.getContext("2d").drawImage(image,crop?(crop-1)*width:0,0,width,image.height,0,0,canvas.width,canvas.height)
+        canvas.height=Math.round(bitmap.height*scale)
+        canvas.getContext("2d").drawImage(bitmap,crop?(crop-1)*width:0,0,width,bitmap.height,0,0,canvas.width,canvas.height)
         const inspect=async()=>{
           let count=null
           try { if (typeof FaceDetector!=="undefined") count=(await new FaceDetector({maxDetectedFaces:5}).detect(canvas)).length } catch {}
-          if (active) { setFaces(count);setPreview(canvas.toDataURL("image/png")) }
+          const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/png"))
+          if (!blob||blob.size>8*1024*1024) throw new Error("转码后的 PNG 超过 8 MiB 限制")
+          const bytes=new Uint8Array(await blob.arrayBuffer())
+          const dimensions=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength)
+          const valid=bytes.length>=24&&bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71
+          const outWidth=valid?dimensions.getUint32(16):0,outHeight=valid?dimensions.getUint32(20):0
+          if (!valid||outWidth<16||outHeight<16||outWidth>8192||outHeight>8192||outWidth*outHeight>8000000) throw new Error("JPEG/WebP 转为 PNG 后尺寸或格式不符合检查要求")
+          const dataUrl=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result||""));reader.onerror=()=>reject(new Error("读取转码图片失败"));reader.readAsDataURL(blob)})
+          if (active) { setFaces(count);setPreview(dataUrl) }
         }
-        void inspect()
+        void inspect().catch(err=>{if(active){setPreview("");setError(err.message)}})
         return ()=>{active=false}
       },[image,crop])
+      useEffect(()=>()=>image?.bitmap?.close?.(),[image])
       const choose=async e=>{
         const file=e.target.files?.[0]
         if (!file) return
         setError("")
         setImage(null)
+        setPreview("")
         try {
-          if (file.size>20*1024*1024) throw new Error("请选择 20 MiB 以内的图片")
+          const info=await inspectImageHeader(file)
           const next=await createImageBitmap(file)
+          if (next.width<16||next.height<16||next.width*next.height>40*1024*1024) {next.close?.();throw new Error("解码后的图片尺寸超过安全上限")}
           setCrop(0)
-          setImage(next)
+          setSourceImage(info)
+          setImage({bitmap:next,source:info})
         } catch (err) {setError(err.message)}
       }
       const save=async()=>{
@@ -3573,7 +3631,9 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         setError("")
         try {
           const result=await postStoryboard("/keyframes/reference",{project_id:projectId,shot_id:shotKey,
-            asset_id:reference.assetId,version:reference.version,view,confirmed,face_count:faces,png:preview.split(",")[1]})
+            asset_id:reference.assetId,version:reference.version,view,confirmed,face_count:faces,
+            source_image:sourceImage?{format:sourceImage.format,width:sourceImage.width,height:sourceImage.height}:null,
+            png:preview.split(",")[1]})
           setImage(null)
           onSaved(result)
         } catch(err){setError(err.message)} finally {setBusy(false)}
@@ -3587,7 +3647,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           h("select",{className:"fs-select",value:view,onChange:e=>{setView(e.target.value);setConfirmed(false)}},
             Object.entries({"":"选择用途",front:"正面",side:"侧面",back:"背面",outfit:"服装",scene:"空场景",prop:"单件道具"}).map(([k,v])=>h("option",{key:k,value:k},v))),
           preview && h("img",{src:preview,alt:"待确认裁切结果",style:{width:"100%",maxHeight:"300px",objectFit:"contain"}}),
-          h("small",null,faces===null?"未检测人脸数量，请人工核验":"检测到 "+faces+" 张人脸"),
+          h("small",null,`${sourceImage?.format?.toUpperCase()||"图片"} 已转为 PNG 并通过尺寸检查；${faces===null?"未检测人脸数量，请人工核验":"检测到 "+faces+" 张人脸"}`),
           h("label",null,h("input",{type:"checkbox",checked:confirmed,onChange:e=>setConfirmed(e.target.checked)}),
             "已核对用途和画面，非拼图或剧照。人物为单人、单角度、干净背景，全身或半身。"),
           h(Btn,{disabled:busy || !view || !preview || !confirmed,onClick:save},"确认并写回这张图")),

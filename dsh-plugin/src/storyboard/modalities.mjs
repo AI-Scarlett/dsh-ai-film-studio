@@ -1,12 +1,16 @@
 import { readFileSync } from "node:fs"
 
 // Aliases, UI labels and required media are one contract for every entry point.
-const catalog = JSON.parse(readFileSync(new URL("./data/vendors.json", import.meta.url), "utf8"))
+const catalog = JSON.parse(readFileSync(new URL("./data/modalities.json", import.meta.url), "utf8"))
 const rows = catalog.modalities
+if (catalog.version !== 1 || !Array.isArray(rows) || !rows.length) throw new Error("modalities.json has an unsupported or empty registry version")
 const aliases = new Map()
+const ids = new Set()
 for (const mode of rows) {
-  if (!mode.id || !Array.isArray(mode.frames) || mode.frames.some(side => !["start","end"].includes(side))) throw new Error("Invalid modality definition")
+  if (!mode.id || ids.has(mode.id) || !mode.zh || !mode.en || !Array.isArray(mode.frames) || mode.frames.some(side => !["start","end"].includes(side)) || !Array.isArray(mode.aliases)) throw new Error("Invalid modality definition")
+  ids.add(mode.id)
   for (const name of [mode.id, mode.zh, mode.en, ...mode.aliases]) {
+    if (typeof name !== "string" || !name.trim()) throw new Error("Invalid modality alias")
     const key = name.trim().toLowerCase()
     if (aliases.has(key) && aliases.get(key) !== mode.id) throw new Error("Ambiguous modality " + key)
     aliases.set(key, mode.id)

@@ -1,22 +1,7 @@
-const TOOLS = [
-  ["film_create_project", "POST", "/api/projects"],
-  ["film_get_project", "GET", "/api/projects/{project_id}"],
-  ["film_update_project", "PUT", "/api/projects/{project_id}"],
-  ["film_list_projects", "GET", "/api/projects"],
-  ["film_import_analysis", "POST", "/api/projects/{project_id}/analysis"],
-  ["film_skip_stage", "POST", "/api/projects/{project_id}/skip"],
-  ["film_update_screenplay", "PUT", "/api/projects/{project_id}/screenplay"],
-  ["film_update_cast", "PUT", "/api/projects/{project_id}/characters"],
-  ["film_update_locations", "PUT", "/api/projects/{project_id}/scenes"],
-  ["film_create_storyboard", "POST", "/api/projects/{project_id}/storyboards"],
-  ["film_update_shot", "PUT", "/api/projects/{project_id}/shots/{shot_id}"],
-  ["film_apply_shot_prompts", "POST", "/api/projects/{project_id}/shots/apply"],
-  ["film_review_shot", "POST", "/api/reviews?project_id={project_id}"],
-  ["film_list_revisions", "GET", "/api/projects/{project_id}/revisions"],
-  ["film_restore_revision", "POST", "/api/projects/{project_id}/revisions/{revision}/restore"],
-  ["film_export_project", "POST", "/api/projects/{project_id}/export"],
+import { readFileSync } from "node:fs"
 
-]
+const registry = JSON.parse(readFileSync(new URL("./data/gateway-tools.json", import.meta.url), "utf8"))
+const TOOLS = registry.tools
 
 // Model-facing names become function names, and the API rejects anything
 // outside this set with a 400 that aborts the whole request. A dot (as in the
@@ -36,15 +21,10 @@ export function assertToolName(name) {
 }
 
 export function toolCatalog() {
-  return TOOLS.map(([name, method, path]) => ({ name: assertToolName(name), method, path }))
+  return TOOLS.map(({ name, method, path, long_running }) => ({ name: assertToolName(name), method, path, long_running: long_running === true }))
 }
 
-export const LONG_RUNNING_TOOLS = new Set([
-  "film_import_analysis",
-  "film_create_storyboard",
-  "film_apply_shot_prompts",
-  "film_export_project",
-])
+export const LONG_RUNNING_TOOLS = new Set(TOOLS.filter((tool) => tool.long_running).map((tool) => tool.name))
 
 /** Keep long project operations aligned with the Host LLM's 180-second deadline. */
 export function timeoutForTool(name, { timeoutMs = 30_000, longTimeoutMs = 180_000 } = {}) {

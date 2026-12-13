@@ -48,6 +48,35 @@ function batchEntries(data, preferred = []) {
   return null
 }
 
+function contextScopedShots(shots, scope = {}) {
+  const values = (keys) => new Set(keys.flatMap((key) => scope[key] === undefined ? [] : Array.isArray(scope[key]) ? scope[key] : [scope[key]]).map((value) => String(value ?? "").replace(/^@/, "")))
+  const shotIds = values(["shot_ids", "shotIds", "shots"])
+  const sceneIds = values(["scene_ids", "sceneIds", "scenes"])
+  const beatIds = values(["beat_ids", "beatIds", "beats"])
+  const characterIds = values(["character_ids", "characterIds", "characters"])
+  const assetIds = values(["asset_ids", "assetIds", "assets"])
+  const hasScope = [shotIds, sceneIds, beatIds, characterIds, assetIds].some((ids) => ids.size)
+  if (!hasScope) return { shots, active: false }
+  const selected = shots.filter((shot) => {
+    const id = shotId(shot)
+    const scenes = new Set([shot?.scene_id, shot?.scene, shot?.location_id].filter(Boolean).map(String))
+    const beats = new Set([shot?.beat_id, shot?.beat].filter(Boolean).map(String))
+    const references = new Set([shot?.asset_refs, shot?.asset_ids, shot?.character_ids, shot?.subjects, shot?.reference_images, shot?.reference_assets, shot?.props]
+      .flatMap((value) => Array.isArray(value) ? value : value == null ? [] : [value])
+      .map((value) => String(typeof value === "string" ? value : value?.asset_id || value?.character_id || value?.id || "").replace(/^@/, "")))
+    return shotIds.has(id) || [...scenes].some((value) => sceneIds.has(value)) || [...beats].some((value) => beatIds.has(value))
+      || [...references].some((value) => characterIds.has(value) || assetIds.has(value))
+  })
+  return { shots: selected, active: true }
+}
+
+function hasEntityScope(scope = {}) {
+  return Object.keys(scope || {}).some((key) => {
+    const value = scope[key]
+    return (Array.isArray(value) ? value : value == null ? [] : [value]).some((item) => String(item ?? "").trim())
+  })
+}
+
 function mergeBatchData(merged, part, key, targetIds = null) {
   const result = merged || {}
   const identity = (item, index) => item?.shot_id ? JSON.stringify([item.shot_id,item.character_id,item.asset_id,item.issue_id]) : String( item?.scene_block_id || item?.character_id || item?.asset_id || item?.relation_id || item?.id || item?.name || index)
@@ -93,7 +122,7 @@ function summaryOf(role, data, raw) {
 /**
  * @param {object} options `{ bridge, store, roleId, project, model, input, signal }`.
  */
-export async function runCrewRole({ bridge, store, roleId, project, model, input = "", signal, auditStore = null, enforceUpstream = true, skip_upstream_reason = "" } = {}) {
+export async function runCrewRole({ bridge, store, roleId, project, model, input = "", signal, auditStore = null, enforceUpstream = true, skip_upstream_reason = "", context_scope = {} } = {}) {
   const role = findRole(roleId)
   if (!project || typeof project !== "object") {
     throw new LlmBridgeError("缺少项目快照；先选择项目再运行岗位", "BAD_REQUEST")
@@ -106,6 +135,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const prior = outputs[role.id]
   const skip = String(skip_upstream_reason || "").trim()
   const formal = enforceUpstream && !skip
+  if (formal && hasEntityScope(context_scope)) throw new LlmBridgeError("指定实体范围只生成草稿，避免把局部上下文误标为全项目正式交付；请提供 skip_upstream_reason 明确按草稿运行", "CONTEXT_SCOPE_REVIEW_ONLY")
   const ready = currentRoles(project,outputs)
   const missing = role.upstream.filter(id => !ready.has(id))
   const absent = missing.filter(id=>!outputs[id])
@@ -131,7 +161,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const system = buildSystemPrompt({ role, project })
   const promptFor = batch => {
     const scope = batchScope(scoped,permitted,batch)
-    const context = buildCrewContext(role,scope.project)
+    const context = buildCrewContext(role,scope.project,{entityScope:context_scope})
     assertContextReady(context,{allowPartial:!formal})
     const prompt = buildCrewPrompt(role,{...scope,input,context})
     const findings = detectDeterministicFindings({ stage:role.stage, text:prompt, context:scope.project })
@@ -147,15 +177,18 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   let parseError = null
   let compactRetry = false
   const batchInfo = !target && shotLists[role.id] && scoped.shots.length ? batchEntries(scoped,["shots"]) : null
-  const inputItems = Array.isArray(batchInfo?.entries) ? batchInfo.entries : []
+  const allInputItems = Array.isArray(batchInfo?.entries) ? batchInfo.entries : []
+  const focused = contextScopedShots(allInputItems, context_scope)
+  if (batchInfo && focused.active && !focused.shots.length) throw new LlmBridgeError("context_scope 没有匹配到当前项目中的目标镜头、场景、节拍或资产", "CONTEXT_SCOPE_NOT_FOUND")
+  const inputItems = focused.shots
   const inputIds = inputItems.map((item, index) => String(item?.shot_id || item?.asset_id || item?.character_id || item?.id || item?.name || `index:${index}`))
-  const batchFingerprint = createHash("sha256").update(JSON.stringify({ schema:3,project:key,role:role.id,selection,input,upstream,system,formal,skip,previous:prior?.rework || null })).digest("hex")
+  const batchFingerprint = createHash("sha256").update(JSON.stringify({ schema:4,project:key,role:role.id,selection,input,context_scope,upstream,system,formal,skip,previous:prior?.rework || null })).digest("hex")
   const checkpoint = batchInfo ? store.loadCheckpoint?.(projectId, role.id, batchFingerprint) : null
   const initialMerged = checkpoint?.mergedData ? structuredClone(checkpoint.mergedData) : null
   const resumeBatchIndex = initialMerged ? Number(checkpoint.completed_batches || 0) : 0
   let batchesCompleted = resumeBatchIndex
   let mergedData = initialMerged
-  const items = batchInfo?.entries || []
+  const items = inputItems
   const batchSize = 8
   const batches = batchInfo && items.length > batchSize ? Array.from({ length: Math.ceil(items.length / batchSize) }, (_, index) => items.slice(index * batchSize, (index + 1) * batchSize)) : [items]
   const compactRun = async (currentPrompt, label) => {
