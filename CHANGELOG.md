@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.37
+
+- Make automatic-update failure guidance include the exact GitHub repository source and clarify that the one-time migration requires the release's full commit SHA.
+- Keep the updater on DSH's official Plugin Manager path; no local `dsh` CLI is needed after migration.
+
 ## 0.10.36
 
 - Replace automatic update's local `dsh` executable lookup with DSH 0.3's authenticated Connection Fetch route and official `ctx.pluginManager.updateBundle()` API.
