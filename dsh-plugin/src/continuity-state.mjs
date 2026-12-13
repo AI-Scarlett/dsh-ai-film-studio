@@ -34,7 +34,7 @@ function explicitlyExcepted(shot, kind, id, field, after) {
   })
 }
 
-function actionExplainsChange(shot, kind, id, before, after) {
+function actionExplainsChange(shot, kind, id, before, after, field = "") {
   const ref = entityRef(id)
   const textBlob = asText([shot?.action, shot?.actions, shot?.action_phases, shot?.handoff,
     shot?.offscreen_action, shot?.transition_exception]).toLowerCase()
@@ -50,14 +50,18 @@ function actionExplainsChange(shot, kind, id, before, after) {
     const beforeText = asText(action.state_before || action.start_posture || action.before)
     const afterText = asText(action.state_after || action.end_posture || action.action_result || action.result || action.final_holder)
     const motion = asText(action.motion || action.verb || action.action || action.description)
+    const bodyPart = asText(action.body_part || action.moving_parts)
+    const targetText = asText(action.target_position || action.target_id || action.receiver_id || action.receiver)
     const contact = asText(action.contact || action.contact_points || action.support)
     if (!motion.trim() && !contact.trim()) return false
     const oldValue = asText(before).toLowerCase()
     const newValue = asText(after).toLowerCase()
     const beforeMatches = Boolean(oldValue && beforeText.toLowerCase().includes(oldValue))
-    const afterMatches = Boolean(newValue && afterText.toLowerCase().includes(newValue))
+    const afterMatches = Boolean(newValue && (afterText.toLowerCase().includes(newValue) || targetText.toLowerCase().includes(newValue)))
+    const bodyMotionMatch = Boolean(kind === "characters" && bodyPart && motion && (!field || /posture|pose|hand|position|stance|action/iu.test(field)))
     return Boolean((beforeText && afterText && beforeMatches && afterMatches)
       || (afterText && afterMatches && (contact || motion))
+      || (bodyMotionMatch && (afterText || targetText))
       || (contact && motion && (kind === "characters" || /递|接|交|持|放|移动|转移|pass|hand|hold|move|place|turn|stand|sit|walk|run/i.test(motion))))
   })
   return meaningful
@@ -97,7 +101,7 @@ export function validateStateTransition(shot = {}) {
         const afterValue = afterState[field]
         if (Object.hasOwn(beforeState, field) === Object.hasOwn(afterState, field) && sameState(beforeValue, afterValue)) continue
         if (explicitlyExcepted(shot, kind, entityId, field, afterValue)
-          || actionExplainsChange(shot, kind, entityId, beforeValue, afterValue)) continue
+          || actionExplainsChange(shot, kind, entityId, beforeValue, afterValue, field)) continue
         issues.push({ shot_id: id, entity_id: entityId, entity_kind: kind, field,
           before: beforeValue, after: afterState[field], code: "UNEXPLAINED_STATE_CHANGE",
           message: `镜头 ${id} 的 ${kind}.${entityId}.${field} 从“${asText(beforeValue)}”变为“${asText(afterState[field])}”，动作时间轴未说明这项变化` })
@@ -110,7 +114,7 @@ export function validateStateTransition(shot = {}) {
 /** Compare explicitly modeled end/start state without guessing from prose. */
 export function checkContinuityStates(shots = []) {
   const list = Array.isArray(shots) ? shots : []
-  const issues = list.flatMap(shot => validateStateTransition(shot).issues)
+  const issues = list.flatMap(shot => record(shot?.start_state) && record(shot?.end_state) ? validateStateTransition(shot).issues : [])
   for (let index = 1; index < list.length; index += 1) {
     const previous = list[index - 1] || {}
     const current = list[index] || {}

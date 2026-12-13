@@ -13,6 +13,7 @@ export const REQUIRED_DELIVERY_SHOT_FIELDS = Object.freeze([
   { key: "action", label: "人物动作" }, { key: "expression", label: "人物表情" },
   { key: "dialogue", label: "台词", allowEmpty: true }, { key: "sfx", label: "音效", allowEmpty: true },
   { key: "lighting", label: "光影" }, { key: "ai_mode", label: "AI生成方式" },
+  { key: "transition", label: "转场", required: false, allowEmpty: true },
 ])
 
 export function validateActionPhases(phases, duration, { isSpecialDuration = false } = {}) {
@@ -87,7 +88,7 @@ export function timelinePolicyForDuration(durationSec, shot = {}) {
   })
   const multiPersonRelation = subjects.length > 1 && actions.some(action => action && typeof action === "object" && action.actor_id)
   const phaseContact = (Array.isArray(shot.action_phases) ? shot.action_phases : []).some(phase =>
-    phase?.contact_points?.length || phase?.support || phase?.contact_relation)
+    Boolean(phase?.contact_relation || phase?.interaction_order || phase?.handoff))
   const complex = shot?.action_complexity === "complex" || Boolean(shot.handoff) || actions.length > 1
     || interaction || multiPersonRelation || phaseContact
   if (!Number.isFinite(duration) || duration <= 0) return { mode: "optional", minPhases: 0 }
@@ -120,11 +121,11 @@ export function validateShotForDelivery(shot = {}, {
     const value = field.key === "angle" ? (shot.angle ?? shot.camera_angle)
       : field.key === "camera" ? (shot.camera ?? shot.camera_movement) : shot[field.key]
     const present = value !== undefined && value !== null && (field.allowEmpty || String(value).trim() !== "")
-    return { key: field.key, label: field.label, required: true, present }
+    return { key: field.key, label: field.label, required: field.required !== false, present }
   })
 
   if (require15Fields) {
-    for (const field of fieldCheck) if (!field.present) errors.push(`镜头字段缺失：${field.key}`)
+    for (const field of fieldCheck) if (field.required && !field.present) errors.push(`镜头字段缺失：${field.key}`)
   }
 
   if (shot?.transition && /叠化|分屏|蒙太奇|闪回|硬切|淡入淡出/u.test(String(shot.transition))) {

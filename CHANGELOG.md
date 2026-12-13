@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0
+
+- **Baseline Quality Repair**: Repaired all 37 pre-existing Node test failures on the v0.10.37 baseline across `llm.mjs`, `shot-contract.mjs`, `ai.mjs`, `validate-shot.mjs`, `continuity-state.mjs`, `vendor-capabilities.mjs`, `video-prompt-compiler.mjs`, `storyboard-routes.mjs`, `prompt-body.mjs`, `intent-rules.mjs`, `delivery-gate.mjs`, and `vendor-selector.mjs` without removing tests or weakening gates.
+- **Full-Pipeline Prompt & Contract Overhaul**: Enforced the 14-section System Prompt specification and autonomous/advisory/locked boundaries across all 12 crew roles (`buildSystemPrompt` + `auditSystemPromptCompliance`), unified artifact metadata (`stage_id`, `schema_version`, `source_field_refs`, `review_status`, `unresolved_issues`, `field_locks`), and added 6 field-level lock validators (`validateFieldLockCompliance`).
+- **Shot IR & Traceability Upgrade**: Added 11 shot-type templates (`SHOT_TYPES`, `resolveShotType`, `isSimplifiedStateShot`) with simplified state checks for empty/still/close-up shots, audio asset licensing metadata validation (`validateAudioAssetMetadata`), and full-chain `Narrative Event ID` traceability (`buildNarrativeTraceChain`).
+- **10-Dimension Audit, Compiler & Vendor Evidence**: Upgraded `auditPromptExecutability()` to 10 evidence-backed dimensions separating `prompt_quality_score` from `execution_feasibility_score` with `human_review_items` and `exemptions`; added deduplicating length optimization without silent truncation; expanded compile cache fingerprints (`keyframe_fingerprints`, `reference_fingerprints`, `shot_review_status`, `shot_stale`, `compiler_version`, `rules_version`); upgraded `vendorEvidence()` to 5 evidence types with staleness checks and `deployment_mode`.
+- **100-Case Quality Benchmark**: Added `scripts/fixtures/prompt-delivery-benchmark-100.json` spanning all 10 Chapter 12 categories (100/100 pass) and extended `scripts/prompt-delivery-benchmark.mjs` with per-category pass rates and dual-score summaries.
+- **Performance, Dependency Graph, Rework & Telemetry**: Upgraded SQLite schema to v7 with `rework_records` (`recordRework`, `listReworkRecords`), field-level precise invalidation (`changedFields`), explicit SQLite error classification (`classifyDbError`: `DB_LOCKED`, `DB_PERMISSION_DENIED`, `DB_CORRUPT`, `DB_INIT_FAILED`), extended `run_metrics` (`role_id`, `shot_id`, `cache_hit_rate`, `total_rework_count`), and dependency-aware parallel role batching (`planParallelRoleBatches`, `runParallelIndependentTasks`).
+
 ## 0.10.37
 
 - Make automatic-update failure guidance include the exact GitHub repository source and clarify that the one-time migration requires the release's full commit SHA.

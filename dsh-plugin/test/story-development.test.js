@@ -24,6 +24,20 @@ const bible = {
     act_4_climax: `${"林夏用自己的工牌打开检修门，把被调包的监控交还给站长。两人在关闭的闸门前停下。".repeat(3)}站长：「你早知道。」`,
     act_5_resolution: `${"雨停时闸门终于关闭。最后画面停在工牌反光里的另一双眼睛，留下谁还在看的悬念。".repeat(3)}林夏：「还有人。」`,
   },
+  visual_events: [
+    {
+      event_id: "EV_01",
+      description: "林夏用工牌打开检修门并交还监控",
+      scene_id: "LOC_01",
+      importance: "core",
+      required_visual_evidence: ["林夏用工牌打开检修门"],
+      required_characters: ["CHAR_01"],
+      required_props: ["PROP_01"],
+      required_actions: ["打开检修门"],
+      preconditions: { gate: "closed" },
+      end_state: { gate: "open" },
+    },
+  ],
 }
 
 test("Story Bible request carries a machine-readable JSON Schema alongside a strict prompt contract", async () => {

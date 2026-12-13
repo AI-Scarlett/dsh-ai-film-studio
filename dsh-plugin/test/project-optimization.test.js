@@ -142,7 +142,7 @@ test("vendor recommendations can return prompt-only L1 profiles", () => {
   assert.equal(result.recommended.delivery_kind, "prompt_text")
   assert.deepEqual(result.recommended.request, {})
   assert.equal(recommendVendorProfiles({ ...validShotIR(), first_frame_image: "/tmp/start.png", last_frame_image: "/tmp/end.png" }, { modality: "start_end", catalog: { version: 2, profiles: [profile] } }).compatible_count, 0)
-  assert.equal(recommendVendorProfiles(validShotIR(), { modality: "t2v", deliveryKind: "mystery" }).compatible_count, 0)
+  assert.throws(() => recommendVendorProfiles(validShotIR(), { modality: "t2v", deliveryKind: "mystery" }), /未知交付类型/)
 })
 
 test("continuity rejects string states and missing entities", () => {

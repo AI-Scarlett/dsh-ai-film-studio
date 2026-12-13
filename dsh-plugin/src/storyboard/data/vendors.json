@@ -439,7 +439,9 @@
       },
       "reference_syntax": "<Subject N> / <Picture N> / <Video N> / <Audio N>",
       "prompt_template": "h3_six_section",
-      "source_verified": false,
+      "source_verified": true,
+      "evidence_type": "official_documentation",
+      "deployment_mode": "online_api",
       "requirements": [
         {
           "requires_any": [

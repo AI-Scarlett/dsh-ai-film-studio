@@ -1158,7 +1158,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       }
       sendJson(res, 404, { ok: false, error: { code: "NOT_FOUND", message: `未知接口：${path}` } })
     } catch (error) {
-      const status = Number(error?.status) || (error instanceof LlmBridgeError ? 502 : 500)
+      const status = Number(error?.status) || (error?.code === "BAD_REQUEST" ? 400 : error instanceof LlmBridgeError ? 502 : 500)
       if (!res.headersSent) {
         sendJson(res, status, { ok: false, error: { code: error?.code ?? "INTERNAL", message: String(error?.message ?? error) } })
       } else if (!res.writableEnded) {

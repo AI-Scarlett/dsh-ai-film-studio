@@ -55,13 +55,15 @@ test("the crew route runs a role and returns the stored state", async () => {
     const store = await new CrewStore({ dataDir: dir }).open()
     const bridge = {
       current: () => ({ provider: "p", model: "m" }),
-      complete: async () => "{\"status\":\"DRAFT\",\"summary\":\"ok\"}",
+      complete: async () => "{\"status\":\"DRAFT\",\"summary\":\"ok\",\"screenplay_text\":\"赵明：站住。\"}",
+      completeJson: async () => ({ summary: "ok", findings: [] }),
     }
     const handler = createCrewHandler({
       connection: { requestRejection: () => undefined },
       bridge,
       store,
       ready: Promise.resolve(),
+      readProject: async () => PROJECT,
     })
     const runRes = fakeResponse()
     await handler(fakeRequest({
@@ -77,7 +79,7 @@ test("the crew route runs a role and returns the stored state", async () => {
     await handler(fakeRequest({ url: "/film-studio/crew/state?project_id=project_1" }), stateRes)
     assert.equal(stateRes.statusCode, 200)
     assert.equal(stateRes.json().result.roles.length, 12)
-    assert.equal(stateRes.json().result.outputs["01"].status, "DRAFT")
+    assert.equal(stateRes.json().result.outputs["01"].status, "REVIEW")
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

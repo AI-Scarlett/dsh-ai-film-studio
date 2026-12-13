@@ -137,18 +137,20 @@ const bridge={
   current:()=>({provider:"test",model:"mock"}),
   completeJson:async ({stage,prompt})=>{
     if (stage!=="intent_review") return {summary:"ok",findings:[]}
-    const {shot_id}=JSON.parse(prompt)
+    const {shot_id,events=[]}=JSON.parse(prompt)
     const fields="identity action direction hands props start_state end_state physics camera performance environment timeline sound continuity".split(" ")
-    return {shot_id,checks:Object.fromEntries(fields.map(k=>[k,{passed:true,evidence:"Lin",reason:"mock"}])),scores}
+    const event_reviews=events.map(ev=>({event_id:ev.event_id,shot_id,passed:true,evidence_text:"Lin right hand points toward",missing_semantics:[],severity:"info",repair_instruction:""}))
+    return {shot_id,checks:Object.fromEntries(fields.map(k=>[k,{passed:true,evidence:"Lin",reason:"mock"}])),scores,event_reviews}
   },
 }
 test("production export requires real role records, manual decisions and an independent shot review",async t=>{
   const dir=await temp(t)
   const store=await new CrewStore({dataDir:dir}).open()
-  const shot={...normalize(),character_ids:["C1"],review_status:"approved"}
+  const shot={...normalize(),character_ids:["C1"],event_id:"EV_01",review_status:"approved"}
+  const baseBible=validBible()
   const project={project_id:"film",name:"Film",brief:"Lin points.",shots:[shot],assets,
     storyboard_meta:{blocked_shots:["stale"],retry_pending:[{shot_id:"stale"}],compiler_reports:[{status:"failed"}]},
-    story_development:{status:"COMPLETED",bible:{...validBible(),visual_events:[]},handoff:{screenwriter:{ready:true}}},
+    story_development:{status:"COMPLETED",bible:{...baseBible,visual_events:[baseBible.visual_events[0]]},handoff:{screenwriter:{ready:true}}},
     screenplays:[{version:1,body:"Lin points at the door.",status:"approved"}],
     analysis_reports:[{screenplay_version:1,beats:[{beat_id:"B1",summary:"point"}]}]}
   const row={shot_id:shot.shot_id}
@@ -179,7 +181,7 @@ test("production export requires real role records, manual decisions and an inde
   assert.equal(written.gate.status,"ready",JSON.stringify(written.gate))
   assert.equal(written.pack.prompts[0].submittable,true)
   assert.ok(written.pack.prompts[0].request.prompt)
-  assert.equal(JSON.parse(await readFile(written.files.json,"utf8")).pack_kind,"formal")
+  assert.equal(JSON.parse(await readFile(written.files.json,"utf8")).pack_kind,"formal_api_request_package")
   store.recordCases(project,written.pack,"test")
   const entry=store.listCases("film")[0]
   const result=store.recordResult("film",{case_id:entry.case_id,result:"human-check-1",scores,generation_success:true})

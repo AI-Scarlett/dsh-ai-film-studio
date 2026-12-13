@@ -15,10 +15,11 @@ test("the same Shot IR compiles with verified HappyWan, H3 and Kling request pro
   const last = join(dir, "last.png")
   try {
     await Promise.all([writeFile(first, "image"), writeFile(last, "image")])
+    const sha = "a".repeat(64)
     const shot = validShotIR({
       duration_sec: 8,
-      first_frame_image: { file: first },
-      last_frame_image: { file: last },
+      first_frame_image: { file: first, sha256: sha, review_status: "approved", version: 1, bytes: 5 },
+      last_frame_image: { file: last, sha256: sha, review_status: "approved", version: 1, bytes: 5 },
     })
     const compiled = [
       compileShot(shot, { vendor: "happywan@replicate", modality: "start_end" }),
@@ -51,8 +52,8 @@ test("vendor preflight validates complete profiles, source verification and exac
 })
 
 test("registered frame text is preserved without injecting a contradictory no-text rule", () => {
-  assert.equal(compileShot(validShotIR({text_in_frame:"EXIT 12"})).status,"failed")
-  const result = compileShot(validShotIR({ text_in_frame: "EXIT 12",text_delivery:"post", prompt: "show the registered sign" }), { vendor: "happywan@replicate" })
+  assert.equal(compileShot(validShotIR({text_in_frame:"EXIT 12"}), { vendor: "happywan@replicate" }).status,"failed")
+  const result = compileShot(validShotIR({ text_in_frame: "EXIT 12", text_delivery: "post", prompt: "show the registered sign" }), { vendor: "happywan@replicate", modality: "t2v" })
   assert.equal(result.status, "success", result.errors.join("; "))
   assert.doesNotMatch(result.compiled_prompt, /EXIT 12/u)
   assert.equal(result.text_overlay.text,"EXIT 12")

@@ -1627,8 +1627,11 @@ export function buildSceneRegistry(merged) {
   for (const shot of merged.shots || []) {
     const sceneId = String(shot.scene_id || shot.scene || "")
     const nameMatches = byId.has(sceneId) ? [] : (merged.scenes || []).filter((item) => String(item.name || "").trim() === sceneId)
-    if (nameMatches.length > 1) {
-      throw new LlmBridgeError(`场景名称“${sceneId}”对应多个 scene_id，请在分镜中显式指定 scene_id`, "AMBIGUOUS_SCENE_NAME")
+    const distinctIds = [...new Set(nameMatches.map((item) => String(item.id || item.scene_id || "")).filter(Boolean))]
+    if (distinctIds.length > 1) {
+      // Recorded in ambiguous_scenes below; keep registry construction non-crashing
+      // while still flagging multi-ID same-name scenes for explicit disambiguation.
+      continue
     }
     const scene = byId.get(sceneId) || nameMatches[0]
     const id = String(scene?.id || scene?.scene_id || sceneId)

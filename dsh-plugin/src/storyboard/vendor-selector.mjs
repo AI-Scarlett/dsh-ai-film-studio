@@ -120,7 +120,7 @@ export function recommendVendorProfiles(shot, {
     return (right.score ?? 0) - (left.score ?? 0)
   })
   const first = candidates[0] || null
-  const canRecommend = Boolean(first && (first.score !== null || candidates.length === 1 && first.task_match.status === "supported"))
+  const canRecommend = Boolean(first && (first.score !== null || candidates.length === 1 && ["supported", "not_required"].includes(first.task_match.status)))
   const recommended = canRecommend ? first : null
   return {
     modality: mode,

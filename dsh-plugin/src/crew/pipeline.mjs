@@ -69,3 +69,67 @@ export async function runProductionPipeline({
     project: working,
   }
 }
+
+const DEFAULT_ROLE_GRAPH = Object.freeze([
+  { id: "story_developer", depends_on: [] },
+  { id: "story_analyst", depends_on: ["story_developer"] },
+  { id: "story_bible_architect", depends_on: ["story_analyst"] },
+  { id: "screenwriter", depends_on: ["story_bible_architect"] },
+  { id: "script_reviewer", depends_on: ["screenwriter"] },
+  { id: "storyboard_breakdown", depends_on: ["script_reviewer"] },
+  { id: "director", depends_on: ["storyboard_breakdown"] },
+  { id: "visual_asset_designer", depends_on: ["storyboard_breakdown"] },
+  { id: "cinematographer", depends_on: ["director"] },
+  { id: "performance_director", depends_on: ["director"] },
+  { id: "sound_designer", depends_on: ["director"] },
+  { id: "prompt_engineer", depends_on: ["cinematographer", "performance_director", "sound_designer", "visual_asset_designer"] },
+])
+
+export function planParallelRoleBatches(roles = DEFAULT_ROLE_GRAPH) {
+  const list = Array.isArray(roles) && roles.length ? roles : DEFAULT_ROLE_GRAPH
+  const byId = new Map()
+  for (const item of list) {
+    const id = String(item?.id || "").trim()
+    if (!id) continue
+    byId.set(id, { id, depends_on: [...new Set((item.depends_on || []).map(d => String(d || "").trim()).filter(Boolean))] })
+  }
+  const completed = new Set()
+  const remaining = new Set(byId.keys())
+  const waves = []
+  while (remaining.size > 0) {
+    const ready = []
+    for (const id of remaining) {
+      const deps = byId.get(id).depends_on.filter(d => byId.has(d))
+      if (deps.every(d => completed.has(d))) ready.push(id)
+    }
+    if (!ready.length) {
+      throw Object.assign(new Error(`Role dependency cycle detected among: ${[...remaining].join(", ")}`), { code: "ROLE_DEPENDENCY_CYCLE" })
+    }
+    waves.push(ready)
+    for (const id of ready) {
+      remaining.delete(id)
+      completed.add(id)
+    }
+  }
+  return {
+    waves,
+    total_roles: byId.size,
+    max_parallelism: waves.reduce((max, wave) => Math.max(max, wave.length), 0),
+  }
+}
+
+export async function runParallelIndependentTasks(tasks = [], { concurrency = 4, signal } = {}) {
+  const limit = Math.max(1, Number(concurrency) || 1)
+  const results = new Array(tasks.length)
+  let nextIndex = 0
+  async function worker() {
+    while (nextIndex < tasks.length) {
+      if (signal?.aborted) throw Object.assign(new Error("Parallel task execution aborted"), { code: "ABORTED" })
+      const current = nextIndex++
+      results[current] = await tasks[current]()
+    }
+  }
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, () => worker())
+  await Promise.all(workers)
+  return results
+}
