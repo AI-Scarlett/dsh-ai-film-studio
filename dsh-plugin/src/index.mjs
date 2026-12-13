@@ -5,7 +5,7 @@ import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
 
 import { callGateway, callGatewayRaw, toolCatalog, timeoutForTool } from "./gateway-client.mjs"
-import { createProxyHandler, ROUTE_PREFIX, readJsonBody } from "./proxy.mjs"
+import { createPluginUpdateFetchHandler, createProxyHandler, ROUTE_PREFIX, UPDATE_FETCH_ROUTE, readJsonBody } from "./proxy.mjs"
 import { createLocalBackend } from "./local-backend.mjs"
 import { LlmBridge } from "./llm.mjs"
 import { assertScreenplayApprovedForBreakdown, runProductionAudit, createAiHandler, decomposeScreenplay, optimizeScreenplay, scoreScreenplay, writeScreenplay } from "./ai.mjs"
@@ -632,6 +632,26 @@ export function apply(ctx, config = {}) {
       () => webCtx.webServer.register({ kind: "prefix", path: ROUTE_PREFIX, handler }),
       "dsh-ai-film-studio: workbench bridge route",
     )
+  })
+  // DSH's authenticated Connection Fetch transport is the stable update path
+  // for both Web and Desktop. Some Windows/macOS Host builds expose Connection
+  // Fetch without the legacy browser requestRejection method used by the
+  // workbench webServer bridge.
+  ctx.inject(["connection"], (updateCtx) => {
+    if (typeof updateCtx.connection?.fetch?.register !== "function") {
+      updateCtx.logger?.warn?.("dsh-ai-film-studio: authenticated Connection Fetch is unavailable; automatic update is disabled")
+      return
+    }
+    const registered = updateCtx.connection.fetch.register({
+      path: UPDATE_FETCH_ROUTE,
+      methods: ["GET", "POST"],
+      requestBody: "buffered",
+      fetch: createPluginUpdateFetchHandler({
+        config,
+        logger: updateCtx.logger ?? ctx.logger,
+      }),
+    })
+    updateCtx.effect(() => registered, "dsh-ai-film-studio: authenticated plugin update route")
   })
   // AI stages run on this composition's own llm service, so the page can pick a
   // provider/model per step without ever holding a provider key. `/film-studio/ai`

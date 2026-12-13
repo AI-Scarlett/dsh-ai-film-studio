@@ -20,6 +20,9 @@ const LOADED_VERSION = readPluginVersion()
 /** Absolute path prefix this plugin owns. */
 export const ROUTE_PREFIX = "/film-studio"
 
+/** Authenticated DSH Connection Fetch route for cross-platform plugin updates. */
+export const UPDATE_FETCH_ROUTE = "/api/dsh-ai-film-studio/update"
+
 /** Largest JSON command body accepted from the page. */
 export const MAX_JSON_BYTES = 4 * 1024 * 1024
 
@@ -331,6 +334,85 @@ export function createProxyHandler({
       logger?.warn?.(`film-studio proxy: unhandled failure: ${error?.stack || error}`)
       if (!res.headersSent) fail(res, 500, "PROXY_FAILURE", "The Film Studio bridge failed to answer.")
       else res.destroy()
+    }
+  }
+}
+
+/**
+ * Update route over DSH's authenticated Connection Fetch API. Unlike the
+ * legacy webServer route, this works when a host does not expose the browser
+ * Connection requestRejection method (notably some Desktop/Web host builds).
+ * Authentication is performed by Connection before this handler is called.
+ */
+export function createPluginUpdateFetchHandler({
+  config = {},
+  fetchImpl = fetch,
+  logger,
+  createUpdatePlan = createPluginUpdatePlan,
+  updatePlugin = executePluginUpdate,
+  now = Date.now,
+} = {}) {
+  const pendingUpdatePlans = new Map()
+  const headers = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+  }
+  const respond = (status, payload) => new Response(JSON.stringify(payload), { status, headers })
+
+  return async function handleUpdateRequest(request) {
+    const method = String(request?.method || "GET").toUpperCase()
+    if (method === "GET") {
+      try {
+        const timestamp = now()
+        for (const [id, plan] of pendingUpdatePlans) {
+          if (plan.expiresAt <= timestamp) pendingUpdatePlans.delete(id)
+        }
+        const plan = await createUpdatePlan({ repoSpec: config.updateRepo || "", fetchImpl })
+        pendingUpdatePlans.set(plan.id, plan)
+        while (pendingUpdatePlans.size > 8) pendingUpdatePlans.delete(pendingUpdatePlans.keys().next().value)
+        return respond(200, { ok: true, result: plan.summary })
+      } catch (error) {
+        const code = error?.code || "UPDATE_PLAN_FAILED"
+        const status = code === "UPDATE_RECOVERY_REQUIRED" || code === "UPDATE_BUSY" ? 409 : 502
+        logger?.warn?.(`film-studio updater: plan failed: ${error?.message || error}`)
+        return respond(status, { ok: false, error: { code, message: String(error?.message || error).slice(0, 500) } })
+      }
+    }
+    if (method !== "POST") {
+      return respond(405, { ok: false, error: { code: "METHOD_NOT_ALLOWED", message: "Only GET and POST are supported." } })
+    }
+    const contentType = request?.headers?.get?.("content-type") || ""
+    if (!/^application\/json(?:\s*;|$)/iu.test(contentType)) {
+      return respond(415, { ok: false, error: { code: "UNSUPPORTED_MEDIA_TYPE", message: "The update request must use application/json." } })
+    }
+    let payload
+    try {
+      const body = await request.arrayBuffer()
+      if (body.byteLength > 16 * 1024) {
+        return respond(413, { ok: false, error: { code: "BODY_TOO_LARGE", message: "The update request is too large." } })
+      }
+      payload = JSON.parse(new TextDecoder().decode(body))
+      if (!payload || typeof payload !== "object" || Array.isArray(payload)) payload = {}
+    } catch {
+      return respond(400, { ok: false, error: { code: "BAD_JSON", message: "The update request is not valid JSON." } })
+    }
+    if (payload.confirm !== true) {
+      return respond(409, { ok: false, error: { code: "CONFIRMATION_REQUIRED", message: "The plugin update requires an explicit confirmation." } })
+    }
+    const planId = typeof payload.planId === "string" ? payload.planId : ""
+    const plan = pendingUpdatePlans.get(planId)
+    pendingUpdatePlans.delete(planId)
+    if (!plan || plan.expiresAt <= now()) {
+      return respond(409, { ok: false, error: { code: "UPDATE_PLAN_NOT_FOUND", message: "该更新计划已用过或已过期，请重新检查版本并确认。" } })
+    }
+    try {
+      const result = await updatePlugin({ plan, fetchImpl })
+      return respond(200, { ok: true, result })
+    } catch (error) {
+      logger?.warn?.(`film-studio updater: install failed: ${error?.message || error}`)
+      return respond(502, { ok: false, error: { code: error?.code || "UPDATE_FAILED", message: String(error?.message || error).slice(0, 500) } })
     }
   }
 }

@@ -886,7 +886,7 @@ window.__ModuleLoader__.load({
       "update.confirmAction": "开始自动更新",
       "update.inProgress": "正在查询 GitHub 正式 Release 并安装固定版本标签，请稍候...",
       "update.success": "🎉 插件已成功通过 DSH 更新{ver}{commit}！请完全退出并重启 DSH 激活宿主端最新修复（仅按 Cmd+R 不会重载宿主端 AI 代码）。",
-      "update.failed": "自动更新失败：{message}。你可打开 release 页面：https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.31。",
+      "update.failed": "自动更新失败：{message}。你可打开 release 页面：https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest，或在 DSH 插件管理器安装固定版 github:AI-Scarlett/dsh-ai-film-studio#v0.10.34。",
       "update.reloadNow": "立即刷新网页",
     }
 
@@ -1732,7 +1732,7 @@ window.__ModuleLoader__.load({
       "update.confirmAction": "Start Update",
       "update.inProgress": "Resolving the latest stable GitHub Release and installing its pinned tag...",
       "update.success": "🎉 Plugin updated via DSH{ver}{commit}! Restart DSH completely to activate host-side fixes (Cmd+R only reloads the UI).",
-      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install the fixed tag github:AI-Scarlett/dsh-ai-film-studio#v0.10.31 in DSH Plugin Manager.",
+      "update.failed": "Auto update failed: {message}. Open https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest or install the fixed tag github:AI-Scarlett/dsh-ai-film-studio#v0.10.34 in DSH Plugin Manager.",
       "update.reloadNow": "Reload Now",
     }
 
@@ -1741,6 +1741,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
     const localStorage = storage
     const NS = namespace
     const STORAGE_KEY = storageKey
+    const UPDATE_ENDPOINT = "/api/dsh-ai-film-studio/update"
     // ------------------------------------------------------------- transport ---
     async function readEnvelope(response) {
       const text = await response.text()
@@ -1782,10 +1783,13 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
     }
 
     async function apiCreateUpdatePlan() {
-      const response = await fetch("/film-studio/api/update-plan", { headers: { accept: "application/json" } })
+      const response = await fetch(UPDATE_ENDPOINT, { headers: { accept: "application/json" } })
       const envelope = await readEnvelope(response)
       if (!response.ok || !envelope || envelope.ok !== true) {
-        const error = new Error(envelope?.error?.message || `Film Studio update plan answered ${response.status}`)
+        const message = envelope?.error?.message || (response.status === 404
+          ? "This DSH Host does not expose the authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
+          : `Film Studio update plan answered ${response.status}`)
+        const error = new Error(message)
         error.code = envelope?.error?.code || "UPDATE_PLAN_FAILED"
         throw error
       }
@@ -1793,14 +1797,17 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
     }
 
     async function apiUpdatePlugin(planId) {
-      const response = await fetch("/film-studio/api/update-plugin", {
+      const response = await fetch(UPDATE_ENDPOINT, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ confirm: true, planId }),
       })
       const envelope = await readEnvelope(response)
       if (!response.ok) {
-        const error = new Error(envelope?.error?.message || `Film Studio update answered ${response.status}`)
+        const message = envelope?.error?.message || (response.status === 404
+          ? "This DSH Host does not expose the authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
+          : `Film Studio update answered ${response.status}`)
+        const error = new Error(message)
         error.code = envelope?.error?.code || "BRIDGE_ERROR"
         throw error
       }

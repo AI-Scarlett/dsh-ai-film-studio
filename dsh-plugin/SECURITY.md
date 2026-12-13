@@ -10,8 +10,8 @@ Remote mode is opt-in. Non-local Gateway URLs are rejected unless `allowRemoteGa
 
 ## Browser bridge
 
-- Requests are admitted by the DSH Connection Host/Origin fence and browser-session authentication before business logic runs.
-- The `/film-studio` route only accepts catalogued API operations; it is not an open HTTP proxy.
+- `/film-studio` requests are admitted by `connection.requestRejection` before business logic runs; the route only accepts catalogued API operations and is not an open HTTP proxy.
+- Automatic update checks and confirmed installs use the exact DSH Connection Fetch route `/api/dsh-ai-film-studio/update`. DSH authenticates these requests before invoking the plugin; the plugin does not substitute caller-controlled Host/Origin headers or an unsigned token.
 - JSON command bodies have a configured size bound; project IDs and upload names are validated.
 - The Client calls same-origin Host endpoints and never sends a Gateway token itself.
 

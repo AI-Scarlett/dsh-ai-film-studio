@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.34
+
+- Move update-plan and confirmed update requests to the authenticated DSH Connection Fetch route so Mac and Windows Hosts do not depend on the legacy browser Connection API.
+- Preserve single-use expiring update plans, JSON-only bounded requests, fixed-tag resolution, official DSH CLI installation, and rollback checks.
+
 ## 0.10.33
 
 - Transcode PNG, JPEG, and WebP reference selections to bounded PNG output; check source headers before browser decode and scan the decoded PNG pixels on the Host before saving.

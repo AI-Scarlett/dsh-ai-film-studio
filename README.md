@@ -4,7 +4,7 @@
 
 **AI 短剧生产工作台**：作为 DSH 侧边栏插件，为从故事构思、剧本创作到分镜提示词提供连贯的可视化制作流程。默认在 DSH Host 内运行项目后端，不要求另起网关服务。
 
-**最新版本：0.10.33** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.33) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.33/dsh-ai-film-studio-0.10.33.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.33/dsh-ai-film-studio-0.10.33.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.33/release/0.10.33/manifest.json) · MIT License
+**最新版本：0.10.34** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.34) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.34/dsh-ai-film-studio-0.10.34.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.34/dsh-ai-film-studio-0.10.34.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.10.34/release/0.10.34/manifest.json) · MIT License
 
 **验收边界：**已准备源码、构建和发布包校验；未在 DSH Desktop 实机安装验收，也未调用真实视频模型验证生成效果。厂商文档数值未联网复核。
 
