@@ -137,7 +137,9 @@ async function build() {
   await mkdir(outputDir, { recursive: true })
   const scratch = await import("node:fs/promises").then(({ mkdtemp }) => mkdtemp(join(tmpdir(), "film-studio-release-")))
   try {
-    const packOutput = execFileSync("npm", ["pack", "--json", "--pack-destination", scratch], { cwd: root, encoding: "utf8" })
+    const npmCli = process.env.npm_execpath
+    if (!npmCli) throw new Error("Run the release builder through `npm run release:artifact` so it can locate npm's CLI safely.")
+    const packOutput = execFileSync(process.execPath, [npmCli, "pack", "--json", "--pack-destination", scratch], { cwd: root, encoding: "utf8" })
     const pack = JSON.parse(packOutput)[0]
     const tgz = join(scratch, pack.filename)
     const unpack = join(scratch, "unpacked")
