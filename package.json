@@ -1,6 +1,6 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.10.34",
+  "version": "0.10.35",
   "description": "DSH short-drama workbench with evidence-backed end-to-end production constraints, AI screenplay review, breakdown, virtual crew, and Storyboard Studio prompt generation.",
   "icon": "./dsh-plugin/icon.png",
   "license": "MIT",
@@ -41,7 +41,7 @@
       "immediately": true
     },
     "compatibility": {
-      "dsh": ">=0.1.0 <0.3.0-0",
+      "dsh": ">=0.1.0 <0.3.0-0 || 0.3.0-rc.1",
       "profiles": [
         "web"
       ],

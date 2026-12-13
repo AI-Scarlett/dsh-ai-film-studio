@@ -12,6 +12,7 @@
 
 import { callGateway, callGatewayRaw, findTool, toolCatalog, timeoutForTool } from "./gateway-client.mjs"
 import { createPluginUpdatePlan, DEFAULT_UPDATE_REPO, executePluginUpdate, readPluginVersion, resolveLatestUpdate } from "./updater.mjs"
+import { authorizeOwnerRequest } from "./request-auth.mjs"
 
 // Version of the code actually running in Host memory. Re-reading package.json
 // for diskVersion lets the panel spot an updated disk copy awaiting reload.
@@ -145,14 +146,14 @@ export function createProxyHandler({
     return value
   }
 
-  function authorized(req, res) {
-    if (!connection || typeof connection.requestRejection !== "function") {
+  function authorized(req, res, peer) {
+    const admission = authorizeOwnerRequest({ connection, req, peer })
+    if (!admission.ok && admission.code === "CONNECTION_UNAVAILABLE") {
       fail(res, 503, "CONNECTION_UNAVAILABLE", "This Host has no browser Connection, so the workbench route is unavailable.")
       return false
     }
-    const rejection = connection.requestRejection(req)
-    if (rejection !== undefined) {
-      json(res, rejection, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
+    if (!admission.ok) {
+      json(res, admission.status, { ok: false, error: { code: admission.code, message: "Request is not an authenticated owner call." } })
       return false
     }
     return true
@@ -265,7 +266,7 @@ export function createProxyHandler({
     }
   }
 
-  return async function handle(req, res) {
+  return async function handle(req, res, peer) {
     try {
       const url = new URL(req.url || "/", "http://film-studio.invalid")
       if (!url.pathname.startsWith(ROUTE_PREFIX)) {
@@ -277,7 +278,7 @@ export function createProxyHandler({
       const isRead = method === "GET" || method === "HEAD"
       if (isRead) {
         if (route === "/api/update-plan") {
-          if (!authorized(req, res)) return
+          if (!authorized(req, res, peer)) return
           try {
             const now = Date.now()
             for (const [id, plan] of pendingUpdatePlans) if (plan.expiresAt <= now) pendingUpdatePlans.delete(id)
@@ -293,7 +294,7 @@ export function createProxyHandler({
           return
         }
         if (route === "/api/state") {
-          if (!authorized(req, res)) return
+          if (!authorized(req, res, peer)) return
           json(res, 200, {
             ok: true,
             result: {
@@ -315,17 +316,17 @@ export function createProxyHandler({
         return
       }
       if (route === "/api/call") {
-        if (!authorized(req, res)) return
+        if (!authorized(req, res, peer)) return
         await handleCall(req, res)
         return
       }
       if (route === "/api/update-plugin") {
-        if (!authorized(req, res)) return
+        if (!authorized(req, res, peer)) return
         await handleUpdatePlugin(req, res)
         return
       }
       if (route === "/upload") {
-        if (!authorized(req, res)) return
+        if (!authorized(req, res, peer)) return
         await handleUpload(req, res, url)
         return
       }

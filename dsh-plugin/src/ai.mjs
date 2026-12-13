@@ -12,6 +12,7 @@ import { join } from "node:path"
 import { LlmBridgeError, parseJsonLoose } from "./llm.mjs"
 import { designNarrative, narrativeBrief } from "./narrative.mjs"
 import { readJsonBody } from "./proxy.mjs"
+import { authorizeOwnerRequest } from "./request-auth.mjs"
 import { estimateDialogueTiming, normalizeShotDuration } from "./storyboard/timing.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-profile.mjs"
@@ -2124,18 +2125,16 @@ export function createAiHandler({ connection, bridge, logger, auditStore = null,
       })
     return { job_id: id, status: "running", kind }
   }
-  const authorized = (req) => {
-    if (!connection || typeof connection.requestRejection !== "function") return false
-    return connection.requestRejection(req) === undefined
-  }
+  const authorized = (req, peer) => authorizeOwnerRequest({ connection, req, peer })
   const send = (res, status, payload) => {
     const text = JSON.stringify(payload)
     res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
     res.end(text)
   }
-  const handle = async function handle(req, res) {
-    if (!authorized(req)) {
-      send(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
+  const handle = async function handle(req, res, peer) {
+    const admission = authorized(req, peer)
+    if (!admission.ok) {
+      send(res, admission.status, { ok: false, error: { code: admission.code, message: "Request is not an authenticated owner call." } })
       return
     }
     const url = new URL(String(req.url), "http://film-studio.invalid")

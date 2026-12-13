@@ -8,6 +8,7 @@
 import { LlmBridgeError } from "./llm.mjs"
 import { normalizeSelection, runProductionAudit } from "./ai.mjs"
 import { readJsonBody } from "./proxy.mjs"
+import { authorizeOwnerRequest } from "./request-auth.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore } from "./production-constraints.mjs"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
@@ -659,14 +660,14 @@ export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, s
 export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null, readProject = null }) {
   const maxScriptChars = Number(config.maxScriptChars ?? 24_000)
   const maxShotsPerScene = Number(config.maxShotsPerScene ?? 24)
-  return async function handle(req, res) {
-    if (!connection || typeof connection.requestRejection !== "function") {
+  return async function handle(req, res, peer) {
+    const admission = authorizeOwnerRequest({ connection, req, peer })
+    if (!admission.ok && admission.code === "CONNECTION_UNAVAILABLE") {
       sendJson(res, 503, { ok: false, error: { code: "CONNECTION_UNAVAILABLE", message: "This Host has no browser Connection." } })
       return
     }
-    const rejection = connection.requestRejection(req)
-    if (rejection !== undefined) {
-      sendJson(res, rejection, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
+    if (!admission.ok) {
+      sendJson(res, admission.status, { ok: false, error: { code: admission.code, message: "Request is not an authenticated owner call." } })
       return
     }
   const requestedPath = String(req.url || "").slice(PREFIX.length).split("?")[0]

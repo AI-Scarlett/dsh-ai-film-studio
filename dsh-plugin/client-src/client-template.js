@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
+    const CLIENT_BUILD_VERSION = "__CLIENT_VERSION__"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔 / 黄种人",
@@ -6659,14 +6660,15 @@ window.__ModuleLoader__.load({
                         ? h(LearningSection, { studio })
                         : h(SystemSection, { studio })
 
-      const runningVer = gateway && typeof gateway.pluginVersion === "string" ? gateway.pluginVersion : ""
+      const hostRunningVer = gateway && typeof gateway.pluginVersion === "string" ? gateway.pluginVersion : ""
+      const runningVer = hostRunningVer || CLIENT_BUILD_VERSION
       const diskVer = gateway && typeof gateway.diskVersion === "string" ? gateway.diskVersion : ""
-      const versionStale = Boolean(runningVer && diskVer && diskVer !== runningVer)
-      const versionBadgeText = runningVer
-        ? (versionStale ? `v${runningVer} → v${diskVer}` : `v${runningVer}`)
-        : t("update.versionPending")
-      const versionBadgeTitle = runningVer
-        ? `${t("update.versionRunning", { version: runningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
+      const versionStale = Boolean(hostRunningVer && diskVer && diskVer !== hostRunningVer)
+      const versionBadgeText = hostRunningVer
+        ? (versionStale ? `v${hostRunningVer} → v${diskVer}` : `v${hostRunningVer}`)
+        : `v${CLIENT_BUILD_VERSION}`
+      const versionBadgeTitle = hostRunningVer
+        ? `${t("update.versionRunning", { version: hostRunningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
         : t("update.versionHostPending")
 
       const requestPluginUpdate = async () => {

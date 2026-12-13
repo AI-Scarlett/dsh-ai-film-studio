@@ -45,11 +45,15 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
     }
 
     async function apiCreateUpdatePlan() {
-      const response = await fetch(UPDATE_ENDPOINT, { headers: { accept: "application/json" } })
-      const envelope = await readEnvelope(response)
+      let response = await fetch(UPDATE_ENDPOINT, { headers: { accept: "application/json" } })
+      let envelope = await readEnvelope(response)
+      if (response.status === 404) {
+        response = await fetch("/film-studio/api/update-plan", { headers: { accept: "application/json" } })
+        envelope = await readEnvelope(response)
+      }
       if (!response.ok || !envelope || envelope.ok !== true) {
         const message = envelope?.error?.message || (response.status === 404
-          ? "This DSH Host does not expose the authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
+          ? "This DSH Host does not expose an authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
           : `Film Studio update plan answered ${response.status}`)
         const error = new Error(message)
         error.code = envelope?.error?.code || "UPDATE_PLAN_FAILED"
@@ -59,15 +63,20 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
     }
 
     async function apiUpdatePlugin(planId) {
-      const response = await fetch(UPDATE_ENDPOINT, {
+      const init = {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ confirm: true, planId }),
-      })
-      const envelope = await readEnvelope(response)
+      }
+      let response = await fetch(UPDATE_ENDPOINT, init)
+      let envelope = await readEnvelope(response)
+      if (response.status === 404) {
+        response = await fetch("/film-studio/api/update-plugin", init)
+        envelope = await readEnvelope(response)
+      }
       if (!response.ok) {
         const message = envelope?.error?.message || (response.status === 404
-          ? "This DSH Host does not expose the authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
+          ? "This DSH Host does not expose an authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
           : `Film Studio update answered ${response.status}`)
         const error = new Error(message)
         error.code = envelope?.error?.code || "BRIDGE_ERROR"

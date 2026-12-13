@@ -19,6 +19,7 @@ import { createCrewHandler } from "./crew-routes.mjs"
 import { ProductionAuditStore } from "./production-constraints.mjs"
 import { compileImagePrompt } from "./storyboard/image-prompt-compiler.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
+import { authorizeOwnerRequest } from "./request-auth.mjs"
 import { currentRoles } from "./crew/workflow.mjs"
 import { validateScreenplayReview } from "./screenplay-review.mjs"
 import { ExtensionRegistry } from "./extension-registry.mjs"
@@ -30,16 +31,24 @@ export const inject = ["tools"]
 const DEFAULT_TOKEN_ENV = "FILM_STUDIO_API_TOKEN"
 const DEFAULT_TOKEN_FILE = join(homedir(), ".dsh", "film-studio.token")
 
+function registerAuthenticatedPrefix(webServer, connection, path, handler) {
+  const route = { kind: "prefix", path, handler }
+  // DSH 0.3 routes receive an authenticated Peer after the Host trust checks.
+  // Older releases lack this route policy and continue through requestRejection.
+  if (typeof connection?.fetch?.register === "function") route.auth = "required"
+  return webServer.register(route)
+}
+
 function createProductionConstraintsHandler({ bridge, connection, store, ready, logger }) {
   const send = (res, status, payload) => {
     const text = JSON.stringify(payload)
     res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" })
     res.end(text)
   }
-  const authorized = (req) => connection?.requestRejection?.(req) === undefined
-  return async function handle(req, res) {
-    if (!authorized(req)) {
-      send(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
+  return async function handle(req, res, peer) {
+    const admission = authorizeOwnerRequest({ connection, req, peer })
+    if (!admission.ok) {
+      send(res, admission.status, { ok: false, error: { code: admission.code, message: "Request is not an authenticated owner call." } })
       return
     }
     try {
@@ -629,7 +638,7 @@ export function apply(ctx, config = {}) {
       longTimeoutMs,
     })
     webCtx.effect(
-      () => webCtx.webServer.register({ kind: "prefix", path: ROUTE_PREFIX, handler }),
+      () => registerAuthenticatedPrefix(webCtx.webServer, webCtx.connection, ROUTE_PREFIX, handler),
       "dsh-ai-film-studio: workbench bridge route",
     )
   })
@@ -669,10 +678,9 @@ export function apply(ctx, config = {}) {
     )
     setLlmBridge(bridge)
     aiCtx.effect(
-      () => aiCtx.webServer.register({
-        kind: "prefix",
-        path: "/film-studio/ai",
-        handler: createAiHandler({
+      () => registerAuthenticatedPrefix(aiCtx.webServer, aiCtx.connection,
+        "/film-studio/ai",
+        createAiHandler({
           connection: aiCtx.connection,
           bridge,
           scoreStore: storyboardStore,
@@ -683,14 +691,13 @@ export function apply(ctx, config = {}) {
           jobStore: storyboardStore,
           logger: aiCtx.logger ?? ctx.logger,
         }),
-      }),
+      ),
       "dsh-ai-film-studio: AI route",
     )
     aiCtx.effect(
-      () => aiCtx.webServer.register({
-        kind: "prefix",
-        path: "/film-studio/storyboard",
-        handler: createStoryboardHandler({
+      () => registerAuthenticatedPrefix(aiCtx.webServer, aiCtx.connection,
+        "/film-studio/storyboard",
+        createStoryboardHandler({
           bridge,
           connection: aiCtx.connection,
           rules: storyboardRules,
@@ -713,14 +720,13 @@ export function apply(ctx, config = {}) {
           syncProject: writeProjectSnapshot,
           readProject: readProjectSnapshot,
         }),
-      }),
+      ),
       "dsh-ai-film-studio: storyboard route",
     )
     aiCtx.effect(
-      () => aiCtx.webServer.register({
-        kind: "prefix",
-        path: "/film-studio/crew",
-        handler: createCrewHandler({
+      () => registerAuthenticatedPrefix(aiCtx.webServer, aiCtx.connection,
+        "/film-studio/crew",
+        createCrewHandler({
           readProject: readProjectSnapshot,
           bridge,
           connection: aiCtx.connection,
@@ -729,21 +735,20 @@ export function apply(ctx, config = {}) {
           auditStore: productionAuditStore,
           logger: aiCtx.logger ?? ctx.logger,
         }),
-      }),
+      ),
       "dsh-ai-film-studio: virtual crew route",
     )
     aiCtx.effect(
-      () => aiCtx.webServer.register({
-        kind: "prefix",
-        path: "/film-studio/constraints",
-        handler: createProductionConstraintsHandler({
+      () => registerAuthenticatedPrefix(aiCtx.webServer, aiCtx.connection,
+        "/film-studio/constraints",
+        createProductionConstraintsHandler({
           bridge,
           connection: aiCtx.connection,
           store: productionAuditStore,
           ready: productionAuditReady,
           logger: aiCtx.logger ?? ctx.logger,
         }),
-      }),
+      ),
       "dsh-ai-film-studio: production constraints route",
     )
     ctx.logger?.info?.("dsh-ai-film-studio: AI, storyboard, crew and production constraint routes ready")

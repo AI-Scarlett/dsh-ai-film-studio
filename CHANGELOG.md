@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.35
+
+- Accept the authenticated owner Peer supplied by DSH 0.3.0-rc.1 WebServer routes, while retaining `requestRejection()` for older DSH Hosts; keep every workbench route owner-only.
+- Restore the top-right version badge from the embedded client build version when the Host state route is still unavailable.
+- Fall back to the legacy authenticated update routes when an older DSH Host does not expose Connection Fetch.
+- Declare the exact DSH 0.3.0-rc.1 release in the compatibility range. DSH Desktop runtime evidence remains unverified.
+
 ## 0.10.34
 
 - Move update-plan and confirmed update requests to the authenticated DSH Connection Fetch route so Mac and Windows Hosts do not depend on the legacy browser Connection API.

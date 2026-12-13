@@ -9,6 +9,7 @@ const templatePath = resolve(sourceDir, "client-template.js")
 const copyPath = resolve(sourceDir, "client-copy.mjs")
 const transportPath = resolve(sourceDir, "client-transport.mjs")
 const outputPath = resolve(root, "dsh-plugin/src/client.js")
+const packageVersion = JSON.parse(readFileSync(resolve(root, "package.json"), "utf8")).version
 const copyMarker = "    /*__CLIENT_COPY__*/"
 const transportMarker = "    /*__CLIENT_TRANSPORT__*/"
 
@@ -23,6 +24,7 @@ function replaceExactlyOnce(source, marker, replacement, label) {
 const lf = value => value.replace(/\r\n/g,"\n")
 let output = lf(readFileSync(templatePath, "utf8"))
 output = replaceExactlyOnce(output,"    /*__DELIVERY_CENTER__*/",lf(readFileSync(resolve(sourceDir,"delivery-center.js"),"utf8")).trimEnd(),"delivery center")
+output = replaceExactlyOnce(output, "__CLIENT_VERSION__", packageVersion, "client version")
 const copySource = readFileSync(copyPath, "utf8").replace(/^([ \t]*)export\s+/gmu, "$1")
 const transportSource = readFileSync(transportPath, "utf8").replace(/^export\s+/mu, "")
 const transportNames = Object.keys(createClientTransport({

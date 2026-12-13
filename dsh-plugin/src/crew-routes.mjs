@@ -14,6 +14,7 @@ import { DIMENSIONS } from "./exporters/quality.mjs"
 import { publicVendorCatalog } from "./storyboard/vendor-capabilities.mjs"
 import { currentRoles, decideRole, reviewFields } from "./crew/workflow.mjs"
 import { runCrewRole } from "./crew/runner.mjs"
+import { authorizeOwnerRequest } from "./request-auth.mjs"
 
 function sendJson(res, status, payload) {
   const text = JSON.stringify(payload)
@@ -22,14 +23,10 @@ function sendJson(res, status, payload) {
 }
 
 export function createCrewHandler({ connection, bridge, store, ready, readProject, auditStore = null, logger }) {
-  const authorized = (req) => {
-    if (!connection || typeof connection.requestRejection !== "function") return false
-    return connection.requestRejection(req) === undefined
-  }
-
-  return async function handle(req, res) {
-    if (!authorized(req)) {
-      sendJson(res, 401, { ok: false, error: { code: "UNAUTHORIZED", message: "Request is not an authenticated same-origin call." } })
+  return async function handle(req, res, peer) {
+    const admission = authorizeOwnerRequest({ connection, req, peer })
+    if (!admission.ok) {
+      sendJson(res, admission.status, { ok: false, error: { code: admission.code, message: "Request is not an authenticated owner call." } })
       return
     }
     if (!bridge) {

@@ -2,9 +2,9 @@
 
 A standalone-by-default short-drama production workbench for DeepSeek Harness (DSH). It combines a visual sidebar, an embedded project backend, DSH-routed AI assistance, 12 virtual production roles, and a storyboard prompt workshop.
 
-**Current release: 0.10.34** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.34) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.34/dsh-ai-film-studio-0.10.34.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.34/dsh-ai-film-studio-0.10.34.zip.sha256) · MIT License
+**Current release: 0.10.35** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.35) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.35/dsh-ai-film-studio-0.10.35.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.35/dsh-ai-film-studio-0.10.35.zip.sha256) · MIT License
 
-**Acceptance boundary:** source checks and release archive checks are separate from DSH Desktop runtime acceptance. Desktop installation and real video-model generation have not been verified; vendor documentation values have not been rechecked online.
+**Compatibility boundary:** the DSH 0.3.0-rc.1 WebServer owner-Peer contract is supported, with legacy authentication fallback retained. Only `web` is declared in `compatibility.profiles`; DSH Desktop runtime acceptance has not been performed.
 
 
 - Repository: <https://github.com/AI-Scarlett/dsh-ai-film-studio>
@@ -33,13 +33,13 @@ The effective value for a field is character override first, then project defaul
 
 ## Install in DSH
 
-Use the official DSH plugin manager / GitHub bundle installation flow. For the 0.10.34 release, install the immutable version ref:
+Use the official DSH plugin manager / GitHub bundle installation flow. For the 0.10.35 release, install the immutable version ref:
 
 ```text
-github:AI-Scarlett/dsh-ai-film-studio#v0.10.34
+github:AI-Scarlett/dsh-ai-film-studio#v0.10.35
 ```
 
-Release assets and SHA-256 are listed at [the 0.10.34 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.34); the download archive does not itself install or mutate a DSH Profile.
+Release assets and SHA-256 are listed at [the 0.10.35 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.35); the download archive does not itself install or mutate a DSH Profile.
 
 If the installer accepts a URL, use:
 

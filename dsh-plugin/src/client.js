@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
+    const CLIENT_BUILD_VERSION = "0.10.35"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔 / 黄种人",
@@ -1783,11 +1784,15 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
     }
 
     async function apiCreateUpdatePlan() {
-      const response = await fetch(UPDATE_ENDPOINT, { headers: { accept: "application/json" } })
-      const envelope = await readEnvelope(response)
+      let response = await fetch(UPDATE_ENDPOINT, { headers: { accept: "application/json" } })
+      let envelope = await readEnvelope(response)
+      if (response.status === 404) {
+        response = await fetch("/film-studio/api/update-plan", { headers: { accept: "application/json" } })
+        envelope = await readEnvelope(response)
+      }
       if (!response.ok || !envelope || envelope.ok !== true) {
         const message = envelope?.error?.message || (response.status === 404
-          ? "This DSH Host does not expose the authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
+          ? "This DSH Host does not expose an authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
           : `Film Studio update plan answered ${response.status}`)
         const error = new Error(message)
         error.code = envelope?.error?.code || "UPDATE_PLAN_FAILED"
@@ -1797,15 +1802,20 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
     }
 
     async function apiUpdatePlugin(planId) {
-      const response = await fetch(UPDATE_ENDPOINT, {
+      const init = {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ confirm: true, planId }),
-      })
-      const envelope = await readEnvelope(response)
+      }
+      let response = await fetch(UPDATE_ENDPOINT, init)
+      let envelope = await readEnvelope(response)
+      if (response.status === 404) {
+        response = await fetch("/film-studio/api/update-plugin", init)
+        envelope = await readEnvelope(response)
+      }
       if (!response.ok) {
         const message = envelope?.error?.message || (response.status === 404
-          ? "This DSH Host does not expose the authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
+          ? "This DSH Host does not expose an authenticated plugin update route. Install the fixed release through DSH Plugin Manager."
           : `Film Studio update answered ${response.status}`)
         const error = new Error(message)
         error.code = envelope?.error?.code || "BRIDGE_ERROR"
@@ -9134,14 +9144,15 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
                         ? h(LearningSection, { studio })
                         : h(SystemSection, { studio })
 
-      const runningVer = gateway && typeof gateway.pluginVersion === "string" ? gateway.pluginVersion : ""
+      const hostRunningVer = gateway && typeof gateway.pluginVersion === "string" ? gateway.pluginVersion : ""
+      const runningVer = hostRunningVer || CLIENT_BUILD_VERSION
       const diskVer = gateway && typeof gateway.diskVersion === "string" ? gateway.diskVersion : ""
-      const versionStale = Boolean(runningVer && diskVer && diskVer !== runningVer)
-      const versionBadgeText = runningVer
-        ? (versionStale ? `v${runningVer} → v${diskVer}` : `v${runningVer}`)
-        : t("update.versionPending")
-      const versionBadgeTitle = runningVer
-        ? `${t("update.versionRunning", { version: runningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
+      const versionStale = Boolean(hostRunningVer && diskVer && diskVer !== hostRunningVer)
+      const versionBadgeText = hostRunningVer
+        ? (versionStale ? `v${hostRunningVer} → v${diskVer}` : `v${hostRunningVer}`)
+        : `v${CLIENT_BUILD_VERSION}`
+      const versionBadgeTitle = hostRunningVer
+        ? `${t("update.versionRunning", { version: hostRunningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
         : t("update.versionHostPending")
 
       const requestPluginUpdate = async () => {
