@@ -202,7 +202,7 @@ test("the page styles with host theme tokens rather than literal colours", () =>
 test("header renders the dynamic version badge and GitHub auto-update action", () => {
   assert.match(SOURCE, /gateway\.pluginVersion/)
   assert.match(SOURCE, /gateway\.diskVersion/)
-  assert.match(SOURCE, /\/film-studio\/api\/update-plugin/)
+  assert.match(SOURCE, /\/api\/dsh-ai-film-studio\/update/)
   assert.match(SOURCE, /github:AI-Scarlett\/dsh-ai-film-studio/)
   assert.match(SOURCE, /fs-version-badge/)
   assert.match(SOURCE, /fs-update-btn/)
