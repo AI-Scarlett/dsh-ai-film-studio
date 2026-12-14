@@ -461,6 +461,7 @@ export function compileCachedShot(shot, options = {}) {
     delivery_kind: options.deliveryKind || "api_request_package",
     aspect: options.aspect || "9:16",
     audio_mode: options.audioMode || "native_sync",
+    tone_style: String(options.toneStyle || shot?.tone_style || shot?.["影调风格"] || "").trim(),
     assets_hash: contentHash(options.assets || {}),
     keyframe_fingerprints: frameSnapshots,
     reference_fingerprints: referenceSnapshots,
@@ -502,13 +503,24 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
       duration_sec: source?.duration_sec ?? source?.duration_seconds ?? nested.duration_sec,
     }
   })
+  const projectToneStyle = String(
+    options.toneStyle
+    || project?.tone_style
+    || project?.["影调风格"]
+    || project?.meta?.tone_style
+    || project?.storyboard_meta?.tone_style
+    || project?.storyboard_settings?.tone_style
+    || ""
+  ).trim()
   return normalizedList.map((shot, idx) => {
     const modality = modalityFallback || shot.ai_mode || shot.modality
     const prevShot = idx > 0 ? normalizedList[idx - 1] : null
+    const shotToneStyle = String(shot?.tone_style || shot?.["影调风格"] || projectToneStyle || "").trim()
     return compileCachedShot(shot, {
     vendor,
     modality,
     prevShot,
+    toneStyle: shotToneStyle,
     audioMode: options.audioMode || shot.audio_mode || project?.storyboard_settings?.audio_mode || "native_sync",
     aspect: options.aspect || project?.storyboard_settings?.aspect_ratio || "9:16",
     assets: project?.assets || {},

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.11.7
+
+- **单段完整视频提示词（不再拆散格式字段）**：
+  - `prompt-pack-markdown.mjs` 移除每个视频分镜代码块上方拆散的 `> 首尾帧衔接：`、`> 音色：`、`> 影调风格：` 引用块，将首尾帧起始衔接（仅在判定延续时）、画面动作、对白音色语速与 `影调风格` 统一融合进单一可直接复制投递的 `text` 正文段落。
+- **资产提示词与负面约束合并为同一字段**：
+  - `normalizeAssetEntry()` 与 `renderPromptPackMarkdown()` 将角色/场景/道具的负面约束直接合并进 `中文提示词`（`禁止出现：...`）与 `英文提示词`（`Avoid: ...`）末尾，不再拆分为独立的 `- **负面提示词**` 字段。
+- **彻底修复脚本 `影调风格` 漏进分镜提示词的根因**：
+  - 修复 `resolveToneStyle()` 因空字符串 `""` 触发 `??` 短路而丢失项目/脚本 `tone_style` 的 bug；
+  - 在 `compileProjectPrompts()` 与 `compileCachedShot()` 缓存键中透传项目/脚本级 `tone_style`；
+  - 在 `unifySegmentVideoPrompt()` 中兜底强制保证每条输出的分镜提示词正文都显式包含 `影调风格：...`。
+
 ## 0.11.6
 
 - Normalize the exported Markdown prompt-pack path to `/` separators in `manifest.json` on every platform.

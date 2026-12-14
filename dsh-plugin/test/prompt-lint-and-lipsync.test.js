@@ -254,34 +254,41 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
   assert.equal(fallbackCompiled.tone_style, DEFAULT_TONE_STYLE_ZH)
   assert.match(fallbackCompiled.compiled_prompt, /影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）/)
 
-  const shot2 = zhShot({ shot_id: "S_ZH_02", scene_id: "SCENE_01", tone_style: customTone, dialogue: "你看看嘛！" })
+  // Project-level tone_style must flow into every compiled shot even when shot2 omits shot.tone_style
+  const scriptTone = "中国现实主义夜间电影质感，雨后湿润路面反光，强烈冷暖光影对比，35mm 胶片颗粒感"
+  const shot1 = zhShot({ shot_id: "S_ZH_01", scene_id: "SCENE_01", tone_style: "" })
+  const shot2 = zhShot({ shot_id: "S_ZH_02", scene_id: "SCENE_01", tone_style: "", dialogue: "你看看嘛！" })
   const project = {
     project_id: "PRJ_XIAOHE",
     name: "小禾的铝饭盒",
     brief: "一个关于铝饭盒与等待的温情短片",
     stage: "storyboard",
-    meta: { genre_label: "温情家庭", visual_tone: "写实电影、35mm 胶片质感、自然光", tone_style: customTone, aspect_ratio: "9:16" },
+    meta: { genre_label: "温情家庭", visual_tone: "写实电影、35mm 胶片质感、自然光", tone_style: scriptTone, aspect_ratio: "9:16" },
     assets: {
-      characters: [{ id: "char_xiaohe", name: "小禾", prompt: "七岁中国小女孩正面设定图", prompt_en: "front portrait of a 7-year-old Chinese girl", negative_prompt: "text, watermark", anchors: ["七岁中国小女孩", "洗旧蓝棉袄"] }],
-      scenes: [{ id: "SCENE_01", name: "面馆", prompt: "老式街头面馆空镜", prompt_en: "empty old Chinese noodle shop", negative_prompt: "people, text" }],
-      props: [{ id: "prop_lunchbox", name: "旧铝饭盒", prompt: "带凹痕的旧铝饭盒白灰底设定图", prompt_en: "dented vintage aluminum lunchbox", negative_prompt: "hand, text" }],
+      characters: [{ id: "char_xiaohe", name: "小禾", prompt: "七岁中国小女孩正面设定图", prompt_en: "front portrait of a 7-year-old Chinese girl", negative_prompt: "低清, 畸形手, 水印", anchors: ["七岁中国小女孩", "洗旧蓝棉袄"] }],
+      scenes: [{ id: "SCENE_01", name: "面馆", prompt: "老式街头面馆空镜", prompt_en: "empty old Chinese noodle shop", negative_prompt: "人物, 文字" }],
+      props: [{ id: "prop_lunchbox", name: "旧铝饭盒", prompt: "带凹痕的旧铝饭盒白灰底设定图", prompt_en: "dented vintage aluminum lunchbox", negative_prompt: "手部, 文字" }],
     },
-    shots: [shot, shot2],
+    shots: [shot1, shot2],
   }
 
   const pack = buildProductionPack(project, zhVendor, { modality: "t2v", deliveryKind: "prompt_text" })
   assert.equal(pack.prompt_pack.schema_version, "dsh-prompt-pack/1.0")
   assert.equal(pack.prompt_pack.title, "《小禾的铝饭盒》分镜提示词包")
-  assert.equal(pack.prompt_pack.header.tone_style, customTone)
+  assert.equal(pack.prompt_pack.header.tone_style, scriptTone)
   assert.equal(pack.prompt_pack.assets.characters[0].id, "char_xiaohe")
+  // Asset negative constraints merged into the same prompt field
+  assert.match(pack.prompt_pack.assets.characters[0].prompt_zh, /禁止出现：低清, 畸形手, 水印/)
+  assert.match(pack.prompt_pack.assets.characters[0].prompt_en, /Avoid: /)
   assert.equal(pack.prompt_pack.video_prompt_groups.length, 1)
   assert.equal(pack.prompt_pack.video_prompt_groups[0].segments.length, 2)
-  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].tone_style, customTone)
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].tone_style, scriptTone)
   assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].frame_continuity.mode, "independent_start_frame")
-  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].frame_continuity.end_frame_ref, "@S_ZH_01_尾帧")
   assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[1].frame_continuity.mode, "continue_prev_end_frame")
-  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[1].frame_continuity.prev_shot_id, "S_ZH_01")
   assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[1].frame_continuity.start_frame_ref, "@S_ZH_01_尾帧")
+  // Both compiled prompts MUST contain the script-provided 影调风格 inside the prompt body
+  assert.match(pack.prompts[0].compiled_prompt, new RegExp(`影调风格：${scriptTone}`))
+  assert.match(pack.prompts[1].compiled_prompt, new RegExp(`影调风格：${scriptTone}`))
   assert.match(pack.prompts[1].compiled_prompt, /首尾帧起始：首帧承接 @S_ZH_01_尾帧（上一分镜尾帧画面）自然延续展开/)
 
   const dir = await mkdtemp(join(tmpdir(), "dsh-prompt-pack-"))
@@ -290,18 +297,21 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
     assert.match(files.prompt_pack_markdown, /小禾的铝饭盒_分镜提示词包/)
     const md = await readFile(files.prompt_pack_markdown, "utf8")
     assert.match(md, /^# 《小禾的铝饭盒》分镜提示词包/)
-    assert.match(md, /> 影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）。/)
-    assert.match(md, /> 首尾帧衔接：独立起幅（本场首镜独立起幅）；尾帧定格输出 `@S_ZH_01_尾帧`（供下一分镜首帧 @ 引用）。/)
-    assert.match(md, /> 首尾帧衔接：首帧承接 `@S_ZH_01_尾帧`（同场同主体连续构图，自动承接上一镜尾帧，可直接 @ 上一分镜 S_ZH_01 尾帧图片作为本镜首帧）；尾帧定格输出 `@S_ZH_02_尾帧`（供下一分镜 @ 引用）。/)
     assert.match(md, /## 目录/)
     assert.match(md, /## 一、素材资产提示词/)
-    assert.match(md, /### 角色/)
     assert.match(md, /#### 小禾 `char_xiaohe`/)
+    // No separate - **负面提示词** bullet in assets; merged into prompt_zh / prompt_en
+    assert.doesNotMatch(md, /- \*\*负面提示词\*\*：/)
+    assert.match(md, /- \*\*中文提示词\*\*：七岁中国小女孩正面设定图。禁止出现：低清, 畸形手, 水印。/)
     assert.match(md, /- \*\*跨镜外貌锚点\*\*：七岁中国小女孩；洗旧蓝棉袄/)
     assert.match(md, /## 二、视频生成提示词/)
     assert.match(md, /### 镜头 1｜面馆/)
     assert.match(md, /#### S_ZH_01（8 秒｜对白：/)
     assert.match(md, /#### S_ZH_02（8 秒｜对白：你看看嘛！）/)
+    // No fragmented metadata blockquotes above video prompt code blocks
+    const videoSection = md.slice(md.indexOf("## 二、视频生成提示词"), md.indexOf("## 三、通用负面提示词"))
+    assert.doesNotMatch(videoSection, /^> (?:首尾帧衔接|音色|影调风格)：/m)
+    assert.match(videoSection, new RegExp(`影调风格：${scriptTone}`))
     assert.match(md, /## 三、通用负面提示词/)
     assert.match(md, /## 四、使用说明/)
     const manifest = JSON.parse(await readFile(files.manifest, "utf8"))

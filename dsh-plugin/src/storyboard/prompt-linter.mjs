@@ -30,9 +30,15 @@ export const DEFAULT_TONE_STYLE_ZH = "中国现实主义电影感、温暖而微
 export const DEFAULT_TONE_STYLE_EN = "Chinese realist cinematic style, warm yet cool afternoon natural light, shallow depth of field, nostalgic film texture with subtle grain and no over-smoothed beauty filter"
 
 export function resolveToneStyle(shot = {}, { lang = "zh", toneStyle = "" } = {}) {
-  const explicit = String(
-    shot?.tone_style ?? shot?.visual_tone_style ?? shot?.["影调风格"] ?? toneStyle ?? shot?.global_tone_style ?? ""
-  ).trim()
+  const explicit = [
+    shot?.tone_style,
+    shot?.visual_tone_style,
+    shot?.["影调风格"],
+    toneStyle,
+    shot?.global_tone_style,
+  ]
+    .map((v) => String(v ?? "").trim())
+    .find(Boolean) || ""
   if (explicit) {
     return explicit.replace(/^影调风格[：:]\s*/u, "").replace(/[。.\s]+$/u, "")
   }
