@@ -10,6 +10,7 @@ import { capabilityFor } from "../storyboard/vendor-capabilities.mjs"
 import { evaluateDeliveryGate, markDraftFilename } from "../delivery-gate.mjs"
 import { modelCapability } from "../storyboard/vendor-capabilities.mjs"
 import { createArtifact } from "../artifact-contracts.mjs"
+import { buildStructuredPromptPack, renderPromptPackMarkdown } from "./prompt-pack-markdown.mjs"
 
 const PACKAGE_DIRS = ["00_brief", "01_story", "02_screenplay", "03_review", "04_beats", "04_shots", "05_crew", "06_assets", "07_shots", "07_prompts", "08_prompts", "09_qc", "10_delivery"]
 
@@ -263,7 +264,7 @@ export function buildProductionPack(inputProject = {}, vendor = "", options = {}
   const report = latest(project.analysis_reports)
   const story = project.story_development || null
   const assets = project.assets || {}
-  return {
+  const pack = {
     schema_version: "dsh-film-studio-pack/4.0",
     exported_at: new Date().toISOString(),
     pack_kind: gate.pack_kind,
@@ -280,6 +281,7 @@ export function buildProductionPack(inputProject = {}, vendor = "", options = {}
       generation_validated: capability.generation_validated,
     },
     project: { project_id: project.project_id || "", name: project.name || "", brief: project.brief || "", stage: project.stage || "" },
+    meta,
     story,
     narrative: project.narrative_design || null,
     screenplay,
@@ -299,6 +301,8 @@ export function buildProductionPack(inputProject = {}, vendor = "", options = {}
       content: { vendor, prompt_count: prompts.length, gate_status: gate.status },
     })],
   }
+  pack.prompt_pack = buildStructuredPromptPack(pack, { vendor, ...options })
+  return pack
 }
 
 export function renderPackMarkdown(pack) {
@@ -367,10 +371,13 @@ export async function writeProductionPack(project, destination, vendor = "", opt
     item.submittable = !pack.draft && deliveryKind === "api_request_package"
     if (pack.draft || deliveryKind === "prompt_text") item.request = {}
   }
+  pack.prompt_pack = buildStructuredPromptPack(pack, { vendor, ...options })
   const name = (file) => markDraftFilename(file, pack.delivery_gate)
+  const projectFilePrefix = String(pack.project?.name || "未命名项目").replace(/[\\/:*?"<>|]/g, "_").trim() || "未命名项目"
   const files = {
     json: join(base, "10_delivery", name("production-pack.json")),
     markdown: join(base, "10_delivery", name("production-pack.md")),
+    prompt_pack_markdown: join(base, "10_delivery", name(`${projectFilePrefix}_分镜提示词包.md`)),
     csv: join(base, "07_shots", name("shots.csv")),
     gate: join(base, "09_qc", name("delivery-gate.json")),
     manifest: join(base, "10_delivery", name("manifest.json")),
@@ -420,9 +427,10 @@ export async function writeProductionPack(project, destination, vendor = "", opt
     ({shot_id,source_version,structured_review,semantic_review,rework_tasks,prompt_measure,vendor_evidence,asset_delivery})))
   await writeJson(join(base, "09_qc", "compiler-reports.json"), pack.prompts.map(({ shot_id, vendor_id, status, errors, warnings, preflight }) => ({ shot_id, vendor_id, status, errors, warnings, preflight })))
   await writeFile(join(base, "09_qc", "failure-playbook.md"), "# 生成失败最小复现\n\n1. 保存请求字段、参考素材清单、提交时间与平台任务 ID。\n2. 用纯文本和默认参数验证账号与渠道。\n3. 逐项加入参考图、首尾帧、音频和更长时长，记录首次失败的字段。\n4. 修复该字段后再提交；同一请求不要原样重提超过一次。\n", "utf8")
-  await writeJson(files.manifest, { schema_version: pack.schema_version, project_id: pack.project.project_id, exported_at: pack.exported_at, pack_kind: pack.pack_kind, gate: "09_qc/delivery-gate.json", directories: PACKAGE_DIRS, prompt_count: pack.prompts.length })
+  await writeJson(files.manifest, { schema_version: pack.schema_version, project_id: pack.project.project_id, exported_at: pack.exported_at, pack_kind: pack.pack_kind, gate: "09_qc/delivery-gate.json", prompt_pack_markdown: relative(base, files.prompt_pack_markdown), directories: PACKAGE_DIRS, prompt_count: pack.prompts.length })
   await writeJson(files.json, pack)
   await writeFile(files.markdown, renderPackMarkdown(pack), "utf8")
+  await writeFile(files.prompt_pack_markdown, renderPromptPackMarkdown(pack, { vendor, ...options }), "utf8")
   files.keyframes = join(base, "06_assets", "keyframes")
   files.references = join(base, "06_assets", "references")
   files.prompts = join(base, "07_prompts", vendorFolder(vendor))

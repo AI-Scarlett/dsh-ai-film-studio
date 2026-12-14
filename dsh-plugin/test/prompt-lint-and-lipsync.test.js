@@ -1,14 +1,18 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { validShotIR } from "./fixtures/shot-ir.mjs"
 import { validateIntentSlots } from "../src/storyboard/intent-rules.mjs"
 import { compileShotPrompt } from "../src/storyboard/video-prompt-compiler.mjs"
 import {
+  DEFAULT_TONE_STYLE_ZH,
   arbitrateGlobalStyle,
   computeDialogueMinDuration,
   lintCompiledPrompt,
 } from "../src/storyboard/prompt-linter.mjs"
+import { buildProductionPack, writeProductionPack } from "../src/exporters/production-pack.mjs"
 
 const zhVendor = "happywan@replicate"
 const zhAssets = {
@@ -233,4 +237,64 @@ test("Layer 3: roles 04/12 carry storyboard lock and role 11 carries compiler lo
   assert.match(r12.system, /\[分镜层硬约束：口型与空间一致性\]/)
   assert.match(r11.system, /\[视频提示词编译硬约束：自然语言与口型触发\]/)
   assert.doesNotMatch(r11.system, /\[分镜层硬约束：口型与空间一致性\]/)
+  assert.match(r04.system, /tone_style/)
+  assert.match(r11.system, /影调风格/)
+})
+
+test("Layer 4: compiled video prompt includes 影调风格 and production pack exports aligned JSON + 《项目名》_分镜提示词包.md", async () => {
+  const customTone = "中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）"
+  const shot = zhShot({ tone_style: customTone, scene_id: "SCENE_01" })
+  const compiled = compileShotPrompt(shot, { vendor: zhVendor, modality: "t2v", assets: zhAssets })
+  assert.equal(compiled.status, "success", JSON.stringify(compiled.errors))
+  assert.equal(compiled.tone_style, customTone)
+  assert.match(compiled.compiled_prompt, new RegExp(`影调风格：${customTone.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
+
+  const fallbackCompiled = compileShotPrompt(zhShot({ tone_style: "" }), { vendor: zhVendor, modality: "t2v", assets: zhAssets })
+  assert.equal(fallbackCompiled.tone_style, DEFAULT_TONE_STYLE_ZH)
+  assert.match(fallbackCompiled.compiled_prompt, /影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）/)
+
+  const project = {
+    project_id: "PRJ_XIAOHE",
+    name: "小禾的铝饭盒",
+    brief: "一个关于铝饭盒与等待的温情短片",
+    stage: "storyboard",
+    meta: { genre_label: "温情家庭", visual_tone: "写实电影、35mm 胶片质感、自然光", tone_style: customTone, aspect_ratio: "9:16" },
+    assets: {
+      characters: [{ id: "char_xiaohe", name: "小禾", prompt: "七岁中国小女孩正面设定图", prompt_en: "front portrait of a 7-year-old Chinese girl", negative_prompt: "text, watermark", anchors: ["七岁中国小女孩", "洗旧蓝棉袄"] }],
+      scenes: [{ id: "SCENE_01", name: "面馆", prompt: "老式街头面馆空镜", prompt_en: "empty old Chinese noodle shop", negative_prompt: "people, text" }],
+      props: [{ id: "prop_lunchbox", name: "旧铝饭盒", prompt: "带凹痕的旧铝饭盒白灰底设定图", prompt_en: "dented vintage aluminum lunchbox", negative_prompt: "hand, text" }],
+    },
+    shots: [shot],
+  }
+
+  const pack = buildProductionPack(project, zhVendor, { modality: "t2v", deliveryKind: "prompt_text" })
+  assert.equal(pack.prompt_pack.schema_version, "dsh-prompt-pack/1.0")
+  assert.equal(pack.prompt_pack.title, "《小禾的铝饭盒》分镜提示词包")
+  assert.equal(pack.prompt_pack.header.tone_style, customTone)
+  assert.equal(pack.prompt_pack.assets.characters[0].id, "char_xiaohe")
+  assert.equal(pack.prompt_pack.video_prompt_groups.length, 1)
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].tone_style, customTone)
+
+  const dir = await mkdtemp(join(tmpdir(), "dsh-prompt-pack-"))
+  try {
+    const { files } = await writeProductionPack(project, dir, zhVendor, { modality: "t2v", deliveryKind: "prompt_text" })
+    assert.match(files.prompt_pack_markdown, /小禾的铝饭盒_分镜提示词包/)
+    const md = await readFile(files.prompt_pack_markdown, "utf8")
+    assert.match(md, /^# 《小禾的铝饭盒》分镜提示词包/)
+    assert.match(md, /> 影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）。/)
+    assert.match(md, /## 目录/)
+    assert.match(md, /## 一、素材资产提示词/)
+    assert.match(md, /### 角色/)
+    assert.match(md, /#### 小禾 `char_xiaohe`/)
+    assert.match(md, /- \*\*跨镜外貌锚点\*\*：七岁中国小女孩；洗旧蓝棉袄/)
+    assert.match(md, /## 二、视频生成提示词/)
+    assert.match(md, /### 镜头 1｜面馆/)
+    assert.match(md, /#### S_ZH_01（8 秒｜对白：/)
+    assert.match(md, /## 三、通用负面提示词/)
+    assert.match(md, /## 四、使用说明/)
+    const manifest = JSON.parse(await readFile(files.manifest, "utf8"))
+    assert.match(manifest.prompt_pack_markdown, /10_delivery\/小禾的铝饭盒_分镜提示词包/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

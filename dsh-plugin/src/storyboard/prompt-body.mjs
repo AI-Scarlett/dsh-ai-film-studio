@@ -8,6 +8,7 @@ import {
   isBelowWaistText,
   normalizeDialogueQuotes,
   stripStaticTermsForDynamicShot,
+  resolveToneStyle,
 } from "./prompt-linter.mjs"
 
 const internalCaseInsensitive = /@R\d+|@?(?:CH|CHAR|BG|PROP|SCENE|SC|SHOT|ACT|ASSET|CHARACTER|OBJ|BEAT|VOICE)_[a-z\d_-]+|@(?:char|prop|scene)\d+/iu
@@ -67,7 +68,7 @@ export function resolver(shot,assets,lang) {
   }
 }
 
-export function assembleBody(shot,capability,assets,references,silent,errors) {
+export function assembleBody(shot,capability,assets,references,silent,errors,options={}) {
   const zh=capability.lang==="zh"
   const render=resolver(shot,assets,capability.lang)
   const separator=zh ? "。" : ". "
@@ -175,8 +176,11 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
   const transfer=handoff && join([handoff.giver,handoff.giver_contact,handoff.receiver,handoff.receiver_contact,
     zh?"双方短暂共同持有，交出方松手，接收方握稳":"Both hold together briefly, giver releases, recipient holds securely",handoff.final_holder,handoff.object_id])
   const sanitize = (value) => stripStaticTermsForDynamicShot(value, shot)
+  const toneStyleValue = resolveToneStyle(shot, { lang: capability.lang, toneStyle: options.toneStyle || "" })
+  const toneStyleClause = toneStyleValue ? (zh ? `影调风格：${toneStyleValue}` : `Tone & Style: ${toneStyleValue}`) : ""
   const sections={
     scene:sanitize(join([typeof shot.global_env_lock==="object" ? ["location","time","weather","layout","fixed_objects","lighting","description","environment"].map(k=>shot.global_env_lock?.[k]) : shot.global_env_lock,shot.image_description,shot.lighting])),
+    tone_style:toneStyleClause,
     subjects:sanitize(join([...defs,shot.costume_anchors,shot.prop_anchors])),
     start:sanitize(render(shot.start_state)),
     action:sanitize(join([...(phases.length ? phases : actions),transfer])),
@@ -188,11 +192,11 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
   const s=sections
   const template=capability.prompt_template
   const body = template==="h3_six_section" ? [
-    "subject_definitions: "+s.subjects,"summary: "+s.scene,"retention_analysis: "+s.locks,
+    "subject_definitions: "+s.subjects,"summary: "+join([s.scene,s.tone_style]),"retention_analysis: "+s.locks,
     "detailed_description: "+join([s.start,s.action,s.camera,s.performance,s.end]),
     "overall_soundscape: "+join([s.speech,s.sound]),"non_diegetic_music: "+(s.music || "none"),
   ].join("\n") : join(Object.values(sections))
-  return {body,sections,render,actions,negativeLocks:[...new Set(negativeLocks)]}
+  return {body,sections,render,actions,negativeLocks:[...new Set(negativeLocks)],toneStyle:toneStyleValue}
 }
 export function forbiddenBody(text) {
   const errors=[]

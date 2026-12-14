@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.5
+
+- **新增显式 `影调风格`（`tone_style`）全链路字段**：
+  - 在 `prompt-linter.mjs`、`engine.mjs`、`prompt-body.mjs` 与 `video-prompt-compiler.mjs` 中新增 `tone_style` 字段透传与默认兜底（默认：`影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）。`），并在最终视频提示词正文中显式输出。
+  - 在 `roles.json` 的 04 号分镜师与 11 号视频提示词师约束中补齐 `tone_style` / `影调风格` 与双格式对齐规范。
+- **JSON 与 Markdown 双格式同步交付（1:1 字段对齐）**：
+  - 新增 `dsh-plugin/src/exporters/prompt-pack-markdown.mjs`，提供 `buildStructuredPromptPack` 与 `renderPromptPackMarkdown`。
+  - `buildProductionPack` / `writeProductionPack` 同步输出结构化 `pack.prompt_pack`（`schema_version: "dsh-prompt-pack/1.0"`）以及可直接投递的人类可读文档 `10_delivery/<项目名>_分镜提示词包.md`（包含标题与元信息引用、目录、一、素材资产提示词、二、视频生成提示词、三、通用负面提示词、四、使用说明），并在 `manifest.json` 中登记 `prompt_pack_markdown`。
+- **修复 Linter 语速本地化与英文短语误报**：在 `SPEAKING_RATE_ZH` 中补齐 `steady` / `medium` 映射，修复英文基准短语中的自然词汇误报，100 例提示词交付基准测试 100/100 通过。
+
 ## 0.11.4
 
 - Publish the v0.11.3 prompt and storyboard changes as a stable release.

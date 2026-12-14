@@ -98,6 +98,7 @@ export function compileShotPrompt(shot, {
   deliveryKind = "api_request_package",
   frameImages = [],
   globalStyle = "",
+  toneStyle = "",
 } = {}) {
   if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const capability = capabilityFor(vendor, catalog)
@@ -267,7 +268,7 @@ export function compileShotPrompt(shot, {
   const silent = audioMode === "silent_for_dubbing" || shot.native_audio === false && Boolean(shot.dialogue)
   const dialogue=shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
   const nativeAudio=Boolean(!silent && dialogue && capability.supports_audio)
-  const {body,sections,render,negativeLocks = []} = assembleBody(shot,capability,assets,referenceRecords,silent,errors)
+  const {body,sections,render,negativeLocks = [],toneStyle: resolvedToneStyle = ""} = assembleBody(shot,capability,assets,referenceRecords,silent,errors,{toneStyle})
   const stylePrefix = arbitrateGlobalStyle(globalStyle || shot?.global_style || shot?.style_prefix || "", shot, lang)
   const languageLock = language?.purity || ""
   const baseNegative = [capability.negative_text, shot?.negative_prompt || shot.negatives_by_vendor?.[vendor]]
@@ -397,6 +398,7 @@ export function compileShotPrompt(shot, {
     duration_sec: duration,
     modality: mode,
     delivery_kind: promptTextOnly ? "prompt_text" : "api_request_package",
+    tone_style: resolvedToneStyle,
     negative_prompt: requestValues.negative_prompt || negative.join(", "),
     request,
     text_overlay:shot.text_in_frame ? {text:shot.text_in_frame,delivery:shot.text_delivery} : null,

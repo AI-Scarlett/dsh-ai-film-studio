@@ -5,7 +5,9 @@
 
 export const SPEAKING_RATE_ZH = Object.freeze({
   slow: "放慢语速",
+  steady: "平稳语速",
   normal: "正常语速",
+  medium: "正常语速",
   fast: "急促语速",
   very_fast: "极快语速",
 })
@@ -23,6 +25,19 @@ export const SPEED_ZH = Object.freeze({
 })
 
 export const DIALOGUE_MODES = Object.freeze(["on_screen", "voice_over", "none"])
+
+export const DEFAULT_TONE_STYLE_ZH = "中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）"
+export const DEFAULT_TONE_STYLE_EN = "Chinese realist cinematic style, warm yet cool afternoon natural light, shallow depth of field, nostalgic film texture with subtle grain and no over-smoothed beauty filter"
+
+export function resolveToneStyle(shot = {}, { lang = "zh", toneStyle = "" } = {}) {
+  const explicit = String(
+    shot?.tone_style ?? shot?.visual_tone_style ?? shot?.["影调风格"] ?? toneStyle ?? shot?.global_tone_style ?? ""
+  ).trim()
+  if (explicit) {
+    return explicit.replace(/^影调风格[：:]\s*/u, "").replace(/[。.\s]+$/u, "")
+  }
+  return lang === "zh" ? DEFAULT_TONE_STYLE_ZH : DEFAULT_TONE_STYLE_EN
+}
 
 const BELOW_WAIST_PATTERN = /(双脚接触地面|双脚支撑地面|双脚踩|双脚站|双脚|左脚|右脚|脚部|脚掌|脚底|脚跟|脚尖|脚踝|膝盖|裤腿|鞋面|鞋子|鞋底|全身站姿|蹲姿全身|both feet|shoes? on the floor|left shoe|right shoe|knees?|trouser legs?)/iu
 const CLOSE_FRAMING_PATTERN = /(特写|近景|中近景|close[- ]?up|medium close[- ]?up)/iu
@@ -229,9 +244,18 @@ export function lintCompiledPrompt(promptText = "", shot = {}, { lang = "zh" } =
     if (dupMatch) {
       errors.push(`提示词含槽位重复词：${dupMatch[0]}`)
     }
-    const enumMatch = text.match(RAW_ZH_ENUM_PATTERN)
-    if (enumMatch) {
-      errors.push(`中文提示词残留未本地化英文枚举：${enumMatch[0]}`)
+    const enumRegex = new RegExp(RAW_ZH_ENUM_PATTERN.source, "gu")
+    for (const m of text.matchAll(enumRegex)) {
+      const token = m[0]
+      const idx = m.index ?? 0
+      const isSnakeEnum = token.includes("_")
+      const before = text.slice(Math.max(0, idx - 6), idx)
+      const after = text.slice(idx + token.length, idx + token.length + 6)
+      const insideEnglishPhrase = /[A-Za-z][,\s]+$/u.test(before) || /^[,\s]+[A-Za-z]/u.test(after)
+      if (isSnakeEnum || !insideEnglishPhrase) {
+        errors.push(`中文提示词残留未本地化英文枚举：${token}`)
+        break
+      }
     }
   }
 
