@@ -6,7 +6,7 @@ import { createHash } from "node:crypto"
 
 export const PRODUCTION_SPEC_VERSION = "1.0.0"
 export const PRODUCTION_RULES_VERSION = "1.2.0"
-export const PROMPT_COMPILER_VERSION = "2.3.0"
+export const PROMPT_COMPILER_VERSION = "2.4.0"
 
 export const FIELD_LOCKS = Object.freeze({
   plot_lock: Object.freeze({

@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { removeTempDir as rm } from "./helpers/temp-cleanup.mjs"
-import { mkdtemp, readFile } from "node:fs/promises"
+import { mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { deflateSync } from "node:zlib"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
@@ -73,6 +73,33 @@ test("normalized structured actions are the sole prompt source",()=>{
   const profile=capabilityFor(vendor)
   assert.equal(computeDeliverability({...profile,prompt_limits:{...profile.prompt_limits,i2v:null},deliverable:true}).deliverable,false)
   assert.equal(computeDeliverability({...profile,param_names:{...profile.param_names,prompt:"wrong"}}).deliverable,false)
+})
+
+test("approved identity reference replaces repeated appearance text but keeps expression and action",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"film-identity-reference-prompt-"))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const referenceFile=join(dir,"xiaohe.png")
+  await writeFile(referenceFile,"image")
+  const shot=validShotIR({
+    dialogue:"我想爸爸。",
+    dialogue_speaker:"Lin",
+    voice_profile:{timbre:"soft child voice",speaking_rate:"slow"},
+    actions:[{action_id:"A1",actor_id:"C1",body_part:"right hand",verb:"points toward",target_id:"the closed door",source_position:"beside her hip",target_position:"chest height",state_before:"hand lowered",state_after:"index finger extended"}],
+    start_state:{position_facing:"by the counter facing the door",posture:"standing",held_props:[],environment:"morning noodle shop"},
+    end_state:{position_facing:"by the counter facing the door",posture:"standing",held_props:[],environment:"morning noodle shop"},
+    subjects:[{...validShotIR().subjects[0],identity:"6-year-old Chinese girl with a round face, fair skin, straight black hair and pink jacket",posture:"standing",relative_position:"by the counter",support:"both feet on floor",contact_points:["left shoe on floor","right shoe on floor"]}],
+    action_phases:[{...validShotIR().action_phases[0],t:"0-4s",actor:"C1"}],
+    expression:"eyes welling with tears, lower lip trembling",
+    visual_dna:[{character_id:"C1",anchors:"6-year-old Chinese girl, round face, fair skin, straight black bob, pink jacket"}],
+    subjects:[{...validShotIR().subjects[0],identity:"6-year-old Chinese girl with a round face, fair skin, straight black hair and pink jacket"}],
+    reference_images:[{asset_id:"C1",character_id:"C1",name:"小禾",role:"identity_face",view:"front",status:"approved",approved_at:"2026-12-14T00:00:00.000Z",version:1,sha256:"a".repeat(64),file:referenceFile,single_subject:true,clean_background:true,face_count:1}],
+  })
+  const result=compileShotPrompt(shot,{vendor:"happywan@replicate",modality:"ref_video",assets:{characters:[{id:"C1",name:"小禾"}],scenes:[],props:[]}})
+  assert.equal(result.status,"success",result.errors.join("; "))
+  assert.match(result.compiled_prompt,/小禾/)
+  assert.match(result.compiled_prompt,/眼含泪|泪|tears/i)
+  assert.match(result.compiled_prompt,/想爸爸|我想爸爸/)
+  assert.doesNotMatch(result.compiled_prompt,/6-year-old Chinese girl|round face|fair skin|straight black hair|pink jacket/)
 })
 
 async function temp(t) {

@@ -214,6 +214,9 @@ test("crew roles 03, 07, 09, 10, 11 enforce orthogonal ethnicity and cultural_st
   assert.match(byId.get("09").system, /cultural_style/)
   assert.match(byId.get("10").system, /ethnicity_visual_anchors/)
   assert.match(byId.get("11").system, /身份锚点/)
+  assert.match(byId.get("11").system, /参考图是人物外貌.*唯一视觉来源/s)
+  assert.match(byId.get("11").system, /本镜表情、动作、位置/)
+  assert.match(byId.get("11").system, /没有绑定人物参考图时，才补最短必要身份锚点/)
 
   const prompt = buildCrewPrompt(byId.get("07"), {
     project: {

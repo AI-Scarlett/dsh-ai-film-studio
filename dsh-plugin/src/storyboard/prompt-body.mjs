@@ -58,13 +58,18 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
     const label=render(subject.name || id)
     if (!label || isInternalId(label) || !subject.name && label===id || named.has(label)) {errors.push("主体缺少唯一可读名称 "+id); continue}
     named.add(label)
-    const refs=references.filter(r=>cleanId(r.character_id || r.asset_id)===cleanId(id)).map(r=>r.label)
+    const subjectReferences=references.filter(r=>cleanId(r.character_id || r.asset_id)===cleanId(id))
+    const refs=subjectReferences.map(r=>r.label)
     if (/^@?BG_/i.test(id) && !refs.length) errors.push("背景人物没有已绑定的独立参考图")
     if (subject.kind==="voice") { defs.push((zh?"画外音 ":"Voice-over ")+label); continue }
     const posture=zh ? POSTURES[subject.posture] : subject.posture
-    const appearance=shot.visual_dna?.find?.(r=>r && cleanId(r.character_id)===cleanId(id))?.anchors || subject.identity || subject.appearance
+    const hasApprovedIdentityReference=subjectReferences.some(reference => /^identity_/.test(String(reference.role || "")) && reference.status === "approved")
+    const appearance=hasApprovedIdentityReference ? "" : shot.visual_dna?.find?.(r=>r && cleanId(r.character_id)===cleanId(id))?.anchors || subject.identity || subject.appearance
     const index=capability.prompt_template==="h3_six_section" ? "<Subject "+(i+1)+">" : ""
-    defs.push([refs.join(" "),index,label,render(appearance),posture,render(subject.relative_position),render(subject.support),render(subject.contact_points)].filter(Boolean).join(" "))
+    const identityInstruction=hasApprovedIdentityReference
+      ? (zh ? "人物外貌、发型、年龄、肤色和服装严格使用人物参考图，不再重复描述；只表现本镜状态。" : "Use the bound identity reference for this character's face, age, hair, skin, and clothing; do not restate appearance. Describe only this shot's state.")
+      : ""
+    defs.push([refs.join(" "),index,label,render(appearance),identityInstruction,posture,render(subject.relative_position),render(subject.support),render(subject.contact_points)].filter(Boolean).join(" "))
     locks.push(zh ? label+"在画面中只出现"+(subject.count===1?"一次":subject.count+"次")+"，不出现分身、镜像或重复主体" :
       "Exactly "+subject.count+" instance"+(subject.count===1?"":"s")+" of "+label+", no duplicate or mirror copy")
   }
