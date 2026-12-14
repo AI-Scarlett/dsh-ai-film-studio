@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.3
+
+- **分镜决策层硬约束（`intent-rules.mjs` & `engine.mjs`）**：
+  - 新增显式 `dialogue_mode`（`on_screen` / `voice_over` / `none`）与 `facial_orientation` 字段透传；实施**口型镜头隔离原则**（`on_screen` 限特写/近景/中近景与正面/3/4前侧，禁止切镜与手脚/裤腿/道具空镜夹带）。
+  - 新增**景别–部位–机位三角互斥校验**：特写/近景严禁描写腰部以下（双脚、膝盖、裤腿、鞋子等）；仰头禁用仰视机位，低头看地面/墓碑禁用俯视机位。
+  - 新增**台词字数与时长硬算式**（`computeDialogueMinDuration`）：`最低时长 = 1.5s + ceil(字数 / 语速)`（儿童/哭腔/停顿 3.0 字/秒，普通成人 3.8 字/秒），超载直接阻断并要求延长或拆镜。
+- **提示词编译层治理（`prompt-linter.mjs`、`prompt-body.mjs`、`video-prompt-compiler.mjs`）**：
+  - 消除防崩坏骨架字段机械裸拼（`amplitude`/`speed`/`posture` 自然语言本地化，近景/特写自动过滤腰部以下骨架字段）；含 `on_screen` 对白或哭泣情绪时自动剥离“电影剧照/保持静止/定格”并注入动态口型与呼吸触发词。
+  - 新增**单镜覆写全局风格仲裁器**（`arbitrateGlobalStyle`）：单镜光影/运镜优先于全局画风，自动剥离冲突色温与切镜词，并将全局画质前缀压缩至 35 字以内。
+  - 规范口型绑定与**正负向词彻底隔离**：中文语速枚举本地化（`normal`→`正常语速`、`slow`→`放慢语速`、`fast`→`急促语速`），严格配对中文引号 `“……”` 并附同步口型尾标；“不出现分身、镜像或重复主体”移至 `negative_prompt`，正向仅保留单人/双人构图词。
+  - 新增**编译前确定性 Linter**（`lintCompiledPrompt`）：检测引号未闭合、槽位叠词（如 `老板老板`）、英文枚举残留、跨层空间/静态冲突及说话人与音色锚点漂移。
+- **岗位 Skill 分层注入（`roles.json`）**：将 `[分镜层硬约束：口型与空间一致性]` 注入 04/12 岗位，将 `[视频提示词编译硬约束：自然语言与口型触发]` 注入 11 岗位，避免规则冲突。
+
 ## 0.11.1
 
 - Publish the 0.11 production-quality update as a fixed, checksummed DSH Bundle release.

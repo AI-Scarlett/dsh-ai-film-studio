@@ -1,4 +1,18 @@
 import { referenceErrors,deriveReferenceRole } from "./reference-policy.mjs"
+import {
+  DIALOGUE_MODES,
+  resolveDialogueMode,
+  isCloseFraming,
+  isBelowWaistText,
+  WIDE_FRAMING_PATTERN,
+  BACK_ORIENTATION_PATTERN,
+  LOW_ANGLE_PATTERN,
+  HIGH_ANGLE_PATTERN,
+  LOOK_UP_PATTERN,
+  LOOK_DOWN_PATTERN,
+  CUTAWAY_PATTERN,
+  computeDialogueMinDuration,
+} from "./prompt-linter.mjs"
 
 export const ACTION_KEYS = ["action_id","actor_id","verb","body_part","target_id","source_position","target_position","state_before","state_after"]
 export const POSTURES = {standing:"站立",sitting:"坐姿",crouching:"蹲姿",lying:"躺卧",walking:"行走",running:"跑动"}
@@ -8,7 +22,7 @@ export const slotRules = () => [
   "只填镜头数据，禁止写最终提示词。actions 非空，每条逐项填写 "+ACTION_KEYS.join("、")+"，标识须引用已登记人物或物体。2–3秒最多1个主动作，4–5秒最多2个，6–8秒最多3个。静景用环境动态作为主体。",
   "subjects 每项填 asset_id、name、count、posture、support 和 contact_points。人体姿态限 "+Object.keys(POSTURES).join("/")+"。环境主体标明 kind=environment。",
   "camera_motion 必填 primary、relation（simultaneous/sequential），可选 secondary、stabilizer，主次运镜限 "+Object.keys(MOVES).join("/")+"，固定与移动互斥。起落状态写明位置、朝向、姿态、持物，禁止写不变或如前。",
-  "有台词提供 dialogue_speaker、voice_profile.timbre、voice_profile.speaking_rate，画外音标记 voice_over 并绑定音色或说话人参考。无台词 native_audio=false。时间段写 action_id 与 actor，不能重排动作。"
+  "有台词提供 dialogue_mode（on_screen/voice_over/none）、dialogue_speaker、voice_profile.timbre、voice_profile.speaking_rate；on_screen 口型镜头限特写/近景/中近景且正面/3/4前侧、禁止切镜与手脚空镜；近景/特写严禁写腰部以下；仰头禁用仰视、低头禁用俯视；台词最低时长=1.5s+ceil(字数/语速)。无台词 native_audio=false。"
 ].join("\n")
 const text = value => typeof value === "object" && value ? Object.values(value).map(text).join(" ") : String(value ?? "").trim()
 const norm = value => String(value || "").replace(/^@/,"")
@@ -78,10 +92,56 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
   if (/(特写|近景|远景|全景).{0,8}(转|切|变|到).{0,5}(特写|近景|远景|全景)|溶解|分屏|蒙太奇/.test(text([shot.shot_size,shot.camera,shot.action,shot.image_description,phases]))) errors.push("单镜不得变景别或出现转场")
   const dialogue=text(shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue)
   const native = audioMode!=="silent_for_dubbing" && (shot.native_audio===true || Boolean(dialogue) && shot.native_audio!==false)
+  const rawDialogueMode = String(shot.dialogue_mode ?? shot.dialogue?.mode ?? "").trim().toLowerCase()
+  if (rawDialogueMode && !DIALOGUE_MODES.includes(rawDialogueMode)) {
+    errors.push("dialogue_mode 必须为 on_screen、voice_over 或 none")
+  }
+  const dialogueMode = resolveDialogueMode(shot)
   if (!dialogue && (shot.native_audio || /开口(?:说|道)?|张嘴说|begins? to speak/i.test(description))) errors.push("无台词不可开口或开启 native_audio")
   if (native && (!shot.voice_profile?.timbre || !shot.voice_profile?.speaking_rate || !shot.dialogue_speaker)) errors.push("原生对白缺少说话人、音色或语速")
   if (dialogue && isSpecialDuration && !Number.isFinite(capability?.max_duration_sec)) errors.push("特殊时长缺少对白可行性上限")
-  if (shot.voice_over && ![...refs,...(shot.reference_audios || [])].some(r=>norm(r.character_id || r.asset_id)===norm(shot.dialogue_speaker))) errors.push("画外音缺少说话人或音色参考")
+  if ((shot.voice_over || dialogueMode === "voice_over") && ![...refs,...(shot.reference_audios || [])].some(r=>norm(r.character_id || r.asset_id)===norm(shot.dialogue_speaker))) errors.push("画外音缺少说话人或音色参考")
+
+  // 分镜层硬约束 1：口型镜头隔离原则（On-Screen Lip-Sync Lock）
+  if (dialogue && audioMode !== "silent_for_dubbing" && shot.native_audio !== false && dialogueMode !== "voice_over") {
+    if (dialogueMode === "on_screen") {
+      if (!isCloseFraming(shot.shot_size)) {
+        errors.push("on_screen 口型对白镜头景别仅允许特写、近景或中近景，禁止使用全景、远景或中景")
+      }
+      const orientationText = text([shot.facial_orientation, shot.face_orientation, shot.image_description, shot.action, shot.start_state, shot.end_state])
+      if (BACK_ORIENTATION_PATTERN.test(orientationText)) {
+        errors.push("on_screen 口型对白镜头人物面部须为正面或3/4前侧，禁止背对/侧背说话；请切换为 voice_over 或拆镜")
+      }
+      const shotPurityText = text([shot.image_description, shot.action, shot.camera, shot.transition, phases])
+      if (CUTAWAY_PATTERN.test(shotPurityText)) {
+        errors.push("on_screen 口型对白镜头禁止切镜或夹带手部/脚部/裤腿/道具空镜，请拆为独立空镜 Beat")
+      }
+    } else if (WIDE_FRAMING_PATTERN.test(String(shot.shot_size || ""))) {
+      errors.push("口型对白镜头禁止使用全景或远景，请改用特写/近景/中近景或标注 voice_over")
+    }
+  }
+
+  // 分镜层硬约束 2：景别–部位–机位三角互斥校验
+  const visibleFramingText = text([shot.image_description, shot.action, shot.composition])
+  if (isCloseFraming(shot.shot_size) && isBelowWaistText(visibleFramingText)) {
+    errors.push(`景别裁切越界：${shot.shot_size}仅允许描写胸部/肩部以上，严禁出现腰部以下（双脚、膝盖、裤腿、鞋子等）；如需站姿/蹲姿请升级为中景或全景`)
+  }
+  const angleText = text([shot.angle, shot.camera_angle])
+  const gazeText = text([shot.image_description, shot.action, shot.expression, actions])
+  if (LOW_ANGLE_PATTERN.test(angleText) && LOOK_UP_PATTERN.test(gazeText)) {
+    errors.push("机位与视线物理互斥：角色仰头向上看时禁止使用仰视/仰拍机位，请改为微俯视或平视偏高")
+  }
+  if (HIGH_ANGLE_PATTERN.test(angleText) && LOOK_DOWN_PATTERN.test(gazeText)) {
+    errors.push("机位与视线物理互斥：角色低头看下方且需拍清面部时禁止使用俯视/俯拍机位，请改为平视偏低或微仰视")
+  }
+
+  // 分镜层硬约束 3：台词字数与时长硬算式（Dialogue-Duration Pacing）
+  if (dialogue && audioMode !== "silent_for_dubbing" && shot.native_audio !== false && !isSpecialDuration && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0) {
+    const pacing = computeDialogueMinDuration(shot)
+    if (pacing.has_dialogue && Number(durationSec) < pacing.min_duration_sec) {
+      errors.push(`台词时长超载：${pacing.char_count}字台词最低需 ${pacing.min_duration_sec}s（含${pacing.buffer_sec}s起幅缓冲），当前镜头仅 ${durationSec}s，请延长时长或拆分为独立镜头`)
+    }
+  }
   if (shot.text_in_frame && !["post","first_frame"].includes(shot.text_delivery)) errors.push("画面文字须选择后期或已带字首帧")
   if (shot.text_in_frame && (shot.no_text || shot.text_delivery==="first_frame" && !shot.first_frame_image)) errors.push("画面文字与禁字要求或首帧冲突")
   if (["ref_video","multi_ref"].includes(modality)) {

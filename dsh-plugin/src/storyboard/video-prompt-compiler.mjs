@@ -11,6 +11,7 @@ import { countActions, describeAction } from "./shot-contract.mjs"
 import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
 import { validateShotForDelivery } from "./validate-shot.mjs"
 import { assembleBody, forbiddenBody, resolver } from "./prompt-body.mjs"
+import { arbitrateGlobalStyle, lintCompiledPrompt } from "./prompt-linter.mjs"
 import { deriveReferenceRole } from "./reference-policy.mjs"
 import { auditPromptExecutability } from "./prompt-executability.mjs"
 import { contentHash, PROMPT_COMPILER_VERSION, PRODUCTION_RULES_VERSION } from "../production-spec.mjs"
@@ -96,6 +97,7 @@ export function compileShotPrompt(shot, {
   assets = {},
   deliveryKind = "api_request_package",
   frameImages = [],
+  globalStyle = "",
 } = {}) {
   if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const capability = capabilityFor(vendor, catalog)
@@ -265,16 +267,21 @@ export function compileShotPrompt(shot, {
   const silent = audioMode === "silent_for_dubbing" || shot.native_audio === false && Boolean(shot.dialogue)
   const dialogue=shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
   const nativeAudio=Boolean(!silent && dialogue && capability.supports_audio)
-  const {body,sections,render} = assembleBody(shot,capability,assets,referenceRecords,silent,errors)
+  const {body,sections,render,negativeLocks = []} = assembleBody(shot,capability,assets,referenceRecords,silent,errors)
+  const stylePrefix = arbitrateGlobalStyle(globalStyle || shot?.global_style || shot?.style_prefix || "", shot, lang)
   const languageLock = language?.purity || ""
-  const negative = [...new Set([capability.negative_text,shot?.negative_prompt || shot.negatives_by_vendor?.[vendor]]
-    .filter(Boolean).flatMap(value=>String(value).split(/[,，;；]/u).map(s=>s.trim()).filter(Boolean)))]
-  const tail = [languageLock,...(capability.negative_field ? [] : negative.filter(term=>!languageLock.toLowerCase().includes(term.toLowerCase())))]
-  const sourceText = [body,...tail].filter(Boolean).join(language?.separator || "。")
+  const baseNegative = [capability.negative_text, shot?.negative_prompt || shot.negatives_by_vendor?.[vendor]]
+    .filter(Boolean).flatMap(value=>String(value).split(/[,，;；]/u).map(s=>s.trim()).filter(Boolean))
+  const negative = [...new Set([...baseNegative, ...negativeLocks])]
+  const tail = [languageLock,...(capability.negative_field ? [] : baseNegative.filter(term=>!languageLock.toLowerCase().includes(term.toLowerCase()) && !/(不出现分身|不要出现分身|禁止分身|镜像或重复主体|duplicate subject|mirror copy|extra person)/iu.test(term)))]
+  const sourceText = [stylePrefix,body,...tail].filter(Boolean).join(language?.separator || "。")
   let compiledPrompt = sourceText.replace(/。{2,}/gu,"。").replace(/\.{2,}/gu,".").trim()
   const limit = capability.prompt_limits?.[mode]
   if (!Number.isFinite(Number(limit)) || Number(limit) <= 0) errors.push("厂商提示词上限未知 "+mode)
   errors.push(...forbiddenBody(compiledPrompt))
+  const lintResult = lintCompiledPrompt(compiledPrompt, shot, { lang })
+  errors.push(...lintResult.errors)
+  warnings.push(...lintResult.warnings)
   let promptMeasure = measurePrompt(compiledPrompt, capability.prompt_counting || "characters")
   if (!promptMeasure.unknown && Number.isFinite(Number(limit)) && Number(limit) > 0 && promptMeasure.value > Number(limit)) {
     const deduped = [...new Set(compiledPrompt.split(lang === "zh" ? /(?<=[。；\n])/u : /(?<=[.;\n])/u).map(s => s.trim()).filter(Boolean))].join(lang === "zh" ? "" : " ").replace(/\s{2,}/g, " ").trim()
@@ -390,7 +397,7 @@ export function compileShotPrompt(shot, {
     duration_sec: duration,
     modality: mode,
     delivery_kind: promptTextOnly ? "prompt_text" : "api_request_package",
-    negative_prompt: requestValues.negative_prompt,
+    negative_prompt: requestValues.negative_prompt || negative.join(", "),
     request,
     text_overlay:shot.text_in_frame ? {text:shot.text_in_frame,delivery:shot.text_delivery} : null,
     asset_manifest: [
@@ -407,6 +414,7 @@ export function compileShotPrompt(shot, {
     ],
     preflight: { ...preflightResult, ok: promptTextOnly ? finalStatus === "success" : errors.length === 0, status: promptTextOnly ? preflightResult.status : errors.length ? "failed" : "success", errors: [...new Set(promptTextOnly ? errors : [...(preflightResult.errors || []), ...errors])] },
     shot_contract: shotContract,
+    prompt_lint: lintResult,
     prompt_measure: { ...promptMeasure,...stats },
     vendor_evidence: capability.evidence,
     source_version: shot.source_version,

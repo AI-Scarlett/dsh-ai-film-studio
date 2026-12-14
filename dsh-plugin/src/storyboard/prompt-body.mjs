@@ -1,11 +1,32 @@
 import { POSTURES,MOVES } from "./intent-rules.mjs"
 import { PHYSICAL_FIELDS } from "../rules-config.mjs"
+import {
+  resolveDialogueMode,
+  localizeSpeakingRate,
+  translateSkeletonField,
+  isCloseFraming,
+  isBelowWaistText,
+  normalizeDialogueQuotes,
+  stripStaticTermsForDynamicShot,
+} from "./prompt-linter.mjs"
 
 const internalCaseInsensitive = /@R\d+|@?(?:CH|CHAR|BG|PROP|SCENE|SC|SHOT|ACT|ASSET|CHARACTER|OBJ|BEAT|VOICE)_[a-z\d_-]+|@(?:char|prop|scene)\d+/iu
 const internalUppercaseId = /\b[A-Z]\d+\b/u
 const isInternalId = (value) => internalCaseInsensitive.test(value) || internalUppercaseId.test(value)
 const cleanId = id => String(id || "").replace(/^@/,"")
-const flat = value => value == null ? "" : typeof value === "object" ? Object.values(value).map(flat).filter(Boolean).join("，") : String(value).trim()
+const flat = (value, zh = false) => {
+  if (value == null) return ""
+  if (Array.isArray(value)) return value.map(v => flat(v, zh)).filter(Boolean).join("，")
+  if (typeof value === "object") {
+    return Object.entries(value).map(([k, v]) => {
+      if (zh && (k === "posture" || k === "start_posture" || k === "end_posture") && typeof v === "string" && Object.hasOwn(POSTURES, v)) {
+        return POSTURES[v]
+      }
+      return flat(v, zh)
+    }).filter(Boolean).join("，")
+  }
+  return String(value).trim()
+}
 const lexicon = {
   pick_up:"拿起", put_down:"放下", turn_around:"转身", right_hand:"右手", left_hand:"左手",
   walk_to:"走到", run_to:"跑向", step_back:"后退一步", step_forward:"向前一步", hand_over:"递给",
@@ -29,7 +50,7 @@ export function resolver(shot,assets,lang) {
   }
   const ordered = [...labels].sort(([a],[b])=>b.length-a.length)
   return value => {
-    let result=flat(value)
+    let result=flat(value, lang==="zh")
     for (const [key,label] of ordered) {
       if (key===label || !key) continue
       const safe=key.replace(/[.*+?^$()|[\]\\]/g,"\\$&")
@@ -51,8 +72,13 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
   const render=resolver(shot,assets,capability.lang)
   const separator=zh ? "。" : ". "
   const join = values=>[...new Set(values.map(render).map(v=>v.replace(/[。.\s]+$/u,"")).filter(Boolean))].join(separator)
+  const closeFraming = isCloseFraming(shot.shot_size)
+  const dialogueMode = resolveDialogueMode(shot)
+  const line = shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
+  const dynamicSpeech = !silent && Boolean(String(line || "").trim()) && dialogueMode !== "voice_over" && shot.native_audio !== false
   const named = new Set()
-  const defs=[],locks=[]
+  const defs=[],locks=[],negativeLocks=[]
+  const humanSubjects = (shot.subjects || []).filter(s => !["environment","object","prop","vehicle","voice"].includes(s?.kind))
   for (const [i,subject] of (shot.subjects || []).entries()) {
     const id=subject.asset_id || subject.id
     const label=render(subject.name || id)
@@ -69,9 +95,20 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
     const identityInstruction=hasApprovedIdentityReference
       ? (zh ? "人物外貌、发型、年龄、肤色和服装严格使用人物参考图，不再重复描述；只表现本镜状态。" : "Use the bound identity reference for this character's face, age, hair, skin, and clothing; do not restate appearance. Describe only this shot's state.")
       : ""
-    defs.push([refs.join(" "),index,label,render(appearance),identityInstruction,posture,render(subject.relative_position),render(subject.support),render(subject.contact_points)].filter(Boolean).join(" "))
-    locks.push(zh ? label+"在画面中只出现"+(subject.count===1?"一次":subject.count+"次")+"，不出现分身、镜像或重复主体" :
-      "Exactly "+subject.count+" instance"+(subject.count===1?"":"s")+" of "+label+", no duplicate or mirror copy")
+    // 禁止将近景/特写镜头中腰部以下的防崩坏骨架字段裸拼进提示词
+    const safeSupport = closeFraming && isBelowWaistText(render(subject.support)) ? "" : render(subject.support)
+    const safeContacts = Array.isArray(subject.contact_points)
+      ? subject.contact_points.map(render).filter(c => !(closeFraming && isBelowWaistText(c))).join(zh ? "，" : ", ")
+      : (closeFraming && isBelowWaistText(render(subject.contact_points)) ? "" : render(subject.contact_points))
+    defs.push([refs.join(" "),index,label,render(appearance),identityInstruction,closeFraming ? "" : posture,render(subject.relative_position),safeSupport,safeContacts].filter(Boolean).join(" "))
+    // 正负向词隔离：正向只写构图与主体数量，防分身/镜像移至 negative_prompt
+    if (zh) {
+      locks.push(humanSubjects.length === 1 ? `单人画面，${label}清晰居中` : `${label}在画面中唯一出现`)
+      negativeLocks.push("不出现分身、镜像或重复主体")
+    } else {
+      locks.push(humanSubjects.length === 1 ? `Single subject framing of ${label}` : `Exactly ${subject.count} instance${subject.count===1?"":"s"} of ${label}`)
+      negativeLocks.push("duplicate subject, mirror copy, extra person")
+    }
   }
   const referenceDetails = references.map(reference => {
     const label = String(reference.label || "").trim()
@@ -97,25 +134,56 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
     const index=shot.actions?.findIndex(a=>a.action_id===p.action_id)
     const anchor=shown.has(index) ? "" : actions[index]
     shown.add(index)
-    return p.t+" "+join([anchor,p.actor,p.moving_parts,p.motion,p.amplitude,p.speed,
-      p.still_parts?.length && (zh?"保持静止的部位为":"Keep still ")+render(p.still_parts),p.support,p.contact_points,...PHYSICAL_FIELDS.map(key=>p[key])])
+    // 将骨架枚举翻译为自然镜头语言，禁止裸拼 “小幅。匀速。保持静止的部位为...”
+    const ampText = translateSkeletonField("amplitude", p.amplitude, capability.lang)
+    const speedText = translateSkeletonField("speed", p.speed, capability.lang)
+    const safeSupport = closeFraming && isBelowWaistText(render(p.support)) ? "" : render(p.support)
+    const safeContacts = Array.isArray(p.contact_points)
+      ? p.contact_points.map(render).filter(c => !(closeFraming && isBelowWaistText(c))).join(zh ? "，" : ", ")
+      : (closeFraming && isBelowWaistText(render(p.contact_points)) ? "" : render(p.contact_points))
+    const stillParts = !dynamicSpeech && p.still_parts?.length
+      ? (zh ? `${render(p.still_parts)}保持稳定` : `Keep ${render(p.still_parts)} steady`)
+      : ""
+    return p.t+" "+join([anchor,p.actor,p.moving_parts,p.motion,ampText,speedText,stillParts,safeSupport,safeContacts,...PHYSICAL_FIELDS.map(key=>p[key])])
   })
   const motion=shot.camera_motion || {}
   const move=key=>zh ? MOVES[key] : key
   const camera=join([shot.shot_size,shot.angle || shot.camera_angle,shot.composition,shot.focal_length,shot.depth_of_field,
-    move(motion.primary) || shot.camera,motion.secondary && (motion.relation==="sequential" ? (zh?"随后":"then ") : (zh?"同时":"while "))+move(motion.secondary),motion.stabilizer,motion.speed])
-  const line=shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
-  const speech=!silent && line ? [shot.voice_over && (zh?"画外音":"Voice-over"),shot.dialogue_speaker,shot.voice_profile?.timbre,shot.voice_profile?.speaking_rate,"“"+line+"”"].filter(Boolean).map(render).join(" ") : ""
+    move(motion.primary) || shot.camera,motion.secondary && (motion.relation==="sequential" ? (zh?"随后":"then ") : (zh?"同时":"while "))+move(motion.secondary),motion.stabilizer,translateSkeletonField("speed", motion.speed, capability.lang)])
+
+  // 规范 r2v / MiniMax H3 口型绑定与语速本地化
+  let speech = ""
+  if (!silent && String(line || "").trim()) {
+    const quotedLine = normalizeDialogueQuotes(line, capability.lang)
+    const speakerName = render(shot.dialogue_speaker || "")
+    const timbre = render(shot.voice_profile?.timbre || "")
+    const localizedRate = localizeSpeakingRate(shot.voice_profile?.speaking_rate, capability.lang)
+    const isVoiceOver = shot.voice_over === true || dialogueMode === "voice_over"
+    if (zh) {
+      if (isVoiceOver) {
+        speech = [`画外音`, speakerName, timbre, localizedRate, `说道：${quotedLine}`].filter(Boolean).join("，")
+      } else {
+        const prefix = [speakerName ? `${speakerName}正对镜头` : "人物正对镜头", "嘴唇清晰张合，自然的眨眼与呼吸微动", timbre, localizedRate].filter(Boolean).join("，")
+        speech = `${prefix}，开口说道：${quotedLine}。人物真实同步张嘴说话，口型与语音精准匹配，非画外音旁白`
+      }
+    } else {
+      speech = [isVoiceOver ? "Voice-over" : "", speakerName, timbre, localizedRate, quotedLine].filter(Boolean).join(" ")
+    }
+  }
+
   const handoff=shot.handoff
   const transfer=handoff && join([handoff.giver,handoff.giver_contact,handoff.receiver,handoff.receiver_contact,
     zh?"双方短暂共同持有，交出方松手，接收方握稳":"Both hold together briefly, giver releases, recipient holds securely",handoff.final_holder,handoff.object_id])
+  const sanitize = (value) => stripStaticTermsForDynamicShot(value, shot)
   const sections={
-    scene:join([typeof shot.global_env_lock==="object" ? ["location","time","weather","layout","fixed_objects","lighting","description","environment"].map(k=>shot.global_env_lock?.[k]) : shot.global_env_lock,shot.image_description,shot.lighting]),
-    subjects:join([...defs,shot.costume_anchors,shot.prop_anchors]), start:render(shot.start_state),
-    action:join([...(phases.length ? phases : actions),transfer]), camera,
-    performance:join([shot.expression,...(Array.isArray(shot.performance) ? shot.performance.map(p=>[p.character_id,p.start_pose,p.micro_timeline,p.end_pose,p.vocal_direction]) : [shot.performance])]),
+    scene:sanitize(join([typeof shot.global_env_lock==="object" ? ["location","time","weather","layout","fixed_objects","lighting","description","environment"].map(k=>shot.global_env_lock?.[k]) : shot.global_env_lock,shot.image_description,shot.lighting])),
+    subjects:sanitize(join([...defs,shot.costume_anchors,shot.prop_anchors])),
+    start:sanitize(render(shot.start_state)),
+    action:sanitize(join([...(phases.length ? phases : actions),transfer])),
+    camera:sanitize(camera),
+    performance:sanitize(join([shot.expression,...(Array.isArray(shot.performance) ? shot.performance.map(p=>[p.character_id,p.start_pose,p.micro_timeline,p.end_pose,p.vocal_direction]) : [shot.performance])])),
     speech,sound:silent ? (zh?"静音，后期配音":"Silent, dub in post") : render(shot.sfx),music:silent ? "" : render(shot.music),
-    end:render(shot.end_state), locks:join(locks),
+    end:sanitize(render(shot.end_state)), locks:join(locks),
   }
   const s=sections
   const template=capability.prompt_template
@@ -124,7 +192,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors) {
     "detailed_description: "+join([s.start,s.action,s.camera,s.performance,s.end]),
     "overall_soundscape: "+join([s.speech,s.sound]),"non_diegetic_music: "+(s.music || "none"),
   ].join("\n") : join(Object.values(sections))
-  return {body,sections,render,actions}
+  return {body,sections,render,actions,negativeLocks:[...new Set(negativeLocks)]}
 }
 export function forbiddenBody(text) {
   const errors=[]
