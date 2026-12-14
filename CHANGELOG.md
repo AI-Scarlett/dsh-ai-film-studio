@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.6
+
+- Normalize the exported Markdown prompt-pack path to `/` separators in `manifest.json` on every platform.
+- Publish the v0.11.5 prompt-pack and start/end-frame continuity changes as a stable release.
+
 ## 0.11.5
 
 - **新增显式 `影调风格`（`tone_style`）全链路字段**：
