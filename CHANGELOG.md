@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.8
+
+- Publish the v0.11.7 prompt-unification and script `tone_style` propagation changes as a stable release.
+- Include the versioned release manifest needed for Linux and Windows artifact generation and verification.
+
 ## 0.11.7
 
 - **单段完整视频提示词（不再拆散格式字段）**：
