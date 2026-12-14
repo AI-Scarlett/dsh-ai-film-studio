@@ -39,18 +39,77 @@ export function resolveToneStyle(shot = {}, { lang = "zh", toneStyle = "" } = {}
   return lang === "zh" ? DEFAULT_TONE_STYLE_ZH : DEFAULT_TONE_STYLE_EN
 }
 
+function shotSizeTier(shotSize = "") {
+  const s = String(shotSize || "").trim()
+  if (!s) return -1
+  if (/大远景|远景|全景|extreme wide|wide shot|long shot|full shot|establishing/iu.test(s)) return 0
+  if (/中近景|近景|medium close[- ]?up|close shot/iu.test(s)) return 2
+  if (/特写|大特写|close[- ]?up|extreme close/iu.test(s)) return 3
+  if (/中景|medium shot|mid shot/iu.test(s)) return 1
+  return -1
+}
+
+function subjectKeySet(shot = {}) {
+  const keys = new Set()
+  for (const id of Array.isArray(shot?.character_ids) ? shot.character_ids : []) {
+    const v = String(id || "").trim().replace(/^@/, "")
+    if (v) keys.add(v.toLowerCase())
+  }
+  for (const s of Array.isArray(shot?.subjects) ? shot.subjects : []) {
+    if (!s || typeof s !== "object") continue
+    if (["environment", "voice"].includes(s.kind)) continue
+    for (const raw of [s.asset_id, s.id, s.name]) {
+      const v = String(raw || "").trim().replace(/^@/, "")
+      if (v) keys.add(v.toLowerCase())
+    }
+  }
+  return keys
+}
+
 export function resolveFrameContinuity(shot = {}, { prevShot = null, lang = "zh", modality = "" } = {}) {
   const shotId = String(shot?.shot_id || shot?.id || "").trim()
   const explicitPrev = String(shot?.prev_shot_id || shot?.continue_from_shot || shot?.previous_shot_id || "").trim()
   const explicitStartRef = String(shot?.start_frame_ref || "").trim()
   const explicitEndRef = String(shot?.end_frame_ref || "").trim()
   const isIndependent = shot?.frame_continuity === "independent" || shot?.independent_start === true
+  const isExplicitContinue = Boolean(explicitPrev || explicitStartRef || shot?.pipeline_mode === "I2V_延续帧" || shot?.frame_continuity === "continue")
 
-  let prevShotId = explicitPrev
-  if (!prevShotId && !isIndependent && prevShot) {
+  let prevShotId = ""
+  let reason = ""
+
+  if (isIndependent) {
+    reason = "显式独立起幅，不引用上一镜尾帧"
+  } else if (isExplicitContinue) {
+    prevShotId = explicitPrev || String(prevShot?.shot_id || prevShot?.id || "").trim()
+    reason = "显式指定承接上一镜尾帧"
+  } else if (prevShot) {
     const candidateId = String(prevShot.shot_id || prevShot.id || "").trim()
     const sameScene = !shot?.scene_id || !prevShot?.scene_id || String(shot.scene_id) === String(prevShot.scene_id)
-    if (candidateId && sameScene) prevShotId = candidateId
+    const transitionText = String(shot?.editing_transition?.in_cut || shot?.transition || "").trim()
+    const hasHardCut = /硬切|反打|跳切|切镜|插镜|空镜|转场|hard\s*cut|reverse|cutaway|jump\s*cut/iu.test(transitionText)
+    const angleText = String(shot?.angle || shot?.camera_angle || "").trim()
+    const isReverseAngle = /反打|过肩|reverse|over[- ]the[- ]shoulder|ots/iu.test(angleText)
+    const prevSubjects = subjectKeySet(prevShot)
+    const currSubjects = subjectKeySet(shot)
+    const hasSubjectConflict = prevSubjects.size > 0 && currSubjects.size > 0 && ![...currSubjects].some((k) => prevSubjects.has(k))
+    const prevTier = shotSizeTier(prevShot?.shot_size)
+    const currTier = shotSizeTier(shot?.shot_size)
+    const hasFramingJump = prevTier >= 0 && currTier >= 0 && Math.abs(prevTier - currTier) >= 2
+
+    if (!sameScene) {
+      reason = "跨场景切换，独立起幅"
+    } else if (hasHardCut || isReverseAngle) {
+      reason = "硬切/正反打/转场镜头，不延续上一镜尾帧"
+    } else if (hasSubjectConflict) {
+      reason = "画面主体切换或空镜插镜，不延续上一镜尾帧"
+    } else if (hasFramingJump) {
+      reason = "景别跨档跳切，不延续上一镜尾帧以免强行形变"
+    } else if (candidateId) {
+      prevShotId = candidateId
+      reason = "同场同主体连续构图，自动承接上一镜尾帧"
+    }
+  } else {
+    reason = "本场首镜独立起幅"
   }
 
   const rawFirstFrame = typeof shot?.first_frame_image === "string"
@@ -60,14 +119,16 @@ export function resolveFrameContinuity(shot = {}, { prevShot = null, lang = "zh"
     ? shot.last_frame_image.trim()
     : String(shot?.last_frame_image?.label || shot?.last_frame_image?.file || "").trim()
 
-  const startFrameRef = explicitStartRef
-    || (prevShotId ? (lang === "zh" ? `@${prevShotId}_尾帧` : `@${prevShotId}_end_frame`) : "")
-    || rawFirstFrame
+  const startFrameRef = isIndependent
+    ? rawFirstFrame
+    : (explicitStartRef
+      || (prevShotId ? (lang === "zh" ? `@${prevShotId}_尾帧` : `@${prevShotId}_end_frame`) : "")
+      || rawFirstFrame)
   const endFrameRef = explicitEndRef
     || (shotId ? (lang === "zh" ? `@${shotId}_尾帧` : `@${shotId}_end_frame`) : "")
     || rawLastFrame
 
-  const isContinuation = Boolean(prevShotId || explicitStartRef || shot?.pipeline_mode === "I2V_延续帧")
+  const isContinuation = !isIndependent && Boolean(prevShotId || explicitStartRef || shot?.pipeline_mode === "I2V_延续帧")
   const mode = isContinuation
     ? "continue_prev_end_frame"
     : modality === "start_end" || (rawFirstFrame && rawLastFrame)
@@ -86,11 +147,12 @@ export function resolveFrameContinuity(shot = {}, { prevShot = null, lang = "zh"
   }
 
   const markdownHint = mode === "continue_prev_end_frame" && startFrameRef
-    ? `首帧承接 \`${startFrameRef}\`（可直接 @ 上一分镜${prevShotId ? ` ${prevShotId} ` : ""}尾帧图片作为本镜首帧）${endFrameRef ? `；尾帧定格输出 \`${endFrameRef}\`（供下一分镜 @ 引用）` : ""}`
-    : `本场首镜独立起幅${startFrameRef ? `（首帧参考：\`${startFrameRef}\`）` : ""}${endFrameRef ? `；尾帧定格输出 \`${endFrameRef}\`（供下一分镜首帧 @ 引用）` : ""}`
+    ? `首帧承接 \`${startFrameRef}\`（${reason}，可直接 @ 上一分镜${prevShotId ? ` ${prevShotId} ` : ""}尾帧图片作为本镜首帧）${endFrameRef ? `；尾帧定格输出 \`${endFrameRef}\`（供下一分镜 @ 引用）` : ""}`
+    : `独立起幅（${reason}）${startFrameRef ? `，首帧参考：\`${startFrameRef}\`` : ""}${endFrameRef ? `；尾帧定格输出 \`${endFrameRef}\`（供下一分镜首帧 @ 引用）` : ""}`
 
   return {
     mode,
+    reason,
     prev_shot_id: prevShotId,
     start_frame_ref: startFrameRef,
     end_frame_ref: endFrameRef,

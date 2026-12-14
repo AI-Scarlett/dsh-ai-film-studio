@@ -11,6 +11,7 @@ import {
   arbitrateGlobalStyle,
   computeDialogueMinDuration,
   lintCompiledPrompt,
+  resolveFrameContinuity,
 } from "../src/storyboard/prompt-linter.mjs"
 import { buildProductionPack, writeProductionPack } from "../src/exporters/production-pack.mjs"
 
@@ -290,8 +291,8 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
     const md = await readFile(files.prompt_pack_markdown, "utf8")
     assert.match(md, /^# 《小禾的铝饭盒》分镜提示词包/)
     assert.match(md, /> 影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）。/)
-    assert.match(md, /> 首尾帧衔接：本场首镜独立起幅；尾帧定格输出 `@S_ZH_01_尾帧`（供下一分镜首帧 @ 引用）。/)
-    assert.match(md, /> 首尾帧衔接：首帧承接 `@S_ZH_01_尾帧`（可直接 @ 上一分镜 S_ZH_01 尾帧图片作为本镜首帧）；尾帧定格输出 `@S_ZH_02_尾帧`（供下一分镜 @ 引用）。/)
+    assert.match(md, /> 首尾帧衔接：独立起幅（本场首镜独立起幅）；尾帧定格输出 `@S_ZH_01_尾帧`（供下一分镜首帧 @ 引用）。/)
+    assert.match(md, /> 首尾帧衔接：首帧承接 `@S_ZH_01_尾帧`（同场同主体连续构图，自动承接上一镜尾帧，可直接 @ 上一分镜 S_ZH_01 尾帧图片作为本镜首帧）；尾帧定格输出 `@S_ZH_02_尾帧`（供下一分镜 @ 引用）。/)
     assert.match(md, /## 目录/)
     assert.match(md, /## 一、素材资产提示词/)
     assert.match(md, /### 角色/)
@@ -308,4 +309,52 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("Layer 4: resolveFrameContinuity does NOT blindly inherit prev end frame across scene change, subject switch, framing jump, or hard cut", () => {
+  const s1 = zhShot({ shot_id: "S01", scene_id: "SCENE_01", shot_size: "近景", subjects: [{ id: "C1", asset_id: "C1", name: "小禾" }] })
+
+  // 1. 跨场景 -> 独立起幅
+  const diffScene = resolveFrameContinuity(
+    zhShot({ shot_id: "S02", scene_id: "SCENE_02", shot_size: "近景", subjects: [{ id: "C1", asset_id: "C1", name: "小禾" }] }),
+    { prevShot: s1, lang: "zh" }
+  )
+  assert.equal(diffScene.mode, "independent_start_frame")
+  assert.equal(diffScene.start_frame_ref, "")
+  assert.match(diffScene.reason, /跨场景/)
+
+  // 2. 同场换主体（正反打切到面馆老板）-> 独立起幅
+  const reverseSubject = resolveFrameContinuity(
+    zhShot({ shot_id: "S02", scene_id: "SCENE_01", shot_size: "近景", subjects: [{ id: "C2", asset_id: "C2", name: "面馆老板" }] }),
+    { prevShot: s1, lang: "zh" }
+  )
+  assert.equal(reverseSubject.mode, "independent_start_frame")
+  assert.equal(reverseSubject.start_frame_ref, "")
+  assert.match(reverseSubject.reason, /主体切换/)
+
+  // 3. 景别跨档跳切（全景 -> 近景）-> 独立起幅
+  const widePrev = zhShot({ shot_id: "S01", scene_id: "SCENE_01", shot_size: "全景", subjects: [{ id: "C1", asset_id: "C1", name: "小禾" }] })
+  const jumpFraming = resolveFrameContinuity(
+    zhShot({ shot_id: "S02", scene_id: "SCENE_01", shot_size: "近景", subjects: [{ id: "C1", asset_id: "C1", name: "小禾" }] }),
+    { prevShot: widePrev, lang: "zh" }
+  )
+  assert.equal(jumpFraming.mode, "independent_start_frame")
+  assert.equal(jumpFraming.start_frame_ref, "")
+  assert.match(jumpFraming.reason, /景别跨档/)
+
+  // 4. 硬切/过肩反打 -> 独立起幅
+  const hardCut = resolveFrameContinuity(
+    zhShot({ shot_id: "S02", scene_id: "SCENE_01", shot_size: "近景", editing_transition: { in_cut: "硬切" }, subjects: [{ id: "C1", asset_id: "C1", name: "小禾" }] }),
+    { prevShot: s1, lang: "zh" }
+  )
+  assert.equal(hardCut.mode, "independent_start_frame")
+  assert.match(hardCut.reason, /硬切/)
+
+  // 5. 同场同主体相近景别连续动作 -> 自动承接 @S01_尾帧
+  const continuous = resolveFrameContinuity(
+    zhShot({ shot_id: "S02", scene_id: "SCENE_01", shot_size: "近景", subjects: [{ id: "C1", asset_id: "C1", name: "小禾" }] }),
+    { prevShot: s1, lang: "zh" }
+  )
+  assert.equal(continuous.mode, "continue_prev_end_frame")
+  assert.equal(continuous.start_frame_ref, "@S01_尾帧")
 })
