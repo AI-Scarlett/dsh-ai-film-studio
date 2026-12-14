@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.4
+
+- Publish the v0.11.3 prompt and storyboard changes as a stable release.
+- Include the versioned release manifest required by Linux and Windows artifact build and verification.
+
 ## 0.11.3
 
 - **分镜决策层硬约束（`intent-rules.mjs` & `engine.mjs`）**：
