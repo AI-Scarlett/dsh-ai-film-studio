@@ -253,6 +253,7 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
   assert.equal(fallbackCompiled.tone_style, DEFAULT_TONE_STYLE_ZH)
   assert.match(fallbackCompiled.compiled_prompt, /影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）/)
 
+  const shot2 = zhShot({ shot_id: "S_ZH_02", scene_id: "SCENE_01", tone_style: customTone, dialogue: "你看看嘛！" })
   const project = {
     project_id: "PRJ_XIAOHE",
     name: "小禾的铝饭盒",
@@ -264,7 +265,7 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
       scenes: [{ id: "SCENE_01", name: "面馆", prompt: "老式街头面馆空镜", prompt_en: "empty old Chinese noodle shop", negative_prompt: "people, text" }],
       props: [{ id: "prop_lunchbox", name: "旧铝饭盒", prompt: "带凹痕的旧铝饭盒白灰底设定图", prompt_en: "dented vintage aluminum lunchbox", negative_prompt: "hand, text" }],
     },
-    shots: [shot],
+    shots: [shot, shot2],
   }
 
   const pack = buildProductionPack(project, zhVendor, { modality: "t2v", deliveryKind: "prompt_text" })
@@ -273,7 +274,14 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
   assert.equal(pack.prompt_pack.header.tone_style, customTone)
   assert.equal(pack.prompt_pack.assets.characters[0].id, "char_xiaohe")
   assert.equal(pack.prompt_pack.video_prompt_groups.length, 1)
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments.length, 2)
   assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].tone_style, customTone)
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].frame_continuity.mode, "independent_start_frame")
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].frame_continuity.end_frame_ref, "@S_ZH_01_尾帧")
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[1].frame_continuity.mode, "continue_prev_end_frame")
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[1].frame_continuity.prev_shot_id, "S_ZH_01")
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[1].frame_continuity.start_frame_ref, "@S_ZH_01_尾帧")
+  assert.match(pack.prompts[1].compiled_prompt, /首尾帧起始：首帧承接 @S_ZH_01_尾帧（上一分镜尾帧画面）自然延续展开/)
 
   const dir = await mkdtemp(join(tmpdir(), "dsh-prompt-pack-"))
   try {
@@ -282,6 +290,8 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
     const md = await readFile(files.prompt_pack_markdown, "utf8")
     assert.match(md, /^# 《小禾的铝饭盒》分镜提示词包/)
     assert.match(md, /> 影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）。/)
+    assert.match(md, /> 首尾帧衔接：本场首镜独立起幅；尾帧定格输出 `@S_ZH_01_尾帧`（供下一分镜首帧 @ 引用）。/)
+    assert.match(md, /> 首尾帧衔接：首帧承接 `@S_ZH_01_尾帧`（可直接 @ 上一分镜 S_ZH_01 尾帧图片作为本镜首帧）；尾帧定格输出 `@S_ZH_02_尾帧`（供下一分镜 @ 引用）。/)
     assert.match(md, /## 目录/)
     assert.match(md, /## 一、素材资产提示词/)
     assert.match(md, /### 角色/)
@@ -290,6 +300,7 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
     assert.match(md, /## 二、视频生成提示词/)
     assert.match(md, /### 镜头 1｜面馆/)
     assert.match(md, /#### S_ZH_01（8 秒｜对白：/)
+    assert.match(md, /#### S_ZH_02（8 秒｜对白：你看看嘛！）/)
     assert.match(md, /## 三、通用负面提示词/)
     assert.match(md, /## 四、使用说明/)
     const manifest = JSON.parse(await readFile(files.manifest, "utf8"))

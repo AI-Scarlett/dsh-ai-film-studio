@@ -39,6 +39,68 @@ export function resolveToneStyle(shot = {}, { lang = "zh", toneStyle = "" } = {}
   return lang === "zh" ? DEFAULT_TONE_STYLE_ZH : DEFAULT_TONE_STYLE_EN
 }
 
+export function resolveFrameContinuity(shot = {}, { prevShot = null, lang = "zh", modality = "" } = {}) {
+  const shotId = String(shot?.shot_id || shot?.id || "").trim()
+  const explicitPrev = String(shot?.prev_shot_id || shot?.continue_from_shot || shot?.previous_shot_id || "").trim()
+  const explicitStartRef = String(shot?.start_frame_ref || "").trim()
+  const explicitEndRef = String(shot?.end_frame_ref || "").trim()
+  const isIndependent = shot?.frame_continuity === "independent" || shot?.independent_start === true
+
+  let prevShotId = explicitPrev
+  if (!prevShotId && !isIndependent && prevShot) {
+    const candidateId = String(prevShot.shot_id || prevShot.id || "").trim()
+    const sameScene = !shot?.scene_id || !prevShot?.scene_id || String(shot.scene_id) === String(prevShot.scene_id)
+    if (candidateId && sameScene) prevShotId = candidateId
+  }
+
+  const rawFirstFrame = typeof shot?.first_frame_image === "string"
+    ? shot.first_frame_image.trim()
+    : String(shot?.first_frame_image?.label || shot?.first_frame_image?.file || "").trim()
+  const rawLastFrame = typeof shot?.last_frame_image === "string"
+    ? shot.last_frame_image.trim()
+    : String(shot?.last_frame_image?.label || shot?.last_frame_image?.file || "").trim()
+
+  const startFrameRef = explicitStartRef
+    || (prevShotId ? (lang === "zh" ? `@${prevShotId}_尾帧` : `@${prevShotId}_end_frame`) : "")
+    || rawFirstFrame
+  const endFrameRef = explicitEndRef
+    || (shotId ? (lang === "zh" ? `@${shotId}_尾帧` : `@${shotId}_end_frame`) : "")
+    || rawLastFrame
+
+  const isContinuation = Boolean(prevShotId || explicitStartRef || shot?.pipeline_mode === "I2V_延续帧")
+  const mode = isContinuation
+    ? "continue_prev_end_frame"
+    : modality === "start_end" || (rawFirstFrame && rawLastFrame)
+      ? "start_end_frames"
+      : "independent_start_frame"
+
+  let startFrameCue = ""
+  if (mode === "continue_prev_end_frame" && startFrameRef) {
+    startFrameCue = lang === "zh"
+      ? `首尾帧起始：首帧承接 ${startFrameRef}（上一分镜尾帧画面）自然延续展开`
+      : `Frame Continuity Start: continue seamlessly from ${startFrameRef} (previous shot end frame)`
+  } else if (mode === "start_end_frames" && startFrameRef) {
+    startFrameCue = lang === "zh"
+      ? `首尾帧起始：从首帧 ${startFrameRef} 自然过渡至尾帧落点`
+      : `Start-End Frame Transition: transition smoothly from ${startFrameRef} to the target end frame`
+  }
+
+  const markdownHint = mode === "continue_prev_end_frame" && startFrameRef
+    ? `首帧承接 \`${startFrameRef}\`（可直接 @ 上一分镜${prevShotId ? ` ${prevShotId} ` : ""}尾帧图片作为本镜首帧）${endFrameRef ? `；尾帧定格输出 \`${endFrameRef}\`（供下一分镜 @ 引用）` : ""}`
+    : `本场首镜独立起幅${startFrameRef ? `（首帧参考：\`${startFrameRef}\`）` : ""}${endFrameRef ? `；尾帧定格输出 \`${endFrameRef}\`（供下一分镜首帧 @ 引用）` : ""}`
+
+  return {
+    mode,
+    prev_shot_id: prevShotId,
+    start_frame_ref: startFrameRef,
+    end_frame_ref: endFrameRef,
+    start_frame_file: rawFirstFrame,
+    end_frame_file: rawLastFrame,
+    start_frame_cue: startFrameCue,
+    markdown_hint: markdownHint,
+  }
+}
+
 const BELOW_WAIST_PATTERN = /(双脚接触地面|双脚支撑地面|双脚踩|双脚站|双脚|左脚|右脚|脚部|脚掌|脚底|脚跟|脚尖|脚踝|膝盖|裤腿|鞋面|鞋子|鞋底|全身站姿|蹲姿全身|both feet|shoes? on the floor|left shoe|right shoe|knees?|trouser legs?)/iu
 const CLOSE_FRAMING_PATTERN = /(特写|近景|中近景|close[- ]?up|medium close[- ]?up)/iu
 const WIDE_FRAMING_PATTERN = /(大远景|远景|全景|extreme wide|wide shot|long shot|full shot|establishing)/iu

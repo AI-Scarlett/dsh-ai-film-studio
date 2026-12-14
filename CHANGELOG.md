@@ -8,6 +8,9 @@
 - **JSON 与 Markdown 双格式同步交付（1:1 字段对齐）**：
   - 新增 `dsh-plugin/src/exporters/prompt-pack-markdown.mjs`，提供 `buildStructuredPromptPack` 与 `renderPromptPackMarkdown`。
   - `buildProductionPack` / `writeProductionPack` 同步输出结构化 `pack.prompt_pack`（`schema_version: "dsh-prompt-pack/1.0"`）以及可直接投递的人类可读文档 `10_delivery/<项目名>_分镜提示词包.md`（包含标题与元信息引用、目录、一、素材资产提示词、二、视频生成提示词、三、通用负面提示词、四、使用说明），并在 `manifest.json` 中登记 `prompt_pack_markdown`。
+- **首尾帧起始衔接与 `@上一镜尾帧` 直接引用（`resolveFrameContinuity`）**：
+  - 在 `engine.mjs`、`prompt-linter.mjs`、`prompt-body.mjs`、`video-prompt-compiler.mjs`、`prompt-pack-markdown.mjs` 与 `roles.json`（04/11 岗位）中全链路新增 `prev_shot_id`、`start_frame_ref`、`end_frame_ref` 与 `frame_continuity`。
+  - 同场连续镜头自动在视频提示词开头输出 `首尾帧起始：首帧承接 @<上一镜ID>_尾帧（上一分镜尾帧画面）自然延续展开`，并在 Markdown 提示词包与 JSON `prompt_pack` 中同步标明可直接 `@` 引用的上一镜尾帧锚点与本镜尾帧输出锚点。
 - **修复 Linter 语速本地化与英文短语误报**：在 `SPEAKING_RATE_ZH` 中补齐 `steady` / `medium` 映射，修复英文基准短语中的自然词汇误报，100 例提示词交付基准测试 100/100 通过。
 
 ## 0.11.4

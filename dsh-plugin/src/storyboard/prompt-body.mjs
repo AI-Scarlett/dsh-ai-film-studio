@@ -9,6 +9,7 @@ import {
   normalizeDialogueQuotes,
   stripStaticTermsForDynamicShot,
   resolveToneStyle,
+  resolveFrameContinuity,
 } from "./prompt-linter.mjs"
 
 const internalCaseInsensitive = /@R\d+|@?(?:CH|CHAR|BG|PROP|SCENE|SC|SHOT|ACT|ASSET|CHARACTER|OBJ|BEAT|VOICE)_[a-z\d_-]+|@(?:char|prop|scene)\d+/iu
@@ -178,7 +179,9 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
   const sanitize = (value) => stripStaticTermsForDynamicShot(value, shot)
   const toneStyleValue = resolveToneStyle(shot, { lang: capability.lang, toneStyle: options.toneStyle || "" })
   const toneStyleClause = toneStyleValue ? (zh ? `影调风格：${toneStyleValue}` : `Tone & Style: ${toneStyleValue}`) : ""
+  const frameContinuity = resolveFrameContinuity(shot, { prevShot: options.prevShot || null, lang: capability.lang, modality: options.modality || "" })
   const sections={
+    frame_start:frameContinuity.start_frame_cue,
     scene:sanitize(join([typeof shot.global_env_lock==="object" ? ["location","time","weather","layout","fixed_objects","lighting","description","environment"].map(k=>shot.global_env_lock?.[k]) : shot.global_env_lock,shot.image_description,shot.lighting])),
     tone_style:toneStyleClause,
     subjects:sanitize(join([...defs,shot.costume_anchors,shot.prop_anchors])),
@@ -192,15 +195,16 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
   const s=sections
   const template=capability.prompt_template
   const body = template==="h3_six_section" ? [
-    "subject_definitions: "+s.subjects,"summary: "+join([s.scene,s.tone_style]),"retention_analysis: "+s.locks,
+    "subject_definitions: "+s.subjects,"summary: "+join([s.frame_start,s.scene,s.tone_style]),"retention_analysis: "+s.locks,
     "detailed_description: "+join([s.start,s.action,s.camera,s.performance,s.end]),
     "overall_soundscape: "+join([s.speech,s.sound]),"non_diegetic_music: "+(s.music || "none"),
   ].join("\n") : join(Object.values(sections))
-  return {body,sections,render,actions,negativeLocks:[...new Set(negativeLocks)],toneStyle:toneStyleValue}
+  return {body,sections,render,actions,negativeLocks:[...new Set(negativeLocks)],toneStyle:toneStyleValue,frameContinuity}
 }
 export function forbiddenBody(text) {
   const errors=[]
-  if (isInternalId(text) || /(?:shot_id|action_id|actor_id|start_state|end_state|camera_motion|moving_parts|held_props|body_part|state_after|reference_images|global_env_lock)\b/iu.test(text)) errors.push("正文含内部 ID 或字段名")
+  const withoutFrameRefs = String(text || "").replace(/@[^\s，,。；;（）()]+_(?:首帧|尾帧|start_frame|end_frame)/gu, "")
+  if (isInternalId(withoutFrameRefs) || /(?:shot_id|action_id|actor_id|start_state|end_state|camera_motion|moving_parts|held_props|body_part|state_after|reference_images|global_env_lock)\b/iu.test(withoutFrameRefs)) errors.push("正文含内部 ID 或字段名")
   if (/不变|同位置|如前|同上|已截断|裁剪提示|truncated|\d+(?:\.\d+)?\s*[%％]|。。|\.\./iu.test(text)) errors.push("正文含占位、截断、百分比或双句号")
   return errors
 }

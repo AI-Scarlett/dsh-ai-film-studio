@@ -99,6 +99,7 @@ export function compileShotPrompt(shot, {
   frameImages = [],
   globalStyle = "",
   toneStyle = "",
+  prevShot = null,
 } = {}) {
   if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const capability = capabilityFor(vendor, catalog)
@@ -268,7 +269,7 @@ export function compileShotPrompt(shot, {
   const silent = audioMode === "silent_for_dubbing" || shot.native_audio === false && Boolean(shot.dialogue)
   const dialogue=shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
   const nativeAudio=Boolean(!silent && dialogue && capability.supports_audio)
-  const {body,sections,render,negativeLocks = [],toneStyle: resolvedToneStyle = ""} = assembleBody(shot,capability,assets,referenceRecords,silent,errors,{toneStyle})
+  const {body,sections,render,negativeLocks = [],toneStyle: resolvedToneStyle = "",frameContinuity} = assembleBody(shot,capability,assets,referenceRecords,silent,errors,{toneStyle,prevShot,modality:mode})
   const stylePrefix = arbitrateGlobalStyle(globalStyle || shot?.global_style || shot?.style_prefix || "", shot, lang)
   const languageLock = language?.purity || ""
   const baseNegative = [capability.negative_text, shot?.negative_prompt || shot.negatives_by_vendor?.[vendor]]
@@ -399,6 +400,7 @@ export function compileShotPrompt(shot, {
     modality: mode,
     delivery_kind: promptTextOnly ? "prompt_text" : "api_request_package",
     tone_style: resolvedToneStyle,
+    frame_continuity: frameContinuity,
     negative_prompt: requestValues.negative_prompt || negative.join(", "),
     request,
     text_overlay:shot.text_in_frame ? {text:shot.text_in_frame,delivery:shot.text_delivery} : null,
@@ -489,20 +491,24 @@ export function compileCachedShot(shot, options = {}) {
 export function compileProjectPrompts(project, vendor = "", options = {}) {
   if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const modalityFallback = options.modality === undefined || options.modality === null ? "" : options.modality
-  return (project?.shots || []).map((source) => {
+  const normalizedList = (project?.shots || []).map((source) => {
     const nested = !source.field_sources && source?.parameters?.storyboard && typeof source.parameters.storyboard === "object"
       ? source.parameters.storyboard
       : {}
-    const shot = {
+    return {
       ...source,
       ...Object.fromEntries(Object.entries(nested).filter(([, value]) => value !== undefined)),
       shot_id: source?.shot_id || source?.id || nested.shot_id,
       duration_sec: source?.duration_sec ?? source?.duration_seconds ?? nested.duration_sec,
     }
+  })
+  return normalizedList.map((shot, idx) => {
     const modality = modalityFallback || shot.ai_mode || shot.modality
+    const prevShot = idx > 0 ? normalizedList[idx - 1] : null
     return compileCachedShot(shot, {
     vendor,
     modality,
+    prevShot,
     audioMode: options.audioMode || shot.audio_mode || project?.storyboard_settings?.audio_mode || "native_sync",
     aspect: options.aspect || project?.storyboard_settings?.aspect_ratio || "9:16",
     assets: project?.assets || {},

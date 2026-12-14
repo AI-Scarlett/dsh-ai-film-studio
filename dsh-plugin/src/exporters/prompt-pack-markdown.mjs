@@ -3,7 +3,7 @@
  * aligned with 《项目名》_分镜提示词包.md delivery format.
  */
 
-import { localizeSpeakingRate, resolveDialogueMode, resolveToneStyle } from "../storyboard/prompt-linter.mjs"
+import { localizeSpeakingRate, resolveDialogueMode, resolveFrameContinuity, resolveToneStyle } from "../storyboard/prompt-linter.mjs"
 
 const DEFAULT_ASSET_NEGATIVE = "text, subtitles, watermark, logo, split screen, collage"
 const DEFAULT_UNIVERSAL_NEGATIVE_ZH = "低清, 变形, 畸形手, 文字, 台标, 噪点, 画面发灰, 不出现分身, 镜像或重复主体"
@@ -87,6 +87,10 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
     const speakingRateZh = speakingRateRaw ? localizeSpeakingRate(speakingRateRaw, "zh") : ""
     const voiceTimbre = cleanStr(shot.voice_profile?.timbre || "")
     const toneStyle = resolveToneStyle(shot, { lang: "zh", toneStyle: defaultToneStyle })
+    const prevPrompt = idx > 0 ? (pack.prompts || [])[idx - 1] : null
+    const prevShotId = prevPrompt ? cleanStr(prevPrompt.shot_id || prevPrompt.source_prompt_id) : ""
+    const prevShot = prevShotId ? (shotById.get(prevShotId) || (pack.shots || [])[idx - 1] || null) : null
+    const frameContinuity = item.frame_continuity || resolveFrameContinuity(shot, { prevShot, lang: "zh", modality: item.modality || "" })
     const compiledPrompt = cleanStr(item.compiled_prompt || item.prompt || item.request?.prompt)
     const neg = cleanStr(item.negative_prompt)
     if (neg) {
@@ -102,6 +106,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       speaking_rate: speakingRateRaw,
       speaking_rate_zh: speakingRateZh,
       tone_style: toneStyle,
+      frame_continuity: frameContinuity,
       compiled_prompt: compiledPrompt,
       negative_prompt: neg,
       status: cleanStr(item.status || "draft"),
@@ -114,7 +119,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
 
   const usageNotes = [
     "**先出资产图**：用「素材资产提示词」生成并人工审核角色/场景/道具设定图，锁定后作为参考资产，避免跨镜换脸与道具漂移。",
-    "**再生视频**：把「视频生成提示词」逐段投递到视频生成模型；每段提示词已自带主体外貌锚点与影调风格，挂参考图时选择对应角色的正面设定图作为 identity_face 参考。",
+    "**再生视频与首尾帧衔接**：把「视频生成提示词」逐段投递到视频生成模型；每段提示词已自带影调风格与首尾帧衔接提示，同场后续镜头可直接 `@上一分镜尾帧`（如 `@S01_尾帧`）作为本镜首帧起始图，并搭配对应角色正面设定图作为 identity_face 参考。",
     `**对白**：当前厂商档案 ${vendorProfile}；成品提示词已写入说话人、音色、本地化语速与同步口型约束；若需精确口型或无原生音频支持，可在后期配音并开启静音模式。`,
     "**画面文字**：片内字条、字幕及片尾文字按平台规范后期添加或通过已批准首帧承载，不写入视频生成正文。",
     "**时长**：所有片段均为整数秒并满足台词时长预算与厂商单镜上限；如需更长单镜，优先拆镜而非静默截短。",
@@ -221,6 +226,9 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       const dialLabel = seg.dialogue ? `对白：${seg.dialogue}` : "无对白"
       lines.push(`#### ${seg.shot_id}（${durLabel}｜${dialLabel}）`)
       lines.push("")
+      if (seg.frame_continuity?.markdown_hint) {
+        lines.push(`> 首尾帧衔接：${seg.frame_continuity.markdown_hint}。`)
+      }
       if (seg.dialogue && (seg.voice_timbre || seg.speaking_rate_zh)) {
         const voiceBits = [
           seg.voice_timbre ? `音色：${seg.voice_timbre}` : "",
