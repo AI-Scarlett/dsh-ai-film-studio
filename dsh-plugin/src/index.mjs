@@ -1,3 +1,4 @@
+import { prepareMaterials } from "./preparation.mjs"
 import { readFileSync } from "node:fs"
 import { readFile, realpath, stat } from "node:fs/promises"
 import { createHash } from "node:crypto"
@@ -114,8 +115,10 @@ export function apply(ctx, config = {}) {
   const reviewCache = new Map()
   const localBackend = localMode ? createLocalBackend({
     localDataDir: sharedStoreDir, frameImageRoot: config.storyboardDataDir || sharedStoreDir,
-    deliveryRuntime:async (projectId,review) => {
+    deliveryRuntime:async (projectId,review,boardId) => {
       await Promise.all([crewReady,storyboardReady])
+      const board=storyboardStore?.getProject(boardId || projectId)
+      const linked=board?.meta?.filmProjectId || board?.meta?.projectId
       const currentCrew = () => crewStore?.snapshot(projectId) || {}
       return { crewOutputs:currentCrew(), currentCrew, bridge:review ? llmBridge : null, reviewCache,
         compilationStore: storyboardStore, maxReviewCostUsd: config.maxReviewCostUsd,
@@ -125,7 +128,7 @@ export function apply(ctx, config = {}) {
         outcomes: (profile, modality) => storyboardStore.outcomeRates({ vendor: profile.profile_id, modality }),
         confirmedReview:fingerprint=>crewStore?.confirmedReview(projectId,fingerprint),
         assetMappings:config.assetMappings,allowUpload:config.allowAssetUpload===true,uploadAsset:config.uploadAsset,
-        storyboard:storyboardStore?.getProject(projectId),
+        storyboard:board && (linked ? linked===projectId : board.id===projectId) ? board : undefined,
         recordCases:(project,pack,id) => crewStore?.recordCases(project,pack,id) }
     },
   }) : null
@@ -411,6 +414,11 @@ export function apply(ctx, config = {}) {
     (bridge, args) => optimizeScreenplay(bridge, args),
   )
   registerAiTool(
+    "film_prepare_materials",
+    "独立前置资料生产，不生成媒体、不写入已审批项目。stage: story/screenplay/breakdown/plan/assets/prompts；input: 上游正文或 {shots,assets}；meta: {vendors,modalities,aspect_ratio,image_model,audio_model,duration_max}，selection，polish；返回正文、分镜版本、校验与 Markdown。",
+    (bridge, request) => prepareMaterials({bridge,request,rules:storyboardRules,generateStoryboard}),
+  )
+  registerAiTool(
     "film_write_screenplay",
     "AI screenwriter: mode='create' expands a synopsis into a short-drama screenplay; mode='revise' rewrites the current body using review diagnostics and an optional doctor draft. Returns {title, body, provider, model}.",
     (bridge, args) => writeScreenplay(bridge, { ...args, readProject: readProjectSnapshot }),
@@ -505,7 +513,7 @@ export function apply(ctx, config = {}) {
         modality,
         aspect: args.aspect_ratio || args.aspect || args.shot?.aspect_ratio || "9:16",
         assets: args.assets || args.shot?.assets || {},
-        deliveryKind: args.delivery_kind || args.deliveryKind || "api_request_package",
+        deliveryKind: args.delivery_kind || args.deliveryKind || "prompt_text",
         audioMode: args.audio_mode || args.shot?.audio_mode || "native_sync",
         previousProfile: args.previous_profile || "",
         outcomes: (profile) => storyboardStore.outcomeRates({ vendor: profile.profile_id, genre: args.genre || "", modality }),
@@ -522,9 +530,11 @@ export function apply(ctx, config = {}) {
     "Decompose a screenplay into dialogue, characters/items, scenes and time-ordered connected shots; duration_budget sets the per-shot range (auto / 2-3s / 3-5s / 6-8s / 8-10s+), genres/style select the shot-language baseline, and every shot returns the 15 field contract plus emotion/language_reason, script_anchor, beat_type and a coverage audit; scenes carry opening_anchor. Returns an analysis document that film_import_analysis can store.",
     async (bridge, args = {}) => {
       const projectId = String(args.project_id || args.project?.project_id || "")
+      if (args.external_draft === true) return decomposeScreenplay(bridge, { ...args, projectId: "", project_id: "" })
       const project = await readProjectSnapshot(projectId)
       const gate = assertScreenplayApprovedForBreakdown(project, args)
-      return decomposeScreenplay(bridge, { ...args, ...gate, projectId })
+      return decomposeScreenplay(bridge, { ...args, ...gate, projectId, body:project.screenplays.at(-1).body,
+        visual_events:project.story_development?.bible?.visual_events || args.visual_events || [] })
     },
   )
   registerAiTool(
@@ -562,7 +572,7 @@ export function apply(ctx, config = {}) {
       })
       const filmProjectId = args.meta?.filmProjectId || args.meta?.projectId
       if (filmProjectId && result?.project?.meta) {
-        await writeProjectSnapshot(filmProjectId, { storyboard_meta: result.project.meta, constraint_audit: result.constraint_audit || null })
+        await writeProjectSnapshot(filmProjectId, { storyboard_meta: {...result.project.meta,board_id:result.project.id}, storyboard_shots:result.project.shots, constraint_audit: result.constraint_audit || null })
       }
       return result
     },

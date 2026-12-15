@@ -262,9 +262,13 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ""
+      let terminal = false
       const emit = (line) => {
         const text = line.trim()
-        if (text) onEvent(JSON.parse(text))
+        if (!text) return
+        const event = JSON.parse(text)
+        if (event.type === "done" || event.type === "error") terminal = true
+        onEvent(event)
       }
       while (true) {
         const { done, value } = await reader.read()
@@ -276,6 +280,7 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
       }
       buffer += decoder.decode()
       emit(buffer)
+      if (!terminal) throw new Error("分镜生成连接中断，未收到完成结果。请检查已保存的分镜。")
     }
 
     async function postStoryboard(path, payload) {
@@ -291,6 +296,64 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
         throw error
       }
       return envelope.result ?? envelope
+    }
+
+    function parseStageInput(value) {
+      const text = String(value || "").trim()
+      if (!text) throw new Error("请粘贴或导入上一环节的产物。")
+      const fenced = text.match(/^```json\s*([\s\S]*?)\s*```$/i)
+      if (!fenced && !/^(?:\{|\[\s*(?:\{|\]|\"))/.test(text)) return text
+      try {
+        const parsed = JSON.parse(fenced ? fenced[1] : text)
+        if (parsed && typeof parsed === "object") return parsed
+      } catch { /* malformed structured input must never be sent as prose */ }
+      throw new Error("无法解析 JSON，请检查格式并提供对象或数组。")
+    }
+
+    function promptProfile(rules, vendor, mode) {
+      const catalog = rules?.vendors || []
+      const profile = catalog.find(item => item.id === vendor) || catalog[0]
+      const modes = (rules?.modalities || []).filter(item => !profile?.modes?.length || profile.modes.includes(item.id))
+      const modality = modes.find(item => item.id === mode)?.id || modes[0]?.id || ""
+      const duration = profile?.duration || {}
+      const allowed = duration.enum?.filter(n => Number.isInteger(n) && n > 0)
+      const max = allowed?.length ? Math.max(...allowed) : Number(duration.max || profile?.max_duration_sec) || undefined
+      const seconds = allowed?.length ? allowed.join(" / ") : max ? `${duration.min || 1}–${max}` : ""
+      return { profile, modes, modality, max, seconds }
+    }
+
+    // Reject the whole batch before writing anything if a shot cannot be
+    // identified, has been split/merged, or lacks a usable target prompt.
+    function storyboardPatches(targets, shots, meta = {}) {
+      const idOf = shot => String(shot?.shot_id ?? shot?.id ?? "").trim()
+      const byId = new Map(targets.map(target => [idOf(target), target]))
+      if (!shots.length || targets.length !== shots.length || byId.size !== targets.length || byId.has("")) {
+        throw new Error("镜头数量或编号不一致。拆分、合并后请另存版本，不可覆盖原分镜。")
+      }
+      return shots.map(shot => {
+        const id = idOf(shot)
+        const target = byId.get(id)
+        const sources = shot.source_shot_ids || []
+        if (!target || (sources.length && (sources.length !== 1 || String(sources[0]) !== id))) {
+          throw new Error(`镜头 ${id || "（无编号）"} 重复、来源不符或不存在，请另存版本。`)
+        }
+        byId.delete(id)
+        const vendor = shot.selected_vendor_profile || meta.vendors?.[0]
+        const mode = shot.selected_modality || meta.modalities?.[0] || shot.ai_mode
+        const text = shot.prompts?.[mode]?.[vendor]
+        const seconds = Number(shot.duration_sec)
+        if (shot.generation_status === "blocked" || shot.ir_status === "blocked" || !vendor || !mode || typeof text !== "string" || !text.trim() || !Number.isInteger(seconds) || seconds < 1) {
+          throw new Error(`镜头 ${id} 缺少可用的 ${vendor || "目标厂商"} / ${mode || "目标模态"} 提示词或有效时长，未回填。`)
+        }
+        const { parameters, versions, ...storyboard } = shot
+        return {
+          shot_id: target.shot_id ?? target.id, prompt: text,
+          negative_prompt: shot.negatives_by_vendor?.[vendor] ?? shot.negative_prompt ?? "",
+          duration_seconds: seconds,
+          parameters: { ...target.parameters, storyboard: { ...storyboard, shot_id: id,
+            selected_vendor_profile: vendor, ai_mode: mode, selected_delivery_kind: "prompt_text" } },
+        }
+      })
     }
 
     async function auditProductionArtifact(payload) {
@@ -479,6 +542,9 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
       apiCrewRun,
       streamStoryboard,
       postStoryboard,
+      parseStageInput,
+      promptProfile,
+      storyboardPatches,
       auditProductionArtifact,
       decideProductionAudit,
       loadProductionAudits,

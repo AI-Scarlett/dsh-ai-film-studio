@@ -153,7 +153,8 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
     if (deliveryKind === "prompt_text") {
       if (!String(ref.asset_id || ref.id || "").trim()) errors.push("提示词文本参考资产缺少 asset_id")
       if (!String(ref.name || ref.display_name || ref.description || ref.visual_description || ref.appearance || "").trim()) errors.push("提示词文本参考资产缺少语义描述")
-      if (ref.status !== "approved") errors.push("提示词文本参考资产必须已批准")
+      if (ref.status === 'rejected' || ref.invalidated_at || ref.prompt_quality?.valid === false) errors.push('提示词参考资产未通过审核或已失效')
+      else if (ref.status !== 'approved') warnings.push('仅为参考图规划，生成视频前须审核并上传对应素材')
     } else errors.push(...referenceErrors(ref))
   }
   for (const kind of ["videos","audios"]) for (const asset of shot["reference_"+kind] || []) errors.push(...referenceErrors(asset,kind))

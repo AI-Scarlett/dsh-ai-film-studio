@@ -1,3 +1,4 @@
+import { promptDialectFor } from "./prompt-dialect.mjs"
 import { physicalRules, narrativePolicy } from "../rules-config.mjs"
 import { timelinePolicyForDuration } from "./validate-shot.mjs"
 /**
@@ -11,7 +12,8 @@ import { timelinePolicyForDuration } from "./validate-shot.mjs"
  */
 
 import { readFileSync } from 'node:fs'
-import { auditShotTiming, normalizeShotDuration, parseDurationInteger } from './timing.mjs'
+import { auditShotTiming, normalizeShotDuration, parseDurationInteger, retimePhases } from './timing.mjs'
+import { computeDialogueMinDuration } from './prompt-linter.mjs'
 import { buildLanguageBrief, GENRE_STORIES, STYLE_GUIDES, resolveGenreProfile } from './language.mjs'
 import { PRODUCTION_CONSTRAINTS } from '../production-constraints.mjs'
 import { normalizeModality, STANDARD_MODALITIES, vendorCapabilities } from './vendor-capabilities.mjs'
@@ -214,18 +216,16 @@ export function resolveAxes(rules, meta = {}) {
     .filter(Boolean)
   const style = rules.styles.items.find((item) => item.id === meta.style) ?? rules.styles.items[0]
   const vendors = (Array.isArray(meta.vendors) ? meta.vendors : [])
-    .map((id) => rules.vendors.items.find((item) => item.id === id))
+    .map((id) => rules.vendors.items.find((item) => item.id === id || item.aliases?.includes(id)))
     .filter(Boolean)
   let budget = DURATION_BUDGETS[meta.duration_budget] ?? DURATION_BUDGETS['3-5s']
   if (budget.flexible && Number(meta.duration_max) > 0) {
-    const max = Math.max(budget.min, Math.min(20, Math.round(Number(meta.duration_max))))
+    const max = Math.max(budget.min, Math.min(600, Math.floor(Number(meta.duration_max))))
     budget = { ...budget, max, zh: `按需自动（单镜 ≤${max}s）` }
   }
-  const policy=timelinePolicyForDuration(budget.max)
-  budget={...budget,maxActions:durationActionLimit(budget.max),timeline:policy.mode,
-    rule:budget.rule+"。按每镜实际时长填写连续 action_phases，6秒至少 "+timelinePolicyForDuration(6).minPhases+" 段，8秒及以上至少 "+timelinePolicyForDuration(8).minPhases+" 段。"}
-  const aspect = ASPECTS[meta.aspect_ratio] ?? ASPECTS['9:16']
-  const audio = AUDIO_MODES[meta.audio_mode] ?? AUDIO_MODES['native_sync']
+  const ratio = String(meta.aspect_ratio || '9:16')
+  const aspect = { id: ratio, ...(ASPECTS[ratio] || { zh: ratio, rule: '按目标画幅设计构图' }) }
+  const audio = vendors.length && vendors.every(v => !v.supports_audio) ? AUDIO_MODES.silent_for_dubbing : AUDIO_MODES[meta.audio_mode] ?? AUDIO_MODES.native_sync
   // Vendor duration limits are hard constraints: the same shot list must be
   // valid for every selected vendor. Restrict (or auto-size) the budget to the
   // integer seconds they all accept. Incompatible vendor sets are surfaced.
@@ -252,7 +252,11 @@ export function resolveAxes(rules, meta = {}) {
     .map((id) => normalizeModality(id))
     .filter((id) => STANDARD_MODALITIES.some((item) => item.id === id)))]
   const worldDefaults = normalizeWorldDefaults(meta?.world_defaults ?? meta)
-  return { genres, style, budget, aspect, audio, vendors, modalities, worldDefaults }
+  budget = { ...budget, maxActions: Math.min(durationActionLimit(budget.max), ...vendors.map(v=>v.max_actions || Infinity)),
+    timeline: timelinePolicyForDuration(budget.max).mode,
+    rule: budget.rule + '。按实际秒数填写连续 action_phases，6秒至少1段，8秒及以上至少2段，时间轴必须从0覆盖到末秒。' }
+  return { genres, style, budget, aspect, audio, vendors, modalities, worldDefaults,
+    deliveryKind: meta.delivery_kind ?? meta.deliveryKind ?? 'prompt_text', image_model: meta.image_model, tone_style: meta.tone_style }
 }
 
 /** Enabled learned genes, already compressed per category by the store. */
@@ -316,6 +320,8 @@ ${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 族裔（生物 DN
 
 ━━━━ 轴 E 目标厂商与模态 ━━━━
 ${vendorText}
+${axes.vendors.map(v=>`【${v.zh} 制作参考】${promptDialectFor(v,axes.modalities[0]).rules.join(' ')}`).join('\n')}
+以下要求用于结构化分镜，不要输出成品正文。起止状态均为对象：顶层位置朝向、姿态、持物必填，并以实际资产 ID 为键逐人填写 characters，逐件填写 props 的持有人、位置和状态；无道具时用空对象。口型对白提供说话人、音色和语速；音色不随情绪改变。禁止照搬示例 ID、动作和秒数。每段时间相接，从0至实际结束。
 
 ━━━━ 投喂学习基因（优先于基线偏好）━━━━
 ${learnedBlock(learned)}
@@ -517,11 +523,11 @@ ${learnedBlock(learned)}
 
 ━━━━ 资产设定铁律 ━━━━
 1. 角色：单人浅灰干净背景、单角度参考，只取正面全身或半身，固定服装和发型、明确年龄体型，不带剧情道具，不要拼图，views 只写 ["front"]，至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
-2. 场景：16:9 宽画幅，画面无人物；写清空间结构、陈设材质、光源方向与色温。
+2. 场景：${axes.aspect.id} 画幅，画面无人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：白灰干净背景、单件单角度核心道具设定图；写清材质、尺寸感与磨损，不同角度分别生成独立文件。
 4. 每个角色/场景/道具的关键特征词必须固定，供跨镜头复用；同一实体在不同批次里锚点不能漂移。
 5. 已锁定资产不要重复生成；拆解已识别的实体必须逐一输出，名称一致。
-6. 角色、场景、道具分别使用角色外观、空场景、单件道具的写法。中文提示词 250–350 字，英文提示词 40–90 词，英文版语义对齐并使用英文锚点；三类资产共用一套质量校验，任一不合格则中英两份同时扣留。白色服装用浅灰底或棋盘格底，禁止纯白底白衣融底。人物固定发型服饰和年龄体型，禁止剧情背景和手持剧情道具。场景空镜写空间陈设与时段光照。文字内容后期添加或放入已批准首帧。
+6. 中英文语义对齐，按可见特征完整性验收，不按字数凑篇。白色服装用浅灰底或棋盘格底，禁止纯白底白衣融底。人物固定发型服饰和年龄体型，禁止剧情背景和手持剧情道具。场景空镜写空间陈设与时段光照。文字内容后期添加或放入已批准首帧。
 7. 道具必须带母图 ID 与状态增量；破损/修复必须写清基于母图的局部修改，禁止平行另起一套外观。
 
 ━━━━ 禁止 ━━━━
@@ -542,13 +548,13 @@ export function buildAssetPrompt({ rules, meta, learned, scene, existing, known,
 【剧本拆解已识别的实体（必须逐一输出，名称保持一致）】
 ${knownEntitiesBlock(normalizeKnownAssets(known), axes.worldDefaults)}
 
-以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。中文 prompt 250–350 字、英文 prompt_en 40–90 词；两种语言同步通过校验。
+以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。中文 prompt、英文 prompt_en 同步覆盖关键视觉特征。
 `
   return {
     system: `${buildAssetSystem(rules, meta, learned)}\n\n【阶段生产约束】${PRODUCTION_CONSTRAINTS}`,
     prompt: `【阶段生产约束】只核对本阶段服装、材质和环境；发现候选问题标注 evidence 和待确认，不要无依据改事实。\n${worldBrief ? `项目服装/外貌默认：${worldBrief}\n` : ""}资产必须匹配人物档案与场景天气；拿不准的服装/状态不要补造，应在备注里标待确认。
 【任务】从下面的剧本片段中抽取本段需要的视觉资产，并写出可直接用于生图的设定提示词。
-${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置检查候选】\n${JSON.stringify(meta.production_findings).slice(0, 8000)}\n不可静默删除候选中涉及的事实；证据不足则保留待确认，不要擅自编造修复。\n` : ""}
+${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置检查候选】\n${JSON.stringify(meta.production_findings)}\n不可静默删除候选中涉及的事实；证据不足则保留待确认，不要擅自编造修复。\n` : ""}
 
 【已锁定资产（跨集复用，不要重复生成）】
 ${existingBlock(existing, axes.worldDefaults)}
@@ -560,11 +566,11 @@ ${scene.text}
 
 【抽取与写法要求】
 1. 角色：单人浅灰干净背景、单角度参考，只取正面全身或半身，views 只写 ["front"]，不带剧情道具，不要拼图，必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中把族裔特征具象化（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
-2. 场景：16:9 宽画幅，画面中不许出现人物；写清空间结构、陈设材质、光源方向与色温。
+2. 场景：${axes.aspect.id} 画幅，画面中不许出现人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：白灰干净背景、单件单角度核心道具设定图，写清材质、尺寸感与磨损；不同角度分别生成独立文件。文字内容须后期添加或放入经批准的首帧。
 4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
-5. 数量控制：角色 ≤ 6，场景 ≤ 4，道具 ≤ 6。宁少不滥。
-6. 角色、场景、道具分别使用角色外观、空场景、单件道具的提示模板。中文提示词 250–350 字，英文提示词 40–90 词，英文版须语义对齐并使用英文锚点。上述设定提示词属于"静态资产"，可以使用轴 B 的服化道/环境/光影词，但绝不能写运镜与剧情动作。
+5. 完整覆盖本批次涉及的所有实体，不得按数量上限删减；同名角色换装或场景变体应区分状态。
+6. 角色、场景、道具分别使用角色外观、空场景、单件道具的提示模板，英文版须语义对齐并使用英文锚点。上述设定提示词属于"静态资产"，可以使用轴 B 的服化道/环境/光影词，但绝不能写运镜与剧情动作。
 
 【输出 JSON 模板（只输出这个对象）】
 {
@@ -572,7 +578,7 @@ ${scene.text}
     { "id": "char_01", "name": "角色名", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "anchors": ["骨相/肤色/发质锚点", "服饰材质/配饰锚点", "第三锚点"], "views": ["front"], "prompt": "中文单人单角度设定图提示词", "prompt_en": "English single-view setting prompt", "background_mode": "light-gray|checker" }
   ],
   "scenes": [
-    { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "background_mode": "16:9-empty", "prompt": "16:9 宽画幅，无人物，…", "prompt_en": "English scene prompt" }
+    { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "background_mode": "${axes.aspect.id}-empty", "prompt": "${axes.aspect.id} 画幅，无人物，…", "prompt_en": "English scene prompt" }
   ],
   "props": [
     { "id": "prop_01", "name": "道具名", "state": "pristine", "views": ["front"], "background_mode": "light-gray|checker", "prompt": "中文单件道具设定", "prompt_en": "English single-prop prompt", "master_image_id": "prop_01_master", "state_delta": "基于母图的局部修改" }
@@ -647,6 +653,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "dialogue": "台词原文，无台词填空字符串",
       "dialogue_mode": "on_screen|voice_over|none",
       "facial_orientation": "正面|3/4前侧|正侧|侧背|背面",
+      "voice_profile":{"timbre":"具体音色；无对白留空","speaking_rate":"normal"},
       "dialogue_speaker": "对白说话人的主体 asset_id；无对白填空字符串",
       "sfx": "环境音/动作音/特殊音效，没有填空字符串",
       "lighting": "光源方向+明暗+色调",
@@ -655,7 +662,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "start_frame_ref": "首帧引用锚点（如 @S01_尾帧，可直接 @ 上一镜尾帧图片作为首帧）",
       "end_frame_ref": "本镜尾帧输出锚点（如 @S02_尾帧，供下一镜承接）",
       "transition": "切镜/叠化/闪白/动作顺接",
-      "ai_mode": "t2v/i2v/v2v/start_end",
+      "ai_mode": "${axes.modalities.join("/")}",
       "emotion": "本镜主导情绪（愤怒/悲伤/恐惧/震惊/暧昧/威严/孤独/紧张/神秘/爽感爆发）",
       "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
       "script_anchor": "本镜对应的剧本原文/动作节拍",
@@ -663,8 +670,8 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "beat_id": "节拍ID",
       "beat_type": "剧本节拍/视觉补镜",
       "action_sequence": {"起势":"","physical_process":"","变化":"","落点":""},
-      "start_state": {"人物站位":"","服装状态":"","手持道具":"","环境状态":""},
-      "end_state": {"人物站位":"","服装状态":"","手持道具":"","环境状态":""},
+      "start_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
+      "end_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
       "character_ids": [],
       "prop_ids": [],
       "tone": "平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白",
@@ -681,7 +688,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 
 /** One plan field, flattened to a single prompt line. */
 function planValue(item, key) {
-  const value = item?.[key]
+  const value = key === 'dialogue' ? item?.dialogue?.line ?? item?.dialogue?.text ?? item?.dialogue : item?.[key]
   return value == null ? '' : String(value).replace(/\s+/g, ' ').trim()
 }
 
@@ -696,6 +703,13 @@ function planBlock(plan) {
   return plan
     .map((item, index) => {
       const director = [
+        item?.shot_id && `镜头ID：${item.shot_id}`,
+        item?.event_id && `事件ID：${item.event_id}`,
+        item?.beat_id && `节拍ID：${item.beat_id}`,
+        item?.start_state && `起幅：${JSON.stringify(item.start_state)}`,
+        item?.end_state && `落幅：${JSON.stringify(item.end_state)}`,
+        item?.dialogue_speaker && `说话人：${item.dialogue_speaker}`,
+        item?.planning_instruction && `重排要求：${item.planning_instruction}`,
         item?.scene_id && `场景ID：${item.scene_id}`,
         item?.narrative_purpose && `目的：${item.narrative_purpose}`,
         item?.blocking_summary && `调度：${item.blocking_summary}`,
@@ -764,6 +778,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
   "shots": [
     {
       "index": 1,
+      "camera": "沿用原运镜；原清单未指定时补一个主运镜",
       "intent": "这一镜的叙事目的（≤30 字）",
       "scene_id": "SCENE_001 或场景名",
       "shot_size": "远景/全景/中景/近景/特写",
@@ -778,16 +793,17 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "start_frame_ref": "首帧引用锚点（如 @S01_尾帧，可直接 @ 上一镜尾帧图片作为首帧）",
       "end_frame_ref": "本镜尾帧输出锚点（如 @S02_尾帧，供下一镜承接）",
       "transition": "切镜/叠化/闪白/动作顺接",
-      "ai_mode": "t2v/i2v/v2v/start_end",
+      "ai_mode": "${axes.modalities.join("/")}",
       "emotion": "本镜主导情绪（愤怒/悲伤/恐惧/震惊/暧昧/威严/孤独/紧张/神秘/爽感爆发）",
       "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
       "tone": "平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白",
       "speech_rate": "slow/normal/fast/very_fast",
-      "refs": [],
-      "start_state": "可见起始姿势、位置、接触点、服装、手持物",
-      "end_state": "可见结束姿势、位置、接触点、服装、手持物",
+      "refs": [], "character_ids": [], "prop_ids": [],
+      "start_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
+      "end_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
       "dialogue_mode": "on_screen|voice_over|none",
       "facial_orientation": "正面|3/4前侧|正侧|侧背|背面",
+      "voice_profile":{"timbre":"具体音色；无对白留空","speaking_rate":"normal"},
       "dialogue_speaker": "本镜说话人的主体 asset_id；无对白填空字符串",
     "actions":[{"action_id":"A1","actor_id":"@char_01","body_part":"右手","verb":"指向","target_id":"门把","source_position":"身侧","target_position":"胸前","state_before":"手下垂","state_after":"手举起"}],
       "camera_motion":{"primary":"static","relation":"simultaneous"},
@@ -847,8 +863,9 @@ ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
     "dialogue": "台词或空字符串",
     "emotion": "本镜主导情绪",
     "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
-    "start_state": "可见起始状态",
-    "end_state": "可见结束状态",
+    "start_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
+    "end_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
+      "voice_profile":{"timbre":"具体音色；无对白留空","speaking_rate":"normal"},
       "dialogue_speaker": "本镜说话人的主体 asset_id；无对白填空字符串",
       "actions":[{"action_id":"A1","actor_id":"@char_01","body_part":"右手","verb":"指向","target_id":"门把","source_position":"身侧","target_position":"胸前","state_before":"手下垂","state_after":"手举起"}],
       "camera_motion":{"primary":"static","relation":"simultaneous"},
@@ -946,10 +963,18 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
     const errors = []
     const zh = String(asset.prompt || "").trim()
     const en = String(asset.prompt_en || "").trim()
-    const enWords = en.split(/\s+/).filter(Boolean).length
-    if (zh.length < 250 || zh.length > 350) errors.push("中文提示词不在 250–350 字")
-    if (enWords < 40 || enWords > 90) errors.push("英文提示词不在 40–90 词")
     if (!zh || !en) errors.push("中英提示词必须同时提供")
+    if (!/\p{Script=Han}/u.test(zh) || !/[a-z]/iu.test(en) || /\p{Script=Han}/u.test(en)) errors.push('中英文提示词语言不匹配')
+    if (kind === 'scene') {
+      if (!/空镜|无人|无人物|不含人物|没有人|不出现人|空无一人/u.test(zh) || !/\b(empty|unoccupied|deserted|no (?:people|persons|humans|characters)|without (?:people|humans|characters))\b/iu.test(en)) errors.push('场景须明确无人物空镜')
+      if (!/左|右|前|后|远|近|中央|中间|侧|沿|纵深|墙|角落/u.test(zh)) errors.push('场景缺空间布局')
+      if (!/光|照|灯|阳|阴影/u.test(zh) || !/light|sun|shadow|lamp|glow|illumina/iu.test(en)) errors.push('场景缺光源或照明信息')
+    }
+    if (kind === 'prop') {
+      if (!/木|纸|金属|铝|铁|钢|铜|锡|玻璃|瓷|陶|布|皮|塑|胶|石|棉|丝|麻|竹|藤|釉|玉|材质|制成/u.test(zh)) errors.push('道具缺材质')
+      if (!/厘米|毫米|公分|米长|寸|cm|mm|掌|拳|手持|大小|尺寸|长约|宽约|直径|小型|大型/iu.test(zh)) errors.push('道具缺尺寸或比例')
+      if (!/单件|单个|一只|一枚|一件|独立|单体|唯一|一个/u.test(zh)) errors.push('道具须为单件')
+    }
     if (["scene", "prop"].includes(kind) && !asset.background_mode) errors.push(`${kind}缺 background_mode`)
     if (kind === "prop" && asset.state && asset.state !== "pristine" && !asset.master_image_id) errors.push("非完好状态道具缺 master_image_id")
     if (kind === "prop" && asset.state && asset.state !== "pristine" && !asset.state_delta) errors.push("非完好状态道具缺 state_delta")
@@ -966,21 +991,22 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       cultural_style: raw?.cultural_style ?? raw?.culturalStyle ?? raw?.attire_system ?? knownChar?.cultural_style,
     }, worldDefaults)
     const anchors = (Array.isArray(raw?.anchors) ? raw.anchors : []).map((a) => String(a).trim()).filter(Boolean)
-    const missingAnchors = anchors.length < 3
+    const missingAnchors = new Set(anchors).size < 3
     if (missingAnchors) notices.push(`角色「${name}」外观锚点不足 3 个，已标记缺失，不进正式交付`)
     const promptZh = String(raw?.prompt ?? '').trim()
     const promptEn = String(raw?.prompt_en ?? '').trim()
     const englishWordCount = promptEn.split(/\s+/).filter(Boolean).length
     const englishOnly = promptEn.toLowerCase()
     const hasAnatomy = /\b(bones?|cheekbones?|cheeks?|brows?|nose|eyes?|iris|skin|hair|jaw|skull)\b/i.test(englishOnly)
-    const hasAttire = /\b(attire|clothing|coat|dress|uniform|garment|robe|suit|outfit|wardrobe)\b/i.test(englishOnly)
+    const hasAttire = /\b(attire|clothing|coat|dress|uniform|garment|robe|suit|outfit|wardrobe|shirt|jacket|sweater|tracksuit|hoodie|vest|cardigan)\b/i.test(englishOnly)
     const hasMaterial = /\b(cotton|leather|wool|silk|linen|denim|metal|nylon|canvas|fabric|woolen)\b/i.test(englishOnly)
     const layout = raw?.layout || raw?.view_layout || {}
     const views = Array.isArray(raw?.views) ? raw.views : Object.keys(layout).filter(key=>layout[key])
     const hasViews = views.length===1 && ["front","side","back","outfit","front_full_body","side_full_body","back_full_body"].includes(views[0])
-    const promptIssues = []
-    if (!promptEn || englishWordCount < 40 || englishWordCount > 90) promptIssues.push(`prompt_en word count ${englishWordCount}, expected 40-90`)
-    if (promptZh.length < 250 || promptZh.length > 350) promptIssues.push(`prompt length ${promptZh.length}, expected 250-350 Chinese characters`)
+    const promptIssues = validateAssetPrompt({prompt:promptZh, prompt_en:promptEn}, 'character')
+    if (missingAnchors) promptIssues.push('缺少三个独立角色锚点')
+    if (!/岁|年幼|幼童|少年|青年|中年|老人|老年|儿童|女孩|男孩/u.test(promptZh)) promptIssues.push('人物缺年龄感')
+    if (!/发|眼|眉|鼻|脸|颧|胡|肤|瞳|头/u.test(promptZh) || !/衣|服|袍|裙|衫|背心|外套|夹克|裤|西装|大褂|披风|装束/u.test(promptZh)) promptIssues.push('人物缺面部或服饰特征')
     if (!hasAnatomy) promptIssues.push('prompt_en missing ethnicity/anatomy anchors')
     if (!hasAttire) promptIssues.push('prompt_en missing cultural attire anchor')
     if (!hasMaterial) promptIssues.push('prompt_en missing material term')
@@ -994,7 +1020,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       is_existing: locked.has(name),
       ethnicity: profile.ethnicity,
       cultural_style: profile.cultural_style,
-      anchors: anchors.slice(0, 6),
+      anchors,
       missing_anchors: missingAnchors,
       prompt_quality: { valid: promptIssues.length === 0, word_count: englishWordCount, issues: promptIssues, deliverable: false },
       prompt: promptIssues.length ? "" : promptZh,
@@ -1054,7 +1080,12 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
  * @param {object[]} rawShots the model's shots.
  * @param {object} context `{ axes, assets, startAt, shotOffset }`.
  */
-export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset = 0, preserveDuration = false }) {
+function pickSourceFields(row = {}) {
+  const keys = ['source_shot_ids','source_shot_id','source_time_range','source_artifact_ids','source_version_id','clip_id','clip_index','clip_count','event_ids','beat_ids','scene_block_id','scene_title','scene_name','shot_title','title','name','episode','narrative_purpose','blocking_summary','action_sequence','audio_mood','editing_transition','independent_start','frame_continuity','pipeline_mode','planning_instruction','dialogue_lines','dialogue_voice_id','source_segments','duration_estimated']
+  return Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]))
+}
+
+export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset = 0, preserveDuration = false, previous = null }) {
   const notices = []
   const catalog = new Map()
   for (const item of assets?.characters ?? []) catalog.set(item.id, { kind: 'char', item })
@@ -1069,40 +1100,43 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const special = raw?.duration_sec === "auto" || raw?.duration_sec === -1
     const rawDuration = special ? raw.duration_sec : parseDurationInteger(raw?.duration_sec)
     const action = String(raw?.action ?? '').trim()
-    const rawRefs = (Array.isArray(raw?.refs) ? raw.refs : []).map((id) => String(id))
+    const rawRefs = [...new Set((Array.isArray(raw?.refs) ? raw.refs : []).map(id => catalog.has(String(id)) ? String(id) : String(id).replace(/^@/, '')))]
     const unknownRefs = rawRefs.filter((id) => !catalog.has(id))
     const refs = rawRefs.filter((id) => catalog.has(id))
     const dialogue = String(raw?.dialogue?.line ?? raw?.dialogue?.text ?? raw?.dialogue ?? '').trim()
-    const timing = auditShotTiming({
+    const timingInput = {
       dialogue,
       action,
       duration_sec: rawDuration,
       tone: raw?.tone,
       rate: raw?.speech_rate,
       budget: axes.budget,
-    })
+    }
+    let timing = auditShotTiming(timingInput)
     // In generated mode, a shot grows to fit its spoken line; in plan mode the
     // duration is fixed by the breakdown, so we only flag the mismatch.
     let duration = rawDuration
-    if (!special && !preserveDuration && timing.warning && rawDuration < timing.recommended_seconds && timing.recommended_seconds <= axes.budget.max) {
-      duration = clampDuration(Math.max(rawDuration, timing.recommended_seconds), axes.budget)
-    }
-    if (!special && !preserveDuration && Array.isArray(axes.budget.allowed_durations) && axes.budget.allowed_durations.length
-      && !axes.budget.allowed_durations.includes(Number(duration))) {
-      const snapped = snapDurationToAllowed(Number(duration), axes.budget.allowed_durations)
-      if (snapped !== Number(duration)) {
-        notices.push(`第${shotOffset + index + 1}镜时长 ${duration}s 不在所选厂商允许的时长集合，已对齐到最接近的 ${snapped}s`)
+    if (!special && !preserveDuration && rawDuration > 0) {
+      const needed = Math.max(rawDuration, Math.ceil(timing.needed_seconds), Math.ceil(computeDialogueMinDuration(raw).min_duration_sec))
+      const allowed = axes.budget.allowed_durations
+      const snapped = allowed ? allowed.find(n => n >= needed) ?? (rawDuration < axes.budget.max ? allowed.at(-1) : null) : needed <= axes.budget.max ? needed : null
+      if (snapped && snapped !== duration) {
+        notices.push(`第${shotOffset + index + 1}镜时长 ${duration}s 不在所选厂商允许的时长集合或不足以容纳对白，已延长至 ${snapped}s`)
         duration = snapped
-      }
+        timing = auditShotTiming({ ...timingInput, duration_sec: duration })
+      } else if (!snapped) notices.push(`第${shotOffset + index + 1}镜需至少${needed}s，请拆镜，未截短原时长`)
     }
+    const phases = Array.isArray(raw?.action_phases) ? raw.action_phases : []
+    const actionPhases = duration === rawDuration ? phases : retimePhases(phases, rawDuration, duration)
     const actions = Array.isArray(raw?.actions) && raw.actions.length ? raw.actions : action.split(/[；;。\n]+/).map((part) => part.trim()).filter(Boolean)
     const irMissing = []
+    if (!slots.length) irMissing.push('没有兼容的厂商与模态')
     if (!special && (!Number.isInteger(rawDuration) || rawDuration<=0)) irMissing.push("duration_sec")
     if (unknownRefs.length) irMissing.push(`invalid_asset_ids:${unknownRefs.join(',')}`)
     if (!action && !dialogue) irMissing.push('action_sequence')
     if (!raw?.start_state) irMissing.push('start_state')
     if (!raw?.end_state) irMissing.push('end_state')
-    if (!raw?.beat_id && !raw?.event_id) irMissing.push('beat_id/event_id')
+    if (!raw?.beat_id && !raw?.event_id && !raw?.event_ids?.length) irMissing.push('beat_id/event_id')
     if (timelinePolicyForDuration(duration,raw).minPhases && !raw?.action_phases?.length) irMissing.push('action_phases')
     if (!Array.isArray(raw?.subjects) || !raw.subjects.length) irMissing.push('subjects')
     const subjects = Array.isArray(raw?.subjects) ? raw.subjects : []
@@ -1168,10 +1202,21 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const negativesByVendor = {}
     const compiledByModality = {}
     const compilationReports = []
-    const stableShotId = String(raw?.shot_id || raw?.id || `SHOT_${String(shotOffset + index + 1).padStart(4, '0')}`)
+    const stableShotId = String(raw?.shot_id ?? raw?.id ?? '').trim() || `SHOT_${String(shotOffset + index + 1).padStart(4, '0')}`
+    const frameOptions = { assets, imageModel: axes.image_model, aspect: axes.aspect.id, toneStyle: axes.tone_style }
+    const frameSource = { ...raw, shot_id: stableShotId, duration_sec: duration, action, action_phases: actionPhases, dialogue, refs }
+    const boundaryFrames = {
+      start: compileBoundaryFrame(frameSource, 'start', frameOptions),
+      end: compileBoundaryFrame(frameSource, 'end', frameOptions),
+    }
+    const speaker = raw?.dialogue_speaker || raw?.dialogue?.speaker || raw?.speaker || ''
+    const silent = axes.audio === AUDIO_MODES.silent_for_dubbing || raw?.audio_mode === 'silent_for_dubbing'
+    const audioByVendor = Object.fromEntries(slots.map(({vendor}) => [vendor.id, silent || !vendor.supports_audio ? 'silent_for_dubbing' : 'native_sync']))
     for (const slot of slots) {
       const compiled = compileShotPrompt({
         ...raw,first_frame_image:undefined,last_frame_image:undefined,source_video:undefined,input_video:undefined,
+        start_frame_prompt: boundaryFrames.start, end_frame_prompt: boundaryFrames.end,
+        action_phases: actionPhases, dialogue_speaker: speaker, dialogue_mode: raw?.dialogue_mode || raw?.dialogue?.mode,
         reference_videos:media("reference_videos"),reference_audios:media("reference_audios"),reference_assets:[],
         shot_id: stableShotId,
         duration_sec: duration,
@@ -1187,7 +1232,9 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       }, {
         vendor: slot.vendor.id, assets,
         modality: slot.modality,
-        audioMode: axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : 'native_sync',
+        audioMode: audioByVendor[slot.vendor.id],
+        deliveryKind: axes.deliveryKind ?? 'prompt_text',
+        prevShot: shots.at(-1) || previous, toneStyle: axes.tone_style,
         aspect: axes.aspect.id,
       })
       if (irFailure) Object.assign(compiled,{status:"failed",compile_success:false,preflight_success:false,compiled_prompt:"",prompt:"",request:{},compiled_parameters:{},errors:[...compiled.errors,...irFailure.errors]})
@@ -1200,10 +1247,6 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       }
       compilationReports.push(compiled)
     }
-    const boundaryFrames = {
-      start: compileBoundaryFrame({ ...raw, shot_id: stableShotId, duration_sec: duration, action, dialogue, refs }, "start", { aspect: axes.aspect.id }),
-      end: compileBoundaryFrame({ ...raw, shot_id: stableShotId, duration_sec: duration, action, dialogue, refs }, "end", { aspect: axes.aspect.id }),
-    }
     if (irFailure) compilationReports.push(irFailure)
     const compilationFailures = compilationReports.filter((item) => item.status !== 'success')
     if (compilationFailures.length) notices.push(...compilationFailures.flatMap((item) => item.errors || []).map((message) => `提示词编译失败：${message}`))
@@ -1215,6 +1258,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
         : ''
 
     const shot = {
+      ...pickSourceFields(raw), aspect_ratio: axes.aspect.id,
       shot_id: stableShotId,
       character_ids: raw?.character_ids || refs.filter(id => catalog.get(id)?.kind === "char"),
       prop_ids: raw?.prop_ids || refs.filter(id => catalog.get(id)?.kind === "prop"),
@@ -1225,7 +1269,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       shot_id_order: shotId,
       shot_id_stable: stableShotId,
       scene_id: String(raw?.scene_id ?? raw?.scene ?? '').trim(),
-      event_id: String(raw?.event_id || '').trim(),
+      event_id: String(raw?.event_id || raw?.event_ids?.[0] || '').trim(),
       source_artifact_ids: Array.isArray(raw?.source_artifact_ids) ? raw.source_artifact_ids.map(String) : [],
       time_range: special ? "" : `${stamp(cursor)} - ${stamp(cursor + duration)}`,
       duration_sec: duration,
@@ -1252,20 +1296,21 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       dialogue,
       dialogue_mode: String(raw?.dialogue_mode ?? raw?.dialogue?.mode ?? '').trim(),
       facial_orientation: String(raw?.facial_orientation ?? raw?.face_orientation ?? '').trim(),
-      dialogue_speaker: String(raw?.dialogue_speaker || raw?.speaker || '').trim(),
+      dialogue_speaker: String(speaker).trim(),
       global_style: String(raw?.global_style ?? raw?.style_prefix ?? '').trim(),
       sfx: String(raw?.sfx ?? raw?.audio_mood?.ambient ?? '').trim(),
       lighting: String(raw?.lighting ?? raw?.light ?? '').trim(),
-      tone_style: String(raw?.tone_style ?? raw?.visual_tone_style ?? raw?.['影调风格'] ?? '').trim(),
+      tone_style: String(raw?.tone_style || raw?.visual_tone_style || raw?.['影调风格'] || axes.tone_style || '').trim(),
       prev_shot_id: String(raw?.prev_shot_id ?? raw?.continue_from_shot ?? '').trim(),
       start_frame_ref: String(raw?.start_frame_ref ?? '').trim(),
       end_frame_ref: String(raw?.end_frame_ref ?? '').trim(),
       transition,
       ai_mode: normalizeModality(raw?.ai_mode ?? raw?.pipeline_mode) || String(raw?.ai_mode ?? raw?.pipeline_mode ?? (axes.modalities || []).join('/')).trim(),
-      audio_mode: axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : 'native_sync',
+      audio_mode: Object.values(audioByVendor).includes('native_sync') ? 'native_sync' : 'silent_for_dubbing',
+      audio_by_vendor: audioByVendor,
       speech_seconds: timing.timing.total_seconds,
       speech_rate: timing.timing.rate,
-      action_phases: Array.isArray(raw?.action_phases) ? raw.action_phases : [],
+      action_phases: actionPhases,
       subjects: Array.isArray(raw?.subjects) ? raw.subjects : [],
       speech_tone: timing.timing.tone,
       timing_needed_sec: timing.needed_seconds,
@@ -1323,7 +1368,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
  * @param {object[]|{shots?: object[]}} payloadShots the model's planned shots.
  * @param {object} context `{ axes, assets, plan, startAt, shotOffset }`.
  */
-export function normalizePlannedShots(payloadShots, { axes, assets, plan, startAt = 0, shotOffset = 0 }) {
+export function normalizePlannedShots(payloadShots, { axes, assets, plan, startAt = 0, shotOffset = 0, previous = null }) {
   const planItems = Array.isArray(plan) ? plan : []
   const modelShots = Array.isArray(payloadShots)
     ? payloadShots
@@ -1351,51 +1396,56 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
   }
   const missing = []
   const rawShots = planItems.map((item, position) => {
-    let modelShot = claim(byIndex.get(position + 1))
+    let modelShot = claim(byId.get(String(item?.shot_id ?? item?.id ?? '')))
     if (!modelShot) {
-      for (const key of [item?.shot_id, item?.id]) {
-        if (key === undefined || key === null || key === '') continue
-        modelShot = claim(byId.get(String(key)))
-        if (modelShot) break
-      }
+      modelShot = claim(byIndex.get(position + 1))
     }
-    if (!modelShot) modelShot = claim(modelShots[position])
+    if (!modelShot && modelShots[position]?.index == null && modelShots.length === planItems.length) modelShot = claim(modelShots[position])
     if (!modelShot) missing.push(shotOffset + position + 1)
     return {
-      duration_sec: item?.duration_sec,
+      ...pickSourceFields(modelShot), ...pickSourceFields(item),
+      shot_id: item?.shot_id ?? item?.id ?? modelShot?.shot_id,
+      event_id: item?.event_id || item?.event_ids?.[0] || modelShot?.event_id,
+      script_anchor: item?.script_anchor || item?.source_text || item?.source_quote || modelShot?.script_anchor || modelShot?.source_text,
+      beat_type: item?.beat_type || modelShot?.beat_type,
+      character_ids: item?.character_ids ?? modelShot?.character_ids,
+      prop_ids: item?.prop_ids ?? modelShot?.prop_ids,
+      global_env_lock: item?.global_env_lock ?? modelShot?.global_env_lock,
+      audio_mode: item?.audio_mode,
+      duration_sec: item?.duration_sec ?? item?.duration_seconds,
       connect_prev: planConnectPrev(item),
-      scene_id: item?.scene_id ?? item?.scene ?? modelShot?.scene_id ?? modelShot?.scene,
-      shot_size: modelShot?.shot_size ?? item?.shot_size ?? item?.shot_size_intent,
-      angle: modelShot?.angle ?? item?.angle ?? item?.camera_angle,
-      camera: item?.camera ?? modelShot?.camera ?? modelShot?.camera_movement,
-      composition: modelShot?.composition ?? item?.composition,
-      image_description: modelShot?.image_description ?? item?.image_description,
-      action: item?.action,
+      scene_id: item?.scene_id || item?.scene || modelShot?.scene_id || modelShot?.scene,
+      shot_size: item?.shot_size || item?.shot_size_intent || modelShot?.shot_size,
+      angle: item?.angle || item?.camera_angle || modelShot?.angle,
+      camera: item?.camera || modelShot?.camera || modelShot?.camera_movement,
+      composition: item?.composition || modelShot?.composition,
+      image_description: item?.image_description || modelShot?.image_description,
+      action: item?.action || modelShot?.action || modelShot?.action_phases?.map(p=>p.motion).filter(Boolean).join('；'),
       beat_id: item?.beat_id ?? modelShot?.beat_id,
       expression: modelShot?.expression ?? item?.expression,
       emotion: modelShot?.emotion ?? item?.emotion,
       language_reason: modelShot?.language_reason ?? item?.language_reason,
       dialogue: item?.dialogue,
-      dialogue_mode: item?.dialogue_mode ?? modelShot?.dialogue_mode ?? '',
+      dialogue_mode: item?.dialogue_mode || item?.dialogue?.mode || modelShot?.dialogue_mode || '',
       facial_orientation: item?.facial_orientation ?? modelShot?.facial_orientation ?? '',
-      dialogue_speaker: item?.dialogue_speaker ?? modelShot?.dialogue_speaker ?? modelShot?.speaker ?? '',
-      sfx: modelShot?.sfx ?? item?.sfx,
-      lighting: modelShot?.lighting ?? item?.lighting,
-      tone_style: modelShot?.tone_style ?? item?.tone_style ?? '',
-      prev_shot_id: modelShot?.prev_shot_id ?? item?.prev_shot_id ?? '',
-      start_frame_ref: modelShot?.start_frame_ref ?? item?.start_frame_ref ?? '',
-      end_frame_ref: modelShot?.end_frame_ref ?? item?.end_frame_ref ?? '',
+      dialogue_speaker: item?.dialogue_speaker || item?.dialogue?.speaker || modelShot?.dialogue_speaker || modelShot?.speaker || '',
+      sfx: item?.sfx || modelShot?.sfx,
+      lighting: item?.lighting || modelShot?.lighting,
+      tone_style: item?.tone_style || modelShot?.tone_style || '',
+      prev_shot_id: item?.prev_shot_id ?? modelShot?.prev_shot_id ?? '',
+      start_frame_ref: item?.start_frame_ref ?? modelShot?.start_frame_ref ?? '',
+      end_frame_ref: item?.end_frame_ref ?? modelShot?.end_frame_ref ?? '',
       transition: modelShot?.transition ?? item?.transition ?? item?.editing_transition,
-      ai_mode: modelShot?.ai_mode ?? item?.ai_mode,
+      ai_mode: item?.ai_mode || modelShot?.ai_mode,
       tone: modelShot?.tone ?? item?.tone,
       speech_rate: modelShot?.speech_rate ?? item?.speech_rate,
-      refs: Array.isArray(modelShot?.refs) ? modelShot.refs : [],
+      refs: [...new Set([...(item?.refs || []), ...(modelShot?.refs || [])])],
       prompts: {},
       negative_prompt: '',
       intent: modelShot?.intent ?? '',
       start_state: item?.start_state ?? modelShot?.start_state ?? planItems[position - 1]?.end_state,
       end_state: item?.end_state ?? modelShot?.end_state,
-      actions: item?.actions || modelShot?.actions,
+      actions: item?.actions?.length ? item.actions : modelShot?.actions,
       camera_motion:item?.camera_motion || modelShot?.camera_motion,
       native_audio:item?.native_audio ?? modelShot?.native_audio, voice_profile:item?.voice_profile || modelShot?.voice_profile,
       voice_over:item?.voice_over || modelShot?.voice_over,
@@ -1403,12 +1453,12 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       reference_audios:item?.reference_audios || modelShot?.reference_audios,
       reference_videos:item?.reference_videos || modelShot?.reference_videos,
       handoff: item?.handoff || modelShot?.handoff,
-      action_phases: modelShot?.action_phases ?? item?.action_phases ?? [],
-      subjects: modelShot?.subjects ?? item?.subjects ?? [],
+      action_phases: item?.action_phases?.length ? item.action_phases : modelShot?.action_phases ?? [],
+      subjects: item?.subjects?.length ? item.subjects : modelShot?.subjects ?? [],
     }
   })
 
-  const normalized = normalizeShots(rawShots, { axes, assets, startAt, shotOffset, preserveDuration: true })
+  const normalized = normalizeShots(rawShots, { axes, assets, startAt, shotOffset, preserveDuration: true, previous })
   const notices = [
     ...missing.map((shotId) => `第${shotId}镜没有返回提示词`),
     ...normalized.notices,
@@ -1417,16 +1467,24 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
 }
 
 /** One redrawn shot, normalized against the whole shot list it belongs to. */
-export function normalizeSingleShot(payload, { axes, assets, previous, next }) {
-  const { shots } = normalizeShots([payload?.shot ?? payload], {
+export function normalizeSingleShot(payload, { axes, assets, previous, next, shot: original }) {
+  const raw = payload?.shot ?? payload
+  if (!raw || typeof raw !== 'object') throw new Error('模型没有返回可用的分镜')
+  const merged = { ...original, ...raw, shot_id: original?.shot_id ?? original?.id ?? raw.shot_id ?? raw.id }
+  for (const key of ['event_id','event_ids','beat_id','beat_type','script_anchor','source_text','source_shot_ids','dialogue','dialogue_speaker','duration_sec']) {
+    if (original?.[key] != null) merged[key] = original[key]
+  }
+  const { shots } = normalizeShots([merged], {
     axes,
     assets,
+    preserveDuration: original?.duration_sec != null,
+    previous,
     startAt: 0,
     shotOffset: 0,
   })
   const shot = shots[0]
   if (!shot) throw new Error('模型没有返回可用的分镜')
-  if (previous?.shot_id != null) shot.shot_id = previous.shot_id + 1
+  if (original?.time_range) return { ...shot, time_range: original.time_range }
   if (shot.shot_id != null && previous?.time_range) {
     const start = decodeStamp(String(previous.time_range).split('-').pop()) ?? 0
     shot.time_range = `${stamp(start)} - ${stamp(start + shot.duration_sec)}`

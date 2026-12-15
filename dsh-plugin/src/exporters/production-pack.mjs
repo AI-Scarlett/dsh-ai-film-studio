@@ -16,8 +16,8 @@ const PACKAGE_DIRS = ["00_brief", "01_story", "02_screenplay", "03_review", "04_
 
 function cell(value) {
   if (typeof value === "number" && !Number.isFinite(value)) return ""
-  const text = String(value ?? "").replace(/\r?\n/g, " ")
-  return /[",]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
+  const text = String(value ?? "")
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
 function latest(items) {
@@ -50,14 +50,18 @@ function mergeStoryboard(project, storyboard) {
     }
     return merged
   })
+  const assets = { ...storyboard?.assets, ...project.assets }
+  for (const kind of ["characters", "scenes", "props"]) {
+    if (!project.assets?.[kind]?.length && storyboard?.assets?.[kind]?.length) assets[kind] = storyboard.assets[kind]
+  }
   const assetQualityFailures = ["characters", "scenes", "props"].flatMap((kind) =>
-    (project.assets?.[kind] || storyboard?.assets?.[kind] || [])
+    (assets[kind] || [])
       .filter((asset) => asset?.status === "rejected" || asset?.prompt_quality?.valid === false || asset?.missing_anchors)
       .map((asset) => `${kind}:${asset.id || asset.asset_id || asset.name || "unknown"}`))
   const meta = {
     ...current,
     ...incoming,
-    partial: false,
+    partial: incoming.partial ?? current.partial ?? false,
     blocked_shots: shots.filter((shot) => shot.generation_status === "blocked").map((shot) => shot.shot_id),
     compiler_reports: shots.flatMap((shot) => shot.compilation_reports || []),
     retry_pending: shots.flatMap((shot) => shot.retry_plan || []),
@@ -69,7 +73,7 @@ function mergeStoryboard(project, storyboard) {
     storyboard_meta: meta,
     shots,
     storyboard_frame_images: frameImages,
-    assets: project.assets && !Array.isArray(project.assets) ? project.assets : storyboard?.assets || project.assets || {},
+    assets: Array.isArray(project.assets) ? project.assets : assets,
     constraint_audit: project.constraint_audit || storyboard?.constraint_audit || null,
   }
 }
@@ -245,18 +249,20 @@ export function buildProductionPack(inputProject = {}, vendor = "", options = {}
   const deliveryKind = options.deliveryKind ?? "api_request_package"
   if (!["prompt_text", "api_request_package"].includes(deliveryKind)) throw Object.assign(new Error(`未知交付类型：${String(deliveryKind)}`), { code: "UNKNOWN_DELIVERY_KIND", status: 400 })
   const inherited = inheritProject(mergeStoryboard(inputProject, options.storyboard),options.crewOutputs,options.originalProject || inputProject)
-  const prompts = compileProjectPrompts(inherited, vendor, { ...options, deliveryKind })
+  const boardMeta = inherited.storyboard_meta || inherited.meta || {}
+  const prompts = compileProjectPrompts(inherited, vendor, { ...options, deliveryKind,
+    aspect: options.aspect || boardMeta.aspect_ratio, audioMode: options.audioMode || boardMeta.audio_mode })
   const reportRows = prompts.map(({shot_id,vendor_id,status,errors,warnings,preflight}) => ({shot_id,vendor_id,status,errors,warnings,preflight}))
   const failed = new Set(prompts.filter(item=>item.status!=="success").map(item=>item.shot_id))
   const meta = {
-    ...(inherited.storyboard_meta || inherited.meta || {}),
-    partial:false,
+    ...boardMeta,
     blocked_shots:[...failed],
     compiler_reports:reportRows,
     retry_pending:prompts.filter(item=>item.status!=="success").map(item=>({shot_id:item.shot_id,vendor:item.vendor_id,status:"PENDING",errors:item.errors})),
   }
   const project = {...inherited,meta,storyboard_meta:meta}
-  const gate = evaluateDeliveryGate(project, prompts, { modality: options.modality || null, vendorProfile: capabilityFor(vendor), artifacts: options.artifacts || null, deliveryKind })
+  const promptPack = buildStructuredPromptPack({project,shots:project.shots,assets:project.assets,meta,prompts}, { ...options, vendor })
+  const gate = evaluateDeliveryGate(project, prompts, { modality: options.modality || null, vendorProfile: capabilityFor(vendor), artifacts: options.artifacts || null, deliveryKind, promptPack })
   const capability = modelCapability(capabilityFor(vendor) || {})
   const formal = gate.status === "ready"
   const screenplay = latest(project.screenplays)
@@ -301,7 +307,7 @@ export function buildProductionPack(inputProject = {}, vendor = "", options = {}
       content: { vendor, prompt_count: prompts.length, gate_status: gate.status },
     })],
   }
-  pack.prompt_pack = buildStructuredPromptPack(pack, { vendor, ...options })
+  pack.prompt_pack = { ...promptPack, scope: "production", draft: !formal || promptPack.draft }
   return pack
 }
 
@@ -350,16 +356,16 @@ export async function writeProductionPack(project, destination, vendor = "", opt
   const merged = mergeStoryboard(project,options.storyboard)
   const prepared = await prepareFrameAssets(merged, base, options.frameImageRoot || destination)
   const pack = buildProductionPack(prepared.project, vendor, {...options,storyboard:null,originalProject:project})
-  const referenceFailures = await packageReferenceAssets(pack, base, options.frameImageRoot || destination, prepared.pathMap)
+  const referenceFailures = pack.delivery_kind === "prompt_text" ? [] : await packageReferenceAssets(pack, base, options.frameImageRoot || destination, prepared.pathMap)
   usePackageAssetPaths(pack, prepared.pathMap)
-  await deliverAssets(pack.prompts,base,options)
+  if (pack.delivery_kind === "api_request_package") await deliverAssets(pack.prompts,base,options)
   const finalProject = { ...inheritProject(prepared.project,options.crewOutputs,project), shots:pack.shots }
   finalProject.constraint_audit = await reviewDelivery(finalProject,pack.prompts,options)
   if (options.currentCrew && JSON.stringify(options.currentCrew()) !== JSON.stringify(options.crewOutputs))
     finalProject.inheritance_issues.push("导出期间岗位版本已变化，请重新审核")
   const deliveryKind = options.deliveryKind ?? "api_request_package"
   if (!["prompt_text", "api_request_package"].includes(deliveryKind)) throw Object.assign(new Error(`未知交付类型：${String(deliveryKind)}`), { code: "UNKNOWN_DELIVERY_KIND", status: 400 })
-  const gate = evaluateDeliveryGate(finalProject,pack.prompts,{modality:options.modality,vendorProfile:capabilityFor(vendor),artifacts:options.artifacts || finalProject.artifacts || [],deliveryKind})
+  const gate = evaluateDeliveryGate(finalProject,pack.prompts,{modality:options.modality,vendorProfile:capabilityFor(vendor),artifacts:options.artifacts || finalProject.artifacts || [],deliveryKind,promptPack:pack.prompt_pack})
   pack.delivery_gate = gate
   pack.constraint_audit = finalProject.constraint_audit
   pack.draft = gate.status !== "ready"
@@ -371,13 +377,15 @@ export async function writeProductionPack(project, destination, vendor = "", opt
     item.submittable = !pack.draft && deliveryKind === "api_request_package"
     if (pack.draft || deliveryKind === "prompt_text") item.request = {}
   }
-  pack.prompt_pack = buildStructuredPromptPack(pack, { vendor, ...options })
+  // Never re-render or rewrite approved text after intent review.
+  pack.prompt_pack.draft = pack.draft || !pack.prompt_pack.format_check.ok || pack.prompt_pack.preproduction.issues.some(row => row.severity === "blocker")
   const name = (file) => markDraftFilename(file, pack.delivery_gate)
   const projectFilePrefix = String(pack.project?.name || "未命名项目").replace(/[\\/:*?"<>|]/g, "_").trim() || "未命名项目"
   const files = {
     json: join(base, "10_delivery", name("production-pack.json")),
     markdown: join(base, "10_delivery", name("production-pack.md")),
     prompt_pack_markdown: join(base, "10_delivery", name(`${projectFilePrefix}_分镜提示词包.md`)),
+    prompt_pack_json: join(base, "10_delivery", name("prompt-pack.json")),
     csv: join(base, "07_shots", name("shots.csv")),
     gate: join(base, "09_qc", name("delivery-gate.json")),
     manifest: join(base, "10_delivery", name("manifest.json")),
@@ -398,27 +406,38 @@ export async function writeProductionPack(project, destination, vendor = "", opt
   const profileDir = join(base, "07_prompts", vendorFolder(vendor))
   await mkdir(profileDir, { recursive: true })
   const shotFilesDir = join(base, "04_shots")
+  const filenames = new Set()
+  const namesByShot = new Map()
   for (const shot of pack.shots || []) {
-    const shotId = String(shot.shot_id || shot.id || "shot").replace(/[^A-Za-z0-9._-]/g, "_")
+    const key = String(shot.shot_id || shot.id || "shot")
+    const stem = safeName(key)
+    let shotId = stem, suffix = 1
+    while (filenames.has(shotId.toLowerCase())) shotId = `${stem}_${++suffix}`
+    filenames.add(shotId.toLowerCase())
+    namesByShot.set(key, shotId)
     await writeJson(join(shotFilesDir, `${shotId}.json`), shot)
   }
   for (const item of pack.prompts) {
-    const shotId = String(item.shot_id || item.source_prompt_id || "shot").replace(/[^A-Za-z0-9._-]/g, "_")
+    const shotId = namesByShot.get(String(item.shot_id || item.source_prompt_id || "shot")) || safeName(item.shot_id)
     const draftSuffix = pack.draft ? ".DRAFT" : ""
     await writeJson(join(profileDir, `${shotId}${draftSuffix}.json`), {
       shot_id: item.shot_id || item.source_prompt_id || "",
       source_version: item.source_version, submittable:item.submittable,
       vendor_profile: item.vendor_id || vendor,
       mode: item.modality || "",
+      compiled_prompt: item.compiled_prompt || "",
+      prompt_fingerprint: item.executability_audit?.prompt_fingerprint,
+      prompt_measure: item.prompt_measure,
+      format_check: item.format_check,
       request: item.request || item.compiled_parameters || {},
       assets: item.asset_manifest || [],
       shot_ir_ref: `04_shots/${shotId}.json`,
       preflight: item.preflight || { ok: false, errors: ["preflight result missing"] },
       compilation: { compilation_id: item.compilation_id || "", preserved_intents: item.preserved_intents || [], transformed_fields: item.transformed_fields || [], dropped_fields: item.dropped_fields || [], warnings: item.warnings || [], errors: item.errors || [] },
-      submit_steps: ["打开该厂商对应的视频生成入口", "使用 request 对象中的字段值与参考素材映射", "预检未通过时先处理错误，不要提交"],
+      submit_steps: deliveryKind === "prompt_text" ? ["核对制作备注、素材与正文；草稿先修复再投喂。"] : ["打开该厂商对应的视频生成入口", "使用 request 对象中的字段值与参考素材映射", "预检未通过时先处理错误，不要提交"],
       fallback: "无提示失败时先保存完整 request 快照，再按 09_qc/failure-playbook.md 逐项最小复现；同一请求不要原样重提。",
     })
-    await writeFile(join(profileDir, `${shotId}${draftSuffix}.prompt.txt`), `${item.request?.prompt || item.compiled_prompt || ""}\n`, "utf8")
+    await writeFile(join(profileDir, `${shotId}${draftSuffix}.prompt.txt`), item.compiled_prompt || "", "utf8")
   }
   await writeFile(join(profileDir, "README.md"), `# ${vendor}\n\n档案：${vendor}\n请求文件以每镜单独 JSON 保存。只提交预检通过的请求包。\n`, "utf8")
   await writeFile(join(base, "08_prompts", "README.md"), "# 提示词目录\n\n最终逐镜请求包位于 `07_prompts/<vendor>/`。\n", "utf8")
@@ -428,7 +447,8 @@ export async function writeProductionPack(project, destination, vendor = "", opt
   await writeJson(join(base, "09_qc", "compiler-reports.json"), pack.prompts.map(({ shot_id, vendor_id, status, errors, warnings, preflight }) => ({ shot_id, vendor_id, status, errors, warnings, preflight })))
   await writeFile(join(base, "09_qc", "failure-playbook.md"), "# 生成失败最小复现\n\n1. 保存请求字段、参考素材清单、提交时间与平台任务 ID。\n2. 用纯文本和默认参数验证账号与渠道。\n3. 逐项加入参考图、首尾帧、音频和更长时长，记录首次失败的字段。\n4. 修复该字段后再提交；同一请求不要原样重提超过一次。\n", "utf8")
   const promptPackMarkdownPath = relative(base, files.prompt_pack_markdown).replaceAll("\\", "/")
-  await writeJson(files.manifest, { schema_version: pack.schema_version, project_id: pack.project.project_id, exported_at: pack.exported_at, pack_kind: pack.pack_kind, gate: "09_qc/delivery-gate.json", prompt_pack_markdown: promptPackMarkdownPath, directories: PACKAGE_DIRS, prompt_count: pack.prompts.length })
+  await writeJson(files.manifest, { schema_version: pack.schema_version, project_id: pack.project.project_id, exported_at: pack.exported_at, pack_kind: pack.pack_kind, gate: "09_qc/delivery-gate.json", prompt_pack_markdown: promptPackMarkdownPath, prompt_pack_json:relative(base, files.prompt_pack_json).replaceAll("\\", "/"), directories: PACKAGE_DIRS, prompt_count: pack.prompts.length })
+  await writeJson(files.prompt_pack_json, pack.prompt_pack)
   await writeJson(files.json, pack)
   await writeFile(files.markdown, renderPackMarkdown(pack), "utf8")
   await writeFile(files.prompt_pack_markdown, renderPromptPackMarkdown(pack, { vendor, ...options }), "utf8")

@@ -5,6 +5,9 @@
  * per brand.
  */
 
+import guides from './data/prompt-guides.json' with { type: 'json' }
+import { measurePrompt } from './prompt-measure.mjs'
+
 const TEMPLATE_LABELS = Object.freeze({
   timeline: "时间轴分段",
   h3_six_section: "六段式",
@@ -28,12 +31,11 @@ const TEMPLATE_RULES = Object.freeze({
     "参考图用 <Subject N> / <Picture N> / <Video N> / <Audio N> 语法。",
   ],
   reference_list: [
-    "参考清单：正文用 @Image1、@Video1、@Audio1 指代素材，先说明每项素材的用途。",
+    "有参考素材时按本渠道的实际标记说明用途，不得虚构未绑定的素材。",
     "按参考清单说明每项素材用途、动作、运镜与声音。",
   ],
   multi_prompt: [
-    "多镜头：multi_shot 模式用 multi_prompt 数组逐段写并保留每段时长；参考物用 @Element1 这类元素语法。",
-    "多镜头按数组逐段映射并保持总时长。",
+    "多镜头模式按实际段落逐段说明动作与时长，保持总时长；单镜不强行切镜。",
   ],
   prose: [
     "英文自然语言：不写编号参考语法，用散文式动作描写。",
@@ -68,12 +70,15 @@ function durationSummary(capability = {}) {
 /**
  * @param {object} capability capabilityFor(vendor) result.
  */
-export function promptDialectFor(capability = {}) {
+export function promptDialectFor(capability = {}, modality = '') {
+  const id = capability.vendor_id || capability.profile_id || capability.id || ''
+  const guide = guides[id] || {}
+  const named = id === 'pixverse-v7@wavespeed' && modality === 'multi_ref'
   const template = String(capability.prompt_template || "standard")
   const lang = capability.lang === "en" ? "en" : "zh"
-  const timelineRequired = capability.timeline === "required" || capability.supports_timeline === true
+  const timelineRequired = capability.timeline === "required"
   // Templates that use the compiler's own numbered reference labels.
-  const numberedReferences = ["reference_list", "h3_six_section", "multi_prompt"].includes(template)
+  const numberedReferences = ["reference_list", "h3_six_section"].includes(template) || Boolean(capability.reference_label_template)
   const multiline = template === "h3_six_section"
   const negativeField = String(capability.negative_field || "")
   const counting = String(capability.prompt_counting || "characters")
@@ -82,13 +87,15 @@ export function promptDialectFor(capability = {}) {
     `语言：${lang === "en" ? "English" : "简体中文"}。`,
     `提示词模板：${TEMPLATE_LABELS[template] || template}。`,
     ...(TEMPLATE_RULES[template] || TEMPLATE_RULES.standard),
-    ...(timelineStyle === "bracket" ? ["时间提示写方括号：`[0-4s] 动作…`（PixVerse V7 的 `[0.5s]` / `[2s-4s]` 语法）。"] : []),
+    ...(timelineStyle === "bracket" ? ["时间提示写方括号，如 [0s-2s]、[2s-4s]，时间区间连续。"] : []),
     ...(capability.order ? [`厂商说明：${capability.order}`] : []),
-    ...(durationSummary(capability) ? [`${durationSummary(capability)}；单镜最多 ${capability.max_actions ?? "?"} 个主动作。`] : []),
-    ...(numberedReferences
+    ...(durationSummary(capability) ? [`${durationSummary(capability)}；工作室建议每镜不超过 ${capability.max_actions ?? "?"} 个主动作，不代表平台硬限制。`] : []),
+    ...(capability.prompt_limit_note ? [capability.prompt_limit_note] : []),
+    ...(modality === 't2v' ? ['纯文生视频：明确可见主体和场景，不写挂图占位符。'] : named ? ['按清单用 @image1 等唯一名称，名称后留空格。'] : numberedReferences
       ? [`参考图语法：${capability.reference_syntax || "厂商编号语法"}；正文必须沿用编译器 asset_manifest 给出的标签，不要改写为 @（人物参考图） 这类描述槽位。`]
       : ["参考图可用 @（人物参考图）/ @（资产参考图） 描述槽位；该厂商没有编号参考语法。"]),
     ...(negativeField ? [`负面词字段：${negativeField}。`] : ["该厂商没有独立负面词字段，负面词只以正向/内联方式约束，不要提交 negative_prompt。"]),
+    ...(guide.rules || []).map(rule => `案例建议（以本镜事实与模态为准）：${rule}`),
   ]
   return {
     vendor_id: capability.vendor_id || capability.profile_id || capability.id || "",
@@ -97,6 +104,9 @@ export function promptDialectFor(capability = {}) {
     template_label: TEMPLATE_LABELS[template] || template,
     timeline_required: timelineRequired,
     timeline_style: timelineStyle,
+    named_references: named,
+    archived: guide.archived === true,
+    sources: guide.sources || [],
     multiline,
     numbered_references: numberedReferences,
     reference_syntax: String(capability.reference_syntax || ""),
@@ -115,7 +125,7 @@ export function promptDialectFor(capability = {}) {
 /** Measure a 投喂正文 against the vendor prompt limit for one modality. */
 export function checkPromptLimit(text, capability = {}, modality = "") {
   const counting = String(capability.prompt_counting || "characters")
-  const measured = measurePromptSafe(text, counting)
+  const measured = measurePrompt(text, counting)
   const rawLimit = capability.prompt_limits?.[modality] ?? capability.limits?.[modality] ?? null
   const limit = Number.isFinite(Number(rawLimit)) && Number(rawLimit) > 0 ? Number(rawLimit) : null
   const ok = measured.unknown || limit === null ? true : measured.value <= limit
@@ -127,11 +137,4 @@ export function checkPromptLimit(text, capability = {}, modality = "") {
     ok,
     ...(limit === null ? { note: "该厂商没有公开此模态的提示词字数上限" } : {}),
   }
-}
-
-function measurePromptSafe(text, counting) {
-  const valueText = String(text ?? "")
-  if (counting === "characters") return { value: [...valueText].length, unknown: false }
-  if (counting === "words") return { value: valueText.trim() ? valueText.trim().split(/\s+/u).filter(Boolean).length : 0, unknown: false }
-  return { value: null, unknown: true }
 }

@@ -124,7 +124,7 @@ test("frame routes generate, display, and record a human decision for boundary f
       store,
       ready: Promise.resolve(),
       config: {
-        imageApiBaseUrl: "https://images.example/v1",
+        enableMediaExtensions:true, imageApiBaseUrl: "https://images.example/v1",
         imageModel: "test-image-model",
         imageApiKeyEnv: "TEST_FILM_IMAGE_KEY",
         imageFetchImpl: async (_url, options) => {
@@ -135,7 +135,7 @@ test("frame routes generate, display, and record a human decision for boundary f
     })
     for (const boundary of ["start", "end"]) {
       const response = fakeRes()
-      await handler(fakeReq({ method: "POST", url: "/film-studio/storyboard/keyframes/generate", body: { project_id: "board2", shot_id: "S1", boundary } }), response)
+      await handler(fakeReq({ method: "POST", url: "/film-studio/storyboard/keyframes/generate", body: { project_id: "board2", shot_id: "S1", boundary, confirm_media_generation:true } }), response)
       assert.equal(response.statusCode, 200, response.bytes().toString("utf8"))
       assert.equal(response.json().result.frame.review_status, "pending")
     }
@@ -153,6 +153,48 @@ test("frame routes generate, display, and record a human decision for boundary f
   } finally {
     if (oldKey === undefined) delete process.env.TEST_FILM_IMAGE_KEY
     else process.env.TEST_FILM_IMAGE_KEY = oldKey
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test("frame generation stays disabled; prior frames remain readable and reviewable", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "film-frame-routes-"))
+  let calls = 0
+  try {
+    const store = await new StorageManager({ dataDir: dir }).open()
+    await store.saveProject({ id: "board2", title: "路由项目", script: "場", meta: {}, assets: {}, shots: [
+      validShotIR({ shot_id: "S1", start_frame_prompt: { prompt: "start action" }, end_frame_prompt: { prompt: "end action" } }),
+    ] })
+    const handler = createStoryboardHandler({
+      bridge: null,
+      connection: { requestRejection: () => undefined },
+      rules: {},
+      store,
+      ready: Promise.resolve(),
+      config: {
+        imageFetchImpl: async () => { calls++; throw Error("media generation forbidden") },
+      },
+    })
+    for (const boundary of ["start", "end"]) {
+      const response = fakeRes()
+      await handler(fakeReq({ method: "POST", url: "/film-studio/storyboard/keyframes/generate", body: { project_id: "board2", shot_id: "S1", boundary } }), response)
+      assert.equal(response.statusCode, 410)
+      assert.equal(response.json().error.code, "PREPRODUCTION_ONLY")
+      assert.equal(calls, 0)
+      await store.saveFrameImage({ projectId: "board2", shotId: "S1", boundary, bytes: PNG, prompt: `${boundary} action`, model: "external" })
+    }
+    const saved = store.getProject("board2")
+    const start = saved.frame_images.find((item) => item.boundary === "start")
+    const imageResponse = fakeRes()
+    await handler(fakeReq({ method: "GET", url: `/film-studio/storyboard/keyframes/image?project_id=board2&frame_id=${start.frame_id}` }), imageResponse)
+    assert.equal(imageResponse.statusCode, 200)
+    assert.deepEqual(imageResponse.bytes(), PNG)
+
+    const decision = fakeRes()
+    await handler(fakeReq({ method: "POST", url: "/film-studio/storyboard/keyframes/decision", body: { project_id: "board2", shot_id: "S1", decision: "approved", note: "continuity confirmed" } }), decision)
+    assert.equal(decision.statusCode, 200)
+    assert.ok(decision.json().result.frame_images.every((item) => item.review_status === "approved"))
+  } finally {
     await rm(dir, { recursive: true, force: true })
   }
 })

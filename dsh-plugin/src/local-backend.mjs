@@ -51,7 +51,7 @@ function chooseExportVendor(project, { requestedVendor = "", modality = "", deli
   })
   if (!normalized.length) throw localError("vendor_recommendation_unavailable", "项目还没有分镜，无法计算导出模型推荐", 409)
   const perShot = normalized.map((shot) => {
-    const mode = String(shot.ai_mode || shot.modality || modality || "").trim()
+    const mode = String(modality || shot.ai_mode || shot.modality || "").trim()
     if (!mode) throw localError("modality_required", `镜头 ${shot.shot_id} 缺少生成模式，请为镜头指定 modality 后再导出`, 409)
     const recommendation = recommendVendorProfiles(shot, { modality: mode, deliveryKind, assets: project.assets || {} })
     return { shot_id: shot.shot_id, modality: mode, recommendation }
@@ -66,7 +66,7 @@ function chooseExportVendor(project, { requestedVendor = "", modality = "", deli
   }
   const differences = perShot.filter(item => item.recommendation.recommended?.profile && item.recommendation.recommended.profile !== chosen)
     .map(item => ({ shot_id: item.shot_id, recommended: item.recommendation.recommended.profile, selected: chosen }))
-  if (differences.length && requestedVendor && !String(overrideReason || "").trim()) {
+  if (deliveryKind !== "prompt_text" && differences.length && requestedVendor && !String(overrideReason || "").trim()) {
     throw localError("vendor_override_reason_required", "导出厂商与镜头推荐不一致，请提供 override_reason 并记录选择依据", 409)
   }
   return {
@@ -689,11 +689,11 @@ export function createLocalBackend(config = {}) {
       return mutateProject(projectId, "project_exported", async (project) => {
       const exportId = newId("export")
       const destination = join(dataDir, "exports", projectId, exportId)
-      const deliveryKind = body?.delivery_kind ?? body?.deliveryKind ?? "api_request_package"
+      const deliveryKind = body?.delivery_kind ?? body?.deliveryKind ?? "prompt_text"
       if (!["prompt_text", "api_request_package"].includes(deliveryKind)) throw localError("invalid_delivery_kind", `未知交付类型：${String(deliveryKind)}`, 400)
       const selection = chooseExportVendor(project, { requestedVendor: String(body?.vendor || "").trim(),
         modality: body?.modality || "", deliveryKind, overrideReason: body?.override_reason })
-      const runtime = await config.deliveryRuntime?.(projectId,body?.review_intent === true)
+      const runtime = await config.deliveryRuntime?.(projectId,body?.review_intent === true,project.storyboard_meta?.board_id)
       const artifacts = listArtifacts(db, projectId)
       const written = await writeProductionPack(project, destination, selection.vendor, {
         ...runtime,signal,

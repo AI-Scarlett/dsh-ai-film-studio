@@ -163,3 +163,19 @@ export function auditShotTiming({ dialogue, action, duration_sec, tone, rate, bu
     warning: shortfall > 0.15,
   }
 }
+
+/** Only retime a complete, contiguous source timeline. Never hide invalid source ranges. */
+export function retimePhases(phases, from, to, offset = 0) {
+  if (!Array.isArray(phases) || !phases.length || !(from > 0 && to > 0)) return phases
+  let cursor = 0
+  const result = []
+  for (const phase of phases) {
+    const match = String(phase?.t || '').match(/^(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)s?$/u)
+    if (!match || Number(match[1]) !== cursor || Number(match[2]) <= cursor) return phases
+    const scale = n => Math.round((offset + n * to / from) * 1000) / 1000
+    const start = scale(cursor)
+    cursor = Number(match[2])
+    result.push({ ...phase, t: `${start}-${scale(cursor)}s` })
+  }
+  return cursor === from ? result : phases
+}

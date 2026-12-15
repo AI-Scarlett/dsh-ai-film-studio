@@ -135,7 +135,7 @@ test("prompt text delivery does not require API frame upload evidence", () => {
 })
 
 test("vendor recommendations can return prompt-only L1 profiles", () => {
-  const base = vendorCapabilities().find((item) => item.id === "sora2@openai")
+  const base = vendorCapabilities().find((item) => item.id === "minimax-h3@api")
   const profile = { ...base, source_verified: true, prompt_template: "H3 prompt template" }
   const result = recommendVendorProfiles({ ...validShotIR(), first_frame_image: "/tmp/start.png", last_frame_image: "/tmp/end.png" }, { modality: "start_end", deliveryKind: "prompt_text", catalog: { version: 2, profiles: [profile] } })
   assert.equal(result.compatible_count, 1, JSON.stringify(result.rejected))
@@ -183,7 +183,7 @@ test("formal delivery blocks missing event coverage and emits structured issues"
 })
 
 test("model capability levels require evidence for each delivery tier", () => {
-  const base = vendorCapabilities().find((item) => item.id === "sora2@openai")
+  const base = vendorCapabilities().find((item) => item.id === "minimax-h3@api")
   const catalog = { version: 2, profiles: [base] }
   const promptProfile = { ...base, source_verified: true, prompt_template: "H3 prompt template" }
   assert.equal(modelCapability(promptProfile, catalog).level, "L1")

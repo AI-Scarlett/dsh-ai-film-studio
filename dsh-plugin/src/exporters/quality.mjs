@@ -29,7 +29,8 @@ function failure(field,reason) {
 
 async function reviewOne(item,shot,previous,{bridge,selection,signal,reviewCache,confirmedReview,visualEvents,maxReviewCostUsd}) {
   const id = shotId(shot)
-  const input = {events:eventsForShot(visualEvents,shot),shot_id:id,original:intent(shot),previous_end:previous?.end_state,prompt:item.compiled_prompt,modality:item.modality}
+  const input = {events:eventsForShot(visualEvents,shot),shot_id:id,original:intent(shot),previous_end:previous?.end_state,prompt:item.compiled_prompt,modality:item.modality,
+    vendor:item.vendor_id, dialect:item.prompt_dialect?.summary, reference_list:item.reference_list, tone_style:item.tone_style, prompt_measure:item.prompt_measure}
   const notices=[...(item.warnings || [])]
   const side=value=>/左|\bleft\b/iu.test(value)?"L":/右|\bright\b/iu.test(value)?"R":""
   if (previous && !shot.discontinuity_reason && !shot.axis_change_reason && !shot.transition) {
@@ -41,7 +42,7 @@ async function reviewOne(item,shot,previous,{bridge,selection,signal,reviewCache
   }
   const fingerprint = digest([item.project_id,input,shot.source_version,item.vendor_id,item.delivery_kind,item.executability_audit?.prompt_fingerprint,item.request,item.asset_delivery,selection,checks,notices])
   const pending = reason => ({status:"partial",fingerprint,issues:[failure("review",reason)]})
-  if (!item.structured_review?.passed || !item.compiled_prompt || item.executability_audit?.executable === false) return pending("结构检查未通过")
+  if (!item.structured_review?.passed || !item.compiled_prompt || item.executability_audit?.executable === false || item.format_check?.ok === false || item.prompt_measure?.ok === false) return pending("结构检查未通过")
   if (!bridge?.completeJson || !selection) return pending("未运行独立意图审核")
   const confirmed=confirmedReview?.(fingerprint)
   if (confirmed?.status==="passed" && confirmed.fingerprint===fingerprint) return confirmed

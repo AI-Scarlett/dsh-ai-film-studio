@@ -1,0 +1,56 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {prepareMaterials} from '../src/preparation.mjs'
+import {generateStoryboard} from '../src/storyboard-routes.mjs'
+import {loadRules} from '../src/storyboard/engine.mjs'
+import {runMatrix} from '../../scripts/vendor-prompt-benchmark.mjs'
+const rules=loadRules()
+const vendor='kling45-preview@kling'
+const meta={vendors:[vendor],modalities:['t2v'],aspect_ratio:'16:9',duration_budget:'auto'}
+const current=()=>({provider:'test',model:'writer'})
+const assets={characters:[{id:'C1',name:'岑岚',prompt:'青年女守塔人短黑发，棕眼蓝外套。',prompt_en:'young keeper, short black hair, brown eyes, blue wool coat',anchors:['短发','蓝外套','棕眼'],background_mode:'gray',views:['front']}],scenes:[{id:'SCENE_01',name:'灯塔值班室',prompt:'无人空镜，左侧木窗透出晨光',prompt_en:'empty room, daylight through the window',background_mode:'empty'}],props:[{id:'PROP_01',name:'铜铃',prompt:'单件掌心大小的铜铃',prompt_en:'a palm-sized brass bell',background_mode:'gray'}]}
+const sample=runMatrix().find(x=>x.profile.id===vendor && x.mode==='t2v' && x.index===0)
+const run=(bridge,stage,input,options=meta)=>prepareMaterials({bridge,rules,generateStoryboard,request:{stage,input,meta:options,polish:false}})
+
+test('independent pipeline: one stage output feeds the next without a saved project or media service',async()=>{
+  const story={title:'归船',body:'守塔人岑岚每天守着铜铃。雾散了，她在海面上看到了熟悉的白帆。她举起铃铛。船回来了。',ending:'船回来了。'}
+  const script='第一场\n【状态锁】时间：早上；地点：灯塔值班室；天气：晴；服装：岑岚=蓝外套；手持物：岑岚=铜铃\n岑岚举起铜铃。岑岚：船回来了。'
+  const bridge={current,complete:async({prompt})=>{assert.ok(prompt.includes(story.body));return script},completeJson:async({label})=>{
+    if(label.startsWith('故事概要')) return story
+    if(label.startsWith('生产约束检查')) return {summary:'ok',findings:[]}
+    if(label.includes('资产')) return assets
+    return {...assets,items:assets.props,shots:[{...sample.shot,index:1,script_anchor:'岑岚举起铜铃。'}]}
+  }}
+  let data='守塔人终于看到了归船。'
+  for(const stage of ['story','screenplay','breakdown','plan','assets','prompts']) {
+    data=await run(bridge,stage,typeof data==='string'?data:JSON.stringify(data))
+    if(stage==='assets') assert.equal(data.assets.props[0].id,'PROP_01')
+    assert.ok(data.markdown,stage)
+    assert.notEqual(data.status,'approved')
+    if(stage==='breakdown')assert.equal(data.external_draft,true)
+  }
+  const pack=data.variants[0].structured
+  assert.equal(pack.compile_summary.passed,1,JSON.stringify(data.issues))
+  assert.equal(pack.video_prompt_groups[0].segments[0].vendor_id,vendor)
+  assert.ok(pack.preproduction.audio.dialogues.length)
+  assert.match(data.markdown,/船回来了。/)
+  assert.match(data.markdown,/声音生产提示词/)
+})
+
+test('independent variants start from original shots, not retimed prior outputs',async()=>{
+  const original={shots:[{...sample.shot,duration_sec:40}],assets}
+  const planned=await run({current},'plan',original,{...meta,vendors:[vendor,'veo31@gateway','seedance25@vercel-gateway']})
+  assert.deepEqual(planned.variants.map(v=>v.clips.length),[1,5,2])
+  assert.equal((await run({current},'plan',planned)).shots.length,1)
+  for(const v of planned.variants) assert.equal(v.shots.map(x=>x.dialogue).join(''),sample.shot.dialogue)
+  assert.equal(original.shots[0].duration_sec,40)
+})
+
+test('empty and incomplete responses do not look like complete production runs',async()=>{
+  const bridge={current,completeJson:async()=>({shots:[],characters:[],props:[],scenes:[]})}
+  const store={saveProject:async p=>p,enabledLearned:()=>[],lockedAssetLists:()=>({characters:[],props:[],scenes:[]})}
+  const result=await generateStoryboard({bridge,rules,store,meta,script:'岑岚举起铜铃',knownAssets:{characters:[{name:'岑岚'}],props:[{name:'铜铃'}]}})
+  assert.equal(result.generation_status,'failed')
+  assert.equal(result.project.meta.partial,true)
+  assert.equal(result.project.meta.asset_quality_failures.length,2)
+})

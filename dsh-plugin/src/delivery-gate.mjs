@@ -41,7 +41,7 @@ function collectKnownAssetIds(assets) {
   return ids
 }
 
-export function evaluateDeliveryGate(project = {}, compiled = [], { modality = null, vendorProfile = null, artifacts = null, deliveryKind = "api_request_package" } = {}) {
+export function evaluateDeliveryGate(project = {}, compiled = [], { modality = null, vendorProfile = null, artifacts = null, deliveryKind = "api_request_package", promptPack = null } = {}) {
   if (!["prompt_text", "api_request_package"].includes(deliveryKind)) {
     throw Object.assign(new Error(`未知交付类型：${String(deliveryKind)}`), { code: "UNKNOWN_DELIVERY_KIND", status: 400 })
   }
@@ -128,6 +128,15 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   for (const issue of continuity.issues) failures.push(issue.message)
 
   const meta = project.storyboard_meta || project.meta || {}
+  if (meta.partial) failures.push("分镜仍为部分生成结果")
+  const finalSegments = promptPack?.video_prompt_groups?.flatMap(group => group.segments) || []
+  if (promptPack && deliveryKind === "prompt_text") {
+    if (!promptPack.format_check?.ok) failures.push("最终提示词格式未通过：" + (promptPack.format_check?.errors || []).join("；"))
+    for (const issue of promptPack.preproduction?.issues || []) {
+      if (issue.severity === "blocker") failures.push(`前置资料 ${issue.shot_id || issue.asset_id || ""}：${issue.message}`)
+    }
+    if (finalSegments.length !== compiled.length) failures.push("最终提示词包与编译镜头数不一致")
+  }
   for (const key of ["blocked_shots", "retry_pending", "asset_quality_failures"]) {
     if (Array.isArray(meta[key]) && meta[key].length) failures.push(`${key} 有 ${meta[key].length} 项未解决`)
   }
@@ -144,6 +153,11 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     if (item?.modality !== effectiveModality || item?.delivery_kind !== deliveryKind) failures.push("镜头 " + id + " 编译模式或交付类型不一致")
     if (vendorProfile && item?.vendor_id !== vendorProfile.id && !vendorProfile.aliases?.includes(item?.vendor_id)) failures.push("镜头 " + id + " 厂商档案不一致")
     if (!isCurrentExecutabilityAudit(item) || !item.executability_audit.executable) failures.push("镜头 " + id + " 提示词可执行性审核失败或已过期")
+    if (deliveryKind === "prompt_text") {
+      const final = finalSegments.find(seg => seg.shot_id === id && seg.vendor_id === item.vendor_id && seg.mode === item.modality)
+      if (!item.format_check?.ok || item.prompt_measure?.ok === false) failures.push(`镜头 ${id} 最终正文未通过格式或长度检查`)
+      if (promptPack && (!final?.format_check?.ok || final.compiled_prompt !== item.compiled_prompt || final.prompt_fingerprint !== item.executability_audit?.prompt_fingerprint)) failures.push(`镜头 ${id} 最终正文与审核版本不一致`)
+    }
     if (deliveryKind === "api_request_package" && !Object.keys(item?.request || {}).length) failures.push("镜头 " + id + " 缺少 API 请求")
     if (!item?.structured_review?.passed) failures.push("镜头 "+id+" 结构意图检查未通过")
     if (item?.semantic_review?.status !== "passed") failures.push("镜头 "+id+" 独立语义复审未通过")

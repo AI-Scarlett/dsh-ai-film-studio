@@ -16,7 +16,8 @@ import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 import { compileCachedShot } from "./storyboard/video-prompt-compiler.mjs"
 import { rewriteStoryboardPrompts } from "./storyboard/prompt-rewrite.mjs"
 import { previewMigration, migrateProject } from "./project-migration.mjs"
-import { generateFrameImage } from "./storyboard/frame-image-generator.mjs"
+import { prepareMaterials, boardSource } from "./preparation.mjs"
+import { buildBoardPack } from "./exporters/prompt-pack-markdown.mjs"
 import {
   buildAssetPrompt,
   buildGoldenPrompt,
@@ -55,7 +56,7 @@ function mergeAssets(locked, extracted) {
   const dedupe = (left, right) => {
     const byName = new Map()
     for (const item of [...left, ...right]) {
-      if (item && item.name) byName.set(item.name, item)
+      if (item?.name && (!byName.has(item.name) || (!byName.get(item.name).prompt && item.prompt))) byName.set(item.name, item)
     }
     return [...byName.values()]
   }
@@ -152,19 +153,20 @@ export async function generateStoryboard({
   audit = null,
   signal,
 }) {
-  const text = String(script ?? "").trim()
+  const plan = planItems(planShots)
+  const text = String(script ?? "").trim() || boardSource(plan)
   if (!text) throw httpError("剧本为空，请先粘贴或导入剧本")
   if (text.length > maxScriptChars) {
     throw httpError(`剧本 ${text.length} 字，超过单次上限 ${maxScriptChars} 字，请分场次生成`, "SCRIPT_TOO_LONG", 413)
   }
   const axes = resolveAxes(rules, meta)
-  if (axes.budget.duration_conflict) throw httpError(axes.budget.duration_conflict, "VENDOR_DURATION_CONFLICT", 409)
+  if (!meta.assets_only && axes.budget.duration_conflict) throw httpError(axes.budget.duration_conflict, "VENDOR_DURATION_CONFLICT", 409)
   const languageBrief = buildLanguageBrief({
     genreIds: Array.isArray(meta.genres) ? meta.genres : [],
     styleId: meta.style || "",
   })
-  if (axes.vendors.length === 0) throw httpError("请至少勾选一个目标厂商")
-  if (axes.modalities.length === 0) throw httpError("请至少勾选一个生成模态")
+  if (!meta.assets_only && axes.vendors.length === 0) throw httpError("请至少勾选一个目标厂商")
+  if (!meta.assets_only && axes.modalities.length === 0) throw httpError("请至少勾选一个生成模态")
   const assetsModel = normalizeSelection(selectionAssets) || bridge.current()
   const shotsModel = normalizeSelection(selectionShots) || bridge.current()
   if (!assetsModel) throw httpError("请先给「分镜资产」选择模型", "LLM_NO_MODEL", 409)
@@ -188,7 +190,6 @@ export async function generateStoryboard({
   }
   const scenes = splitScenes(text)
   if (scenes.length === 0) throw httpError("剧本切分后没有场次")
-  const plan = planItems(planShots)
   const planMode = plan.length > 0
   const known = knownAssets ? normalizeKnownAssets(knownAssets) : null
   const preflightFindings = detectDeterministicFindings({
@@ -221,6 +222,7 @@ export async function generateStoryboard({
   }
 
   const assetBatches = buildAssetBatches(knownForAssets)
+  const missedScenes = []
   const extractedAll = { characters: [], scenes: [], props: [] }
   const collectAssets = (payload) => {
     const normalized = normalizeAssets(payload, locked, { known, worldDefaults: axes.worldDefaults })
@@ -244,7 +246,7 @@ export async function generateStoryboard({
       languageBrief,
       scene: {
         title: scenes.length > 1 ? `全篇 ${scenes.length} 个场次` : scenes[0]?.title || "全文",
-        text: scenes.map((scene) => scene.text).join("\n\n").slice(0, 12_000),
+        text: text,
       },
     })
     try {
@@ -274,7 +276,7 @@ export async function generateStoryboard({
           languageBrief,
           scene: {
             title: scenes.length > 1 ? `全篇 ${scenes.length} 个场次` : scenes[0]?.title || "全文",
-            text: scenes.map((scene) => scene.text).join("\n\n").slice(0, 12_000),
+            text: text,
           },
         })
         const payload = await bridge.completeJson({
@@ -302,7 +304,7 @@ export async function generateStoryboard({
         if (!item.prompt && item.name) missing.push({ kind, item })
       }
     }
-    for (const { kind, item } of missing.slice(0, 12)) {
+    for (const { kind, item } of missing) {
       if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
       try {
         const single = {
@@ -325,7 +327,7 @@ export async function generateStoryboard({
           languageBrief,
           scene: {
             title: scenes.length > 1 ? `全篇 ${scenes.length} 个场次` : scenes[0]?.title || "全文",
-            text: scenes.map((scene) => scene.text).join("\n\n").slice(0, 12_000),
+            text: text,
           },
         })
         const payload = await bridge.completeJson({
@@ -339,15 +341,12 @@ export async function generateStoryboard({
         const normalized = normalizeAssets(payload, locked, { known: single, worldDefaults: axes.worldDefaults })
         const found = (normalized[kind] ?? []).find((entry) => entry.name === item.name)
         if (found) {
-          item.prompt = found.prompt || item.prompt
-          if (found.anchors && found.anchors.length) item.anchors = found.anchors
-          if (found.ethnicity) item.ethnicity = found.ethnicity
-          if (found.cultural_style) item.cultural_style = found.cultural_style
-          if (found.lighting_tag) item.lighting_tag = found.lighting_tag
+          Object.assign(item, found, {id:item.id})
           if (item.prompt) notices.push(`补齐拆解实体「${item.name}」的资产提示词`)
         }
-      } catch {
-        // Keep the empty prompt; the shot stage can still reference the asset.
+      } catch (error) {
+        if (signal?.aborted) throw error
+        notices.push(`资产补齐失败：${item.name}`)
       }
     }
   }
@@ -362,16 +361,28 @@ export async function generateStoryboard({
     try {
       const knownOne = { characters: [{ name: character.name, description: character.description || "", ethnicity: character.ethnicity, cultural_style: character.cultural_style }], scenes: [], props: [] }
       const repairRequest = buildAssetPrompt({ rules, meta: { ...meta, production_findings: preflightFindings }, learned, existing: locked, known: knownOne, crewBrief, languageBrief, scene: { title: character.name, text } })
-      const repairedRaw = await bridge.completeJson({ selection: assetsModel, system: repairRequest.system, prompt: `${repairRequest.prompt}\n\n【质量修复】上次失败项：${character.prompt_quality.issues.join("；")}。只修复该人物英文资产提示词和单角度视图 views，必须通过机器校验，不得用中文填prompt_en。`, signal, maxTokens: 4096, label: `资产质量修复 · ${character.name}` })
+      const repairedRaw = await bridge.completeJson({ selection: assetsModel, system: repairRequest.system, prompt: `${repairRequest.prompt}\n\n【质量修复】上次失败项：${(character.prompt_quality?.issues || ["缺少已校验的定妆资料"]).join("；")}。只修复该人物英文资产提示词和单角度视图 views，必须通过机器校验，不得用中文填prompt_en。`, signal, maxTokens: 4096, label: `资产质量修复 · ${character.name}` })
       const repaired = normalizeAssets(repairedRaw, locked, { known: knownOne, worldDefaults: axes.worldDefaults }).characters.find((item) => item.name === character.name)
       if (repaired?.prompt_quality?.valid) Object.assign(character, repaired, { id: character.id })
-      else assetQualityFailures.push({ asset_id: character.id, name: character.name, issues: repaired?.prompt_quality?.issues || character.prompt_quality.issues })
-    } catch (error) { assetQualityFailures.push({ asset_id: character.id, name: character.name, issues: [...character.prompt_quality.issues, String(error?.message || error)] }) }
+      else assetQualityFailures.push({ asset_id: character.id, name: character.name, issues: repaired?.prompt_quality?.issues || (character.prompt_quality?.issues || ["缺少已校验的定妆资料"]) })
+    } catch (error) { if (signal?.aborted) throw error; assetQualityFailures.push({ asset_id: character.id, name: character.name, issues: [...(character.prompt_quality?.issues || ["缺少已校验的定妆资料"]), String(error?.message || error)] }) }
   }
   if (assetQualityFailures.length) {
     const rejected = new Set(assetQualityFailures.map((item) => item.asset_id))
     assets.characters = (assets.characters || []).map((item) => rejected.has(item.id) ? { ...item, prompt: "", prompt_quality: { ...(item.prompt_quality || {}), valid: false, deliverable: false } } : item)
     notices.push(...assetQualityFailures.map((item) => `人物资产「${item.name}」质量复修失败，已移出正式资产，中文提示词不得顶替：${item.issues.join("；")}`))
+  }
+  for (const kind of ["scenes", "props"]) {
+    for (const item of assets[kind]) {
+      if (item.prompt && item.prompt_quality?.valid !== false) continue
+      const issues = item.prompt_quality?.issues || ["资产缺失或未通过校验"]
+      assetQualityFailures.push({asset_id:item.id, name:item.name, kind, issues})
+      notices.push(`待补资产：${item.name}（${issues.join("；")}）`)
+    }
+  }
+  if (meta.assets_only === true) {
+    const count = assets.characters.length + assets.scenes.length + assets.props.length
+    return {assets, notices, asset_quality_failures:assetQualityFailures, generation_status: !count ? "failed" : assetQualityFailures.length ? "blocked" : "draft"}
   }
   const shots = []
   const persistPartial = async () => {
@@ -414,6 +425,7 @@ export async function generateStoryboard({
         axes,
         assets,
         plan: batch,
+        previous: shots.at(-1),
         startAt: cursor,
         shotOffset: shots.length,
       })
@@ -488,6 +500,8 @@ export async function generateStoryboard({
             label: `分镜 · ${scene.title} · 单镜降级`,
           })
         } catch (retryError) {
+          if (signal?.aborted) throw retryError
+          missedScenes.push(scene.title)
           notices.push(`场次「${scene.title}」单镜重试仍失败，已跳过：${retryError?.message ?? retryError}`)
           continue
         }
@@ -501,15 +515,17 @@ export async function generateStoryboard({
       if (typeof store.recordMetric === "function") {
         store.recordMetric({ project_id: draftId, stage: "shots", status: normalized.shots.length ? "completed" : "empty", vendor: axes.vendors.map((item) => item.id).join(","), genre: axes.genres.map((item) => item.id).join(","), modality: axes.modalities.join(","), input_chars: request.prompt.length, output_chars: JSON.stringify(payload).length, elapsed_ms: Date.now() - stageStartedAt, retries: 0 })
       }
-      cursor = normalized.endAt
       notices.push(...normalized.notices)
-      const vendorFailures = normalized.shots.flatMap((shot) => shot.compilation_reports || []).filter((report) => report.retry_required || report.status === "failed")
+      const vendorFailures = normalized.shots.flatMap((shot) => shot.compilation_reports || []).filter(report => !report.requires_translation && report.errors?.some(msg => /时长超限|动作预算|台词时长超载|duration_sec .*outside/.test(msg)))
       if (vendorFailures.length) {
         const retryRequest = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: Math.min(maxShotsPerScene, normalized.shots.length * 2), crewBrief, languageBrief })
         try {
           const retryPayload = await bridge.completeJson({ selection: shotsModel, system: retryRequest.system, prompt: `${retryRequest.prompt}\n\n【强制超限返工】上一轮发现模型时长硬上限冲突：${JSON.stringify(vendorFailures.map((item) => ({ shot_id: item.shot_id, vendor: item.vendor_id, modality: item.modality, remedies: item.remedies, errors: item.errors })))}。请将超限动作链拆成两个shot_id连续的新镜，分别提供Shot IR（action_sequence起势/物理过程/落点、start_state/end_state）及本次选定slot的提示词。禁止将duration_sec压到模型上限伪装通过。`, signal, maxTokens: 12288, label: `分镜 · ${scene.title} · 时长拆镜返工` })
           const retried = normalizeShots(retryPayload?.shots ?? retryPayload, { axes, assets, startAt: cursor, shotOffset: shots.length })
-          const stillFailed = retried.shots.flatMap((shot) => shot.compilation_reports || []).some((report) => report.status !== "success")
+          const dialogue = rows => rows.map(row => row.dialogue || "").join("").replace(/\s/g, "")
+          const stillFailed = !retried.shots.length || dialogue(normalized.shots) !== dialogue(retried.shots)
+            || normalized.shots.some(old => old.event_id && !retried.shots.some(row => row.event_id === old.event_id))
+            || retried.shots.flatMap((shot) => shot.compilation_reports || []).some((report) => report.status !== "success")
           if (stillFailed) {
             notices.push(`场次「${scene.title}」超限拆镜返工仍未通过，镜头已阻断正式交付`)
             for (const shot of normalized.shots) shot.generation_status = "blocked"
@@ -519,10 +535,13 @@ export async function generateStoryboard({
             notices.push("超限镜头已拆镜重试并通过厂商能力检查")
           }
         } catch (retryError) {
+          if (signal?.aborted) throw retryError
           notices.push(`场次「${scene.title}」超限拆镜返工失败：${retryError?.message || retryError}`)
           for (const shot of normalized.shots) shot.generation_status = "blocked"
         }
       }
+      cursor = normalized.endAt
+      if (!normalized.shots.length) missedScenes.push(scene.title)
       for (const shot of normalized.shots) {
         shots.push(shot)
         onEvent({ type: "shot", shot, scene: scene.title, sceneIndex: index, total: scenes.length })
@@ -534,11 +553,15 @@ export async function generateStoryboard({
     }
   }
 
+  const blockedShots = shots.filter(shot => shot.generation_status === "blocked")
+  const status = !shots.length ? "failed" : assetQualityFailures.length || blockedShots.length === shots.length ? "blocked"
+    : missedScenes.length || blockedShots.length ? "partial" : "draft"
+  if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
   const project = await store.saveProject({
     id: draftId,
     title: meta.title,
     script: text,
-    meta: { ...meta, partial: false, blocked_shots: shots.filter((shot) => shot.generation_status === 'blocked').map((shot) => shot.shot_id_stable || shot.shot_id), compiler_reports: shots.flatMap((shot) => shot.compilation_reports || []), retry_pending: shots.flatMap((shot) => shot.retry_plan || []), asset_quality_failures: assetQualityFailures },
+    meta: { ...meta, partial: status !== "draft", missed_scenes:missedScenes, generation_status:status, blocked_shots: shots.filter((shot) => shot.generation_status === 'blocked').map((shot) => shot.shot_id_stable || shot.shot_id), compiler_reports: shots.flatMap((shot) => shot.compilation_reports || []), retry_pending: shots.flatMap((shot) => shot.retry_plan || []), asset_quality_failures: assetQualityFailures },
     assets,
     shots,
   })
@@ -556,12 +579,11 @@ export async function generateStoryboard({
     }
   if (audit?.save) await audit.save({ stage: "continuity", text: continuityText, audit: constraintAudit })
   onEvent({ type: "constraint-audit", audit: constraintAudit })
-  const blockedShots = shots.filter((shot) => shot.generation_status === "blocked")
   const result = {
     project,
     assets,
     shots,
-    generation_status: blockedShots.length ? (blockedShots.length === shots.length ? "blocked" : "partial") : "draft",
+    generation_status: status,
     blocked_shots: blockedShots.map((shot) => ({ shot_id: shot.shot_id, stable_id: shot.shot_id_stable, retry_plan: shot.retry_plan })),
     constraint_preflight: preflightFindings,
     constraint_audit: constraintAudit,
@@ -610,7 +632,7 @@ export async function redrawStoryboardShot({
     maxTokens: 3072,
     label: "局部重绘",
   })
-  return normalizeSingleShot(payload, { axes, assets, previous, next })
+  return normalizeSingleShot(payload, { axes, assets, previous, next, shot })
 }
 
 /** Distil one prompt sample into reusable genes, shared by route and tool. */
@@ -673,7 +695,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       return
     }
   const requestedPath = String(req.url || "").slice(PREFIX.length).split("?")[0]
-  const localOnly = ["/recommend", "/choose-vendor", "/project/migration", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision", "/keyframes/reference"].includes(requestedPath)
+  const localOnly = ["/prompt-pack", "/prepare", "/recommend", "/choose-vendor", "/project/migration", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision", "/keyframes/reference"].includes(requestedPath)
   if (!bridge && !String(req.url || "").startsWith(`${PREFIX}/audit`) && !localOnly) {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
@@ -726,7 +748,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         const result = recommendVendorProfiles(body.shot, {
           modality,
           aspect: body.aspect || body.shot.aspect_ratio || "9:16",
-          deliveryKind: body.delivery_kind || body.deliveryKind || "api_request_package",
+          deliveryKind: body.delivery_kind || body.deliveryKind || "prompt_text",
           audioMode: body.audio_mode || body.shot.audio_mode || "native_sync",
           previousProfile: body.previous_profile || "",
           assets: body.assets || EMPTY_ASSETS,
@@ -809,6 +831,15 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return
       }
       const body = await readJsonBody(req, path==="/keyframes/reference" ? 12*1024*1024 : MAX_BODY_BYTES)
+      if (path === "/prompt-pack") {
+        if (!Array.isArray(body?.shots) || !body.shots.length) throw httpError("没有可导出的镜头")
+        return sendJson(res, 200, {ok:true, result:buildBoardPack(body)})
+      }
+      if (path === "/prepare") {
+        const run = () => prepareMaterials({bridge,rules,generateStoryboard,request:body,signal:controller.signal})
+        const result = bridge?.withContext ? await bridge.withContext({stage:"preproduction"}, run) : await run()
+        return sendJson(res, 200, {ok:true,result})
+      }
       if (path === "/rewrite-prompts") {
         const projectId = String(body?.project_id || body?.id || "")
         if (!projectId) throw httpError("project_id is required", "BAD_REQUEST", 400)
@@ -866,6 +897,12 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return sendJson(res,200,{ok:true,result:{shot,frame_images:updated.frame_images || []}})
       }
       if (path === "/keyframes/generate") {
+        // Host opt-in AND a separate explicit operation. Never called by the text pipeline.
+        if (config.enableMediaExtensions !== true || body?.confirm_media_generation !== true) {
+          throw httpError("默认仅交付前置资料；媒体扩展须由宿主启用并单独确认。", "PREPRODUCTION_ONLY", 410)
+        }
+        const { generateFrameImage } = await import("./storyboard/frame-image-generator.mjs")
+
         const projectId = String(body?.project_id || "")
         const shotId = String(body?.shot_id || "")
         const boundary = String(body?.boundary || "")
@@ -1058,12 +1095,13 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         if (!shot) throw httpError(`shot ${shotId} not found`, "NOT_FOUND", 404)
         const compileOptions = {
           vendor: profileId,
+          prevShot: project.shots[project.shots.indexOf(shot)-1], toneStyle:project.meta?.tone_style,
           modality: body.modality || shot.ai_mode || shot.modality || "",
           aspect: body.aspect || project.meta?.aspect_ratio || "9:16",
           audioMode: body.audio_mode || shot.audio_mode || "native_sync",
           assets: project.assets || EMPTY_ASSETS,
         }
-        const deliveryKind = body.delivery_kind ?? "api_request_package"
+        const deliveryKind = body.delivery_kind ?? "prompt_text"
         const compilation = compileCachedShot(shot, { ...compileOptions, projectId, deliveryKind, frameImages: project.frame_images,
           compilationStore: store, onCompile: metric => store.recordMetric?.({ ...metric, compile_failed: metric.status === "failed" }) })
         if (compilation.status !== "success" || (deliveryKind !== "prompt_text" && compilation.preflight?.ok !== true)) {
@@ -1080,7 +1118,8 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         const nextShots = (project.shots || []).map((item) => String(item.shot_id || item.id) === shotId
           ? {
             ...item,
-            selected_vendor_profile: profileId, selected_delivery_kind: deliveryKind,
+            selected_vendor_profile: profileId, selected_delivery_kind: deliveryKind, selected_modality: compilation.modality,
+            prompts:{...item.prompts,[compilation.modality]:{...item.prompts?.[compilation.modality],[profileId]:compilation.compiled_prompt}},
             vendor_choice_reason: decision === "override" ? reason : "recommended",
             compilation_reports: [...(item.compilation_reports || []).filter((entry) => entry.vendor_id !== profileId || entry.modality !== compilation.modality), compilation],
             compiled_prompts: { ...(item.compiled_prompts || {}), [compilation.modality]: { ...(item.compiled_prompts?.[compilation.modality] || {}), [profileId]: compilation } },

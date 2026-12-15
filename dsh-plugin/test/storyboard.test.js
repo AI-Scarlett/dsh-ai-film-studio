@@ -86,7 +86,7 @@ test("asset prompt English quality fails closed without requiring five views", (
   assert.equal(character.prompt, "")
   assert.equal(character.prompt_zh_withheld, "中文提示")
   assert.equal(character.prompt_en, "")
-  assert.ok(character.prompt_quality.issues.some((item) => item.includes("word count")))
+  assert.ok(character.prompt_quality.issues.some((item) => item.includes("anatomy anchors")))
   assert.ok(!character.prompt_quality.issues.some((item) => item.includes("multiview")))
 })
 

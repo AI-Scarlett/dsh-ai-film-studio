@@ -160,10 +160,10 @@ window.__ModuleLoader__.load({
         // The project shot row can be a lean copy of the director's breakdown.
         // Pull the 04 fields (purpose/blocking/size/editing/audio) back from the
         // report so the plan keeps the director's intent.
-        const byId = new Map(reportShots.map((shot) => [String(shot.id || shot.shot_id || shot.name), shot]))
+        const byId = new Map(reportShots.map((shot) => [String(shot.shot_id ?? shot.id ?? shot.name), shot]))
         const keep = ["narrative_purpose", "blocking_summary", "shot_size_intent", "editing_transition", "audio_mood", "tone", "speech_rate"]
         return marked.map((shot) => {
-          const extra = byId.get(String(shot.id || shot.shot_id || shot.name))
+          const extra = byId.get(String(shot.shot_id ?? shot.id ?? shot.name))
           if (!extra) return shot
           const merged = { ...extra, ...shot }
           for (const key of keep) {
@@ -177,9 +177,12 @@ window.__ModuleLoader__.load({
 
     /** `mm:ss` / `hh:mm:ss` to seconds, or null. */
     function secondsFromRange(value) {
-      const parts = String(value || "").split("-").pop().trim().split(":")
-      if (parts.length === 0 || parts.some((part) => part === "" || Number.isNaN(Number(part)))) return null
-      return parts.reduce((total, part) => total * 60 + Number(part), 0)
+      const times = String(value || "").split(/[-–—~至]/).map(stamp => {
+        const parts = stamp.trim().split(":")
+        if (parts.some(part => !/^\d+(?:\.\d+)?$/.test(part))) return NaN
+        return parts.reduce((total, part) => total * 60 + Number(part), 0)
+      })
+      return times.length === 2 ? times[1] - times[0] : times[0]
     }
 
     function parseDurationInteger(value) {
@@ -200,15 +203,21 @@ window.__ModuleLoader__.load({
       const explicitDuration = parseDurationInteger(shot && (shot.duration_sec ?? shot.duration_seconds))
       const duration = Number.isFinite(explicitDuration) && explicitDuration > 0
         ? explicitDuration
-        : (Math.round(secondsFromRange(timeRange) || 0) || 4)
+        : Math.round(secondsFromRange(timeRange))
+      const id = String(shot?.shot_id ?? shot?.id ?? `plan_${index + 1}`)
+      const { parameters, versions, prompts, compiled_prompts, compilation_reports, prompt_rewrite, ...fields } = shot
       return {
-        id: String((shot && (shot.id || shot.shot_id)) || `plan_${index + 1}`),
+        ...fields,
+        id: shot.id ?? id,
+        shot_id: id,
         name: String((shot && shot.name) || `镜头 ${index + 1}`),
         time_range: timeRange,
-        duration_sec: Math.max(1, Math.round(duration)),
-        camera: String((shot && (shot.camera || shot.shot_size)) || attributes["景别"] || ""),
+        duration_sec: duration > 0 ? duration : undefined,
+        camera: String(shot.camera || shot.camera_movement || attributes["运镜"] || ""),
         action: String((shot && (shot.action || shot.description)) || attributes["动作"] || ""),
-        dialogue: String((shot && shot.dialogue) || attributes["对白"] || ""),
+        dialogue: shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue ?? attributes["对白"] ?? "",
+        dialogue_speaker: shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker || undefined,
+        dialogue_mode: shot.dialogue_mode || shot.dialogue?.mode || undefined,
         scene: String((shot && shot.scene) || ""),
         scene_id: String((shot && (shot.scene_id || shot.scene)) || attributes["场景ID"] || ""),
         shot_size: String((shot && (shot.shot_size || shot.shot_size_intent)) || attributes["景别"] || ""),
@@ -225,7 +234,7 @@ window.__ModuleLoader__.load({
         lighting: String((shot && shot.lighting) || attributes["光影"] || ""),
         transition: (shot && (shot.transition || shot.editing_transition)) || attributes["转场"] || "",
         ai_mode: String((shot && (shot.ai_mode || shot.pipeline_mode)) || attributes["AI方式"] || ""),
-        connect_prev: Boolean(shot && (shot.connect_prev ?? index > 0)),
+        connect_prev: shot.connect_prev === true || shot.connect_prev === "true" || shot.connect_prev === 1,
         narrative_purpose: String((shot && shot.narrative_purpose) || attributes["叙事目的"] || ""),
         blocking_summary: String((shot && shot.blocking_summary) || ""),
         shot_size_intent: String((shot && shot.shot_size_intent) || ""),
@@ -277,19 +286,6 @@ window.__ModuleLoader__.load({
         world_defaults: worldDefaults,
         report,
       }
-    }
-
-    /** First usable per-vendor prompt of a Storyboard lab shot. */
-    function firstShotPrompt(shot) {
-      const prompts = (shot && shot.prompts) || {}
-      for (const modality of ["t2v", "i2v", "v2v"]) {
-        const bucket = prompts[modality]
-        if (!bucket || typeof bucket !== "object") continue
-        for (const value of Object.values(bucket)) {
-          if (typeof value === "string" && value.trim()) return value.trim()
-        }
-      }
-      return ""
     }
 
     /** Pipeline state derived from project data and the Storyboard lab summaries. */
@@ -1716,6 +1712,7 @@ window.__ModuleLoader__.load({
       const [decompAudio, setDecompAudio] = useState("native_sync")
       const [decompVendor, setDecompVendor] = useState("")
       const [decompModality, setDecompModality] = useState("t2v")
+      const decompTarget = promptProfile(decompRules, decompVendor, decompModality)
       const projectId = project ? project.project_id : ""
       const loadedKey = useRef("")
 
@@ -1731,8 +1728,10 @@ window.__ModuleLoader__.load({
           setDecompShotDuration((current) => current !== "auto" ? current : (stored.duration_budget || "auto"))
           setDecompAspect((current) => stored.aspect_ratio || current)
           setDecompAudio((current) => stored.audio_mode || current)
-          setDecompVendor((current) => (nextRules?.vendors || []).find(v=>v.deliverable && v.id===stored.vendors?.[0])?.id || nextRules?.vendors?.find(v=>v.deliverable)?.id || "")
-          setDecompModality((current) => stored.modalities?.[0] || "t2v")
+          const target = promptProfile(nextRules, stored.vendors?.[0], stored.modalities?.[0])
+          setDecompVendor(target.profile?.id || "")
+          setDecompModality(target.modality)
+          if (target.profile?.supports_audio === false) setDecompAudio("silent_for_dubbing")
         }).catch(() => { if (!cancelled) setDecompRules(null) })
         return () => { cancelled = true }
       }, [])
@@ -1740,16 +1739,18 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!decompRules) return
         saveWorkbenchMeta({
+          settingsProjectId: projectId,
           genres: decompGenre ? [decompGenre] : [],
           style: decompStyle,
           duration_budget: decompShotDuration,
-          duration_max: 20,
+          duration_max: null,
+          delivery_kind: "prompt_text",
           aspect_ratio: decompAspect,
           audio_mode: decompAudio,
           vendors: decompVendor ? [decompVendor] : [],
           modalities: decompModality ? [decompModality] : [],
         })
-      }, [decompRules, decompGenre, decompStyle, decompShotDuration, decompAspect, decompAudio, decompVendor, decompModality])
+      }, [projectId, decompRules, decompGenre, decompStyle, decompShotDuration, decompAspect, decompAudio, decompVendor, decompModality])
 
       // Prefill from the latest version; the approved body is the canonical input.
       useEffect(() => {
@@ -1868,6 +1869,11 @@ window.__ModuleLoader__.load({
             genres: decompGenre ? [decompGenre] : [],
             style: decompStyle || "",
             duration_budget: decompShotDuration || "auto",
+            vendors: decompVendor ? [decompVendor] : [],
+            modalities: decompModality ? [decompModality] : [],
+            aspect_ratio: decompAspect,
+            audio_mode: decompAudio,
+            delivery_kind: "prompt_text",
             world_defaults: project?.world_defaults || undefined,
             costumes: project?.costumes || [],
             model: decompModel,
@@ -2055,20 +2061,26 @@ window.__ModuleLoader__.load({
             h("select", {
               className: "fs-select",
               value: decompAudio,
+              disabled: decompTarget.profile?.supports_audio === false,
               onChange: (event) => setDecompAudio(event.target.value),
             }, (decompRules?.audioModes || []).map((item) => h("option", { key: item.id, value: item.id }, item.zh || item.id)))),
-          h(Field, { label: t("workbench.vendors") },
+          h(Field, { label: t("workbench.vendors"), hint: decompTarget.seconds ? `${decompTarget.seconds} s` : "" },
             h("select", {
               className: "fs-select",
               value: decompVendor,
-              onChange: (event) => setDecompVendor(event.target.value),
-            }, (decompRules?.vendors || []).map((item) => h("option", { key: item.id, value: item.id }, (item.zh || item.id)+" · "+item.status_badge)))),
+              onChange: (event) => {
+                const target = promptProfile(decompRules, event.target.value, decompModality)
+                setDecompVendor(event.target.value)
+                setDecompModality(target.modality)
+                if (target.profile?.supports_audio === false) setDecompAudio("silent_for_dubbing")
+              },
+            }, (decompRules?.vendors || []).map((item) => h("option", { key: item.id, value: item.id }, `${item.zh || item.en} · ${item.id}`)))),
           h(Field, { label: t("workbench.modalities") },
             h("select", {
               className: "fs-select",
               value: decompModality,
               onChange: (event) => setDecompModality(event.target.value),
-            }, (decompRules?.modalities || []).map((item) => h("option", { key: item.id, value: item.id }, item.zh || item.id))))),
+            }, decompTarget.modes.map((item) => h("option", { key: item.id, value: item.id }, item.zh || item.id))))),
         latest
           ? h(Field, { label: t("analysis.decompScript"), hint: approved ? t("extract.readonly") : null },
             h("textarea", {
@@ -2546,8 +2558,136 @@ window.__ModuleLoader__.load({
           : null)
     }
 
+    const PREP_STAGES = ["story", "screenplay", "breakdown", "plan", "assets", "prompts"]
+    const MEDIA_PROFILES = {
+      image: ["通用", "GPT Image", "Seedream", "Nano Banana", "FLUX", "Midjourney", "SDXL"],
+      audio: ["通用", "ElevenLabs", "MiniMax Audio", "Fish Audio", "CosyVoice"],
+      music: ["通用", "Suno", "Udio"],
+    }
+
+    // State lives on StudioPage, not in localStorage: changing tabs preserves
+    // draft and in-flight work, without persisting pasted material to disk.
+    function PreparationDesk({ studio, state, setState }) {
+      const { t, modelCatalog, project, modelSettings } = studio
+      const { stage, input, busy, result, error } = state
+      const [rules, setRules] = useState(null)
+      const [bootstrapError, setBootstrapError] = useState("")
+      useEffect(() => {
+        let stopped = false
+        apiStoryboardBootstrap().then(data => {
+          if (!stopped) setRules(data.rules)
+        }).catch(err => { if (!stopped) setBootstrapError(err.message) })
+        return () => { stopped = true }
+      }, [])
+      const patch = values => setState(prev => ({ ...prev, ...values }))
+      const edit = values => patch({ ...values, result: null, error: "" })
+      const models = allModelOptions(modelCatalog)
+      const defaultWriter = ({ story: modelSettings.narrative, screenplay: modelSettings.writer,
+        breakdown: modelSettings.decompose, assets: modelSettings.assets })[stage] || modelSettings.shots || modelCatalog?.default
+      const writer = models.find(item => item.key === (state.writer || selectionKey(defaultWriter))) || models[0]
+      const video = stage !== "story" && stage !== "screenplay"
+      const { profile, modes, modality, seconds, max } = promptProfile(rules, state.vendor, state.mode)
+      const compare = ["plan", "prompts"].includes(stage)
+      const alternatives = (rules?.vendors || []).filter(p => p.id !== profile?.id && p.modes?.includes(modality))
+      const selected = compare ? alternatives.filter(p => state.compare?.includes(p.id)) : []
+      const audio = profile?.supports_audio === false ? "silent_for_dubbing" : state.audio_mode
+      const options = (label, value, list, change, hint = "") => h(Field, { label, hint },
+        h("select", { className: "fs-select", "aria-label": label, value, disabled: busy,
+          onChange: e => change(e.target.value) }, list.map(([id, name]) => h("option", { key: id, value: id }, name))))
+      const preset = (field, list, label) => options(label, state[field], list.map(item => [item.id, item.zh || item.id]), value => edit({ [field]: value }))
+      const latest = latestScreenplay(project)
+      const projectShots = project?.shots?.length ? project.shots : latestBreakdownReport(project)?.shots
+      const importFile = async event => {
+        const file = event.target.files?.[0]
+        event.target.value = ""
+        if (!file) return
+        patch({ busy: true, error: "" })
+        try {
+          if (!/\.(?:txt|md|markdown|json)$/i.test(file.name) || file.size > 2 * 1024 * 1024) throw new Error(t("prepare.badFile"))
+          const text = await file.text()
+          if (/\.json$/i.test(file.name)) JSON.parse(text)
+          edit({ input: text })
+        } catch (err) { patch({ error: err.message }) } finally { patch({ busy: false }) }
+      }
+      const run = async () => {
+        patch({ busy: true, error: "", result: null })
+        try {
+          const source = parseStageInput(input)
+          const meta = { delivery_kind: "prompt_text" }
+          if (video) {
+            if (!profile || !modality) throw new Error(t("workbench.needVendors"))
+            Object.assign(meta, { vendors: [profile.id, ...selected.map(item => item.id)], modalities: [modality], aspect_ratio: state.aspect_ratio,
+              audio_mode: audio, duration_budget: "auto", image_model: state.image_model, audio_model: state.audio_model,
+              music_model: state.music_model, duration_max: null })
+            if (state.limit) {
+              const duration = Number(state.limit)
+              if (!Number.isInteger(duration) || duration < 1 || duration > max) throw new Error(`${t("workbench.durationMax")}: ${seconds}`)
+              meta.duration_max = duration
+            }
+          }
+          const next = await postStoryboard("/prepare", { stage, input: source, meta,
+            selection: writer?.selection || defaultWriter, polish: stage === "prompts" && state.polish })
+          if (!next?.body && !next?.markdown && !next?.shots?.length && !next?.assets && !next?.variants?.length && !next?.issues?.length) throw new Error(t("prepare.badResult"))
+          patch({ result: next })
+        } catch (err) { patch({ error: err.message }) } finally { patch({ busy: false }) }
+      }
+      const nextStage = PREP_STAGES[PREP_STAGES.indexOf(stage) + 1]
+      const handoff = stage => edit({ stage, input: JSON.stringify(result, null, 2) })
+      const save = (format, text, suffix = "") => {
+        const name = `${result.title || stage}${suffix}`.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 90)
+        if (!downloadText(`${name}.${format}`, text, format === "md" ? "text/markdown;charset=utf-8" : "application/json")) patch({ error: t("prepare.downloadError") })
+      }
+      const blocked = ["partial", "blocked", "failed", "aborted", "error"].includes(String(result?.status || "").toLowerCase())
+      const markdown = result?.markdown || (typeof result?.body === "string" ? result.body : "")
+      return h("div", { className: "fs-wrap" },
+        h(Card, { title: t("prepare.title"), subtitle: t("prepare.hint") },
+          h("div", { className: "fs-col" },
+            h("div", { className: "fs-form-grid" },
+              options(t("prepare.stage"), stage, PREP_STAGES.map(key => [key, t(`prepare.${key}`)]), value => edit({ stage: value })),
+              options(t("prepare.writer"), writer?.key || "", models.length ? models.map(item => [item.key, item.label]) : [["", selectionKey(defaultWriter) || t("ai.noModels")]], value => edit({ writer: value }))),
+            h("div", { className: "fs-row" },
+              h(Field, { label: t("prepare.import") }, h("input", { type: "file", accept: ".txt,.md,.markdown,.json", disabled: busy, onChange: importFile })),
+              latest?.body && h(Btn, { disabled: busy, onClick: () => edit({ input: latest.body, stage: "breakdown" }) }, t("prepare.useScript")),
+              projectShots?.length ? h(Btn, { disabled: busy, onClick: () => edit({ stage: "plan", input: JSON.stringify({ title: project.name,
+                shots: projectShots.map(planShotFrom), known: workbenchSeedFromProject(project).knownAssets }, null, 2) }) }, t("prepare.useShots")) : null),
+            h(Field, { label: t("prepare.input") }, h("textarea", { className: "fs-textarea fs-code", rows: 10, value: input,
+              disabled: busy, "aria-label": t("prepare.input"), onChange: e => edit({ input: e.target.value }) })),
+            video && (bootstrapError ? h("p", { className: "fs-error" }, bootstrapError) : !rules ? h(Spinner) : h("div", { className: "fs-form-grid" },
+              options(t("prepare.video"), profile?.id || "", (rules.vendors || []).map(item => [item.id, `${item.zh || item.en} · ${item.id}`]),
+                value => edit({ vendor: value, mode: "", limit: "", compare: [] }), seconds ? `${seconds} s` : ""),
+              options(t("workbench.modalities"), modality, modes.map(item => [item.id, item.zh || item.id]), value => edit({ mode: value, compare: [] })),
+              preset("aspect_ratio", rules.aspects || [], t("workbench.aspect")),
+              options(t("workbench.audio"), audio, (rules.audioModes || []).filter(item => profile?.supports_audio !== false || item.id === "silent_for_dubbing").map(item => [item.id, item.zh]), value => edit({ audio_mode: value })),
+              h(Field, { label: t("workbench.durationMax") }, h("input", { type: "number", min: 1, max, step: 1, className: "fs-input", value: state.limit,
+                placeholder: t("prepare.baseline"), disabled: busy, onChange: e => edit({ limit: e.target.value }) })),
+              ...Object.entries(MEDIA_PROFILES).map(([kind, names]) => options(t(`prepare.${kind}`), state[`${kind}_model`], names.map(name => [name, name]), value => edit({ [`${kind}_model`]: value }))))),
+            compare && alternatives.length > 0 && h("details", { className: "fs-details" },
+              h("summary", null, `${t("prepare.compare")} · ${selected.length}`),
+              h("div", { className: "fs-check-list" }, alternatives.map(item => h("label", { key: item.id, className: "fs-check" },
+                h("input", { type: "checkbox", checked: selected.includes(item), disabled: busy, onChange: e => edit({ compare: e.target.checked
+                  ? [...(state.compare || []), item.id] : state.compare.filter(id => id !== item.id) }) }), item.id)))),
+            stage === "prompts" && h("label", { className: "fs-check" }, h("input", { type: "checkbox", checked: state.polish, disabled: busy,
+              onChange: e => edit({ polish: e.target.checked }) }), t("prepare.polish")),
+            h("div", { className: "fs-row" }, h(Btn, { variant: "primary", onClick: run, disabled: busy || !input.trim() || (video && !modality) }, busy ? t("prepare.waiting") : t("prepare.run"))),
+            error && h("p", { role: "alert", className: "fs-error" }, error))),
+        result && h(Card, { title: result.title || t("prepare.result") },
+          h("div", { className: "fs-row" },
+            h(Badge, { tone: blocked ? "error" : toneForStatus(result.status) }, result.status || "draft"),
+            video && h(Badge, null, `${result.meta?.vendors?.join(" / ") || profile?.id} · ${result.meta?.modalities?.join(" / ") || modality}`),
+            markdown && h(Btn, { onClick: () => save("md", markdown) }, t("workbench.exportMd")),
+            h(Btn, { onClick: () => save("json", JSON.stringify(result, null, 2)) }, t("workbench.exportJson")),
+            !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
+            !blocked && stage === "prompts" && h(Btn, { onClick: () => handoff("plan") }, t("prepare.replan"))),
+          blocked && h("p", { className: "fs-warn" }, t("prepare.review")),
+          ...(Array.isArray(result.variants) ? result.variants : []).filter(v => v.markdown).map(v => h(Btn, { key: `${v.vendor}-${v.modality}`,
+            onClick: () => save("md", v.markdown, `_${v.vendor}_${v.modality}`) }, `${t("prepare.exportVariant")} · ${v.vendor} · ${v.modality}`)),
+          result.issues?.length ? h(Pre, { value: result.issues }) : null,
+          h(Pre, { value: markdown || result }),
+          markdown && h("details", { className: "fs-details" }, h("summary", null, t("viewRaw")), h(Pre, { value: result }))))
+    }
+
     function WorkbenchSection({ studio, stageTab = "setup" }) {
-      const { t, notify, modelSettings, goTab, project, storyboardProjects, refreshStoryboardProjects } = studio
+      const { t, notify, modelSettings, goTab, project, storyboardProjects, refreshStoryboardProjects, setConstraintAudit, setConstraintAudits } = studio
       const [bootstrap, setBootstrap] = useState(null)
       const [meta, setMeta] = useState(null)
       const [script, setScript] = useState("")
@@ -2556,7 +2696,7 @@ window.__ModuleLoader__.load({
       const [assets, setAssets] = useState(null)
       const [shots, setShots] = useState([])
       const [frameImages, setFrameImages] = useState([])
-      const [frameBusy, setFrameBusy] = useState("")
+      const [exportBusy, setExportBusy] = useState(false)
       const [frameDecisionBusy, setFrameDecisionBusy] = useState("")
       const [frameDecisionNotes, setFrameDecisionNotes] = useState({})
       const [notices, setNotices] = useState([])
@@ -2628,23 +2768,19 @@ window.__ModuleLoader__.load({
               ? stored.genres.find((id) => (rules.genres || []).some((item) => item.id === id))
               : ""
             const storedStyle = (rules.styles || []).some((item) => item.id === stored.style) ? stored.style : ""
-            const storedVendors = Array.isArray(stored.vendors)
-              ? stored.vendors.filter((id) => (rules.vendors || []).some((item) => item.id === id && item.deliverable))
-              : []
-            const storedModalities = Array.isArray(stored.modalities)
-              ? stored.modalities.filter((id) => ["t2v", "i2v", "v2v"].includes(id))
-              : []
+            const target = promptProfile(rules, stored.vendors?.[0], stored.modalities?.[0])
             setMeta({
               genres: [storedGenre || preferredRuleId(rules.genres, DEFAULT_GENRE_KEY)].filter(Boolean),
               style: storedStyle || preferredRuleId(rules.styles, DEFAULT_STYLE_KEY),
               duration_budget: stored.duration_budget || "auto",
-              duration_max: Math.max(1, Math.min(20, Math.round(Number(stored.duration_max) || 20))),
+              duration_max: null,
+              delivery_kind: "prompt_text",
               aspect_ratio: stored.aspect_ratio || "9:16",
               // Keep dialogue/monologue by default; silent_for_dubbing is an
               // explicit choice, not the default for a script with lines.
-              audio_mode: stored.audio_mode || "native_sync",
-              vendors: storedVendors.length ? storedVendors : (rules.vendors || []).filter(v=>v.deliverable).slice(0, 1).map((vendor) => vendor.id),
-              modalities: storedModalities.length ? storedModalities : ["t2v", "i2v"],
+              audio_mode: target.profile?.supports_audio === false ? "silent_for_dubbing" : stored.audio_mode || "native_sync",
+              vendors: target.profile ? [target.profile.id] : [],
+              modalities: target.modality ? [target.modality] : [],
               world_defaults: stored.world_defaults || { ethnicity: "", cultural_style: "" },
               production_findings: Array.isArray(project?.analysis_reports?.at(-1)?.constraint_preflight?.findings) ? project.analysis_reports.at(-1).constraint_preflight.findings : [],
               constraintModel: modelSettings.constraint || modelSettings.decompose || modelSettings.shots || null,
@@ -2679,29 +2815,34 @@ window.__ModuleLoader__.load({
               const seed = workbenchSeedFromProject(project)
               setProjectId(stored.id || "")
               setTitle(stored.title || "")
-              setScript(stored.script || "")
+              setScript(seed.script || stored.script || "")
               if (stored.meta || (seed.world_defaults && (seed.world_defaults.ethnicity || seed.world_defaults.cultural_style))) {
                 const storedWorld = stored.meta?.world_defaults
                 const effectiveWorld = (storedWorld && (storedWorld.ethnicity || storedWorld.cultural_style))
                   ? storedWorld
                   : seed.world_defaults
+                const currentSelection = loadWorkbenchMeta().settingsProjectId === project.project_id
                 setMeta((current) => ({
-                  ...(current || {}),
-                  ...(stored.meta || {}),
+                  ...current,
+                  ...stored.meta,
+                  ...(currentSelection ? current : {}),
+                  delivery_kind: "prompt_text",
                   ...(effectiveWorld && (effectiveWorld.ethnicity || effectiveWorld.cultural_style) ? { world_defaults: effectiveWorld } : {}),
                 }))
                 if (stored.meta) rememberDuration(stored.meta)
               }
               setAssets(stored.assets || null)
-              setShots(Array.isArray(stored.shots) ? stored.shots : [])
-              setFrameImages(Array.isArray(stored.frame_images) ? stored.frame_images : [])
+              const changed = seed.script && stored.script && seed.script.trim() !== stored.script.trim()
+              setShots(!changed && Array.isArray(stored.shots) ? stored.shots : [])
+              setFrameImages(!changed && Array.isArray(stored.frame_images) ? stored.frame_images : [])
+              if (changed) { setAssets(null); setProjectId("") }
               setNotices([])
-              setError("")
+              setError(changed ? "剧本已变化，旧版分镜未自动套用。请按新版重新生成。" : "")
               setKnownAssets(seed.knownAssets)
               setPlanShots(seed.planShots)
               setBackfilled(false)
             })
-            .catch(() => { /* a broken record falls back to project sync */ })
+            .catch(failure => { if (!cancelled) setError(failure.message) })
           return () => { cancelled = true }
         }
         const seed = workbenchSeedFromProject(project)
@@ -2726,6 +2867,7 @@ window.__ModuleLoader__.load({
       }
 
       const rules = bootstrap.rules || {}
+      const target = promptProfile(rules, meta.vendors?.[0], meta.modalities?.[0])
       const assetsModel = modelSettings.assets || modelSettings.optimize || bootstrap.selection || null
       const shotsModel = modelSettings.shots || modelSettings.optimize || bootstrap.selection || null
       const redrawModel = modelSettings.redraw || shotsModel
@@ -2759,8 +2901,9 @@ window.__ModuleLoader__.load({
       }
       const payloadMeta = (sourceMeta = meta) => ({
         ...(sourceMeta || {}),
-        filmProjectId: project ? project.project_id : ((sourceMeta || {}).filmProjectId || undefined),
-        filmProjectName: project ? project.name : ((sourceMeta || {}).filmProjectName || undefined),
+        delivery_kind: "prompt_text",
+        filmProjectId: sourceMeta.filmProjectId || project?.project_id,
+        filmProjectName: sourceMeta.filmProjectName || project?.name,
       })
       const currentPayload = () => ({ title: title.trim(), script, meta: payloadMeta(), assets, shots })
       const fileBase = () => (title.trim() || "storyboard").replace(/[\\/:*?"<>|]/g, "_")
@@ -2796,7 +2939,7 @@ window.__ModuleLoader__.load({
           setTitle(stored.title || "")
           setScript(stored.script || "")
           if (stored.meta) {
-            setMeta((current) => ({ ...(current || {}), ...stored.meta }))
+            setMeta((current) => ({ ...(current || {}), ...stored.meta, delivery_kind: "prompt_text", filmProjectId: stored.meta.filmProjectId || "" }))
             rememberDuration(stored.meta)
           }
           setAssets(stored.assets || null)
@@ -2819,7 +2962,7 @@ window.__ModuleLoader__.load({
         }
       }
       const saveProject = async () => {
-        if (!script.trim()) {
+        if (!script.trim() && !shots.length) {
           notify("error", t("workbench.needScript"))
           return
         }
@@ -2851,44 +2994,29 @@ window.__ModuleLoader__.load({
         }
       }
       const exportJson = () => {
-        if (!script.trim()) {
+        if (!script.trim() && !shots.length) {
           notify("error", t("workbench.needScript"))
           return
         }
         downloadText(`${fileBase()}.json`, JSON.stringify({ id: projectId || undefined, ...currentPayload() }, null, 2))
       }
-      const exportMarkdown = () => {
-        if (!script.trim()) {
-          notify("error", t("workbench.needScript"))
-          return
-        }
-        const lines = [`# ${title.trim() || "分镜工坊"}`, "", `## ${t("workbench.script")}`, script, "", `## ${t("workbench.assets")}`]
-        const groups = [["characters", t("workbench.characters")], ["scenes", t("workbench.scenes")], ["props", t("workbench.props")]]
-        for (const [kind, label] of groups) {
-          const list = assets ? assets[kind] || [] : []
-          lines.push(`### ${label}`)
-          for (const asset of list) lines.push(`- **${asset.name}**：${asset.prompt || ""}`)
-        }
-        lines.push("", `## ${t("workbench.shots")}`)
-        for (const shot of shots) {
-          lines.push(`### #${shot.shot_id} · ${shot.time_range}`, `- ${t("workbench.camera")}：${shot.camera}`)
-          lines.push(`- ${t("workbench.action")}：${shot.action}`)
-          if (shot.dialogue) lines.push(`- ${t("workbench.dialogue")}：${shot.dialogue}`)
-          if (shot.speech_seconds) {
-            lines.push(`- ${t("workbench.speechTiming", {
-              speech: shot.speech_seconds,
-              tone: shot.speech_tone || "—",
-              rate: shot.speech_rate || "—",
-              duration: shot.duration_sec,
-            })}${shot.timing_warning ? ` · ${t("workbench.timingShort")}` : ""}`)
-          }
-          for (const [modality, vendors] of Object.entries(shot.prompts || {})) {
-            for (const [vendor, text] of Object.entries(vendors)) lines.push(`- ${modality}/${vendor}：${text}`)
-          }
-          if (shot.negative_prompt) lines.push(`- ${t("workbench.negative")}：${shot.negative_prompt}`)
-          lines.push("")
-        }
-        downloadText(`${fileBase()}.md`, lines.join("\n"), "text/markdown")
+      const exportMarkdown = async () => {
+        setExportBusy(true)
+        try {
+          const vendors = new Set(shots.map(s => s.selected_vendor_profile || meta.vendors?.[0]))
+          const modes = new Set(shots.map(s => s.selected_modality || meta.modalities?.[0] || s.ai_mode))
+          if (vendors.size > 1 || modes.size > 1) throw new Error("镜头使用了不同模型或模态，请在独立生产中分模型导出。")
+          const [vendor] = vendors, [modality] = modes
+          if (!vendor || !modality || !shots.length) throw new Error(t("workbench.noPromptYet"))
+          const { markdown, structured } = await postStoryboard("/prompt-pack", {
+            title, meta: payloadMeta(), shots, assets, vendor, modality, delivery_kind: "prompt_text",
+          })
+          if (!markdown?.trim()) throw new Error(t("prepare.badResult"))
+          const draft = structured?.draft || structured?.format_check?.ok === false
+          const name = `${fileBase()}_${vendor}_${modality}_分镜提示词包${draft ? "_草稿" : ""}.md`.replace(/[\\/:*?"<>|]/g, "_")
+          if (!downloadText(name, markdown, "text/markdown;charset=utf-8")) throw new Error(t("prepare.downloadError"))
+          if (draft) notify("error", t("prepare.review"))
+        } catch (err) { notify("error", err.message) } finally { setExportBusy(false) }
       }
       const lockAsset = async (kind, asset) => {
         try {
@@ -2956,35 +3084,12 @@ window.__ModuleLoader__.load({
             selection: redrawModel,
           })
           setShots((current) => current.map((item, position) => (position === index ? result.shot : item)))
+          setBackfilled(false)
           notify("ok", t("workbench.redrew"))
         } catch (failure) {
           notify("error", failure.message)
         } finally {
           setRedrawing("")
-        }
-      }
-
-      const generateKeyframe = async (shot, boundary) => {
-        const shotKey = String(shot.shot_id || shot.id || "")
-        if (!projectId) {
-          notify("error", t("workbench.frameNeedSaved"))
-          return
-        }
-        const busyKey = `${shotKey}:${boundary}`
-        setFrameBusy(busyKey)
-        try {
-          const result = await postStoryboard("/keyframes/generate", {
-            project_id: projectId,
-            shot_id: shotKey,
-            boundary,
-          })
-          setFrameImages((current) => [...current.filter((item) => item.frame_id !== result.frame.frame_id), result.frame])
-          notify("ok", `${boundary === "start" ? t("workbench.frameStart") : t("workbench.frameEnd")}: ${shotKey}`)
-          if (refreshStoryboardProjects) void refreshStoryboardProjects()
-        } catch (failure) {
-          notify("error", failure.message || String(failure))
-        } finally {
-          setFrameBusy("")
         }
       }
 
@@ -3015,6 +3120,7 @@ window.__ModuleLoader__.load({
         setRecommending(key)
         try {
           const result = await postStoryboard("/recommend", {
+            delivery_kind: "prompt_text",
             project_id: projectId,
             shot,
             assets: assets || {},
@@ -3041,6 +3147,7 @@ window.__ModuleLoader__.load({
         }
         try {
           const result = await postStoryboard("/choose-vendor", {
+            delivery_kind: "prompt_text",
             project_id: projectId,
             shot_id: key,
             profile_id: profile.profile,
@@ -3050,8 +3157,14 @@ window.__ModuleLoader__.load({
             aspect: meta?.aspect_ratio || "9:16",
             audio_mode: shot.audio_mode || meta?.audio_mode || "native_sync",
           })
-          setShots((current) => current.map((item) => String(item.shot_id || item.id) === key ? result.shot : item))
-          setBackfilled(true)
+          const { compilation, shot: updated } = result
+          const mode = compilation?.modality || recommendation.modality
+          if (compilation?.status !== "success" || !compilation.compiled_prompt) throw new Error(t("workbench.noPromptYet"))
+          setShots((current) => current.map((item) => String(item.shot_id || item.id) === key ? {
+            ...updated, selected_modality: mode, selected_vendor_profile: profile.profile,
+            prompts: { ...updated.prompts, [mode]: { ...updated.prompts?.[mode], [profile.profile]: compilation.compiled_prompt } },
+          } : item))
+          setBackfilled(false)
           notify("ok", `${t("workbench.useVendor")}: ${profile.profile}`)
         } catch (failure) {
           notify("error", failure.message || String(failure))
@@ -3068,6 +3181,10 @@ window.__ModuleLoader__.load({
           fail(t("workbench.backfillNeedProject"))
           return
         }
+        if (meta.filmProjectId && meta.filmProjectId !== project.project_id) {
+          fail("当前分镜属于其他项目，请切换到原项目再回填。")
+          return
+        }
         if (shots.length === 0) {
           fail(t("workbench.noPromptYet"))
           return
@@ -3078,94 +3195,27 @@ window.__ModuleLoader__.load({
           fail(t("workbench.backfillMismatch", { project: wanted.length, generated: shots.length }))
           return
         }
-        const patches = shots.map((shot, index) => {
-          const target = wanted[index]
-          const prompt = firstShotPrompt(shot) || shot.action || ""
-          return {
-            shot_id: target.shot_id || target.id,
-            prompt,
-            negative_prompt: shot.negative_prompt || "",
-            duration_seconds: Math.max(1, Math.round(Number(shot.duration_sec) || 4)),
-            parameters: {
-              ...(target.parameters || {}),
-              storyboard: {
-                time_range: shot.time_range,
-                scene_id: shot.scene_id,
-                shot_size: shot.shot_size,
-                angle: shot.angle,
-                camera: shot.camera,
-                composition: shot.composition,
-                image_description: shot.image_description,
-                action: shot.action,
-                action_sequence: shot.action_sequence,
-                expression: shot.expression,
-                emotion: shot.emotion,
-                language_reason: shot.language_reason,
-                source_text: shot.script_anchor || shot.source_text,
-                script_anchor: shot.script_anchor || shot.source_text,
-                beat_type: shot.beat_type || "剧本节拍",
-                dialogue: shot.dialogue,
-                sfx: shot.sfx,
-                lighting: shot.lighting,
-                transition: shot.transition,
-                ai_mode: shot.ai_mode,
-                subjects: shot.subjects || [],
-                refs: shot.refs || [],
-                reference_images: shot.reference_images || [],
-                start_state: shot.start_state,
-                end_state: shot.end_state,
-                start_frame_prompt: shot.start_frame_prompt || "",
-                end_frame_prompt: shot.end_frame_prompt || "",
-                first_frame_image: shot.first_frame_image || "",
-                last_frame_image: shot.last_frame_image || "",
-                first_frame_sha256: shot.first_frame_sha256 || "",
-                last_frame_sha256: shot.last_frame_sha256 || "",
-                boundary_frames: shot.boundary_frames || null,
-                field_check: shot.field_check,
-                missing_fields: shot.missing_fields,
-                speech_seconds: shot.speech_seconds,
-                speech_tone: shot.speech_tone,
-                speech_rate: shot.speech_rate,
-                timing_warning: shot.timing_warning,
-                ref_mapping: shot.ref_mapping || {},
-                prompts: shot.prompts || {},
-                prompt_rewrite: shot.prompt_rewrite || {},
-              },
-            },
-          }
-        }).filter((item) => item.shot_id)
-        if (patches.length !== shots.length) {
-          fail(t("workbench.backfillMismatch", { project: wanted.length, generated: shots.length }))
-          return
-        }
         try {
+          const patches = storyboardPatches(wanted, shots, meta)
           await apiCall("film_apply_shot_prompts", { project_id: project.project_id }, { shots: patches })
         } catch (error) {
-          // Older gateways have no batch route: fall back to one edit per shot.
-          if (!(error.code === "NOT_FOUND" || error.status === 404 || /not found|404/i.test(error.message))) {
-            fail(error.message)
-            return
-          }
-          try {
-            for (const patch of patches) {
-              const { shot_id, ...body } = patch
-              await apiCall("film_update_shot", { project_id: project.project_id, shot_id }, body)
-            }
-          } catch (fallbackError) {
-            fail(fallbackError.message)
-            return
-          }
+          fail(error.message)
+          return
         }
         setError("")
         setBackfilled(true)
         goTab("wb-continuity")
-        notify("ok", t("workbench.backfilled", { count: patches.length }))
+        notify("ok", t("workbench.backfilled", { count: shots.length }))
         await studio.refresh({ silent: true })
       }
 
       const run = async (metaOverride) => {
-        const activeMeta = metaOverride ? { ...meta, ...metaOverride } : meta
-        if (!script.trim()) {
+        const activeMeta = { ...meta, ...metaOverride, delivery_kind: "prompt_text" }
+        if (activeMeta.filmProjectId && activeMeta.filmProjectId !== project?.project_id) {
+          notify("error", "当前分镜属于其他项目，请先切换到原项目。")
+          return
+        }
+        if (!script.trim() && !(usePlan && planShots.length)) {
           notify("error", t("workbench.needScript"))
           return
         }
@@ -3188,6 +3238,8 @@ window.__ModuleLoader__.load({
         setGenerating(true)
         setAssets(null)
         setShots([])
+        setFrameImages([])
+        setRecommendations({})
         setNotices([])
         setError("")
         setStage("")
@@ -3245,7 +3297,9 @@ window.__ModuleLoader__.load({
               }
               goTab("wb-shots")
               if (event.project?.id) setProjectId(event.project.id)
-              notify("ok", t("workbench.saved"))
+              const partial = ["partial", "blocked", "failed"].includes(event.generation_status) || event.project?.meta?.partial
+              if (partial) setError(t("prepare.review"))
+              notify(partial ? "error" : "ok", partial ? t("prepare.review") : t("workbench.saved"))
               void reload()
               if (refreshStoryboardProjects) void refreshStoryboardProjects()
             } else if (event.type === "error") {
@@ -3266,13 +3320,11 @@ window.__ModuleLoader__.load({
       }
 
       const reviewGeneratedContinuity = async () => {
-        const data = await apiStoryboardBootstrap().catch(() => null)
-        const saved = (data?.data?.projects || []).find((item) => item.id === projectId || item.filmProjectId === project?.project_id)
-        if (!saved) {
-          setConstraintManualError("找不到已保存的分镜项目，请先完成一次生成保存。")
+        if (!shots.length) {
+          setConstraintManualError(t("workbench.noShotsGenerated"))
           return
         }
-        const text = JSON.stringify({ script: saved.script, assets: saved.assets, shots: saved.shots }, null, 2)
+        const text = JSON.stringify({ script, assets, shots }, null, 2)
         setConstraintManualBusy(true)
         setConstraintManualError("")
         try {
@@ -3280,7 +3332,7 @@ window.__ModuleLoader__.load({
           stage: "continuity",
           text,
           project_id: project?.project_id || "",
-          context: { script: saved.script, assets: saved.assets, shots: saved.shots, world_defaults: saved.meta?.world_defaults || {} },
+          context: { script, assets, shots, world_defaults: meta.world_defaults || {} },
           selection: meta?.constraintModel || undefined,
         })
           const audit = result.result || result
@@ -3386,6 +3438,7 @@ window.__ModuleLoader__.load({
             h(Badge, { tone: "neutral" }, selectedDurationLabel),
             h(Badge, { tone: "neutral" }, selectedAspectLabel),
             h(Badge, { tone: "neutral" }, selectedAudioLabel),
+            h(Badge, { tone: "neutral" }, `${meta.vendors?.join(" / ")} · ${meta.modalities?.join(" / ")}`),
             script.trim() ? h(Badge, { tone: "ok" }, t("workbench.scriptLoaded")) : h(Badge, { tone: "warn" }, t("workbench.noScript")),
             h(Btn, { className: "sm", onClick: () => goTab("extract") }, t("workbench.adjust"))),
           durationChanged ? h("p", { className: "fs-warn" }, t("workbench.durationChanged")) : null,
@@ -3395,7 +3448,7 @@ window.__ModuleLoader__.load({
           fieldWarnings > 0
             ? h("p", { className: "fs-error" }, t("workbench.fieldSummary", { count: fieldWarnings }))
             : null,
-          meta.audio_mode === "silent_for_dubbing"
+          meta.audio_mode === "silent_for_dubbing" && target.profile?.supports_audio !== false
             ? h("div", { className: "fs-col" },
               h("p", { className: "fs-error" }, t("workbench.silentWarning")),
               h(Btn, { variant: "primary", disabled: generating, onClick: regenerateWithDialogue }, t("workbench.fixDialogue")))
@@ -3441,7 +3494,7 @@ window.__ModuleLoader__.load({
           actions: h("div", { className: "fs-row" },
             h(Btn, { disabled: saving, onClick: saveProject }, saving ? t("saving") : t("workbench.saveProject")),
             h(Btn, { onClick: exportJson }, t("workbench.exportJson")),
-            h(Btn, { onClick: exportMarkdown }, t("workbench.exportMd"))),
+            h(Btn, { disabled: generating || exportBusy || !shots.length, onClick: exportMarkdown }, t("workbench.exportMd"))),
         },
         projects.length === 0
           ? h(Empty, null, t("workbench.noProjects"))
@@ -3499,7 +3552,7 @@ window.__ModuleLoader__.load({
             selectOptions(rules.durations, meta.duration_budget, (value) => setMeta({
               ...meta,
               duration_budget: value,
-              ...(value === "auto" && !meta.duration_max ? { duration_max: 20 } : {}),
+              duration_max: null,
             }))),
           meta.duration_budget === "auto"
             ? h(Field, { label: t("workbench.durationMax") },
@@ -3507,14 +3560,15 @@ window.__ModuleLoader__.load({
                 className: "fs-input",
                 type: "number",
                 min: 1,
-                max: 20,
+                max: target.max,
                 step: 1,
-                value: meta.duration_max ?? 20,
+                placeholder: t("prepare.baseline"),
+                value: meta.duration_max ?? "",
                 onChange: (event) => {
                   const parsed = Math.round(Number(event.target.value))
                   setMeta({
                     ...meta,
-                    duration_max: Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.min(20, parsed)) : 20,
+                    duration_max: Number.isFinite(parsed) && parsed > 0 ? Math.min(target.max || parsed, parsed) : null,
                   })
                 },
               }))
@@ -3805,11 +3859,8 @@ window.__ModuleLoader__.load({
               h("span", { className: "fs-section-label" }, boundary === "start" ? "首帧 · start_state" : "尾帧 · end_state"),
               frame ? frameImage(frame) : h("div", { className: "fs-empty", style: { minHeight: "160px" } }, t("workbench.framePending")),
               frame ? h("span", { className: "fs-muted" }, `${frame.width || "?"}×${frame.height || "?"} · SHA-256 ${String(frame.sha256 || "").slice(0, 12)}…`) : null,
-              h(Btn, {
-                className: "sm",
-                disabled: Boolean(frameBusy) || !projectId,
-                onClick: () => generateKeyframe(shot, boundary),
-              }, frameBusy === `${shotKey}:${boundary}` ? t("workbench.generating") : frame ? `${t("workbench.frameRegenerate")} · ${label}` : label)))),
+              h("details", { className: "fs-details" }, h("summary", null, label),
+                h(Pre, { value: shot[`${boundary}_frame_prompt`]?.prompt || shot[`${boundary}_frame_prompt`] || t("workbench.noPromptYet") }))))),
           framePairReady ? h("p", { className: frameDimensionsMatch ? "fs-muted" : "fs-error" }, frameDimensionsMatch ? t("workbench.frameHumanCheck") : t("workbench.frameMismatch")) : null,
           framePairReady ? h("div", { className: "fs-col" },
             h("input", {
@@ -3836,6 +3887,7 @@ window.__ModuleLoader__.load({
               h(Badge, { tone: "neutral" }, reference.role),
               h(ReferencePicker,{projectId,shotKey,reference,onSaved:result=>{
                 setShots(list=>list.map(s=>String(s.shot_id || s.id)===shotKey?result.shot:s))
+                setBackfilled(false)
                 setFrameImages(result.frame_images)
                 notify("ok","已写回参考图，请按新版本重新审核")
                 if (refreshStoryboardProjects) void refreshStoryboardProjects()
@@ -6348,6 +6400,12 @@ window.__ModuleLoader__.load({
       const [catalogLoading, setCatalogLoading] = useState(true)
       const [storyboardProjects, setStoryboardProjects] = useState([])
       const [tab, setTab] = useState("projects")
+      const [desk, setDesk] = useState(() => {
+        const defaults = loadWorkbenchMeta()
+        return { stage: "story", input: "", busy: false, result: null, error: "", writer: "", limit: "", polish: true,
+          vendor: defaults.vendors?.[0], mode: defaults.modalities?.[0], aspect_ratio: defaults.aspect_ratio || "9:16", compare: [],
+          audio_mode: defaults.audio_mode || "native_sync", image_model: "通用", audio_model: "通用", music_model: "通用" }
+      })
       const [constraintAudit, setConstraintAudit] = useState(null)
       const [constraintAudits, setConstraintAudits] = useState([])
       const [constraintHistoryLoading, setConstraintHistoryLoading] = useState(false)
@@ -6589,6 +6647,7 @@ window.__ModuleLoader__.load({
 
       const tabs = [
         ["projects", t("tab.projects")],
+        ["prepare", t("tab.prepare")],
         ["screenplay", t("tab.screenplay")],
         ["ai", t("tab.ai")],
         ["review", t("tab.review")],
@@ -6602,7 +6661,7 @@ window.__ModuleLoader__.load({
         ["system", t("tab.system")],
         ["learning", t("tab.learning")],
       ]
-      const CORE_TABS = new Set(["projects", "screenplay", "ai", "review", "extract", "wb-assets", "wb-shots", "wb-continuity"])
+      const CORE_TABS = new Set(["projects", "prepare", "screenplay", "ai", "review", "extract", "wb-assets", "wb-shots", "wb-continuity"])
       const OPTIONAL_TABS = new Set(["ai", "dialogue", "cast", "storyboard"])
       const tabGroupOf = (id) => CORE_TABS.has(id) ? "flow" : id === "system" || id === "learning" ? "system" : "data"
       const scrollTabs = (direction) => {
@@ -6637,7 +6696,7 @@ window.__ModuleLoader__.load({
         }, h("span", null, label), OPTIONAL_TABS.has(id) ? h("span", { className: "fs-tab-optional" }, t("tab.optional")) : null))
       }
 
-      const body = loading && !projects.length
+      const body = tab === "prepare" ? h(PreparationDesk, { studio, state: desk, setState: setDesk }) : loading && !projects.length
         ? h("div", { className: "fs-empty fs-loading" }, h(Spinner), " ", t("loading"))
         : tab === "projects"
           ? h(ProjectsSection, { studio })
@@ -6654,7 +6713,7 @@ window.__ModuleLoader__.load({
                   : tab === "storyboard"
                     ? h(StoryboardSection, { studio })
                     : tab.startsWith("wb-")
-                      ? h(WorkbenchSection, { studio, stageTab: tab.slice(3) })
+                      ? h(WorkbenchSection, { studio, stageTab: tab.slice(3), key: project?.project_id || "unlinked" })
                       : tab === "review"
                         ? h(ReviewSection, { studio })
                       : tab === "learning"
@@ -6772,7 +6831,7 @@ window.__ModuleLoader__.load({
             h(Notice, { notice, onClose: dismissNotice, t })),
           project && (tab === "projects" || tab === "system")
             ? h("div", { className: "fs-wrap" }, h(PipelineBar, { studio }))
-            : project
+            : project && tab !== "prepare"
               ? h("div", { className: "fs-wrap" }, h(FlowStrip, { studio, activeTab: tab }))
               : null,
           h(Boundary, null, body),

@@ -132,9 +132,9 @@
       const [field,setField] = useState("")
       const [note,setNote] = useState("")
       const [catalog,setCatalog] = useState({cases:[],vendors:[],dimensions:{}})
-      const [vendor,setVendor] = useState("")
-      const [mode,setMode] = useState("")
-      const [deliveryKind,setDeliveryKind] = useState("api_request_package")
+      const [vendor,setVendor] = useState(studio.project.storyboard_meta?.vendors?.[0] || "")
+      const [mode,setMode] = useState(studio.project.storyboard_meta?.modalities?.[0] || "")
+      const deliveryKind = "prompt_text"
       const [offset,setOffset] = useState(0)
       const [detail,setDetail] = useState(null)
       const [values,setValues] = useState({})
@@ -201,16 +201,16 @@
           row(button("批准",()=>decide("approve")),button("锁定",()=>decide("lock")),button("拒绝",()=>decide("reject"),!note.trim()),
             button("退回返工",()=>decide("rework"),!note.trim()))),
         h("hr"),
-        row(select("模型渠道",vendor,[["","按镜头能力推荐"],...catalog.vendors.map(p=>[p.id,p.id+" · "+p.status_badge])],id=>{const next=catalog.vendors.find(p=>p.id===id);setVendor(id);setMode("");if(next)setDeliveryKind(next.capability?.deliverables?.includes("api_request_package")?"api_request_package":next.capability?.deliverables?.includes("prompt_text")?"prompt_text":"api_request_package")}),
+        row(select("模型渠道",vendor,[["","按镜头能力推荐"],...catalog.vendors.map(p=>[p.id,`${p.zh || p.en || p.id} · ${p.id}`])],id=>{setVendor(id);setMode("");setResult(null)}),
           select("生成模式",mode,[["","请选择模式或使用镜头已有模式"],...(profile?.modes || []).map(id=>[id,id])],setMode),
-          select("交付类型",deliveryKind,[...(profile?.capability?.deliverables?.includes("api_request_package") ? [["api_request_package","API 请求包"]] : []),...(profile?.capability?.deliverables?.includes("prompt_text") ? [["prompt_text","仅提示词文本"]] : [])],setDeliveryKind)),
-        profile && h("p",{className:"fs-muted"},profile.evidence.documentation+" · "+profile.evidence.verified_at+" · 模板设计，未做真实生成验证"),
+          h(Badge,null,"仅提示词文本")),
+        profile && h("p",{className:"fs-muted"},[profile.evidence?.documentation,profile.evidence?.verified_at,"模板设计，未做真实生成验证"].filter(Boolean).join(" · ")),
         row(button("导出草稿",()=>exportPack(false)),button("逐镜复审并导出",()=>exportPack(true))),
         busy && h("p",null,busy+"中…"),
         error && h("p",{className:"fs-error"},error),
         result && h("div",{className:"fs-col"},
-          h("strong",null,result.status === "completed" ? "已导出正式制作包" : "已导出草稿，请处理以下问题"),
-          h("p",null,result.path),h(Pre,{value:JSON.stringify(result.gate,null,2)})),
+          h("strong",null,result.status === "raw_export" ? "远程网关仅保存项目快照；请在独立生产或分镜工作台导出提示词包" : result.status === "completed" ? "已导出正式制作包" : "已导出草稿，请处理以下问题"),
+          h("p",null,result.files?.prompt_pack_markdown || result.path),h(Pre,{value:JSON.stringify(result.gate,null,2)})),
         h("h3",null,"提示词交付能力评测中心"),
         h("p",{className:"fs-muted"},"生成前记录提示词设计评分。生成后仅记录你提供的真实结果，复测会追加一条记录。"),
         ...catalog.cases.map(item=>h("div",{key:item.case_id,className:"fs-item"},

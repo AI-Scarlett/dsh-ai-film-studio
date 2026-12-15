@@ -180,6 +180,10 @@ function createFetch(state) {
         }),
       }
     }
+    if (String(url).endsWith("/film-studio/storyboard/prepare")) {
+      state.prepared = JSON.parse(init.body)
+      return { ok: true, text: async () => JSON.stringify({ ok: true, result: { title: "独立故事", body: "从前有个村庄", status: "draft" } }) }
+    }
     if (String(url).includes("/film-studio/storyboard/bootstrap")) {
       return {
         ok: true,
@@ -242,6 +246,7 @@ function createFetch(state) {
     if (String(url).includes("/film-studio/ai/jobs")) {
       if (init && init.method === "POST") {
         const started = init && init.body ? JSON.parse(init.body) : {}
+        state.started = started
         return {
           ok: true,
           status: 202,
@@ -593,11 +598,12 @@ test("the workbench renders every tab against recorded gateway data", async () =
   assert.equal(pipelineSteps.length, 4, "the ribbon has screenplay, review, breakdown and lab steps")
 
   const tabs = findNodes(tree, (node) => node.props && node.props.role === "tab")
-  assert.equal(tabs.length, 13)
+  assert.equal(tabs.length, 14)
   const scrollButtons = findNodes(tree, (node) => node.props && node.props.className === "fs-tabscroll")
   assert.equal(scrollButtons.length, 2, "the tab bar offers left/right scroll buttons")
   const expectations = {
     projects: /cross-host pipeline/,
+    prepare: /prepare\.title/,
     screenplay: /第一幕/,
     dialogue: /吃什么呢 给我尝尝/,
     ai: /Model One/,
@@ -625,6 +631,21 @@ test("the workbench renders every tab against recorded gateway data", async () =
     if (expected === "projects") {
       assert.match(body, /projects\.(newTitle|continueTitle)/, "the project story card is rendered")
       assert.match(body, /ai\.synopsis/, "the synopsis field is rendered")
+    }
+    if (expected === "prepare") {
+      const input = findNodes(tree, node => node.props?.["aria-label"] === "prepare.input")[0]
+      input.props.onChange({ target: { value: "一句话创意" } })
+      tree = harness.render()
+      await findNodes(tree, node => node.tag === "button" && collectText(node).join("") === "prepare.run")[0].props.onClick()
+      assert.equal(state.prepared.stage, "story")
+      assert.equal(state.prepared.meta.delivery_kind, "prompt_text")
+      assert.equal(state.prepared.input, "一句话创意")
+      assert.equal(state.prepared.selection.model, "m1")
+      tree = harness.render()
+      findNodes(tree, node => node.tag === "button" && collectText(node).join("").startsWith("prepare.next"))[0].props.onClick()
+      tree = harness.render()
+      assert.equal(findNodes(tree, node => node.props?.["aria-label"] === "prepare.stage")[0].props.value, "screenplay")
+      assert.equal(JSON.parse(findNodes(tree, node => node.props?.["aria-label"] === "prepare.input")[0].props.value).body, "从前有个村庄")
     }
     if (expected === "extract") {
       assert.match(body, /extract\.gate/, "a draft screenplay is blocked from breakdown")
@@ -757,6 +778,10 @@ test("an approved screenplay flows through breakdown into the Storyboard lab", a
   tree = harness.render()
   body = collectText(tree).join(" ")
   assert.match(body, /extract\.result/, "the breakdown result is rendered")
+  assert.deepEqual(state.started.vendors, ["hailuo"])
+  assert.deepEqual(state.started.modalities, ["t2v"])
+  assert.equal(state.started.aspect_ratio, "9:16")
+  assert.equal(state.started.delivery_kind, "prompt_text")
   assert.match(body, /extract\.dialogueList/, "dialogue text is rendered")
   assert.match(body, /extract\.characterList/, "character text is rendered")
   assert.match(body, /extract\.itemList/, "item text is rendered")

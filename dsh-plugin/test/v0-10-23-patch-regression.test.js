@@ -239,15 +239,15 @@ test("P1 (3.5/3.6/4.x): unified prompt measurement, HappyWan -1 & Seedance auto,
 
   const sdProfile = capabilityFor("seedance20@vercel-gateway")
   assert.equal(resolveDuration(sdProfile, "t2v", "auto").ok, true)
-  assert.equal(sdProfile.deliverable, true)
-  assert.equal(sdProfile.status_badge, "deliverable")
-  assert.equal(sdProfile.prompt_limits.t2v, 4000)
+  assert.equal(sdProfile.deliverable, false)
+  assert.equal(sdProfile.status_badge, "pending_limits")
+  assert.equal(sdProfile.prompt_limits.t2v, null)
   assert.equal(sdProfile.reference_label_template, "[Image {n}]")
 
   const sd25 = capabilityFor("seedance25@vercel-gateway")
-  assert.equal(sd25.deliverable, true)
+  assert.equal(sd25.deliverable, false)
   assert.equal(sd25.max_duration_sec, 30)
-  assert.equal(sd25.prompt_limits.t2v, 4000)
+  assert.equal(sd25.prompt_limits.t2v, null)
   assert.equal(sd25.reference_label_template, "[Image {n}]")
 
   const pv = capabilityFor("pixverse-v7@wavespeed")
@@ -258,8 +258,8 @@ test("P1 (3.5/3.6/4.x): unified prompt measurement, HappyWan -1 & Seedance auto,
   assert.equal(pv.timeline_style, "bracket")
 
   const deliverables = vendorCapabilities().filter((v) => v.deliverable).map((v) => v.id)
-  assert.equal(deliverables.length, 8)
-  for (const id of ["happywan@replicate", "wan27@aliyun-bailian", "kling30@fal", "seedance20@vercel-gateway", "seedance25@vercel-gateway", "minimax-h3@api", "runway45@magnific", "pixverse-v7@wavespeed"]) {
+  assert.equal(deliverables.length, 4)
+  for (const id of ["happywan@replicate", "wan27@aliyun-bailian", "kling30@fal", "pixverse-v7@wavespeed"]) {
     assert.ok(deliverables.includes(id), `expected ${id} to be deliverable`)
   }
 })

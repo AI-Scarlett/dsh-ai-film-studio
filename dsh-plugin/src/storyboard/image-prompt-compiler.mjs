@@ -1,55 +1,148 @@
-const IMAGE_MODES = Object.freeze(["asset", "keyframe"])
+const text = value => typeof value === 'string' ? value.trim() : ''
+const strings = value => (Array.isArray(value) ? value : [value]).map(text).filter(Boolean)
+const unique = values => [...new Set(values.filter(Boolean))]
+const han = /\p{Script=Han}/u
+const internal = /(?<![a-z\d_])@?(?:(?:CHAR(?:ACTER)?|CH|PROP|SCENE|SC|BG|OBJ|ASSET|SHOT|VOICE)_[a-z\d_-]+|[cspr]\d+)(?![a-z\d_])/iu
+const clean = value => text(value).replace(/\s+/gu, ' ').replace(/[。；，,;]+$/u, '')
+const usable = value => {
+  const s = clean(value)
+  return !s || internal.test(s) || /[{}]|\[object Object\]|```|^(?:待补全?|不变|同上|如前|未提供|未知|无|none|null|undefined)$/iu.test(s) ? '' : s
+}
+const idOf = value => String(value ?? '').trim().replace(/^@/u, '')
+const label = (zh, en, english) => english ? en : zh
 
-function text(value) { return typeof value === "string" ? value.trim() : "" }
-function list(value) { return Array.isArray(value) ? value.map(text).filter(Boolean) : [] }
-
-export function compileBoundaryFrame(shot = {}, boundary = "start", options = {}) {
-  const state = boundary === "end" ? (shot.end_state || shot.endState) : (shot.start_state || shot.startState)
-  const stateText = typeof state === "string" ? state : state ? JSON.stringify(state) : ""
-  return compileImagePrompt({
-    ...shot,
-    shot_id: shot.shot_id || shot.id,
-    prompt_id: `${shot.shot_id || shot.id || "shot"}_${boundary}_frame`,
-    subject: shot.image_description || shot.subject || "",
-    scene: shot.scene_id || shot.scene || "",
-    action: boundary === "end" ? `落幅定格，动作完成：${stateText}` : `起幅定格，动作尚未开始：${stateText}`,
-    composition: [shot.shot_size, shot.angle, shot.composition, shot.camera].filter(Boolean).join("，"),
-    lighting: shot.lighting || shot.global_env_lock || "",
-    reference_asset_ids: [...(shot.character_ids || []), ...(shot.prop_ids || []), ...(shot.refs || [])],
-  }, { ...options, mode: "keyframe" })
+/** Final strings are never assembled by serializing state objects. Only visual
+ * fields are allowed through; IDs remain in source_asset_ids for the operator. */
+export function frameResolver(shot = {}, assets = {}) {
+  const names = new Map()
+  for (const group of [assets.characters, assets.scenes, assets.props, shot.subjects, shot.cast, shot.prop_states, shot.reference_images]) {
+    if (!Array.isArray(group)) continue
+    for (const row of group) {
+      const name = usable(row?.name || row?.display_name)
+      if (!name) continue
+      for (const key of [row.asset_id, row.character_id, row.scene_id, row.prop_id, row.id].map(idOf)) {
+        if (key && !names.has(key)) names.set(key, name)
+      }
+    }
+  }
+  const keys = [...names.keys()].filter(key => /^[a-z0-9_-]+$/iu.test(key)).sort((a,b) => b.length-a.length)
+  const tokens = keys.length ? new RegExp('(?<![a-zA-Z0-9_])@?(' + keys.join('|') + ')(?![a-zA-Z0-9_])', 'gu') : null
+  return value => {
+    const raw = clean(value)
+    return names.get(idOf(raw)) || usable(tokens ? raw.replace(tokens, (_, key) => names.get(key)) : raw)
+  }
 }
 
-export function compileImagePrompt(input = {}, { mode = "asset", language = "both", aspect = "16:9" } = {}) {
-  if (!IMAGE_MODES.includes(mode)) throw Object.assign(new Error(`unknown image prompt mode: ${mode}`), { code: "BAD_REQUEST" })
-  const anchors = list(input.visual_anchors || input.anchors)
-  const locks = list(input.locked_fields || input.visual_locks)
-  const references = list(input.reference_asset_ids || input.refs)
-  const missing = []
-  if (mode === "asset" && !anchors.length) missing.push("visual_anchors")
-  if (mode === "keyframe" && !text(input.action || input.action_process)) missing.push("action")
-  const subject = text(input.subject || input.name || input.character_name)
-  const setting = text(input.scene || input.scene_description)
-  const action = text(input.action || input.action_process)
-  const composition = text(input.composition || input.camera_plan)
-  const lighting = text(input.lighting || input.light)
-  const style = text(input.style || input.visual_style)
-  const positive = [subject, ...anchors, setting, action, composition, lighting, style, `aspect ratio ${aspect}`].filter(Boolean).join(", ")
-  const negative = ["text, subtitles, watermark, logo, split screen, collage", ...list(input.negative_constraints)].join(", ")
-  const sourceLanguage = language === "en" ? "en" : "zh"
-  const promptZh = [subject, ...anchors, setting, action, composition, lighting, style, `${aspect} 画幅`].filter(Boolean).join("，")
-  const promptEn = [subject, ...anchors, setting, action, composition, lighting, style, `${aspect} aspect ratio`].filter(Boolean).join(", ")
+const poses = {standing:'站立', sitting:'坐姿', seated_on_chair:'坐在椅上', crouching:'蹲下', lying:'躺卧', walking:'迈步', running:'奔跑', kneeling:'跪姿'}
+const stateKeys = ['position_facing','position_and_orientation','position','location','facing','orientation','pose','expression','action_endpoint','action_in','action_out','visible_state','description','outfit','costume','costume_state','weather','environment','人物站位','服装状态','环境状态','朝向','表情','动作落点','姿态']
+function describeState(state, resolve, english) {
+  if (typeof state === 'string') return resolve(state)
+  if (!state || typeof state !== 'object') return ''
+  const words = (zh, en) => label(zh, en, english)
+  const join = pieces => unique(pieces).join(words('，', ', '))
+  const values = (row, keys) => keys.flatMap(key => strings(row?.[key]).map(resolve).filter(Boolean))
+  function pose(row) {
+    if (typeof row === 'string') return resolve(row)
+    const held = values(row, ['held_props','手持道具','手持物'])
+    const posture = resolve(row?.posture)
+    return join([...values(row,stateKeys), !english && Object.hasOwn(poses,posture) ? poses[posture] : posture.replaceAll('_',' '),
+      ...[['left_hand','左手','left hand '],['right_hand','右手','right hand ']].flatMap(([k,zh,en])=>values(row,[k,zh]).map(v=>words(zh,en)+v)),
+      held.length ? words('手持','holding ')+held.join(words('、',', ')) : ''])
+  }
+  const rows = (table, describe) => Object.entries(table || {}).map(([key,row]) => {
+    const detail = describe(row)
+    const name = resolve(row?.name || row?.asset_id || row?.character_id || row?.prop_id || (Array.isArray(table) ? '' : key))
+    return detail && [name, detail].filter(Boolean).join(words('：',': '))
+  }).filter(Boolean)
+  const people = rows(state.characters, pose)
+  const props = rows(state.props, row => {
+    if (typeof row === 'string') return resolve(row)
+    const holder = resolve(row?.holder)
+    return join([...values(row,['position','location','condition','object_state','state','state_delta']), holder && words(`由${holder}持有`,`held by ${holder}`)])
+  })
+  return unique([people.length ? join(values(state,['weather','environment','环境状态','action_endpoint','action_in','action_out'])) : pose(state), ...people, ...props, ...values(state,['prop_state','state','道具状态'])]).join(words('；','; '))
+}
+
+export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}) {
+  const state = boundary === 'end' ? shot.end_state ?? shot.endState : boundary === 'start' ? shot.start_state ?? shot.startState : options.state
+  const resolve = frameResolver(shot, options.assets || {})
+  const zhState = describeState(state, resolve, false)
+  const enState = describeState(state, resolve, true)
+  const english = !han.test(enState) && /[a-z]{2}/iu.test(enState)
+  const scene = resolve(shot.scene_name || shot.scene || shot.scene_title || shot.global_env_lock?.location || shot.scene_id)
+  const people = unique([...(Array.isArray(shot.subjects) ? shot.subjects.map(row => resolve(row?.name || row?.asset_id)) : []), ...strings(shot.character_ids).map(resolve)])
+  const context = people.filter(name => !zhState.includes(name)).join(english ? ', ' : '、')
+  const detail = english ? enState : zhState
+  const refs = unique([shot.scene_id, ...strings(shot.character_ids), ...strings(shot.prop_ids), ...strings(shot.refs), ...(Array.isArray(shot.subjects) ? shot.subjects.map(row => row?.asset_id) : [])].map(idOf))
+  const task = compileImagePrompt({
+    prompt_id: `${shot.shot_id || shot.id || 'shot'}_${boundary}_frame`, subject: context, scene,
+    action: detail, composition: [shot.shot_size, shot.angle, shot.composition].map(resolve).filter(Boolean).join(english ? ', ' : '，'),
+    lighting: resolve(shot.lighting || shot.global_env_lock?.lighting || shot.global_env_lock?.key_light_direction || shot.global_env_lock),
+    style: resolve(shot.tone_style || options.toneStyle || shot.visual_style),
+    reference_asset_ids: refs, locked_fields: shot.locked_fields, negative_constraints: shot.negative_constraints,
+  }, { ...options, aspect: options.aspect || shot.aspect_ratio || '16:9', mode: 'keyframe' })
+  if (!detail) task.missing.push(`${boundary}_state`)
+  return { ...task, boundary, shot_id: idOf(shot.shot_id || shot.id) }
+}
+
+// These are authoring strategies, not API support or compliance claims.
+function renderImage(parts, model, kind, aspect, english, hasRefs) {
+  const say = (zh, en) => label(zh, en, english)
+  const family = model.toLowerCase().replace(/[-_\s]/g,'')
+  const spec = {
+    character: say('人物定妆照，单人、单角度，干净中性背景','Cast portrait, one person, single view, plain neutral background'),
+    scene: say('场景空镜，空间层次清楚，固定陈设可辨，无人物','Unoccupied location plate, clear depth and placement of fixed objects'),
+    prop: say('单件道具设定图，中性背景，完整轮廓、结构和材质清晰','Isolated prop on a neutral background, complete silhouette, construction and material detail'),
+    keyframe: say('单幅电影静帧，画面仅表现这一瞬间','Single cinematic still showing one instant'),
+  }[kind] || say('单幅参考图','Single reference image')
+  const content = unique([spec, ...parts.map(clean)])
+  const ratio = say(`${aspect} 画幅`,`${aspect} aspect ratio`)
+  if (family.includes('midjourney')) return `${content.join(', ')} --ar ${aspect}`
+  if (family.includes('sdxl') || family.includes('stablediffusion')) return [...content,ratio].join(', ')
+  if (family.includes('flux')) return [...content,say('轮廓、光照与表面纹理自然衔接','Coherent contours, illumination and surface textures'), ratio].join(say('。','. '))
+  const instruction = family.includes('nanobanana')
+    ? (hasRefs ? say('保留参考图中主体的身份和比例，只更改下文明确指定的内容','Preserve identity and proportions from the references; change only the specified details') : say('建立可供后续编辑的清晰主体轮廓','Establish clear subject boundaries for later edits'))
+    : family.includes('seedream') ? say('主体与背景分层明确，细节服从统一光源','Separate subject and background with consistent lighting')
+    : family.includes('gptimage') ? say('请按以下构图生成一幅图，保持所述位置关系，不添加画外元素','Create one image with the specified spatial relationships and only the described elements') : ''
+  return [instruction,...content,ratio].filter(Boolean).join(say('。','. '))+say('。','.')
+}
+
+export function compileImagePrompt(input = {}, options = {}) {
+  const mode = options.mode || 'asset'
+  if (!['asset','keyframe'].includes(mode)) throw Object.assign(new Error(`unknown image prompt mode: ${mode}`), {code:'BAD_REQUEST'})
+  const language = options.language || 'both'
+  const model = clean(options.imageModel || options.image_model || input.image_model || input.target_model) || '通用'
+  const aspect = text(options.aspect || input.aspect_ratio) || '16:9'
+  const kind = mode === 'keyframe' ? mode : input.kind || input.asset_kind || 'asset'
+  const refs = unique(strings(input.reference_asset_ids || input.refs).map(idOf))
+  const anchors = strings(input.visual_anchors || input.anchors).map(usable).filter(Boolean)
+  const action = usable(input.action || input.action_process)
+  const source = unique([usable(input.subject || input.name || input.character_name), ...anchors, usable(input.description), usable(input.scene || input.scene_description), action,
+    usable(input.composition || input.camera_plan), usable(input.lighting || input.light), usable(input.style || input.visual_style || input.tone_style)])
+  const missing = [], warnings = []
+  const base = usable(input.prompt_zh || input.prompt)
+  const en = usable(input.prompt_en || input.english_prompt)
+  const zhBody = han.test(base) ? base : ''
+  const enBody = en && !han.test(en) ? en : base && !han.test(base) && /[a-z]/iu.test(base) ? base : ''
+  const hasChinese = source.some(part => han.test(part))
+  const hasDetails = anchors.length || usable(input.description) || zhBody || enBody
+  if (mode === 'asset' && !hasDetails) missing.push('visual_anchors')
+  if (mode === 'keyframe' && !action) missing.push('action')
+  if (!/^\d{1,4}:\d{1,4}$/u.test(aspect) || aspect.split(':').some(v => !Number(v))) missing.push('aspect_ratio')
+  if (input.status === 'rejected' || input.missing_anchors || input.prompt_quality?.valid === false) missing.push('asset_quality')
+  const zhDetails = mode === 'keyframe' || anchors.length || usable(input.description)
+  const zhParts = zhBody ? [zhBody, ...anchors.filter(a=>!zhBody.includes(a)), usable(input.style)] : hasChinese && zhDetails ? source : []
+  const enParts = enBody ? [enBody, ...anchors.filter(a=>!han.test(a)&&!enBody.includes(a)), !han.test(input.style) && usable(input.style)] : !hasChinese ? source : []
+  const zh = !missing.length && zhParts.length ? renderImage(zhParts,model,kind,aspect,false,refs.length) : ''
+  const english = !missing.length && enParts.length ? renderImage(enParts,model,kind,aspect,true,refs.length) : ''
+  if (!missing.length && (!zh || !english)) warnings.push(zh ? '缺少独立英文稿，未伪造翻译' : '缺少独立中文稿，未伪造翻译')
+  const prompt = language === 'en' ? english : language === 'zh' ? zh : zh || english
+  if (!prompt && !missing.length) missing.push(`prompt_${language}`)
   return {
-    prompt_id: String(input.prompt_id || input.asset_id || input.shot_id || ""),
-    mode,
-    status: missing.length ? "blocked" : "draft",
-    source_asset_ids: references,
-    inherited_locks: locks,
-    aspect_ratio: aspect,
-    prompt: sourceLanguage === "en" ? promptEn : promptZh,
-    prompt_zh: promptZh,
-    prompt_en: promptEn,
-    negative_prompt: negative,
-    missing,
-    warnings: language === "both" ? [] : ["仅指定语言投递；另一语言提示词仍供审校"],
+    prompt_id: String(input.prompt_id || input.asset_id || input.shot_id || ''), mode, kind, target_model:model,
+    status: missing.length ? 'blocked' : 'draft', source_asset_ids: refs, inherited_locks: strings(input.locked_fields || input.visual_locks),
+    aspect_ratio: aspect, prompt, prompt_zh:zh, prompt_en:english,
+    negative_prompt: unique(['text, subtitles, watermark, logo, split screen, collage', ...strings(input.negative_constraints || input.negative_prompt).map(usable)]).join(', '),
+    missing, warnings,
   }
 }

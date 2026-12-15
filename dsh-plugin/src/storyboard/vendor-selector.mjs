@@ -32,6 +32,7 @@ export function recommendVendorProfiles(shot, {
     throw Object.assign(new Error(`未知交付类型：${deliveryKind}`), { code: "UNKNOWN_DELIVERY_KIND", status: 400 })
   }
   for (const profile of profiles) {
+    if (profile.archived) { rejected.push({profile:profile.id,reasons:["历史模板，不推荐用于新任务"]}); continue }
     const supportedDeliverables = profile.capability?.deliverables || []
     if (deliveryKind === "prompt_text" ? !supportedDeliverables.includes("prompt_text") : !profile.deliverable || !supportedDeliverables.includes("api_request_package")) {
       rejected.push({profile:profile.id,reasons:[profile.status_badge || "不支持所需交付类型"]}); continue
@@ -108,7 +109,7 @@ export function recommendVendorProfiles(shot, {
       score: taskUnknown ? null : weights ? Number((weighted / weights).toFixed(3)) : null,
       score_basis: taskUnknown ? "task_capability_unknown" : weights ? "available_evidence_only" : "compatibility_only",
       task_match: taskMatch,
-      reasons: ["通过厂商能力、Shot IR 编译与提交前预检", ...evidence],
+      reasons: [deliveryKind === 'prompt_text' ? '通过本地分镜文本检查，未提交生成' : '通过厂商能力、Shot IR 编译与提交前预检', ...evidence],
       compiled_prompt: compiled.compiled_prompt,
       request: compiled.request,
       preflight: compiled.preflight,

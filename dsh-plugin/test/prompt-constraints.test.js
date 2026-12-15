@@ -22,7 +22,7 @@ const vendor="happywan@replicate"
 const rules=loadRules()
 const assets={characters:[{id:"C1",name:"Lin"}],scenes:[{id:"SCENE_01",name:"Study"}],props:[]}
 function normalize(overrides={},modality="t2v",profile=vendor) {
-  const axes=resolveAxes(rules,{vendors:[profile],modalities:[modality],duration_budget:"auto"})
+  const axes=resolveAxes(rules,{vendors:[profile],modalities:[modality],duration_budget:"auto",delivery_kind:"api_request_package"})
   return normalizeShots([validShotIR(overrides)],{axes,assets,preserveDuration:true}).shots[0]
 }
 const bad=[

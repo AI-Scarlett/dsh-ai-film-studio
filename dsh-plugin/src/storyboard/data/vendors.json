@@ -307,19 +307,21 @@
       "id": "minimax-h3@api",
       "model_id": "MiniMax-H3",
       "channel": "minimax-api",
-      "source_url": "https://minimaxh3.studio/developers",
+      "source_url": "https://platform.minimax.io/docs/guides/video-generation.md",
       "verified_at": "2026-12-15",
       "lang": "zh",
       "aliases": [
         "minimax-h3"
       ],
       "modes": [
+        "t2v",
+        "i2v",
         "ref_video",
         "start_end"
       ],
       "prompt_limits": {
-        "t2v": null,
-        "i2v": null,
+        "t2v": 7000,
+        "i2v": 7000,
         "v2v": null,
         "ref_video": 7000,
         "start_end": 7000,
@@ -383,8 +385,8 @@
         "videos": {
           "max_count": 3,
           "min_duration_sec": 2,
-          "max_duration_sec": 45,
-          "max_total_sec": 45,
+          "max_duration_sec": 15,
+          "max_total_sec": 15,
           "formats": [
             "mp4",
             "mov"
@@ -393,8 +395,8 @@
         "audios": {
           "max_count": 3,
           "min_duration_sec": 2,
-          "max_duration_sec": 45,
-          "max_total_sec": 45,
+          "max_duration_sec": 15,
+          "max_total_sec": 15,
           "formats": [
             "wav",
             "mp3"
@@ -454,18 +456,7 @@
           "message": "reference_audios requires reference_images or reference_videos"
         }
       ],
-      "adapter_contract": {
-        "model_id": "MiniMax-H3",
-        "channel": "minimax-api",
-        "verified_modes": [
-          "ref_video",
-          "start_end"
-        ],
-        "evidence_url": "https://minimaxh3.studio/developers",
-        "verified_at": "2026-12-15",
-        "evidence_kind": "offline_request_snapshot",
-        "sample_request_hash": "0e2b91bebd7881a8495e2339edba89d798f52a9e753d47d882187bf8c48c2cca"
-      }
+      "max_total_inputs": 12
     },
     {
       "id": "seedance20@vercel-gateway",
@@ -485,12 +476,12 @@
         "multi_ref"
       ],
       "prompt_limits": {
-        "t2v": 4000,
-        "i2v": 4000,
+        "t2v": null,
+        "i2v": null,
         "v2v": null,
-        "ref_video": 4000,
-        "start_end": 4000,
-        "multi_ref": 4000,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
         "multi_shot": null
       },
       "prompt_counting": "characters",
@@ -595,33 +586,8 @@
           "message": "reference_audios cannot be submitted without reference_images or reference_videos"
         }
       ],
-      "exact_counts": [
-        {
-          "field": "reference_images",
-          "count": 2,
-          "when": {
-            "mode": "start_end"
-          },
-          "message": "start_end requires exactly 2 images"
-        }
-      ],
       "reference_label_template": "[Image {n}]",
-      "prompt_limit_source_url": "https://replicate.com/bytedance/seedance-2.0/api/schema",
-      "adapter_contract": {
-        "model_id": "seedance-2.0",
-        "channel": "vercel-ai-gateway",
-        "verified_modes": [
-          "t2v",
-          "i2v",
-          "ref_video",
-          "start_end",
-          "multi_ref"
-        ],
-        "evidence_url": "https://vercel.com/ai-gateway/models/bytedance/seedance-2.0",
-        "verified_at": "2026-12-15",
-        "evidence_kind": "offline_request_snapshot",
-        "sample_request_hash": "3eea49571e6be847118a6cfa19cf38e58617335f9d07e20b8e0b5c6a3783548f"
-      }
+      "prompt_limit_note": "当前渠道未核实字符硬上限；不套用其他渠道或旧型号限制。"
     },
     {
       "id": "kling30@fal",
@@ -755,12 +721,12 @@
         "multi_ref"
       ],
       "prompt_limits": {
-        "t2v": 4096,
-        "i2v": 4096,
+        "t2v": null,
+        "i2v": null,
         "v2v": null,
         "ref_video": null,
-        "start_end": 4096,
-        "multi_ref": 4096,
+        "start_end": null,
+        "multi_ref": null,
         "multi_shot": null
       },
       "prompt_counting": "tokens",
@@ -855,7 +821,8 @@
           },
           "message": "reference images require duration_sec=8 for this profile"
         }
-      ]
+      ],
+      "prompt_limit_note": "当前渠道计量与上限未核实；不以字符估算官方 token。"
     },
     {
       "id": "sora2@openai",
@@ -1057,19 +1024,7 @@
       "reference_syntax": "first frame image",
       "prompt_template": "runway_motion_only",
       "source_verified": true,
-      "evidence_type": "channel_documentation",
-      "adapter_contract": {
-        "model_id": "gen4.5",
-        "channel": "magnific-api",
-        "verified_modes": [
-          "t2v",
-          "i2v"
-        ],
-        "evidence_url": "https://docs.magnific.com/api-reference/video/runway-gen-4-5/overview",
-        "verified_at": "2026-12-15",
-        "evidence_kind": "offline_request_snapshot",
-        "sample_request_hash": "6466817781e08c961a8c64f49340d3e9ed8dc771e69ab34ed290c202f374b9b5"
-      }
+      "evidence_type": "channel_documentation"
     },
     {
       "id": "luma-ray32@agents",
@@ -1691,12 +1646,12 @@
         "multi_ref"
       ],
       "prompt_limits": {
-        "t2v": 4000,
-        "i2v": 4000,
+        "t2v": null,
+        "i2v": null,
         "v2v": null,
-        "ref_video": 4000,
-        "start_end": 4000,
-        "multi_ref": 4000,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
         "multi_shot": null
       },
       "prompt_counting": "characters",
@@ -1813,34 +1768,85 @@
           "message": "reference_audios cannot be submitted without reference_images or reference_videos"
         }
       ],
-      "exact_counts": [
-        {
-          "field": "reference_images",
-          "count": 2,
-          "when": {
-            "mode": "start_end"
-          },
-          "message": "start_end requires exactly 2 images"
-        }
-      ],
       "reference_label_template": "[Image {n}]",
-      "prompt_limit_source_url": "https://docs.byteplus.com/en/docs/ModelArk/create-video-generation-task-api",
-      "adapter_contract": {
-        "model_id": "seedance-2.5",
-        "channel": "vercel-ai-gateway",
-        "verified_modes": [
-          "t2v",
-          "i2v",
-          "ref_video",
-          "start_end",
-          "multi_ref"
-        ],
-        "evidence_url": "https://vercel.com/ai-gateway/models/bytedance/seedance-2.5",
-        "verified_at": "2026-12-15",
-        "evidence_kind": "offline_request_snapshot",
-        "sample_request_hash": "3eea49571e6be847118a6cfa19cf38e58617335f9d07e20b8e0b5c6a3783548f"
+      "prompt_limit_note": "当前渠道未核实字符硬上限；不套用其他渠道或旧型号限制。",
+      "max_total_inputs": 50
+    },
+    {
+      "id": "kling45-preview@kling",
+      "model_id": "kling-4.5-preview",
+      "channel": "kling-web",
+      "zh": "可灵 Kling 4.5 Preview",
+      "en": "Kling 4.5 Preview",
+      "aliases": [
+        "kling45",
+        "kling-4.5-preview",
+        "kling45-preview",
+        "Kling 4.5 Preview",
+        "可灵4.5"
+      ],
+      "source_url": "https://kling.ai/blog/kling45preview-is-now-live-subscribers-get-early-access",
+      "verified_at": "2026-12-15",
+      "source_verified": true,
+      "evidence_type": "official_documentation",
+      "schema_version": 2,
+      "lang": "zh",
+      "modes": [
+        "t2v",
+        "i2v"
+      ],
+      "prompt_limits": {
+        "t2v": 16000,
+        "i2v": 16000,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": null,
+        "multi_shot": null
       },
-      "prompt_limit_note": "Vercel 未公开 2.5 的字符硬上限；按 BytePlus 官方推荐（中文≤500字/英文≤1000词）与同渠道 2.0 已核实的 4000 字符取保守值。"
+      "prompt_counting": "tokens",
+      "duration": {
+        "min": 3,
+        "max": 45
+      },
+      "resolutions": [
+        "480p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "16:9",
+        "9:16"
+      ],
+      "max_duration_sec": 45,
+      "max_actions": 3,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 1,
+      "supports_audio": true,
+      "supports_start_end": false,
+      "supports_timeline": true,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 1
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {},
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": false
+      },
+      "prompt_template": "timeline",
+      "timeline": "required",
+      "reference_syntax": "图生使用起始图；无元素编号",
+      "order": "长片段按时间顺序组织铺垫、动作、回应与落点，明确运镜触发、角色停顿和同步环境声。",
+      "prompt_limit_note": "预览版官方标注 16000 tokens；本地不模拟精确 token 数。时间轴为工作室创作约定。"
     }
   ]
 }

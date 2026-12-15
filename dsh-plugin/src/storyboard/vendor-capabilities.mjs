@@ -1,3 +1,4 @@
+import guides from "./data/prompt-guides.json" with {type:"json"}
 /** Vendor/model/channel capability registry. All delivery constraints come from vendors.json. */
 import { mapVendorRequest,validateVendorProfile } from "./vendor-preflight.mjs"
 import { readFileSync } from "node:fs"
@@ -192,6 +193,8 @@ export function vendorCapabilities(catalog = loadVendorCatalog()) {
   return validateProfiles(catalog).map((profile) => ({
     ...profile,
     ...computeDeliverability(profile),
+    archived:guides[profile.id]?.archived === true,
+    guidance:guides[profile.id] || null,
     capability: modelCapability(profile, catalog),
     evidence: vendorEvidence(profile),
     verification:{version:profile.model_version || profile.model_id,profile_revision:profile.verified_at,channel:profile.channel,
@@ -257,9 +260,3 @@ export function vendorEvidence(profile, { now = new Date() } = {}) {
     generation_test: generationTest,
   }
 }
-
-// catalog is read at module load; after editing data/vendors.json touch this file so HMR re-imports the catalog.
-
-// (revision 2) vendor catalog reload trigger for Seedance 2.5 addition.
-
-// revision 3: duration-aware engine + H3/Runway adapter data reload.
