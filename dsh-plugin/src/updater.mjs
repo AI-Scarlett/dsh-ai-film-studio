@@ -133,6 +133,7 @@ async function resolveLatestReleaseFromRedirect({ fetchImpl, repo = DEFAULT_UPDA
   const latestUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}/releases/latest`
   const response = await fetchImpl(latestUrl, {
     redirect: "follow",
+    cache: "no-store",
     headers: { accept: "text/html", "user-agent": "dsh-ai-film-studio-updater" },
     signal: AbortSignal.timeout(30_000),
   })
@@ -213,7 +214,7 @@ async function resolvePinnedCommit(spec, fetchImpl = globalThis.fetch, execFileI
   let apiError
   try {
     const url = `https://api.github.com/repos/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}/commits/${encodeURIComponent(parsed.ref)}`
-    const response = await fetchImpl(url, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(30_000) })
+    const response = await fetchImpl(url, { cache: "no-store", headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(30_000) })
     if (!response?.ok) throw Object.assign(new Error(`GitHub commit lookup failed (${response?.status || "network"}).`), { code: "PINNED_COMMIT_LOOKUP_FAILED" })
     const payload = await response.json()
     const sha = String(payload?.sha || "").toLowerCase()
@@ -277,7 +278,7 @@ async function verifyReleaseArchive(release, version, fetchImpl) {
     return url.toString()
   }
   const readAsset = async (asset, maxBytes) => {
-    const response = await fetchImpl(getUrl(asset), { headers: { accept: "application/octet-stream", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(60_000) })
+    const response = await fetchImpl(getUrl(asset), { cache: "no-store", headers: { accept: "application/octet-stream", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(60_000) })
     if (!response?.ok) throw Object.assign(new Error(`Release asset download failed (${response?.status || "network"}).`), { code: "RELEASE_ASSET_DOWNLOAD_FAILED" })
     const data = Buffer.from(await response.arrayBuffer())
     if (data.length > maxBytes || Number(asset.size) !== data.length) throw Object.assign(new Error("Release asset size does not match GitHub metadata."), { code: "RELEASE_ASSET_SIZE_MISMATCH" })
@@ -305,7 +306,7 @@ export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, execFi
   let release
   let apiError
   try {
-    const response = await fetchImpl(apiUrl, { headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(30_000) })
+    const response = await fetchImpl(apiUrl, { cache: "no-store", headers: { accept: "application/vnd.github+json", "user-agent": "dsh-ai-film-studio-updater" }, signal: AbortSignal.timeout(30_000) })
     if (!response?.ok) throw Object.assign(new Error(`GitHub latest release lookup failed (${response?.status || "network"}).`), { code: "RELEASE_LOOKUP_FAILED" })
     release = await response.json()
   } catch (error) {

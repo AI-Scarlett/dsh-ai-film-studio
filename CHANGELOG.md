@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.11
+
+- 修复 GitHub `releases/latest` 重定向可能命中旧缓存的问题：updater 的 release/commit/asset/API 请求统一加 `cache: "no-store"`。
+- （接 0.11.10）自动更新 fetch 失败回退 git tags、资产校验失败不阻断计划。
+
 ## 0.11.10
 
 - **修复自动更新 `fetch failed`**：
