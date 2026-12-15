@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "0.11.12"
+    const CLIENT_BUILD_VERSION = "0.11.13"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔 / 黄种人",
@@ -887,6 +887,7 @@ window.__ModuleLoader__.load({
       "update.confirmAction": "开始自动更新",
       "update.inProgress": "正在查询 GitHub 正式 Release，并通过 DSH 官方插件管理器更新当前 Profile，请稍候...",
       "update.success": "🎉 插件已成功通过 DSH 更新{ver}{commit}！请完全退出并重启 DSH 激活宿主端最新修复（仅按 Cmd+R 不会重载宿主端 AI 代码）。",
+      "update.upToDate": "✅ 已是最新版本 v{version}，无需更新。",
       "update.failed": "自动更新失败：{message}。旧版标签安装需手动迁移一次：在 DSH 插件管理器安装 github:AI-Scarlett/dsh-ai-film-studio#<当前正式版的完整 40 位 commit SHA>。之后自动更新由 DSH 官方管理器处理。Release 页面：https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest",
       "update.reloadNow": "立即刷新网页",
     }
@@ -1733,6 +1734,7 @@ window.__ModuleLoader__.load({
       "update.confirmAction": "Start Update",
       "update.inProgress": "Resolving the latest stable GitHub Release and updating the current Profile through DSH's official plugin manager...",
       "update.success": "🎉 Plugin updated via DSH{ver}{commit}! Restart DSH completely to activate host-side fixes (Cmd+R only reloads the UI).",
+      "update.upToDate": "✅ Already on the latest version v{version} — no update needed.",
       "update.failed": "Auto update failed: {message}. Tag-pinned installs need a one-time migration through DSH Plugin Manager using github:AI-Scarlett/dsh-ai-film-studio#<the current release's full 40-character commit SHA>. DSH's official manager handles later updates. Release page: https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest",
       "update.reloadNow": "Reload Now",
     }
@@ -9189,7 +9191,12 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             },
           })
         } catch (error) {
-          notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+          if (error && error.code === "UPDATE_UP_TO_DATE") {
+            notify("ok", t("update.upToDate", { version: runningVer }))
+            void refresh({ silent: true })
+          } else {
+            notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+          }
         } finally {
           setUpdating(false)
         }

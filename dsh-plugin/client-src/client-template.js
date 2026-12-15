@@ -6705,7 +6705,12 @@ window.__ModuleLoader__.load({
             },
           })
         } catch (error) {
-          notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+          if (error && error.code === "UPDATE_UP_TO_DATE") {
+            notify("ok", t("update.upToDate", { version: runningVer }))
+            void refresh({ silent: true })
+          } else {
+            notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
+          }
         } finally {
           setUpdating(false)
         }
