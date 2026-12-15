@@ -135,7 +135,7 @@ test("prompt text delivery does not require API frame upload evidence", () => {
 })
 
 test("vendor recommendations can return prompt-only L1 profiles", () => {
-  const base = vendorCapabilities().find((item) => item.id === "minimax-h3@api")
+  const base = vendorCapabilities().find((item) => item.id === "sora2@openai")
   const profile = { ...base, source_verified: true, prompt_template: "H3 prompt template" }
   const result = recommendVendorProfiles({ ...validShotIR(), first_frame_image: "/tmp/start.png", last_frame_image: "/tmp/end.png" }, { modality: "start_end", deliveryKind: "prompt_text", catalog: { version: 2, profiles: [profile] } })
   assert.equal(result.compatible_count, 1, JSON.stringify(result.rejected))
@@ -183,7 +183,7 @@ test("formal delivery blocks missing event coverage and emits structured issues"
 })
 
 test("model capability levels require evidence for each delivery tier", () => {
-  const base = vendorCapabilities().find((item) => item.id === "minimax-h3@api")
+  const base = vendorCapabilities().find((item) => item.id === "sora2@openai")
   const catalog = { version: 2, profiles: [base] }
   const promptProfile = { ...base, source_verified: true, prompt_template: "H3 prompt template" }
   assert.equal(modelCapability(promptProfile, catalog).level, "L1")
@@ -208,15 +208,15 @@ test("L1 models compile formal prompt text without creating an API request", () 
   assert.deepEqual(api.request, {})
 })
 
-test("production pack gate separates H3 prompt text from API package delivery", () => {
+test("production pack gate separates L1 prompt text from API package delivery", () => {
   const project = { project_id: "p1", name: "demo", brief: "demo", shots: [{ ...validShotIR(), first_frame_image: "/tmp/first.png", last_frame_image: "/tmp/last.png" }] }
-  const promptPack = buildProductionPack(project, "minimax-h3@api", { modality: "start_end", deliveryKind: "prompt_text" })
+  const promptPack = buildProductionPack(project, "sora2@openai", { modality: "start_end", deliveryKind: "prompt_text" })
   assert.equal(promptPack.delivery_kind, "prompt_text")
   assert.equal(promptPack.delivery_claims.api_request_package, false)
   assert.deepEqual(promptPack.prompts[0].request, {})
   assert.ok(promptPack.prompts[0].compiled_prompt.length > 0)
   assert.ok(!promptPack.delivery_gate.hard_failures.some((item) => item.includes("不允许正式交付提示词文本")))
-  const apiPack = buildProductionPack(project, "minimax-h3@api", { modality: "start_end" })
+  const apiPack = buildProductionPack(project, "sora2@openai", { modality: "start_end" })
   assert.ok(apiPack.delivery_gate.hard_failures.some((item) => item.includes("不允许正式交付 API 请求包")))
 })
 

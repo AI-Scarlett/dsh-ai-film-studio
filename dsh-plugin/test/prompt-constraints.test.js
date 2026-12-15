@@ -39,7 +39,7 @@ const bad=[
   ["legacy reference",{lighting:"@R05"},/legacy|内部 ID/],
   ["short vendor duration",{duration_sec:4},/not in 5,10/,"t2v","luma-ray32@agents"],
   ["unknown tokenizer",{},/tokenizer/,"t2v","veo31@gateway"],
-  ["unknown mode limits",{},/上限未知|missing prompt_limits/,"t2v","seedance20@vercel-gateway"],
+  ["unknown mode limits",{duration_sec:5},/上限未知|missing prompt_limits/,"t2v","pika22-t2v@scenario"],
   ["empty phases",{actions:[],action_phases:[{},{},{}]},/结构化动作|action_phases/],
   ["shot size change",{shot_size:"特写转远景"},/变景别/],
   ["stale prompt",{camera_motion:null,prompts:{t2v:{[vendor]:"旧成功正文"}}},/camera_motion/],

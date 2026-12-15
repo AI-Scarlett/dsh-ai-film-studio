@@ -239,5 +239,355 @@
         ]
       }
     }
+  },
+  "pixverse-v7@wavespeed": {
+    "t2v": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door."
+      },
+      "expected": {
+        "duration": 4,
+        "resolution": "720p",
+        "aspect_ratio": "16:9",
+        "prompt": "A hand opens a door."
+      }
+    },
+    "i2v": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png"
+      },
+      "expected": {
+        "duration": 4,
+        "resolution": "720p",
+        "aspect_ratio": "16:9",
+        "prompt": "A hand opens a door.",
+        "image": "first.png"
+      }
+    },
+    "multi_ref": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "@mia opens the door.",
+        "reference_images": [
+          "identity.png"
+        ],
+        "generate_audio": false,
+        "seed": 7
+      },
+      "expected": {
+        "duration": 4,
+        "resolution": "720p",
+        "aspect_ratio": "16:9",
+        "prompt": "@mia opens the door.",
+        "images": [
+          "identity.png"
+        ],
+        "generate_audio_switch": false,
+        "seed": 7
+      }
+    }
+  },
+  "seedance20@vercel-gateway": {
+    "t2v": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door."
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door."
+      }
+    },
+    "i2v": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png"
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png"
+      }
+    },
+    "ref_video": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "reference_images": [
+          "identity.png"
+        ],
+        "reference_videos": [
+          "video.mp4"
+        ],
+        "reference_audios": [
+          "audio.wav"
+        ]
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "reference_image_urls": [
+          "identity.png"
+        ],
+        "reference_videos": [
+          "video.mp4"
+        ],
+        "reference_audios": [
+          "audio.wav"
+        ]
+      }
+    },
+    "start_end": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png",
+        "last_frame_image": "last.png"
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png",
+        "last_frame_image": "last.png"
+      }
+    },
+    "multi_ref": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "reference_images": [
+          "identity.png",
+          "scene.png"
+        ]
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "reference_image_urls": [
+          "identity.png",
+          "scene.png"
+        ]
+      }
+    }
+  },
+  "seedance25@vercel-gateway": {
+    "t2v": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door."
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door."
+      }
+    },
+    "i2v": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png"
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png"
+      }
+    },
+    "ref_video": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "reference_images": [
+          "identity.png"
+        ],
+        "reference_videos": [
+          "video.mp4"
+        ],
+        "reference_audios": [
+          "audio.wav"
+        ]
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "reference_image_urls": [
+          "identity.png"
+        ],
+        "reference_videos": [
+          "video.mp4"
+        ],
+        "reference_audios": [
+          "audio.wav"
+        ]
+      }
+    },
+    "start_end": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png",
+        "last_frame_image": "last.png"
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png",
+        "last_frame_image": "last.png"
+      }
+    },
+    "multi_ref": {
+      "input": {
+        "duration_sec": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "reference_images": [
+          "identity.png",
+          "scene.png"
+        ]
+      },
+      "expected": {
+        "duration": 4,
+        "aspect_ratio": "16:9",
+        "resolution": "720p",
+        "prompt": "A hand opens a door.",
+        "reference_image_urls": [
+          "identity.png",
+          "scene.png"
+        ]
+      }
+    }
+  },
+  "runway45@magnific": {
+    "t2v": {
+      "input": {
+        "duration_sec": 4,
+        "resolution": "1280:720",
+        "aspect_ratio": "1280:720",
+        "prompt": "A hand opens a door."
+      },
+      "expected": {
+        "duration": 4,
+        "resolution": "1280:720",
+        "ratio": "1280:720",
+        "promptText": "A hand opens a door."
+      }
+    },
+    "i2v": {
+      "input": {
+        "duration_sec": 4,
+        "resolution": "1280:720",
+        "aspect_ratio": "1280:720",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png",
+        "seed": 7
+      },
+      "expected": {
+        "duration": 4,
+        "resolution": "1280:720",
+        "ratio": "1280:720",
+        "promptText": "A hand opens a door.",
+        "seed": 7,
+        "first_frame_image": "first.png"
+      }
+    }
+  },
+  "minimax-h3@api": {
+    "ref_video": {
+      "input": {
+        "duration_sec": 4,
+        "resolution": "768p",
+        "aspect_ratio": "16:9",
+        "prompt": "A hand opens a door.",
+        "reference_images": [
+          "identity.png"
+        ],
+        "reference_videos": [
+          "video.mp4"
+        ],
+        "reference_audios": [
+          "audio.wav"
+        ]
+      },
+      "expected": {
+        "duration": 4,
+        "resolution": "768p",
+        "aspect_ratio": "16:9",
+        "prompt": "A hand opens a door.",
+        "reference_image_urls": [
+          "identity.png"
+        ],
+        "reference_videos": [
+          "video.mp4"
+        ],
+        "reference_audios": [
+          "audio.wav"
+        ]
+      }
+    },
+    "start_end": {
+      "input": {
+        "duration_sec": 4,
+        "resolution": "768p",
+        "aspect_ratio": "16:9",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png",
+        "last_frame_image": "last.png"
+      },
+      "expected": {
+        "duration": 4,
+        "resolution": "768p",
+        "aspect_ratio": "16:9",
+        "prompt": "A hand opens a door.",
+        "first_frame_image": "first.png",
+        "last_frame_image": "last.png"
+      }
+    }
   }
 }

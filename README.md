@@ -4,11 +4,11 @@
 
 **AI 短剧生产工作台**：作为 DSH 侧边栏插件，为从故事构思、剧本创作到分镜提示词提供连贯的可视化制作流程。默认在 DSH Host 内运行项目后端，不要求另起网关服务。
 
-**最新版本：0.11.8** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.11.8) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.11.8/dsh-ai-film-studio-0.11.8.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.11.8/dsh-ai-film-studio-0.11.8.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.11.8/release/0.11.8/manifest.json) · MIT License
+**最新版本：0.11.9** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.11.9) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.11.9/dsh-ai-film-studio-0.11.9.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.11.9/dsh-ai-film-studio-0.11.9.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.11.9/release/0.11.9/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：**0.11.8 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.11.8 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：**0.11.9 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.11.9 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。厂商文档数值未联网复核。
 
@@ -33,6 +33,7 @@
 - **双层角色视觉设定**：分别记录 `ethnicity`（生物族裔/族群/物种，外貌 DNA）与 `cultural_style`（地域文化/时代服饰体系）。项目可设默认值，人物可独立覆盖；族裔不自动决定穿着。
 - **12 岗位虚拟剧组**：含人物关系、角色造型、道具服装、图像/视频提示词与连续性等职责说明和结构化交付约定。三道防线保持生产与质检分离：02 独立审物理逻辑，09 提取 A/B/C 资产，12 核对覆盖率、跨镜状态和环境锁。
 - **Storyboard Studio**：从已拆解实体生成角色、场景、道具资产提示词，按固定镜头清单生成多厂商提示词，支持逐镜重绘、锁定资产和提示词学习。
+- **《分镜提示词包》固定交付格式**：每镜分「制作备注（挂图清单/起幅方式/尾帧输出/强物理动作，勿复制给模型）」与「投喂正文（单个 text 代码块，整段复制）」；正文按所选视频厂商的 dialect 输出（timeline 时间轴 / h3 六段式 / reference_list 的 @Image1 / 英文厂商的 prose 等），非编号语法厂商用 `@（人物参考图）`/`@（资产参考图）`/`@（上一镜尾帧）`/`@（首帧静帧）`/`@（尾帧静帧）` 槽位标记，段末固定 `影调风格：……。`。可用 `film_rewrite_storyboard_prompts` 调 LLM 草稿润色（校验不通过不替换）。Markdown 依次为阅读说明 → 目录 → 素材资产（中文/英文/跨镜锚点）→ 视频生成提示词 → 通用负面提示词 → 使用说明；`prompt_pack.format_check` 记录格式硬校验结果。
 - **Shot IR 与逐镜交付**：按主体、结构动作、姿态、支撑、接触点、运镜、音频和起落状态生成单镜正文；模式、时长、素材、计量方式和请求参数分别经过统一编译及厂商预检。参考图可在分镜页补充、裁切、预览和人工确认，保存真实 PNG 哈希。
 - **生产审批与能力评测**：项目页按岗位审核版本化交付，记录字段返工、逐镜复审、提示词设计评分及人工填写的生成结果。编译、预检和真实生成分别标记。交付素材只使用 Host 配置的匹配远程映射或显式启用的上传回调。
 - **全流程生产约束**：剧本/拆解/资产/镜头提示词均有上游预检与生成约束注入，生成后做语义审计；系统页和 Storyboard 页提供人工复核及逐条结论保存。覆盖衣物引用、道具动作、状态变化、天气/环境和镜头锚点。每项问题须有原文证据；模型缺失或失败时标记 `partial`，不会冒充通过。审计仅保存报告和有限证据摘录，不保存完整源文。修复草稿需显式授权，不会自动覆盖剧本。

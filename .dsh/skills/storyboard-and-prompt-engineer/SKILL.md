@@ -87,3 +87,20 @@ metadata:
 5. 参考图镜头只写“参考图中的小禾/老板”等主体指代 + 本镜表情、动作、台词；不要重复静态人物提示词。只有明确发生换装、淋湿、受伤等状态改变时，才写相应变化及其剧情依据。
 
 编译结果不得新增资产表没有的人物、道具或场景，不得改 `physical_material`。
+
+
+## 最终分镜提示词输出的固定格式
+
+最终交付物是《项目名》_分镜提示词包.md，顺序固定：阅读说明（重要）→ 目录 → 一、素材资产提示词（中文 / 英文 / 跨镜锚点）→ 二、视频生成提示词 → 三、通用负面提示词 → 四、使用说明。
+
+每个镜头固定三块：
+
+1. 元信息：`### 镜头 N｜标题`、`- 时长：N 秒 ｜ 场景：…`、`- 对白：说话人：原文`（无对白写“无对白”）。
+2. 制作备注（给人看的，勿复制给模型）：挂图清单（`asset_id` 名称，按人物→场景→道具）、起幅方式（独立起幅 / 承接上一镜（Sxx）尾帧作首帧 / 首尾帧插值（先出两张静帧再插值））、尾帧输出（`@Sxx_尾帧`）、首尾帧插值时的强物理动作说明。
+3. 投喂正文（唯一一段，放 `text` 代码块，整段复制给视频模型）：单段无换行；参考图一律用槽位标记——`@（人物参考图）`=角色定妆图、`@（资产参考图）`=场景/道具设定图、`@（上一镜尾帧）`=承接镜首帧、`@（首帧静帧）`/`@（尾帧静帧）`=插值静帧；每个挂图资产至少出现一次对应标记；不写 图1/@Image1/<Picture 1>/内部 ID/镜头编号/时间码/“首尾帧起始：”；段末固定 `影调风格：……。` 且只出现一次。
+
+
+### 按厂商 dialect 与 LLM 改写
+
+- 投喂正文的写法由 `prompt_dialect`（来自 vendors.json 的 lang / prompt_template / timeline / prompt_counting / prompt_limits / negative_field / reference_syntax）决定，不得所有厂商共用一套：timeline 必填者保留时间码，h3_six_section 保留六段换行，reference_list/h3/multi_prompt 保留 @ImageN / <Picture N> / @Element1 编号语法；其余厂商用 @（人物参考图）/ @（资产参考图）等描述槽位；英文厂商写英文并以 Tone & Style 收尾；无 negative 字段的厂商不要另传 negative_prompt。
+- 可选 LLM 润色：`film_rewrite_storyboard_prompts`（或 Storyboard 路由 `/rewrite-prompts`）会把编译草稿改写为自然电影化正文，校验不过不替换；原草稿保存在 `shot.prompt_rewrite`，回填项目时随 `parameters.storyboard.prompt_rewrite` 写入，`compileProjectPrompts` 只采用 status=success 的改写。

@@ -308,7 +308,7 @@
       "model_id": "MiniMax-H3",
       "channel": "minimax-api",
       "source_url": "https://minimaxh3.studio/developers",
-      "verified_at": "2026-12-11",
+      "verified_at": "2026-12-15",
       "lang": "zh",
       "aliases": [
         "minimax-h3"
@@ -453,14 +453,26 @@
           },
           "message": "reference_audios requires reference_images or reference_videos"
         }
-      ]
+      ],
+      "adapter_contract": {
+        "model_id": "MiniMax-H3",
+        "channel": "minimax-api",
+        "verified_modes": [
+          "ref_video",
+          "start_end"
+        ],
+        "evidence_url": "https://minimaxh3.studio/developers",
+        "verified_at": "2026-12-15",
+        "evidence_kind": "offline_request_snapshot",
+        "sample_request_hash": "0e2b91bebd7881a8495e2339edba89d798f52a9e753d47d882187bf8c48c2cca"
+      }
     },
     {
       "id": "seedance20@vercel-gateway",
       "model_id": "seedance-2.0",
       "channel": "vercel-ai-gateway",
       "source_url": "https://vercel.com/ai-gateway/models/bytedance/seedance-2.0",
-      "verified_at": "2026-12-11",
+      "verified_at": "2026-12-15",
       "lang": "zh",
       "aliases": [
         "seedance"
@@ -473,12 +485,12 @@
         "multi_ref"
       ],
       "prompt_limits": {
-        "t2v": null,
-        "i2v": null,
+        "t2v": 4000,
+        "i2v": 4000,
         "v2v": null,
-        "ref_video": null,
-        "start_end": null,
-        "multi_ref": null,
+        "ref_video": 4000,
+        "start_end": 4000,
+        "multi_ref": 4000,
         "multi_shot": null
       },
       "prompt_counting": "characters",
@@ -568,7 +580,7 @@
         "dialogue": true,
         "reference_audio": true
       },
-      "reference_syntax": "@Image1 / @Video1 / @Audio1",
+      "reference_syntax": "[Image 1] / [Video 1]",
       "prompt_template": "reference_list",
       "source_verified": true,
       "requirements": [
@@ -592,7 +604,24 @@
           },
           "message": "start_end requires exactly 2 images"
         }
-      ]
+      ],
+      "reference_label_template": "[Image {n}]",
+      "prompt_limit_source_url": "https://replicate.com/bytedance/seedance-2.0/api/schema",
+      "adapter_contract": {
+        "model_id": "seedance-2.0",
+        "channel": "vercel-ai-gateway",
+        "verified_modes": [
+          "t2v",
+          "i2v",
+          "ref_video",
+          "start_end",
+          "multi_ref"
+        ],
+        "evidence_url": "https://vercel.com/ai-gateway/models/bytedance/seedance-2.0",
+        "verified_at": "2026-12-15",
+        "evidence_kind": "offline_request_snapshot",
+        "sample_request_hash": "3eea49571e6be847118a6cfa19cf38e58617335f9d07e20b8e0b5c6a3783548f"
+      }
     },
     {
       "id": "kling30@fal",
@@ -706,7 +735,8 @@
         "verified_at": "2026-12-11",
         "evidence_kind": "offline_request_snapshot",
         "sample_request_hash": "7677883b74f4aff73956e1a430997337934d96c2df8dec89273fba70924a1acf"
-      }
+      },
+      "reference_label_template": "@Element{n}"
     },
     {
       "id": "veo31@gateway",
@@ -938,7 +968,7 @@
       "model_id": "gen4.5",
       "channel": "magnific-api",
       "source_url": "https://docs.magnific.com/api-reference/video/runway-gen-4-5/overview",
-      "verified_at": "2026-12-11",
+      "verified_at": "2026-12-15",
       "lang": "en",
       "aliases": [
         "runway"
@@ -948,8 +978,8 @@
         "i2v"
       ],
       "prompt_limits": {
-        "t2v": 1000,
-        "i2v": 1000,
+        "t2v": 2000,
+        "i2v": 2000,
         "v2v": null,
         "ref_video": null,
         "start_end": null,
@@ -1026,7 +1056,20 @@
       },
       "reference_syntax": "first frame image",
       "prompt_template": "runway_motion_only",
-      "source_verified": false
+      "source_verified": true,
+      "evidence_type": "channel_documentation",
+      "adapter_contract": {
+        "model_id": "gen4.5",
+        "channel": "magnific-api",
+        "verified_modes": [
+          "t2v",
+          "i2v"
+        ],
+        "evidence_url": "https://docs.magnific.com/api-reference/video/runway-gen-4-5/overview",
+        "verified_at": "2026-12-15",
+        "evidence_kind": "offline_request_snapshot",
+        "sample_request_hash": "6466817781e08c961a8c64f49340d3e9ed8dc771e69ab34ed290c202f374b9b5"
+      }
     },
     {
       "id": "luma-ray32@agents",
@@ -1482,6 +1525,322 @@
       "prompt_template": "multi_prompt",
       "source_verified": false,
       "exact_counts": []
+    },
+    {
+      "id": "pixverse-v7@wavespeed",
+      "model_id": "pixverse-v7",
+      "channel": "wavespeed",
+      "source_url": "https://wavespeed.ai/docs/docs-api/pixverse/pixverse-v7/text-to-video",
+      "verified_at": "2026-12-15",
+      "evidence_type": "channel_documentation",
+      "lang": "zh",
+      "aliases": [
+        "pixverse",
+        "pixverse-v7",
+        "pixverse7"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "multi_ref"
+      ],
+      "prompt_limits": {
+        "t2v": 20000,
+        "i2v": 20000,
+        "v2v": null,
+        "ref_video": null,
+        "start_end": null,
+        "multi_ref": 20000,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "min": 3,
+        "max": 60
+      },
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p",
+        "2k"
+      ],
+      "aspect_ratios": [
+        "auto",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16",
+        "2:3",
+        "3:2",
+        "21:9"
+      ],
+      "max_duration_sec": 60,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 30,
+      "supports_audio": true,
+      "supports_start_end": false,
+      "supports_timeline": true,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 30,
+          "formats": [
+            "jpg",
+            "jpeg",
+            "png",
+            "webp"
+          ],
+          "max_mb": 20
+        },
+        "videos": {
+          "max_count": 5,
+          "min_duration_sec": 3,
+          "max_duration_sec": 30,
+          "max_total_sec": 30,
+          "formats": [
+            "mp4",
+            "mov"
+          ],
+          "max_mb": 50
+        },
+        "audios": {
+          "max_count": 5,
+          "min_duration_sec": 3,
+          "max_duration_sec": 30,
+          "max_total_sec": 30,
+          "formats": [
+            "mp3",
+            "wav"
+          ],
+          "max_mb": 15
+        }
+      },
+      "mutual_exclusions": [],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "images",
+        "reference_videos": "videos",
+        "reference_audios": "audios",
+        "first_frame_image": "image",
+        "last_frame_image": null,
+        "seed": "seed",
+        "generate_audio": "generate_audio_switch",
+        "multi_prompt": null
+      },
+      "schema_version": 2,
+      "zh": "PixVerse V7",
+      "en": "PixVerse V7",
+      "order": "按时间提示（[2s-4s]）写动作、运镜、对白与音效；参考物用 @name / @video1 / @audio1。",
+      "timeline": "required",
+      "timeline_style": "bracket",
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": true
+      },
+      "reference_syntax": "@name / @video1 / @audio1",
+      "prompt_template": "timeline",
+      "source_verified": true,
+      "adapter_contract": {
+        "model_id": "pixverse-v7",
+        "channel": "wavespeed",
+        "verified_modes": [
+          "t2v",
+          "i2v",
+          "multi_ref"
+        ],
+        "evidence_url": "https://wavespeed.ai/docs/docs-api/pixverse/pixverse-v7/text-to-video",
+        "verified_at": "2026-12-15",
+        "evidence_kind": "offline_request_snapshot",
+        "sample_request_hash": "db600c084619e07cddfcc8478ff12f8c365fed1942b8e47e9a7a392c5a33352c"
+      },
+      "documentation_urls": [
+        "https://wavespeed.ai/docs/docs-api/pixverse/pixverse-v7/text-to-video",
+        "https://wavespeed.ai/docs/docs-api/pixverse/pixverse-v7/image-to-video",
+        "https://wavespeed.ai/docs/docs-api/pixverse/pixverse-v7/reference-to-video"
+      ]
+    },
+    {
+      "id": "seedance25@vercel-gateway",
+      "model_id": "seedance-2.5",
+      "channel": "vercel-ai-gateway",
+      "source_url": "https://vercel.com/ai-gateway/models/bytedance/seedance-2.5",
+      "verified_at": "2026-12-15",
+      "lang": "zh",
+      "aliases": [
+        "seedance-2.5",
+        "seedance25",
+        "seedance2.5"
+      ],
+      "modes": [
+        "t2v",
+        "i2v",
+        "ref_video",
+        "start_end",
+        "multi_ref"
+      ],
+      "prompt_limits": {
+        "t2v": 4000,
+        "i2v": 4000,
+        "v2v": null,
+        "ref_video": 4000,
+        "start_end": 4000,
+        "multi_ref": 4000,
+        "multi_shot": null
+      },
+      "prompt_counting": "characters",
+      "duration": {
+        "min": 4,
+        "max": 30
+      },
+      "resolutions": [
+        "480p",
+        "720p",
+        "1080p"
+      ],
+      "aspect_ratios": [
+        "adaptive",
+        "21:9",
+        "16:9",
+        "4:3",
+        "1:1",
+        "3:4",
+        "9:16"
+      ],
+      "max_duration_sec": 30,
+      "max_actions": 2,
+      "max_actions_kind": "heuristic",
+      "max_reference_images": 30,
+      "supports_audio": true,
+      "supports_start_end": true,
+      "supports_timeline": true,
+      "supports_multi_shot": false,
+      "negative": {
+        "supported": false,
+        "field": null,
+        "max_chars": null
+      },
+      "references": {
+        "images": {
+          "max_count": 30,
+          "formats": [
+            "jpeg",
+            "png",
+            "webp",
+            "bmp",
+            "tiff",
+            "gif",
+            "heic",
+            "heif"
+          ],
+          "max_mb": 30
+        },
+        "videos": {
+          "max_count": 10,
+          "min_duration_sec": 2,
+          "max_duration_sec": 30,
+          "formats": [
+            "mp4",
+            "mov"
+          ],
+          "max_mb": 200
+        },
+        "audios": {
+          "min_duration_sec": 2,
+          "max_duration_sec": 30,
+          "formats": [
+            "mp3",
+            "wav"
+          ],
+          "max_mb": 15
+        }
+      },
+      "mutual_exclusions": [
+        [
+          "boundary_frames",
+          "reference_images"
+        ],
+        [
+          "reference_audios",
+          "reference_videos"
+        ]
+      ],
+      "param_names": {
+        "duration": "duration",
+        "resolution": "resolution",
+        "aspect_ratio": "aspect_ratio",
+        "prompt": "prompt",
+        "negative_prompt": null,
+        "reference_images": "reference_image_urls",
+        "reference_videos": "reference_videos",
+        "reference_audios": "reference_audios",
+        "first_frame_image": "first_frame_image",
+        "last_frame_image": "last_frame_image"
+      },
+      "schema_version": 2,
+      "zh": "Seedance 2.5",
+      "en": "Seedance 2.5",
+      "order": "按参考清单说明每项素材用途、动作、运镜与声音。",
+      "timeline": "required",
+      "audio": {
+        "native": true,
+        "dialogue": true,
+        "reference_audio": true
+      },
+      "reference_syntax": "[Image 1] / [Video 1]",
+      "prompt_template": "reference_list",
+      "source_verified": true,
+      "requirements": [
+        {
+          "requires_any": [
+            "reference_images",
+            "reference_videos"
+          ],
+          "when": {
+            "reference_audios_nonempty": true
+          },
+          "message": "reference_audios cannot be submitted without reference_images or reference_videos"
+        }
+      ],
+      "exact_counts": [
+        {
+          "field": "reference_images",
+          "count": 2,
+          "when": {
+            "mode": "start_end"
+          },
+          "message": "start_end requires exactly 2 images"
+        }
+      ],
+      "reference_label_template": "[Image {n}]",
+      "prompt_limit_source_url": "https://docs.byteplus.com/en/docs/ModelArk/create-video-generation-task-api",
+      "adapter_contract": {
+        "model_id": "seedance-2.5",
+        "channel": "vercel-ai-gateway",
+        "verified_modes": [
+          "t2v",
+          "i2v",
+          "ref_video",
+          "start_end",
+          "multi_ref"
+        ],
+        "evidence_url": "https://vercel.com/ai-gateway/models/bytedance/seedance-2.5",
+        "verified_at": "2026-12-15",
+        "evidence_kind": "offline_request_snapshot",
+        "sample_request_hash": "3eea49571e6be847118a6cfa19cf38e58617335f9d07e20b8e0b5c6a3783548f"
+      },
+      "prompt_limit_note": "Vercel 未公开 2.5 的字符硬上限；按 BytePlus 官方推荐（中文≤500字/英文≤1000词）与同渠道 2.0 已核实的 4000 字符取保守值。"
     }
   ]
 }

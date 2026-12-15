@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.11.9
+
+- **补齐厂商档案 + 新增 PixVerse V7**：
+  - 新增 `pixverse-v7@wavespeed` 档案：20000 字符提示词上限、3–60 秒、480p/720p/1080p/2k、30 图/5 视频/5 音频参考、原生音频、无首尾帧、方括号时间提示（`[2s-4s]`）与 `@name`/`@video1`/`@audio1` 参考语法；附带 adapter 样例和契约，L2 可正式交付。
+  - 补齐 `seedance20@vercel-gateway`：4000 字符上限（BytePlus/Replicate）、`[Image 1]`/`[Video 1]` 参考语法（Vercel AI Gateway 文档）；新增 adapter 样例/契约，L2 可正式交付。
+  - `kling30@fal` 参考标签按档案改为 `@Element{n}`；`runway45@magnific` 按 Magnific 渠道文档把提示词上限从 1000 改为 2000（与 Runway 直连 1000 不同）。
+  - 新增 `prompt-dialect` 的 `timeline_style: bracket`：PixVerse V7 的 `0-4s` 会改写成 `[0s-4s]`。
+  - 新增 `seedance25@vercel-gateway`（Seedance 2.5）：4–30 秒、480p/720p/1080p、30 图/10 视频、最高 200MB 视频参考、50 个总输入、24fps、原生音频；继续沿用 `[Image 1]` 参考语法并能转成 2.5 的时长范围；adapter 样例/契约齐全，L2 可正式交付。
+- **按所选厂商时长约束生成分镜**：
+  - `resolveAxes()` 新增 `budget.allowed_durations` / `allowed_text` / `duration_conflict`：对选中厂商的 `duration.enum`/`duration.min…max` 求交集；`duration_budget: auto` 会按所选厂商的最高时长放开（不再固定 20 秒；PixVerse V7 60s、Seedance 2.5 30s、Veo 3.1 4/6/8）。
+  - `normalizeShots()` 把不在厂商允许集合里的 duration_sec 对齐到最接近的允许值并写出 notice；buildSystem / buildShotsPrompt 明确写出「只能取所选厂商允许的 4/6/8 秒之一」；多厂商无共同时长时 `generateStoryboard` 返回 `VENDOR_DURATION_CONFLICT`。
+  - 修复：选中厂商组合无共同时长会被静默生成后编译失败的问题。
+- **更多适配契约补齐**：Runway Gen 4.5（Magnific）与 MiniMax H3 已补 adapter 样例/契约，升至 L2；当时 L1 的厂商变成只有 `veo31` / `sora2` / `luma` / `pika22`。
+  - 其余仍未解除的厂商：Veo 3.1 仅给 1024 token 预算但本地没有官方 tokenizer；MiniMax H3 / Sora 2 缺验证过的 adapter 契约；Luma / Pika 的档案来源仍未通过官方核实，未臆填。
+
+- **最终《分镜提示词包》对齐「制作备注 + 投喂正文」双区格式**：
+  - `renderPromptPackMarkdown()` 新增 `阅读说明（重要）`、最终稿一级目录，资产字段改为 **中文** / **英文** / **跨镜锚点**。
+  - 每个镜头按 `### 镜头 N｜标题` → `- 时长：… ｜ 场景：…` → `- 对白：说话人：原文` → `**制作备注（给出图/剪辑时看，勿复制给模型）**`（挂图清单 / 起幅方式 / 尾帧输出 / 强物理动作）→ 单个 `text` 代码块「投喂正文」输出；不再在正文上方散放 `>` 引用块。
+  - `prompt_pack.schema_version` 升至 `dsh-prompt-pack/1.2`；`video_prompt_groups` 改为一个镜头一组，segment 新增 `reference_list`、`production_note`、`format_check`、`dialogue_display`、`scene`。
+- **投喂正文统一为参考槽位标记**：
+  - 新增 `formatDeliveryPrompt()`：把 `图1` / `@Image1` / `<Picture 1>` 等厂商编号改写为 `@（人物参考图）`（角色定妆图）与 `@（资产参考图）`（场景/道具设定图）；承接上一镜首帧以 `@（上一镜尾帧）` 开头，首尾帧插值使用 `@（首帧静帧）` / `@（尾帧静帧）`；取消 `首尾帧起始：……` 文字代号。
+  - 每个挂图资产在正文至少出现一次对应槽位标记；去掉时间码与「动作幅度/节奏」骨架词；`影调风格：……。` 固定在段末且只出现一次。
+  - 新增 `lintPromptPackSegment()` 确定性格式校验，结果写入 `prompt_pack.format_check`；`通用负面提示词` 按 `、` 也做词项去重。
+- 角色 11 的 `[视频提示词编译硬约束：自然语言与口型触发]` 按最终提示词包格式重写（槽位标记、制作备注、三种起幅方式、强物理动作备注）。
+- **按视频厂商区分的提示词约束（prompt dialect）**：
+  - 新增 `storyboard/prompt-dialect.mjs`：按 `vendors.json` 的 `lang / prompt_template / timeline / prompt_counting / prompt_limits / negative_field / reference_syntax` 生成每个厂商的约束（temporal 时间轴、h3 六段式、reference_list @ImageN、multi_prompt、英语 prose 等）。
+  - `formatDeliveryPrompt()` 不再统一套一种写法：`timeline=required` 的厂商保留 `0-3s` 时间码；`h3_six_section` 保留六段标题与换行；`reference_list/h3/multi_prompt` 保留厂商编号参考语法；英文厂商用 `Tone & Style:` 与英文槽位；其它厂商才用 `@（人物参考图）`/`@（资产参考图）`。
+  - `prompt_pack` 新增 `vendor_constraints` 与每镜 `prompt_dialect`、`prompt_measure`；`format_check` 校验语言/模板/时间轴/编号语法/提示词上限；Markdown 头部显示厂商提示词约束，`通用负面提示词` 按厂商是否有 negative 字段给出正确提交说明。
+- **新增 LLM 改写流程（可选润色层）**：
+  - 新增 `storyboard/prompt-rewrite.mjs` 与 AI 工具 `film_rewrite_storyboard_prompts`、Storyboard 路由 `POST /film-studio/storyboard/rewrite-prompts`：逐镜把编译器草稿改写为自然电影化“投喂正文”，严格遵守该厂商方言约束（语言、模板、时间轴、参考图语法、提示词上限）。
+  - 改写结果写入 `shot.prompt_rewrite[modality][vendor]` 并同步 `shot.prompts`；原草稿保留；未通过确定性格式校验的改写标记 failed、不替换正文。`compileProjectPrompts()` 只采纳 status=success 的改写，缓存指纹含 `prompt_rewrite_hash`；回填项目时 `parameters.storyboard.prompt_rewrite` 随分镜资料一起写入。
+
+- **提示词输出不再被 API 适配阻塞**：`prompt_text` 改为“公开资料指引”层，全部 15 个厂商业绩都能生成并交付提示词文本（L0 也可 `prompt_text`）；API 请求包仍只在 L2+ 开放。缺 prompt_limits 或 tokenizer 的厂商在 prompt_text 下记 warning，不再 error。每镜元信息增加 `- 厂商：…`。新增 `docs/vendor-prompt-examples.md` 与生成脚本 `scripts/vendor-prompt-examples.mjs`（同一镜头的 15 个厂商对照案例）。
 ## 0.11.8
 
 - Publish the v0.11.7 prompt-unification and script `tone_style` propagation changes as a stable release.

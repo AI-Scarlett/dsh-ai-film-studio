@@ -111,11 +111,20 @@ export function modelCapability(profile, catalog = loadVendorCatalog()) {
     L3: ["prompt_text", "api_request_package", "provider_accepted_request"],
     L4: ["prompt_text", "api_request_package", "provider_accepted_request", "generation_evidence"],
   }
+  // Prompt text is a public-guidance deliverable: any profile with a written
+  // template + language can be used to write a prompt. API request packing
+  // (adapter contract, tokenizer) stays gated at L2+; it is not needed to
+  // analyse publicly documented model behaviour.
+  const promptGuidanceReady = Boolean(String(source.prompt_template || "").trim())
+    && (source.lang === "zh" || source.lang === "en")
+  const levelDeliverables = [...deliverables[level]]
+  if (promptGuidanceReady && !levelDeliverables.includes("prompt_text")) levelDeliverables.splice(1, 0, "prompt_text")
   return {
     level,
     label: labels[level],
     pending_reasons: textReady && !requestReady ? ["pending_adapter"] : reasons,
-    deliverables: deliverables[level],
+    deliverables: levelDeliverables,
+    prompt_guidance_ready: promptGuidanceReady,
     provider_accepted: providerAccepted,
     generation_validated: generationValidated,
     evidence: {
@@ -248,3 +257,9 @@ export function vendorEvidence(profile, { now = new Date() } = {}) {
     generation_test: generationTest,
   }
 }
+
+// catalog is read at module load; after editing data/vendors.json touch this file so HMR re-imports the catalog.
+
+// (revision 2) vendor catalog reload trigger for Seedance 2.5 addition.
+
+// revision 3: duration-aware engine + H3/Runway adapter data reload.

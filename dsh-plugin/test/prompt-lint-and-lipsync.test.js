@@ -14,6 +14,12 @@ import {
   resolveFrameContinuity,
 } from "../src/storyboard/prompt-linter.mjs"
 import { buildProductionPack, writeProductionPack } from "../src/exporters/production-pack.mjs"
+import { formatDeliveryPrompt, lintPromptPackSegment } from "../src/exporters/prompt-pack-markdown.mjs"
+import { promptDialectFor } from "../src/storyboard/prompt-dialect.mjs"
+import { capabilityFor, vendorCapabilities } from "../src/storyboard/vendor-capabilities.mjs"
+import { validateRewrittenPrompt, buildPromptRewriteRequest, rewriteStoryboardPrompts } from "../src/storyboard/prompt-rewrite.mjs"
+import { resolvePromptRewrite } from "../src/storyboard/video-prompt-compiler.mjs"
+import { loadRules, buildShotsPrompt, normalizeShots, resolveAxes } from "../src/storyboard/engine.mjs"
 
 const zhVendor = "happywan@replicate"
 const zhAssets = {
@@ -273,19 +279,34 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
   }
 
   const pack = buildProductionPack(project, zhVendor, { modality: "t2v", deliveryKind: "prompt_text" })
-  assert.equal(pack.prompt_pack.schema_version, "dsh-prompt-pack/1.0")
+  assert.equal(pack.prompt_pack.schema_version, "dsh-prompt-pack/1.2")
   assert.equal(pack.prompt_pack.title, "《小禾的铝饭盒》分镜提示词包")
   assert.equal(pack.prompt_pack.header.tone_style, scriptTone)
   assert.equal(pack.prompt_pack.assets.characters[0].id, "char_xiaohe")
   // Asset negative constraints merged into the same prompt field
   assert.match(pack.prompt_pack.assets.characters[0].prompt_zh, /禁止出现：低清, 畸形手, 水印/)
   assert.match(pack.prompt_pack.assets.characters[0].prompt_en, /Avoid: /)
-  assert.equal(pack.prompt_pack.video_prompt_groups.length, 1)
-  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments.length, 2)
-  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].tone_style, scriptTone)
-  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[0].frame_continuity.mode, "independent_start_frame")
-  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[1].frame_continuity.mode, "continue_prev_end_frame")
-  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments[1].frame_continuity.start_frame_ref, "@S_ZH_01_尾帧")
+  // One 镜头 group per compiled segment (matches the final 制作备注 / 投喂正文 layout)
+  assert.equal(pack.prompt_pack.video_prompt_groups.length, 2)
+  assert.equal(pack.prompt_pack.video_prompt_groups[0].segments.length, 1)
+  const firstSegment = pack.prompt_pack.video_prompt_groups[0].segments[0]
+  const secondSegment = pack.prompt_pack.video_prompt_groups[1].segments[0]
+  assert.equal(firstSegment.tone_style, scriptTone)
+  assert.equal(firstSegment.frame_continuity.mode, "independent_start_frame")
+  assert.equal(secondSegment.frame_continuity.mode, "continue_prev_end_frame")
+  assert.equal(secondSegment.frame_continuity.start_frame_ref, "@S_ZH_01_尾帧")
+  // 制作备注: 挂图清单（character then scene） + 起幅方式 + 尾帧输出
+  assert.deepEqual(firstSegment.reference_list.map((ref) => ref.id), ["char_xiaohe", "SCENE_01"])
+  assert.equal(firstSegment.production_note.start_mode, "独立起幅")
+  assert.equal(firstSegment.production_note.end_frame_ref, "@S_ZH_01_尾帧")
+  assert.equal(secondSegment.production_note.start_mode, "承接上一镜（S_ZH_01）尾帧作首帧")
+  // 投喂正文: @（人物参考图）/ @（资产参考图）/ @（上一镜尾帧）, 影调风格在段末
+  assert.match(firstSegment.compiled_prompt, /^@（资产参考图）面馆，@（人物参考图）小禾。/)
+  assert.match(secondSegment.compiled_prompt, /^@（上一镜尾帧）/)
+  assert.doesNotMatch(firstSegment.compiled_prompt, /首尾帧起始：|影调风格：[^。]*。影调风格：/)
+  assert.ok(firstSegment.compiled_prompt.endsWith(`影调风格：${scriptTone}。`))
+  assert.ok(secondSegment.compiled_prompt.endsWith(`影调风格：${scriptTone}。`))
+  assert.equal(firstSegment.dialogue_display, "小禾：老板叔叔，你还没看见我给爸爸画的画呢！")
   // Both compiled prompts MUST contain the script-provided 影调风格 inside the prompt body
   assert.match(pack.prompts[0].compiled_prompt, new RegExp(`影调风格：${scriptTone}`))
   assert.match(pack.prompts[1].compiled_prompt, new RegExp(`影调风格：${scriptTone}`))
@@ -297,28 +318,255 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
     assert.match(files.prompt_pack_markdown, /小禾的铝饭盒_分镜提示词包/)
     const md = await readFile(files.prompt_pack_markdown, "utf8")
     assert.match(md, /^# 《小禾的铝饭盒》分镜提示词包/)
+    assert.match(md, /## 阅读说明（重要）/)
+    assert.match(md, /`@（人物参考图）`=角色定妆图/)
     assert.match(md, /## 目录/)
     assert.match(md, /## 一、素材资产提示词/)
     assert.match(md, /#### 小禾 `char_xiaohe`/)
     // No separate - **负面提示词** bullet in assets; merged into prompt_zh / prompt_en
     assert.doesNotMatch(md, /- \*\*负面提示词\*\*：/)
-    assert.match(md, /- \*\*中文提示词\*\*：七岁中国小女孩正面设定图。禁止出现：低清, 畸形手, 水印。/)
-    assert.match(md, /- \*\*跨镜外貌锚点\*\*：七岁中国小女孩；洗旧蓝棉袄/)
+    assert.match(md, /- \*\*中文\*\*：七岁中国小女孩正面设定图。禁止出现：低清, 畸形手, 水印。/)
+    assert.match(md, /- \*\*英文\*\*：front portrait.*Avoid: /)
+    assert.match(md, /- \*\*跨镜锚点\*\*：七岁中国小女孩；洗旧蓝棉袄/)
     assert.match(md, /## 二、视频生成提示词/)
     assert.match(md, /### 镜头 1｜面馆/)
-    assert.match(md, /#### S_ZH_01（8 秒｜对白：/)
-    assert.match(md, /#### S_ZH_02（8 秒｜对白：你看看嘛！）/)
+    assert.match(md, /### 镜头 2｜面馆/)
+    // 制作备注先于人看的备注，正文在单个 text 代码块内
+    assert.match(md, /\*\*制作备注（给出图\/剪辑时看，勿复制给模型）\*\*/)
+    assert.match(md, /- 挂图清单：`char_xiaohe` 小禾；`SCENE_01` 面馆/)
+    assert.match(md, /- 起幅方式：独立起幅/)
+    assert.match(md, /- 起幅方式：承接上一镜（S_ZH_01）尾帧作首帧/)
+    assert.match(md, /- 尾帧输出：`@S_ZH_01_尾帧`（供下一镜挂图）/)
+    assert.match(md, /- 时长：8 秒 ｜ 场景：面馆/)
+    assert.match(md, /- 对白：小禾：老板叔叔，你还没看见我给爸爸画的画呢！/)
+    assert.match(md, /- 对白：小禾：你看看嘛！/)
     // No fragmented metadata blockquotes above video prompt code blocks
     const videoSection = md.slice(md.indexOf("## 二、视频生成提示词"), md.indexOf("## 三、通用负面提示词"))
     assert.doesNotMatch(videoSection, /^> (?:首尾帧衔接|音色|影调风格)：/m)
+    assert.doesNotMatch(videoSection, /首尾帧起始：/)
+    assert.match(videoSection, /@（人物参考图）小禾/)
+    assert.match(videoSection, /@（资产参考图）面馆/)
+    assert.match(videoSection, /@（上一镜尾帧）/)
     assert.match(videoSection, new RegExp(`影调风格：${scriptTone}`))
     assert.match(md, /## 三、通用负面提示词/)
     assert.match(md, /## 四、使用说明/)
+    assert.match(md, /编译状态\*\*：2\/2 个片段/)
     const manifest = JSON.parse(await readFile(files.manifest, "utf8"))
     assert.match(manifest.prompt_pack_markdown, /10_delivery\/小禾的铝饭盒_分镜提示词包/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test("Layer 4: prompt-pack 投喂正文 format gate enforces slot markers, single paragraph and trailing 影调风格", () => {
+  const good = {
+    compiled_prompt: "@（人物参考图）小禾站在柜台前，@（资产参考图）面馆。小禾抬手说话。影调风格：中国现实主义电影质感。",
+    reference_list: [{ id: "C1", name: "小禾", kind: "characters" }],
+    frame_continuity: { mode: "independent_start_frame" },
+  }
+  assert.deepEqual(lintPromptPackSegment(good).errors, [])
+  const bad = {
+    compiled_prompt: "首尾帧起始：首帧承接 @S01_尾帧（上一分镜尾帧画面）自然延续展开。图1 小禾站在柜台前。",
+    reference_list: [{ id: "C1", name: "小禾", kind: "characters" }],
+    frame_continuity: { mode: "continue_prev_end_frame" },
+  }
+  const result = lintPromptPackSegment(bad)
+  assert.equal(result.ok, false)
+  assert.match(result.errors.join(" "), /影调风格/)
+  assert.match(result.errors.join(" "), /首尾帧起始/)
+  assert.match(result.errors.join(" "), /厂商编号式参考图写法/)
+  assert.match(result.errors.join(" "), /人物\/资产参考图槽位标记/)
+  assert.match(result.errors.join(" "), /@（上一镜尾帧）/)
+})
+
+test("Layer 4: formatDeliveryPrompt rewrites vendor reference labels to @（…） slot markers and ends with 影调风格", () => {
+  const assets = { characters: [{ id: "C1", name: "小禾" }], scenes: [{ id: "S1", name: "面馆" }], props: [] }
+  const out = formatDeliveryPrompt({
+    compiledPrompt: "影调风格：冷色胶片。图1 小禾站在柜台前。图2 面馆空镜。",
+    shot: { subjects: [{ asset_id: "C1", name: "小禾" }], scene_id: "S1" },
+    promptItem: { asset_manifest: [{ label: "图1", asset_id: "C1", role: "identity_face" }, { label: "图2", asset_id: "S1", role: "scene" }] },
+    assets,
+    toneStyle: "冷色胶片",
+    frameContinuity: { mode: "independent_start_frame" },
+  })
+  assert.match(out, /@（人物参考图）小禾/)
+  assert.match(out, /@（资产参考图）面馆/)
+  assert.doesNotMatch(out, /图1|图2/)
+  assert.equal(out.split("影调风格").length - 1, 1)
+  assert.ok(out.endsWith("影调风格：冷色胶片。"))
+})
+
+test("Layer 4: prompt dialect differs by vendor (template, language, timeline, numbered references)", () => {
+  const se = promptDialectFor(capabilityFor("seedance20@vercel-gateway"))
+  assert.equal(se.template, "reference_list")
+  assert.equal(se.timeline_required, true)
+  assert.equal(se.numbered_references, true)
+  assert.equal(se.lang, "zh")
+
+  const kl = promptDialectFor(capabilityFor("kling30@fal"))
+  assert.equal(kl.template, "multi_prompt")
+  assert.equal(kl.numbered_references, true)
+
+  const h3 = promptDialectFor(capabilityFor("minimax-h3@api"))
+  assert.equal(h3.multiline, true)
+  assert.equal(h3.numbered_references, true)
+
+  const veo = promptDialectFor(capabilityFor("veo31@gateway"))
+  assert.equal(veo.lang, "en")
+  assert.equal(veo.timeline_required, false)
+  assert.equal(veo.numbered_references, false)
+
+  const happy = promptDialectFor(capabilityFor("happywan@replicate"))
+  assert.equal(happy.template, "timeline")
+  assert.equal(happy.timeline_required, true)
+  assert.equal(happy.numbered_references, false)
+})
+
+test("Layer 4: prompt_text is public-guidance deliverable for every vendor (no API adapter required)", () => {
+  const all = vendorCapabilities()
+  assert.ok(all.length >= 15)
+  for (const vendor of all) assert.ok(vendor.capability.deliverables.includes("prompt_text"), vendor.id)
+  const veo = capabilityFor("veo31@gateway")
+  assert.equal(veo.capability.level, "L0")
+  assert.ok(veo.capability.deliverables.includes("prompt_text"))
+  assert.equal(veo.capability.prompt_guidance_ready, true)
+})
+
+test("Layer 4: PixVerse V7 dialect is bracket timeline, 20000-char, no start/end frame", () => {
+  const pv = promptDialectFor(capabilityFor("pixverse-v7@wavespeed"))
+  assert.equal(pv.timeline_required, true)
+  assert.equal(pv.timeline_style, "bracket")
+  assert.equal(pv.numbered_references, false)
+  assert.equal(pv.prompt_counting, "characters")
+  const out = formatDeliveryPrompt({
+    compiledPrompt: "小禾站在柜台前。0-4s 小禾开口说话。影调风格：冷色胶片。",
+    shot: { subjects: [{ asset_id: "C1", name: "小禾" }], scene_id: "S1" },
+    promptItem: { asset_manifest: [] },
+    assets: { characters: [{ id: "C1", name: "小禾" }], scenes: [{ id: "S1", name: "面馆" }], props: [] },
+    toneStyle: "冷色胶片", frameContinuity: { mode: "independent_start_frame" }, dialect: pv,
+  })
+  assert.match(out, /\[0s-4s\]/)
+  assert.ok(out.endsWith("影调风格：冷色胶片。"))
+})
+
+test("Layer 4: formatDeliveryPrompt keeps vendor numbered labels and timeline for reference_list; en gets Tone & Style", () => {
+  const seed = promptDialectFor(capabilityFor("seedance20@vercel-gateway"))
+  const assets = { characters: [{ id: "C1", name: "小禾" }], scenes: [], props: [] }
+  const seedOut = formatDeliveryPrompt({
+    compiledPrompt: "首尾帧起始：首帧承接 @S01_尾帧（上一分镜尾帧画面）自然延续展开。0-4s @Image1 小禾开口说话。影调风格：冷色胶片。",
+    shot: { subjects: [{ asset_id: "C1", name: "小禾" }] },
+    promptItem: { asset_manifest: [{ label: "@Image1", asset_id: "C1", role: "identity_face" }] },
+    assets, toneStyle: "冷色胶片", frameContinuity: { mode: "continue_prev_end_frame" },
+    dialect: seed,
+    referenceList: [{ id: "C1", name: "小禾", kind: "characters", slot: "@Image1" }],
+  })
+  assert.ok(seedOut.startsWith("@（上一镜尾帧）"))
+  assert.match(seedOut, /0-4s/)
+  assert.match(seedOut, /@Image1/)
+  assert.doesNotMatch(seedOut, /@（人物参考图）/)
+  assert.ok(seedOut.endsWith("影调风格：冷色胶片。"))
+
+  const veo = promptDialectFor(capabilityFor("veo31@gateway"))
+  const enOut = formatDeliveryPrompt({
+    compiledPrompt: "A small girl speaks at a noodle shop counter. Tone & Style: cool film.",
+    shot: {}, promptItem: {}, assets,
+    toneStyle: "cool film", frameContinuity: { mode: "independent_start_frame" }, dialect: veo,
+  })
+  assert.ok(enOut.endsWith("Tone & Style: cool film."))
+  assert.doesNotMatch(enOut, /影调风格/)
+})
+
+test("Layer 4: h3 six-section dialect keeps newlines and section titles", () => {
+  const h3 = promptDialectFor(capabilityFor("minimax-h3@api"))
+  const body = [
+    "subject_definitions: <Subject 1> 小禾",
+    "summary: 0-4s 特写，影调风格：冷色胶片。",
+    "retention_analysis: keep the face",
+    "detailed_description: 小禾抬头说话",
+    "overall_soundscape: quiet room",
+    "non_diegetic_music: none",
+  ].join("\n")
+  const out = formatDeliveryPrompt({ compiledPrompt: body, shot: {}, promptItem: {}, assets: {}, toneStyle: "冷色胶片", dialect: h3, frameContinuity: { mode: "independent_start_frame" } })
+  assert.equal(out.split("\n").length, 6)
+  assert.match(out, /^subject_definitions:/)
+  assert.match(out, /summary:.*影调风格：冷色胶片/)
+})
+
+test("Layer 4: LLM rewrite validator + resolvePromptRewrite only accept a passing vendor-dialect rewrite", () => {
+  const cap = capabilityFor("happywan@replicate")
+  const dialect = promptDialectFor(cap)
+  const baseSegment = { mode: "t2v", reference_list: [{ id: "C1", name: "小禾", kind: "characters" }], frame_continuity: { mode: "independent_start_frame" }, prompt_dialect: dialect, prompt_measure: { ok: true } }
+  const good = validateRewrittenPrompt({ text: "0-4s @（人物参考图）小禾站在柜台前开口说话，镜头固定。影调风格：冷色胶片。", segment: baseSegment, capability: cap, dialect, modality: "t2v" })
+  assert.equal(good.ok, true, JSON.stringify(good.errors))
+  const bad = validateRewrittenPrompt({ text: "@Image1 小禾说话。", segment: baseSegment, capability: cap, dialect, modality: "t2v" })
+  assert.equal(bad.ok, false)
+
+  const shot = { prompt_rewrite: { t2v: { "happywan@replicate": { status: "success", prompt: "改写正文", vendor_id: "happywan@replicate", modality: "t2v" } } } }
+  assert.equal(resolvePromptRewrite(shot, "happywan@replicate", "t2v")?.prompt, "改写正文")
+  assert.equal(resolvePromptRewrite(shot, "happywan@replicate", "i2v"), null)
+  assert.equal(resolvePromptRewrite({ prompt_rewrite: { t2v: { "happywan@replicate": { status: "failed", prompt: "x" } } } }, "happywan@replicate", "t2v"), null)
+})
+
+test("Layer 4: rewriteStoryboardPrompts stores an accepted LLM rewrite and keeps the draft", async () => {
+  const shot = zhShot({ shot_id: "S_RW", ai_mode: "t2v", duration_sec: 8, tone_style: "冷色胶片" })
+  shot.compiled_prompts = {
+    t2v: {
+      "happywan@replicate": {
+        compiled_prompt: "0-4s 小禾抬手说话。影调风格：冷色胶片。",
+        frame_continuity: { mode: "independent_start_frame" },
+        asset_manifest: [{ asset_id: "C1", name: "小禾", label: "图1", role: "identity_face" }],
+      },
+    },
+  }
+  shot.subjects = [{ id: "C1", asset_id: "C1", name: "小禾", count: 1 }]
+  const project = {
+    id: "board_rw",
+    title: "改写测试",
+    meta: { tone_style: "冷色胶片" },
+    assets: { characters: [{ id: "C1", name: "小禾" }], scenes: [], props: [] },
+    shots: [shot],
+  }
+  let saved = null
+  const store = { getProject: (id) => (id === "board_rw" ? project : null), saveProject: async (next) => { saved = next; return next } }
+  const bridge = { completeJson: async () => ({ rewrites: [{ shot_id: "S_RW", prompt: "0-4s @（人物参考图）小禾站在柜台前抬手开口说话，镜头固定。影调风格：冷色胶片。" }] }) }
+  const result = await rewriteStoryboardPrompts({ bridge, store, projectId: "board_rw", vendor: "happywan@replicate", modality: "t2v", selection: { provider: "p", model: "m" }, shotIds: ["S_RW"] })
+  assert.equal(result.succeeded, 1, JSON.stringify(result.results.map((r) => r.errors)))
+  assert.equal(result.results[0].status, "success")
+  assert.ok(result.results[0].draft.includes("小禾抬手说话"))
+  assert.equal(saved.shots[0].prompt_rewrite.t2v["happywan@replicate"].status, "success")
+  assert.equal(saved.shots[0].prompts.t2v["happywan@replicate"], "0-4s @（人物参考图）小禾站在柜台前抬手开口说话，镜头固定。影调风格：冷色胶片。")
+
+  // A rejected rewrite is stored for diagnosis but never replaces prompts.
+  const badBridge = { completeJson: async () => ({ rewrites: [{ shot_id: "S_RW", prompt: "没有时间轴也没有影调风格" }] }) }
+  const bad = await rewriteStoryboardPrompts({ bridge: badBridge, store, projectId: "board_rw", vendor: "happywan@replicate", modality: "t2v", selection: { provider: "p", model: "m" }, shotIds: ["S_RW"] })
+  assert.equal(bad.failed, 1)
+  assert.equal(saved.shots[0].prompt_rewrite.t2v["happywan@replicate"].status, "failed")
+  assert.equal(saved.shots[0].prompts.t2v["happywan@replicate"], "0-4s @（人物参考图）小禾站在柜台前抬手开口说话，镜头固定。影调风格：冷色胶片。")
+})
+
+test("Layer 4: vendor duration limits shape the storyboard budget and duration_sec snapping", () => {
+  const rules = loadRules()
+  const veo = resolveAxes(rules, { vendors: ["veo31@gateway"], modalities: ["t2v"], duration_budget: "auto" })
+  assert.deepEqual(veo.budget.allowed_durations, [4, 6, 8])
+  assert.equal(veo.budget.max, 8)
+
+  const pv = resolveAxes(rules, { vendors: ["pixverse-v7@wavespeed"], modalities: ["t2v"], duration_budget: "auto" })
+  assert.equal(pv.budget.max, 60)
+  assert.equal(pv.budget.allowed_durations[0], 3)
+
+  const sd25 = resolveAxes(rules, { vendors: ["seedance25@vercel-gateway"], modalities: ["t2v"], duration_budget: "auto" })
+  assert.equal(sd25.budget.max, 30)
+
+  const conflict = resolveAxes(rules, { vendors: ["veo31@gateway", "pika22-t2v@scenario"], modalities: ["t2v"], duration_budget: "auto" })
+  assert.deepEqual(conflict.budget.allowed_durations, [])
+  assert.match(conflict.budget.duration_conflict || "", /没有可共同生成/)
+
+  const prompt = buildShotsPrompt({ rules, meta: { vendors: ["veo31@gateway"], modalities: ["t2v"], duration_budget: "auto" }, learned: [], scene: { title: "s", text: "t" }, assets: { characters: [], scenes: [], props: [] }, maxShots: 3 })
+  assert.match(prompt.prompt, /只能取所选厂商允许的 4\/6\/8 秒之一/)
+
+  const snapped = normalizeShots([validShotIR({ duration_sec: 5 })], { axes: veo, assets: { characters: [], scenes: [], props: [] } })
+  assert.ok(veo.budget.allowed_durations.includes(snapped.shots[0].duration_sec))
+  assert.ok(snapped.notices.some((line) => /不在所选厂商允许的时长集合/.test(line)))
 })
 
 test("Layer 4: resolveFrameContinuity does NOT blindly inherit prev end frame across scene change, subject switch, framing jump, or hard cut", () => {

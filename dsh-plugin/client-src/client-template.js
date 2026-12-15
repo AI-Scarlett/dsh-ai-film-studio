@@ -3129,6 +3129,7 @@ window.__ModuleLoader__.load({
                 timing_warning: shot.timing_warning,
                 ref_mapping: shot.ref_mapping || {},
                 prompts: shot.prompts || {},
+                prompt_rewrite: shot.prompt_rewrite || {},
               },
             },
           }

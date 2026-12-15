@@ -209,11 +209,17 @@ export function compileShotPrompt(shot, {
       } : null
     }).filter(Boolean)
     : []
+  const referenceLabelFor = (index) => {
+    const template = String(capability.reference_label_template || "")
+    if (template) return template.replaceAll("{n}", String(index + 1))
+    if (capability.prompt_template === "reference_list") return `@Image${index + 1}`
+    if (capability.prompt_template === "h3_six_section") return `<Picture ${index + 1}>`
+    if (capability.prompt_template === "multi_prompt") return `Element ${index + 1}`
+    return language?.referenceLabel(index + 1) || `Picture ${index + 1}`
+  }
   const labeledReferenceAssets = [...referenceAssets, ...promptFrameAssets].map((source, index) => {
     const item = typeof source === "string" ? { file: source } : source || {}
-    const label = capability.prompt_template === "multi_prompt"
-      ? `Element ${index + 1}`
-      : language?.referenceLabel(index + 1) || `Picture ${index + 1}`
+    const label = referenceLabelFor(index)
     const id = String(item.asset_id || item.id || "").replace(/^@/,"")
     if (id) mapping["@"+id] = label
     return { ...item, label }
@@ -245,7 +251,7 @@ export function compileShotPrompt(shot, {
     }, shot)
   }
   const referenceRecords = labeledReferenceAssets.map((item, index) => ({
-    label: capability.prompt_template === "reference_list" ? "@Image"+(index+1) : capability.prompt_template === "h3_six_section" ? `<Picture ${index + 1}>` : language?.referenceLabel(index + 1) || `Picture ${index + 1}`,
+    label: referenceLabelFor(index),
     asset_id: item.asset_id || item.id || "",
     name: item.name || item.display_name || "",
     description: item.description || item.visual_description || item.appearance || item.prompt || "",
@@ -279,13 +285,17 @@ export function compileShotPrompt(shot, {
   const sourceText = [stylePrefix,body,...tail].filter(Boolean).join(language?.separator || "。")
   let compiledPrompt = sourceText.replace(/。{2,}/gu,"。").replace(/\.{2,}/gu,".").trim()
   const limit = capability.prompt_limits?.[mode]
-  if (!Number.isFinite(Number(limit)) || Number(limit) <= 0) errors.push("厂商提示词上限未知 "+mode)
+  const limitKnown = Number.isFinite(Number(limit)) && Number(limit) > 0
+  if (!limitKnown) {
+    if (promptTextOnly) warnings.push(`厂商提示词上限未公开（${mode}）：按公开资料输出，未做长度上限校验`)
+    else errors.push("厂商提示词上限未知 "+mode)
+  }
   errors.push(...forbiddenBody(compiledPrompt))
   const lintResult = lintCompiledPrompt(compiledPrompt, shot, { lang })
   errors.push(...lintResult.errors)
   warnings.push(...lintResult.warnings)
   let promptMeasure = measurePrompt(compiledPrompt, capability.prompt_counting || "characters")
-  if (!promptMeasure.unknown && Number.isFinite(Number(limit)) && Number(limit) > 0 && promptMeasure.value > Number(limit)) {
+  if (!promptMeasure.unknown && limitKnown && promptMeasure.value > Number(limit)) {
     const deduped = [...new Set(compiledPrompt.split(lang === "zh" ? /(?<=[。；\n])/u : /(?<=[.;\n])/u).map(s => s.trim()).filter(Boolean))].join(lang === "zh" ? "" : " ").replace(/\s{2,}/g, " ").trim()
     const remeasured = measurePrompt(deduped, capability.prompt_counting || "characters")
     if (!remeasured.unknown && remeasured.value < promptMeasure.value) {
@@ -294,8 +304,10 @@ export function compileShotPrompt(shot, {
       promptMeasure = remeasured
     }
   }
-  if (promptMeasure.unknown) errors.push(`vendor ${vendor} prompt_counting ${promptMeasure.counting} lacks official tokenizer`)
-  else if (Number.isFinite(Number(limit)) && Number(limit) > 0 && promptMeasure.value > Number(limit)) errors.push(`prompt length ${promptMeasure.value} > ${limit} for ${mode}; 禁止截断，须拆镜或精简`)
+  if (promptMeasure.unknown) {
+    if (promptTextOnly) warnings.push(`prompt_counting ${promptMeasure.counting} lacks official tokenizer；按公开资料输出，未做长度校验`)
+    else errors.push(`vendor ${vendor} prompt_counting ${promptMeasure.counting} lacks official tokenizer`)
+  } else if (limitKnown && promptMeasure.value > Number(limit)) errors.push(`prompt length ${promptMeasure.value} > ${limit} for ${mode}; 禁止截断，须拆镜或精简`)
   if (/@R\d+|\bGLOBAL\b/i.test(sourceText)) errors.push("prompt contains a legacy @Rxx or GLOBAL reference; recompile from asset IDs and shot-local context")
   if (/(硬切|叠化|淡入淡出|闪回|蒙太奇|分屏|时间跳跃)/u.test(sourceText)) errors.push("prompt contains a transition instruction; transitions belong in the edit plan, not a single-shot prompt")
   if (/(认真写字|伤心地走开|激烈打斗|优雅地|迅速地)/u.test(String(shot?.action || ""))) errors.push("action is expressed as emotion or degree; provide body part, direction, contact and landing state")
@@ -465,6 +477,7 @@ export function compileCachedShot(shot, options = {}) {
     assets_hash: contentHash(options.assets || {}),
     keyframe_fingerprints: frameSnapshots,
     reference_fingerprints: referenceSnapshots,
+    prompt_rewrite_hash: contentHash(shot?.prompt_rewrite || null),
     compiler_version: PROMPT_COMPILER_VERSION,
     rules_version: PRODUCTION_RULES_VERSION,
   }
@@ -516,7 +529,7 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
     const modality = modalityFallback || shot.ai_mode || shot.modality
     const prevShot = idx > 0 ? normalizedList[idx - 1] : null
     const shotToneStyle = String(shot?.tone_style || shot?.["影调风格"] || projectToneStyle || "").trim()
-    return compileCachedShot(shot, {
+    const compiled = compileCachedShot(shot, {
     vendor,
     modality,
     prevShot,
@@ -530,5 +543,29 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
     compilationStore: options.compilationStore,
     onCompile: options.onCompile,
     })
+    // An LLM-polished 投喂正文 (from rewriteStoryboardPrompts) replaces the
+    // machine draft only when it passed the vendor-dialect format gate.
+    const rewrite = compiled.status === "success" ? resolvePromptRewrite(shot, vendor, compiled.modality || modality) : null
+    if (rewrite) {
+      return {
+        ...compiled,
+        compiled_prompt: rewrite.prompt,
+        prompt: rewrite.prompt,
+        prompt_rewrite_applied: true,
+        prompt_rewrite: { vendor_id: rewrite.vendor_id, modality: rewrite.modality, rewritten_at: rewrite.rewritten_at, lang: rewrite.lang, template: rewrite.template },
+      }
+    }
+    return compiled
   })
+}
+
+/** Pick the accepted LLM rewrite for this exact vendor/modality (never a draft). */
+export function resolvePromptRewrite(shot = {}, vendor = "", modality = "") {
+  const map = shot?.prompt_rewrite
+  if (!map || typeof map !== "object") return null
+  const bucket = map[modality]
+  if (!bucket || typeof bucket !== "object") return null
+  const record = bucket[vendor] || Object.values(bucket).find((entry) => entry && (entry.vendor_id === vendor || entry.vendor_id === shot?.selected_vendor_profile))
+  if (!record || record.status !== "success" || !String(record.prompt || "").trim()) return null
+  return record
 }

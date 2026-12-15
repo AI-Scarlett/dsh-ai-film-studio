@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "0.11.8"
+    const CLIENT_BUILD_VERSION = "0.11.9"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔 / 黄种人",
@@ -5613,6 +5613,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
                 timing_warning: shot.timing_warning,
                 ref_mapping: shot.ref_mapping || {},
                 prompts: shot.prompts || {},
+                prompt_rewrite: shot.prompt_rewrite || {},
               },
             },
           }

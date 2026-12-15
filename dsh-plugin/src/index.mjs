@@ -12,6 +12,7 @@ import { assertScreenplayApprovedForBreakdown, runProductionAudit, createAiHandl
 import { loadRules } from "./storyboard/engine.mjs"
 import { StorageManager } from "./storyboard/storage.mjs"
 import { createStoryboardHandler, generateStoryboard, learnPromptGenes, redrawStoryboardShot } from "./storyboard-routes.mjs"
+import { rewriteStoryboardPrompts } from "./storyboard/prompt-rewrite.mjs"
 import { CrewStore } from "./crew/store.mjs"
 import { publicRoles, STAGE_ROLE_IDS as STAGE_ROLES } from "./crew/roles.mjs"
 import { runCrewRole } from "./crew/runner.mjs"
@@ -588,6 +589,37 @@ export function apply(ctx, config = {}) {
         instruction: args.instruction,
         selection: args.selection || args.model,
       })
+    },
+  )
+  registerAiTool(
+    "film_rewrite_storyboard_prompts",
+    "LLM 改写最终投喂正文（可选润色层）：按所选视频厂商的提示词约束（语言/模板/时间轴/参考语法/上限）把编译器草稿改写成自然电影化正文；保留原草稿，校验失败自动保留草稿。Args: project_id (storyboard project id), vendor, modality, optional shot_ids/selection/tone_style.",
+    async (bridge, args = {}) => {
+      if (!storyboardStore) {
+        const error = new Error("The storyboard data directory is unavailable.")
+        error.code = "STORE_UNAVAILABLE"
+        throw error
+      }
+      await storyboardReady
+      const result = await rewriteStoryboardPrompts({
+        bridge,
+        store: storyboardStore,
+        projectId: String(args.project_id || args.id || ""),
+        vendor: String(args.vendor || args.vendor_id || ""),
+        modality: String(args.modality || ""),
+        shotIds: Array.isArray(args.shot_ids) ? args.shot_ids : [],
+        selection: args.selection || args.model,
+        signal: args.signal,
+        toneStyle: args.tone_style || "",
+      })
+      const board = storyboardStore.getProject(String(args.project_id || args.id || ""))
+      const filmId = board?.meta?.filmProjectId || board?.meta?.projectId
+      if (filmId) {
+        const changed = new Set((result.results || []).map((row) => String(row.shot_id)))
+        const shots = (board?.shots || []).filter((shot) => changed.has(String(shot.shot_id || shot.id)))
+        if (shots.length) await writeProjectSnapshot(filmId, { storyboard_shots: shots })
+      }
+      return result
     },
   )
   registerAiTool(

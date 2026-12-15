@@ -102,6 +102,34 @@ export const DURATION_BUDGETS = {
   },
 }
 
+/** Integer seconds one vendor profile accepts for ordinary generated shots. */
+export function vendorAllowedDurations(vendor = {}) {
+  const d = vendor.duration || {}
+  if (Array.isArray(d.enum) && d.enum.length) {
+    return [...new Set(d.enum.map(Number).filter((n) => Number.isInteger(n) && n > 0))].sort((a, b) => a - b)
+  }
+  const min = Number(d.min ?? 1)
+  const max = Number(d.max ?? vendor.max_duration_sec ?? 20)
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max < min) return null
+  const out = []
+  for (let n = Math.max(1, Math.ceil(min)); n <= Math.min(600, Math.floor(max)); n += 1) out.push(n)
+  return out
+}
+
+/** Clamp/snap a requested duration into the vendor-allowed integer set. */
+export function snapDurationToAllowed(value, allowed) {
+  const n = Number(value)
+  if (!Array.isArray(allowed) || !allowed.length) return Number.isFinite(n) ? Math.round(n) : null
+  if (allowed.includes(n)) return n
+  let best = allowed[0]
+  for (const candidate of allowed) {
+    const da = Math.abs(candidate - n)
+    const db = Math.abs(best - n)
+    if (da < db || (da === db && candidate > best)) best = candidate
+  }
+  return best
+}
+
 /** Axis D: aspect ratios and audio modes. */
 export const ASPECTS = {
   '9:16': { zh: '9:16 竖屏短剧', rule: '中近景与特写为主，讲上下纵深与双人紧凑同框，留白在上方或下方' },
@@ -185,6 +213,9 @@ export function resolveAxes(rules, meta = {}) {
     .map((id) => rules.genres.items.find((item) => item.id === id))
     .filter(Boolean)
   const style = rules.styles.items.find((item) => item.id === meta.style) ?? rules.styles.items[0]
+  const vendors = (Array.isArray(meta.vendors) ? meta.vendors : [])
+    .map((id) => rules.vendors.items.find((item) => item.id === id))
+    .filter(Boolean)
   let budget = DURATION_BUDGETS[meta.duration_budget] ?? DURATION_BUDGETS['3-5s']
   if (budget.flexible && Number(meta.duration_max) > 0) {
     const max = Math.max(budget.min, Math.min(20, Math.round(Number(meta.duration_max))))
@@ -195,9 +226,28 @@ export function resolveAxes(rules, meta = {}) {
     rule:budget.rule+"。按每镜实际时长填写连续 action_phases，6秒至少 "+timelinePolicyForDuration(6).minPhases+" 段，8秒及以上至少 "+timelinePolicyForDuration(8).minPhases+" 段。"}
   const aspect = ASPECTS[meta.aspect_ratio] ?? ASPECTS['9:16']
   const audio = AUDIO_MODES[meta.audio_mode] ?? AUDIO_MODES['native_sync']
-  const vendors = (Array.isArray(meta.vendors) ? meta.vendors : [])
-    .map((id) => rules.vendors.items.find((item) => item.id === id))
-    .filter(Boolean)
+  // Vendor duration limits are hard constraints: the same shot list must be
+  // valid for every selected vendor. Restrict (or auto-size) the budget to the
+  // integer seconds they all accept. Incompatible vendor sets are surfaced.
+  if (vendors.length > 0) {
+    const allowedSets = vendors.map(vendorAllowedDurations).filter((set) => Array.isArray(set) && set.length)
+    if (allowedSets.length) {
+      if (budget.flexible && !(Number(meta.duration_max) > 0)) {
+        const top = Math.min(...allowedSets.map((set) => set[set.length - 1]))
+        if (Number.isFinite(top) && top > budget.max) budget = { ...budget, max: top, zh: `按需自动（单镜 ≤${top}s）` }
+      }
+      let common = [...allowedSets[0]]
+      for (const set of allowedSets.slice(1)) common = common.filter((n) => set.includes(n))
+      common = common.filter((n) => n >= budget.min && n <= budget.max)
+      if (common.length) {
+        budget = { ...budget, min: Math.min(...common), max: Math.max(...common), allowed_durations: common,
+          allowed_text: `所选厂商允许的整数秒：${common.join("/")}` }
+      } else {
+        budget = { ...budget, allowed_durations: [], allowed_text: "所选厂商没有共同时长",
+          duration_conflict: `所选厂商（${vendors.map((v) => v.id).join("、")}）没有可共同生成的整数秒时长；请分批选厂商再生成分镜。` }
+      }
+    }
+  }
   const modalities = [...new Set((Array.isArray(meta.modalities) ? meta.modalities : ['t2v', 'i2v'])
     .map((id) => normalizeModality(id))
     .filter((id) => STANDARD_MODALITIES.some((item) => item.id === id)))]
@@ -258,7 +308,7 @@ ${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 族裔（生物 DN
 
 ━━━━ 轴 C 单镜时长配额（${axes.budget.zh}）━━━━
 动作容量：最多 ${axes.budget.maxActions} 个；台词字数：最多 ${axes.budget.maxChars} 字；时间轴切片：${axes.budget.rule}
-时长约束：duration_sec 必须是秒的整数（如 2、3、4、5，禁止出现小数点）。超出容量时必须拆成多个连续短镜，不得在一镜内堆叠。
+时长约束：duration_sec 必须是秒的整数（如 2、3、4、5，禁止出现小数点）。${axes.budget.allowed_durations ? `厂商硬约束：${axes.budget.allowed_text}，只能从这些值里选。` : axes.budget.duration_conflict || ""}超出容量时必须拆成多个连续短镜，不得在一镜内堆叠。
 
 ━━━━ 轴 D 画幅与音频 ━━━━
 画幅：${axes.aspect.zh} —— ${axes.aspect.rule}
@@ -564,7 +614,7 @@ ${assetBlock(assets, axes.worldDefaults)}
 ${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
 ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
 【分镜要求】
-1. 时长：每镜 duration_sec 必须是 ${axes.budget.min}~${axes.budget.max} 之间的整数秒（如 3、4、5，禁止出现小数点）；动作上限 ${axes.budget.maxActions} 个；台词原文保留在 dialogue。动作超载时拆成连续短镜。
+1. 时长：每镜 duration_sec 必须是 ${axes.budget.min}~${axes.budget.max} 之间的整数秒${axes.budget.allowed_durations?.length ? `，且只能取所选厂商允许的 ${axes.budget.allowed_durations.join("/")} 秒之一` : ""}（禁止出现小数点）；动作上限 ${axes.budget.maxActions} 个；台词原文保留在 dialogue。动作超载时拆成连续短镜。
 2. 镜头数：本段最多 ${maxShots} 镜，按叙事顺序，不要遗漏剧情转折。
 3. 每镜只写一种主导运镜（写在 camera 字段），不要写厂商提示词。
 4. ${timelineNote}
@@ -584,7 +634,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "scene_id": "SCENE_001 或场景名",
       "event_id": "源事件ID",
       "beat_id": "节拍ID",
-      "duration_sec": ${Math.min(axes.budget.max, axes.budget.min + 1)},
+      "duration_sec": ${axes.budget.allowed_durations?.length ? (axes.budget.allowed_durations.find((n) => n >= axes.budget.min + 1) ?? axes.budget.allowed_durations[0]) : Math.min(axes.budget.max, axes.budget.min + 1)},
       "connect_prev": false,
       "refs": ["char_01", "scene_01"],
       "shot_size": "远景/全景/中景/近景/特写",
@@ -848,7 +898,10 @@ ${genes.map((gene, index) => `${index + 1}. ${gene}`).join('\n')}
 }
 
 function clampDuration(value, budget) {
-  return normalizeShotDuration(value, { min: budget?.min, max: budget?.max })
+  const normalized = normalizeShotDuration(value, { min: budget?.min, max: budget?.max })
+  return Array.isArray(budget?.allowed_durations) && budget.allowed_durations.length
+    ? snapDurationToAllowed(normalized, budget.allowed_durations) || normalized
+    : normalized
 }
 
 /** `mm:ss` for one absolute second count. */
@@ -1033,6 +1086,14 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     let duration = rawDuration
     if (!special && !preserveDuration && timing.warning && rawDuration < timing.recommended_seconds && timing.recommended_seconds <= axes.budget.max) {
       duration = clampDuration(Math.max(rawDuration, timing.recommended_seconds), axes.budget)
+    }
+    if (!special && !preserveDuration && Array.isArray(axes.budget.allowed_durations) && axes.budget.allowed_durations.length
+      && !axes.budget.allowed_durations.includes(Number(duration))) {
+      const snapped = snapDurationToAllowed(Number(duration), axes.budget.allowed_durations)
+      if (snapped !== Number(duration)) {
+        notices.push(`第${shotOffset + index + 1}镜时长 ${duration}s 不在所选厂商允许的时长集合，已对齐到最接近的 ${snapped}s`)
+        duration = snapped
+      }
     }
     const actions = Array.isArray(raw?.actions) && raw.actions.length ? raw.actions : action.split(/[；;。\n]+/).map((part) => part.trim()).filter(Boolean)
     const irMissing = []

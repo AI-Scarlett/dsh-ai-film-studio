@@ -14,6 +14,7 @@ import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditSt
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 import { compileCachedShot } from "./storyboard/video-prompt-compiler.mjs"
+import { rewriteStoryboardPrompts } from "./storyboard/prompt-rewrite.mjs"
 import { previewMigration, migrateProject } from "./project-migration.mjs"
 import { generateFrameImage } from "./storyboard/frame-image-generator.mjs"
 import {
@@ -157,6 +158,7 @@ export async function generateStoryboard({
     throw httpError(`剧本 ${text.length} 字，超过单次上限 ${maxScriptChars} 字，请分场次生成`, "SCRIPT_TOO_LONG", 413)
   }
   const axes = resolveAxes(rules, meta)
+  if (axes.budget.duration_conflict) throw httpError(axes.budget.duration_conflict, "VENDOR_DURATION_CONFLICT", 409)
   const languageBrief = buildLanguageBrief({
     genreIds: Array.isArray(meta.genres) ? meta.genres : [],
     styleId: meta.style || "",
@@ -807,6 +809,30 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return
       }
       const body = await readJsonBody(req, path==="/keyframes/reference" ? 12*1024*1024 : MAX_BODY_BYTES)
+      if (path === "/rewrite-prompts") {
+        const projectId = String(body?.project_id || body?.id || "")
+        if (!projectId) throw httpError("project_id is required", "BAD_REQUEST", 400)
+        const result = await rewriteStoryboardPrompts({
+          bridge,
+          store,
+          projectId,
+          vendor: String(body?.vendor || body?.vendor_id || ""),
+          modality: String(body?.modality || ""),
+          shotIds: Array.isArray(body?.shot_ids) ? body.shot_ids : [],
+          selection: body?.selection || body?.model,
+          signal: controller.signal,
+          toneStyle: body?.tone_style || "",
+        })
+        const board = store.getProject(projectId)
+        const filmId = board?.meta?.filmProjectId || board?.meta?.projectId
+        if (filmId && typeof syncProject === "function") {
+          const changed = new Set((result.results || []).map((row) => String(row.shot_id)))
+          const shots = (board?.shots || []).filter((shot) => changed.has(String(shot.shot_id || shot.id)))
+          if (shots.length) await syncProject(filmId, { storyboard_shots: shots })
+        }
+        sendJson(res, 200, { ok: true, result })
+        return
+      }
       if (path === "/project/migration") {
         const projectId = String(body?.project_id || "")
         if (!projectId || typeof readProject !== "function") throw httpError("project_id is required and project storage must be available")
