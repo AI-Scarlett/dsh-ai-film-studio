@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.12
+
+- 修复 GitHub API 限流期间 `releases/latest` 重定向滞后：API 失败时用 `git ls-remote --tags` 选出的最新稳定 tag 与重定向结果比较，较新者胜出，避免刚发布后自动更新读到上一版。
+
 ## 0.11.11
 
 - 修复 GitHub `releases/latest` 重定向可能命中旧缓存的问题：updater 的 release/commit/asset/API 请求统一加 `cache: "no-store"`。

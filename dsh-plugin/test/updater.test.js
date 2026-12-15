@@ -161,7 +161,11 @@ test("latest release lookup falls back to the GitHub redirect and git tag when A
   const gitCalls = []
   const execFileImpl = (command, args, options, callback) => {
     gitCalls.push({ command, args, options })
-    callback(null, `${"f".repeat(40)}\trefs/tags/v0.10.23\n${PINNED_SHA}\trefs/tags/v0.10.23^{}\n`, "")
+    if (args.includes("--tags")) {
+      callback(null, `${"f".repeat(40)}\trefs/tags/v0.10.22\n${"f".repeat(40)}\trefs/tags/v0.10.23\n`, "")
+    } else {
+      callback(null, `${"f".repeat(40)}\trefs/tags/v0.10.23\n${PINNED_SHA}\trefs/tags/v0.10.23^{}\n`, "")
+    }
   }
   const result = await resolveLatestUpdate({ fetchImpl, execFileImpl, currentVersion: "0.10.22" })
   assert.equal(result.version, "0.10.23")
@@ -169,10 +173,27 @@ test("latest release lookup falls back to the GitHub redirect and git tag when A
   assert.equal(result.commit, PINNED_SHA)
   assert.equal(result.htmlUrl, "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.23")
   assert.equal(requests.some((url) => url === "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/latest"), true)
-  assert.equal(gitCalls.length, 1)
-  assert.equal(gitCalls[0].command, "git")
-  assert.deepEqual(gitCalls[0].args, ["ls-remote", "https://github.com/AI-Scarlett/dsh-ai-film-studio.git", "refs/tags/v0.10.23", "refs/tags/v0.10.23^{}"])
-  assert.equal(gitCalls[0].options.shell, false)
+  assert.equal(gitCalls.length, 2)
+  assert.ok(gitCalls.some((call) => call.args.includes("--tags")))
+  const tagLookup = gitCalls.find((call) => !call.args.includes("--tags"))
+  assert.equal(tagLookup.command, "git")
+  assert.deepEqual(tagLookup.args, ["ls-remote", "https://github.com/AI-Scarlett/dsh-ai-film-studio.git", "refs/tags/v0.10.23", "refs/tags/v0.10.23^{}"])
+  assert.equal(tagLookup.options.shell, false)
+})
+
+test("newer git tag beats a stale releases/latest redirect after API failure", async () => {
+  const fetchImpl = async (url) => {
+    if (new URL(url).hostname === "api.github.com") throw new TypeError("fetch failed")
+    return { ok: true, status: 200, url: "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.10.23", json: async () => ({}) }
+  }
+  const execFileImpl = (command, args, options, callback) => {
+    if (args.includes("--tags")) callback(null, `${"a".repeat(40)}\trefs/tags/v0.10.23\n${"b".repeat(40)}\trefs/tags/v0.10.24\n`, "")
+    else callback(null, `${PINNED_SHA}\trefs/tags/v0.10.24\n`, "")
+  }
+  const result = await resolveLatestUpdate({ fetchImpl, execFileImpl, currentVersion: "0.10.22" })
+  assert.equal(result.version, "0.10.24")
+  assert.equal(result.tag, "v0.10.24")
+  assert.equal(result.commit, PINNED_SHA)
 })
 
 test("latest release lookup explains every failure path when API, redirect and git all fail", async () => {

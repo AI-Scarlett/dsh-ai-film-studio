@@ -321,7 +321,20 @@ export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, execFi
       }
     }
   }
-  const pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
+  // GitHub's releases/latest HTML redirect can lag behind a brand-new release
+  // (especially after an API 403 fallback). If the API failed, compare against
+  // the git tag list; a newer stable tag always wins.
+  let pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
+  if (apiError) {
+    try {
+      const gitLatest = await resolveLatestReleaseViaGit({ execFileImpl, repo })
+      const gitVersion = String(gitLatest.tag_name || "").replace(/^v/u, "")
+      if (compareStableVersions(gitVersion, pinned.version) > 0) {
+        release = { ...release, tag_name: gitLatest.tag_name, html_url: gitLatest.html_url, assets: [] }
+        pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
+      }
+    } catch { /* best effort: keep the redirect result */ }
+  }
   // The release archive/checksum is an optional supply-chain verification. Its
   // download can fail behind a firewall even when the tag lookup worked; that
   // must not block the plan (the official DSH plugin manager still owns the
