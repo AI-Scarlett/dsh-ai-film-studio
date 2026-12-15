@@ -154,6 +154,30 @@ async function resolveLatestReleaseFromRedirect({ fetchImpl, repo = DEFAULT_UPDA
   return { tag_name: tag, draft: false, prerelease: false, html_url: finalUrl.href, published_at: "" }
 }
 
+/** Last-resort latest-tag lookup through git (works when api.github.com fetch is rate-limited/failing). */
+function resolveLatestReleaseViaGit({ execFileImpl = execFile, repo = DEFAULT_UPDATE_REPO } = {}) {
+  const { owner, repo: repository } = resolveGitHubRepository(repo)
+  const repositoryUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}.git`
+  return new Promise((resolve, reject) => {
+    execFileImpl("git", ["ls-remote", "--tags", repositoryUrl], { timeout: 20000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, shell: false }, (error, stdout) => {
+      if (error) {
+        reject(Object.assign(new Error(`git ls-remote --tags failed (${error.code || error.message || "unknown error"}).`), { code: "RELEASE_LOOKUP_FAILED", cause: error }))
+        return
+      }
+      const tags = [...new Set(String(stdout || "").split(/\r?\n/u).map((line) => line.trim().match(/refs\/tags\/(v\d+\.\d+\.\d+)(?:\^\{\})?$/u)?.[1]).filter(Boolean))]
+      if (!tags.length) {
+        reject(Object.assign(new Error("git ls-remote returned no semantic-version tags."), { code: "RELEASE_LOOKUP_FAILED" }))
+        return
+      }
+      const tag = tags.sort((a, b) => compareStableVersions(b.replace(/^v/u, ""), a.replace(/^v/u, "")))[0]
+      resolve({
+        tag_name: tag, draft: false, prerelease: false, assets: [],
+        html_url: `https://github.com/${owner}/${repository}/releases/tag/${tag}`, published_at: "",
+      })
+    })
+  })
+}
+
 function resolveGitTagCommit(parsed, execFileImpl = execFile) {
   const repositoryUrl = `https://github.com/${encodeURIComponent(parsed.owner)}/${encodeURIComponent(parsed.repo)}.git`
   const tagRef = `refs/tags/${parsed.ref}`
@@ -289,11 +313,24 @@ export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, execFi
     try {
       release = await resolveLatestReleaseFromRedirect({ fetchImpl, repo })
     } catch (fallbackError) {
-      throw Object.assign(new Error(`GitHub latest release lookup failed: ${errorSummary(apiError)}; releases/latest fallback failed: ${errorSummary(fallbackError)}. You can install a fixed release through the DSH plugin manager.`), { code: "RELEASE_LOOKUP_FAILED", cause: apiError })
+      try {
+        release = await resolveLatestReleaseViaGit({ execFileImpl, repo })
+      } catch (gitError) {
+        throw Object.assign(new Error(`GitHub latest release lookup failed: ${errorSummary(apiError)}; releases/latest fallback failed: ${errorSummary(fallbackError)}; git ls-remote fallback failed: ${errorSummary(gitError)}. You can install a fixed release through the DSH plugin manager.`), { code: "RELEASE_LOOKUP_FAILED", cause: apiError })
+      }
     }
   }
   const pinned = resolvePinnedUpdateSpec({ release, currentVersion, repo })
-  const artifact = await verifyReleaseArchive(release, pinned.version, fetchImpl)
+  // The release archive/checksum is an optional supply-chain verification. Its
+  // download can fail behind a firewall even when the tag lookup worked; that
+  // must not block the plan (the official DSH plugin manager still owns the
+  // install and its own package integrity checks).
+  let artifact
+  try {
+    artifact = await verifyReleaseArchive(release, pinned.version, fetchImpl)
+  } catch (artifactError) {
+    artifact = { verified: false, reason: "artifact_check_failed", message: errorSummary(artifactError) }
+  }
   const commit = pinned.upToDate ? "" : await resolvePinnedCommit(pinned.spec, fetchImpl, execFileImpl)
   return { ...pinned, commit, artifact, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
 }

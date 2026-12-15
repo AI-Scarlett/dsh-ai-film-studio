@@ -135,7 +135,10 @@ test("release resolver pins the latest stable tag and treats malformed metadata 
   const current = resolvePinnedUpdateSpec({ release: { tag_name: "v0.10.21", draft: false, prerelease: false }, currentVersion: "0.10.21" })
   assert.equal(current.upToDate, true)
   assert.throws(() => resolvePinnedUpdateSpec({ release: { tag_name: "main", draft: false } }), /invalid|prerelease/i)
-  await assert.rejects(() => resolveLatestUpdate({ fetchImpl: async () => ({ ok: false, status: 503 }) }), /lookup failed/)
+  await assert.rejects(() => resolveLatestUpdate({
+    fetchImpl: async () => ({ ok: false, status: 503 }),
+    execFileImpl: (command, args, options, callback) => callback(Object.assign(new Error("git unavailable"), { code: "ENOENT" })),
+  }), /lookup failed/)
   const latest = await resolveLatestUpdate({ currentVersion: "0.10.18", fetchImpl: updateFetch({ tag_name: "v0.10.21", draft: false, prerelease: false, html_url: "https://github.com/example/release" }) })
   assert.equal(latest.spec, `${DEFAULT_UPDATE_REPO}#v0.10.21`)
   assert.equal(latest.commit, PINNED_SHA)
@@ -172,14 +175,48 @@ test("latest release lookup falls back to the GitHub redirect and git tag when A
   assert.equal(gitCalls[0].options.shell, false)
 })
 
-test("latest release lookup explains both network paths when API and redirect fail", async () => {
+test("latest release lookup explains every failure path when API, redirect and git all fail", async () => {
   await assert.rejects(() => resolveLatestUpdate({
     currentVersion: "0.10.22",
     fetchImpl: async () => { throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connection reset"), { code: "ECONNRESET" }) }) },
+    execFileImpl: (command, args, options, callback) => callback(Object.assign(new Error("git denied"), { code: "EACCES" })),
   }), (error) => error.code === "RELEASE_LOOKUP_FAILED"
     && error.message.includes("ECONNRESET")
     && error.message.includes("releases/latest fallback failed")
+    && error.message.includes("git ls-remote fallback failed")
     && error.message.includes("fixed release"))
+})
+
+test("latest release lookup falls back to git tags when both API and redirect fetch fail", async () => {
+  const fetchImpl = async () => { throw new TypeError("fetch failed") }
+  const execFileImpl = (command, args, options, callback) => {
+    if (args.includes("--tags")) callback(null, `${"a".repeat(40)}\trefs/tags/v0.10.22\n${"a".repeat(40)}\trefs/tags/v0.10.23\n`, "")
+    else callback(null, `${PINNED_SHA}\trefs/tags/v0.10.23\n`, "")
+  }
+  const result = await resolveLatestUpdate({ fetchImpl, execFileImpl, currentVersion: "0.10.22" })
+  assert.equal(result.version, "0.10.23")
+  assert.equal(result.tag, "v0.10.23")
+  assert.equal(result.commit, PINNED_SHA)
+})
+
+test("release asset download failure does not block the update plan", async () => {
+  const release = {
+    tag_name: "v0.10.21", draft: false, prerelease: false,
+    assets: [
+      { name: "dsh-ai-film-studio-0.10.21.zip", size: 1, browser_download_url: "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/dsh-ai-film-studio-0.10.21.zip" },
+      { name: "dsh-ai-film-studio-0.10.21.zip.sha256", size: 1, browser_download_url: "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/dsh-ai-film-studio-0.10.21.zip.sha256" },
+      { name: "manifest.json", size: 1, browser_download_url: "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.10.21/manifest.json" },
+    ],
+  }
+  const fetchImpl = async (url) => {
+    if (String(url).includes("/commits/")) return { ok: true, json: async () => ({ sha: PINNED_SHA }) }
+    if (String(url).includes("/releases/download/")) throw new TypeError("fetch failed")
+    return { ok: true, json: async () => release }
+  }
+  const result = await resolveLatestUpdate({ currentVersion: "0.10.18", fetchImpl })
+  assert.equal(result.available, true)
+  assert.equal(result.artifact.verified, false)
+  assert.equal(result.artifact.reason, "artifact_check_failed")
 })
 
 test("executePluginUpdate pins and installs the latest stable release", async () => {

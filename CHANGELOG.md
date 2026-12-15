@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.10
+
+- **修复自动更新 `fetch failed`**：
+  - `resolveLatestUpdate()` 在 GitHub API 与 `releases/latest` 重定向都取不到时，回退到 `git ls-remote --tags` 选最新稳定 tag（适合 API 被限流或网络被墙的机器）。
+  - Release 资产/校验和下载失败不再阻断更新计划：`artifact.verified=false` + `reason=artifact_check_failed` 仍进入官方 DSH 插件管理器的安装确认；安装与包完整性由官方管理器负责。
+  - 自动更新计划现在会列出三条失败路径的 error code，便于区分 API 403、redirect 与 git。
+- 测试：新增 git tag 回退、三路全失败错误信息、资产下载失败不阻断 plan 的回归用例。
+
 ## 0.11.9
 
 - **补齐厂商档案 + 新增 PixVerse V7**：
