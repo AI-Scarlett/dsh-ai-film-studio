@@ -1847,6 +1847,29 @@
       "reference_syntax": "图生使用起始图；无元素编号",
       "order": "长片段按时间顺序组织铺垫、动作、回应与落点，明确运镜触发、角色停顿和同步环境声。",
       "prompt_limit_note": "预览版官方标注 16000 tokens；本地不模拟精确 token 数。时间轴为工作室创作约定。"
+    },
+    {
+      "id": "happyoyster15@web",
+      "model_id": "happyoyster15-directing-prompt-only",
+      "channel": "happyoyster-web",
+      "zh": "HappyOyster 1.5 快乐生蚝 · 实时导演（仅提示词）",
+      "en": "HappyOyster 1.5 Directing (prompt only)",
+      "aliases": ["happyoyster15", "HappyOyster1.5", "HappyOyster 1.5", "happyoyster1.5", "快乐生蚝1.5"],
+      "source_url": "https://help.aliyun.com/zh/model-studio/happyoyster-guide",
+      "verified_at": "2026-12-16", "source_verified": false, "schema_version": 2,
+      "lang": "zh", "modes": ["multi_ref"],
+      "prompt_limits": {"t2v":null,"i2v":null,"v2v":null,"ref_video":null,"multi_ref":null,"start_end":null,"multi_shot":null},
+      "prompt_counting":"characters", "duration":{"min":1,"max":180}, "max_duration_sec":180,
+      "resolutions":["720p"], "aspect_ratios":["16:9"],
+      "max_actions":5,"max_actions_kind":"heuristic", "max_reference_images":4,
+      "supports_audio":true,"supports_start_end":false,"supports_timeline":true,"supports_multi_shot":false,
+      "negative":{"supported":false,"field":null,"max_chars":null},
+      "references":{"images":{"max_count":4}},"mutual_exclusions":[],"param_names":{},
+      "audio":{"native":true,"dialogue":true,"reference_audio":false},
+      "prompt_template":"directing", "timeline":"optional",
+      "reference_syntax":"按角色和物品名称关联网页已上传图片，不假定 API 编号语法。",
+      "order":"世界观、人物、风格、场景、完整脚本、负面清单。实时干预一次只写一个可观察动作。",
+      "prompt_limit_note":"参考系列 Directing 指南；1–180 秒、4 张参考图是工作室编排范围，不是已核实的 1.5 接口限制。仅网页创作稿。"
     }
   ]
 }

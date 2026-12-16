@@ -1,3 +1,4 @@
+import { assetSheet } from '../storyboard/asset-sheet.mjs'
 /**
  * Structured prompt-pack builder & human-ready Markdown renderer aligned with the
  * final 《项目名》_分镜提示词包.md delivery format:
@@ -22,8 +23,7 @@ import { buildPreproductionAssets, renderPreproductionAssets } from "../storyboa
 import { buildAssetIndex, sceneIdList, finalizePromptText } from "./final-prompt.mjs"
 export * from "./final-prompt.mjs"
 
-const DEFAULT_ASSET_NEGATIVE_ZH = "低清, 畸形手, 多指, 脸崩, 分身, 网红滤镜, 过度磨皮, 文字, 水印, 台标"
-const DEFAULT_ASSET_NEGATIVE_EN = "low quality, deformed hands, extra fingers, distorted face, duplicate subject, beauty filter, text, subtitles, watermark, logo, split screen, collage"
+
 const DEFAULT_UNIVERSAL_NEGATIVE_ZH = "低清, 变形, 畸形手, 水印, 台标, 多余手指, 肢体穿模, 悬浮失真"
 
 const READING_NOTES = Object.freeze([
@@ -66,10 +66,10 @@ function normalizeAssetEntry(item = {}, kind = "characters") {
   const rejected = item.status === 'rejected' || item.prompt_quality?.valid === false
   const rawPromptZh = rejected ? '' : cleanStr(item.prompt_zh || item.prompt)
   const rawPromptEn = rejected ? '' : cleanStr(item.prompt_en || item.english_prompt)
-  const negativePrompt = cleanStr(item.negative_prompt || DEFAULT_ASSET_NEGATIVE_ZH)
-  const negativePromptEn = cleanStr(item.negative_prompt_en || (/[\p{Script=Han}]/u.test(negativePrompt) ? DEFAULT_ASSET_NEGATIVE_EN : negativePrompt))
-  const promptZh = mergeNegativeIntoAssetPrompt(rawPromptZh, negativePrompt, "zh")
-  const promptEn = mergeNegativeIntoAssetPrompt(rawPromptEn, negativePromptEn, "en")
+  const {apply, fields} = assetSheet(kind, item)
+  const negativePrompt = fields.negative_prompt
+  const promptZh = mergeNegativeIntoAssetPrompt(apply(rawPromptZh), negativePrompt, "zh")
+  const promptEn = mergeNegativeIntoAssetPrompt(apply(rawPromptEn,true), fields.negative_prompt_en, "en")
   const anchors = Array.isArray(item.anchors)
     ? item.anchors.map(cleanStr).filter(Boolean)
     : cleanStr(item.anchors)
@@ -175,7 +175,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
   const defaultToneStyle = resolveToneStyle({ tone_style: projectToneStyle }, { lang: "zh" })
   const firstPrompt = prompts[0] || {}
   const vendorProfile = cleanStr(options.vendor || firstPrompt.vendor_id || firstPrompt.vendor || pack.vendor_selection?.vendor_id || "未指定厂商")
-  const aspectRatio = cleanStr(options.aspect || firstPrompt.compiled_parameters?.aspect_ratio || meta.aspect_ratio || "9:16")
+  const aspectRatio = cleanStr(options.aspect || firstPrompt.compiled_parameters?.aspect_ratio || meta.aspect_ratio || "16:9")
   const audioMode = cleanStr(options.audioMode || meta.audio_mode || "native_sync")
   const preproduction = buildPreproductionAssets({shots: pack.shots || [], assets: pack.assets || {}, meta: {...meta, aspect_ratio: aspectRatio, tone_style: defaultToneStyle, audio_mode: audioMode}})
 

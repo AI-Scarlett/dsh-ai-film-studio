@@ -245,6 +245,7 @@ function requiredSection(label, value, field) {
 }
 
 export function buildProductionPack(inputProject = {}, vendor = "", options = {}) {
+  if(!vendor && options.deliveryKind==='prompt_text') vendor=inputProject.storyboard_meta?.vendors?.[0] || inputProject.meta?.vendors?.[0] || inputProject.shots?.[0]?.selected_vendor_profile || 'seedance25@vercel-gateway'
   if (!String(vendor || "").trim()) throw Object.assign(new Error("导出前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const deliveryKind = options.deliveryKind ?? "api_request_package"
   if (!["prompt_text", "api_request_package"].includes(deliveryKind)) throw Object.assign(new Error(`未知交付类型：${String(deliveryKind)}`), { code: "UNKNOWN_DELIVERY_KIND", status: 400 })
@@ -350,6 +351,7 @@ async function writeJson(path, value) {
 }
 
 export async function writeProductionPack(project, destination, vendor = "", options = {}) {
+  if(!vendor && options.deliveryKind==='prompt_text') vendor=project.storyboard_meta?.vendors?.[0] || project.meta?.vendors?.[0] || project.shots?.[0]?.selected_vendor_profile || 'seedance25@vercel-gateway'
   if (!String(vendor || "").trim()) throw Object.assign(new Error("导出前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const base = join(destination, "Production_Package")
   await Promise.all(PACKAGE_DIRS.map((directory) => mkdir(join(base, directory), { recursive: true })))

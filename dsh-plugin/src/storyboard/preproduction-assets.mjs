@@ -203,7 +203,8 @@ export function renderPreproductionAssets(result={},section='') {
       if (item.status === 'blocked') { lines.push(`待补资料：${item.missing.join('、')}`); continue }
       if (item.prompt_zh) lines.push('中文',block(item.prompt_zh))
       if (item.prompt_en) lines.push('English',block(item.prompt_en))
-      if (item.negative_prompt && /sdxl|stable.?diffusion/iu.test(item.target_model)) lines.push('负面词',block(item.negative_prompt))
+      if (item.negative_prompt && (item.mode === 'asset' || /sdxl|stable.?diffusion/iu.test(item.target_model))) lines.push('负面词',block(item.negative_prompt))
+      if (item.prompt_en && item.negative_prompt_en) lines.push('Negative prompt',block(item.negative_prompt_en))
     }
   }
   if (!section || section==='audio') {

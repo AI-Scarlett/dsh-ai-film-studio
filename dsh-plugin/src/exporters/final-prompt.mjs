@@ -324,6 +324,12 @@ export function formatDeliveryPrompt({
     .replace(/^[\s，。；]+/u, "")
     .trim()
   if (!normalized) return ""
+  if (dialect?.template === 'directing') {
+    const names = refs.filter(r=>r.kind==='characters').map(r=>r.name).filter(Boolean)
+    const world = cleanStr(shot.scene_name || shot.scene_title || shot.narrative_purpose || shot.image_description)
+    const scene = [shot.composition,shot.lighting,shot.sfx].map(cleanStr).filter(Boolean).join('；')
+    return restore(`【世界观】${world || '承接当前场景'}。【人物】${names.length ? names.join('、')+'按参考图保持外观和各自音色' : '保持已绑定主体，不新增人物'}。【风格】${cleanTone}。【场景】${scene || '保持参考空间与环境声'}。【完整脚本】${trimEndPunct(normalized)}。【负面清单】不加画外解说，不让配乐盖过现场声。`)
+  }
   if (lang === "en") {
     return restore(`${trimEndPunct(normalized)}. ${toneLabel}: ${cleanTone}.`)
   }
@@ -366,7 +372,9 @@ export function lintPromptPackSegment(segment = {}) {
   if (!text) errors.push("投喂正文为空（编译未通过）")
   if (/```|\[object Object\]|\{\s*"[^"\n]+"\s*:/u.test(cleanStr(segment.compiled_prompt))) errors.push("正文含代码块、JSON 或对象占位符")
   if (!multiline && /[\r\n]/u.test(text)) errors.push("投喂正文必须为单段，不得换行")
-  if (multiline) {
+  if (dialect.template === 'directing') {
+    if (!/^【世界观】.+【人物】.+【风格】.+【场景】.+【完整脚本】.+【负面清单】.+$/u.test(text)) errors.push('实时导演稿须包含完整的六段设定和脚本')
+  } else if (multiline) {
     const rows = text.split(/\r?\n/u)
     if (rows.length !== sections.length || sections.some((key, i) => !rows[i]?.startsWith(`${key}:`) || !rows[i].slice(key.length + 1).trim())) errors.push("六段式须按顺序提供六个非空章节")
     if (!/^summary:.*(?:影调风格|Tone & Style)[：:]\s*\S+/mu.test(text) || (text.match(/(?:影调风格|Tone & Style)[：:]/gu) || []).length !== 1) errors.push("六段式投喂正文的 summary 须且仅须包含一次影调风格")

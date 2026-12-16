@@ -1,3 +1,5 @@
+import {countText} from './prop-counts.mjs'
+import {referenceMode} from './storyboard/modalities.mjs'
 /** Standalone text production. No project mutations, media paths, uploads or approval inheritance. */
 import { writeCompleteStory, writeScreenplay, decomposeScreenplay, normalizeSelection } from './ai.mjs'
 import { planClips } from './storyboard/clip-planner.mjs'
@@ -32,7 +34,7 @@ function inventory(source,shots) {
     const name=String(typeof item==='string'?item:item?.name || item?.display_name || '').trim()
     if (!name || tables[kind].has(name)) return
     const data=typeof item==='object'?item:{}
-    tables[kind].set(name,{name,id:data.id || data.asset_id || data.character_id || data.scene_id || data.prop_id,description:data.description || data.prompt || '',ethnicity:data.ethnicity,cultural_style:data.cultural_style})
+    tables[kind].set(name,{name,quantity:data.quantity,name_en:data.name_en,id:data.id || data.asset_id || data.character_id || data.scene_id || data.prop_id,description:data.description || data.prompt || '',ethnicity:data.ethnicity,cultural_style:data.cultural_style})
   }
   for (const k of kinds) for(const x of [...list(source.assets?.[k]),...list(source[k]),...list(k==='props'?source.items:[])]) add(k,x)
   for(const shot of shots) {
@@ -68,11 +70,11 @@ async function parseBoard(bridge,selection,body,signal) {
 }
 function vendorChoices(meta) {
   const ids=[...new Set(list(meta.vendors))]
-  if(!ids.length) throw bad('请先选择目标视频模型')
+  if(!ids.length) ids.push(meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway')
   return ids.flatMap(id=>{
     const profile=capabilityFor(id)
     if(!profile) throw bad(`未知视频模型：${id}`)
-    const modes=list(meta.modalities).length?meta.modalities:[profile.modes[0]]
+    const modes=list(meta.modalities).length?meta.modalities:[meta.modality || referenceMode(profile.modes)]
     return [...new Set(modes.map(normalizeModality))].map(mode=>{
       if(!profile.modes.includes(mode)) throw bad(`${profile.zh} 不支持 ${mode}，可选：${profile.modes.join('、')}`)
       return {vendor:profile.id,modality:mode,profile}
@@ -80,7 +82,7 @@ function vendorChoices(meta) {
   })
 }
 function planText(plan) {
-  return [`## ${plan.vendor} · ${plan.modality}`, ...plan.notices.map(n=>`- ${n}`),...plan.shots.map(s=>`### ${s.shot_id} ｜ ${s.time_range} ｜ ${s.duration_sec} 秒\n\n来源：${s.source_shot_ids.join('、')} ｜ ${s.scene_name || s.scene_id || '场景待补'} ｜ ${s.shot_size || ''} ${s.camera || ''}\n\n${s.action}\n\n${s.dialogue ? `${s.dialogue_speaker || '对白'}：${s.dialogue}` : '无对白'}${s.planning_instruction ? `\n\n制作要求：${s.planning_instruction}`:''}`)].join('\n\n')
+  return [`## ${plan.vendor} · ${plan.modality}`, ...plan.notices.map(n=>`- ${n}`),...plan.shots.map(s=>`### ${s.shot_id} ｜ ${s.time_range} ｜ ${s.duration_sec} 秒\n\n来源：${s.source_shot_ids.join('、')} ｜ ${s.scene_name || s.scene_id || '场景待补'} ｜ ${s.shot_size || ''} ${s.camera || ''}\n\n${s.action} ${countText(s)}\n\n${s.dialogue ? `${s.dialogue_speaker || '对白'}：${s.dialogue}` : '无对白'}${s.planning_instruction ? `\n\n制作要求：${s.planning_instruction}`:''}`)].join('\n\n')
 }
 async function completeShots({bridge,selection,rules,assets,plan,meta,signal}) {
   const axes=resolveAxes(rules,meta)
@@ -93,7 +95,7 @@ async function completeShots({bridge,selection,rules,assets,plan,meta,signal}) {
     let filled=batch
     if(batch.some(needs)) {
       const upstream=shots.at(-1)?.end_state
-      const request=buildPlannedShotsPrompt({rules,meta,learned:[],assets,plan:batch,crewBrief:JSON.stringify({previous_end:upstream,planning:batch.map(x=>({id:x.shot_id,instruction:x.planning_instruction,start:x.start_state,end:x.end_state,characters:x.character_ids,props:x.prop_ids})),guidance:promptDialectFor(plan.profile,plan.modality).rules})})
+      const request=buildPlannedShotsPrompt({rules,meta,learned:[],assets,plan:batch,crewBrief:JSON.stringify({previous_end:upstream,planning:batch.map(x=>({id:x.shot_id,instruction:x.planning_instruction,start:x.start_state,end:x.end_state,characters:x.character_ids,props:x.prop_ids,prop_counts:x.prop_counts})),guidance:promptDialectFor(plan.profile,plan.modality).rules})})
       const answer=await bridge.completeJson({...request,selection,signal,label:`分镜补全 · ${plan.vendor} · ${i+1}`,maxTokens:12000})
       filled=list(answer?.shots ?? answer)
       if(filled.length!==batch.length) throw bad(`第${i+1}镜起补全数量不符，请重试或拆小输入。`)
@@ -113,6 +115,8 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
   const source=inputOf(input)
   if (!source || typeof source!=='object') throw bad('无效的上游数据')
   const meta={...source.meta,...request.meta,delivery_kind:'prompt_text',useLockedAssets:false}
+  meta.aspect_ratio ||= '16:9'
+  if(!list(meta.vendors).length) meta.vendors=[meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway']
   const selection=normalizeSelection(request.selection || request.model) || bridge?.current?.()
   const body=String(source.body || source.screenplay?.body || source.script || source.synopsis || '').trim()
   const title=String(request.title || meta.title || source.title || source.name || '独立生产').trim()
@@ -124,6 +128,7 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
     return {...base,...result,markdown:`# ${result.title || title}\n\n${result.body}`}
   }
   const choices=stage==='assets'?[]:vendorChoices(meta)
+  if(choices.length===1) meta.modalities=[choices[0].modality]
   if(stage==='breakdown') {
     if(choices.length!==1) throw bad('拆解时先选一个模型与模态；再用片段规划进行多模型对比。')
     const document=await decomposeScreenplay(bridge,{body,title,model:selection,signal,external_draft:true,vendors:[choices[0].vendor],modalities:[choices[0].modality],duration_budget:meta.duration_budget || 'auto',duration_max:meta.duration_max,style:meta.style,genres:meta.genres,aspect_ratio:meta.aspect_ratio,audio_mode:meta.audio_mode})
@@ -154,6 +159,7 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
     for(const kind of kinds) for(const a of assets[kind]) {
       const match=shared.known[kind]?.find(x=>x.name===a.name)
       if(match?.id) a.id=match.id
+      if(match?.quantity!=null) a.quantity=match.quantity
     }
   }
   if(stage==='assets') {

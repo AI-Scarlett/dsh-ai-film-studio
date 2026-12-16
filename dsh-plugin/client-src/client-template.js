@@ -238,6 +238,7 @@ window.__ModuleLoader__.load({
         narrative_purpose: String((shot && shot.narrative_purpose) || attributes["叙事目的"] || ""),
         blocking_summary: String((shot && shot.blocking_summary) || ""),
         shot_size_intent: String((shot && shot.shot_size_intent) || ""),
+        prop_counts: shot?.prop_counts, prop_states: shot?.prop_states, quantity_errors: shot?.quantity_errors,
         editing_transition: (shot && shot.editing_transition) || null,
         audio_mood: (shot && shot.audio_mood) || null,
         tone: String((shot && shot.tone) || ""),
@@ -275,7 +276,7 @@ window.__ModuleLoader__.load({
         ...((report && report.scenes) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
       ])
       const props = dedupe([
-        ...((report && (report.items || report.props)) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
+        ...((report && (report.items || report.props)) || []).map((item) => ({ name: item.name, quantity:item.quantity, name_en:item.name_en, description: descriptionOf(item) })),
       ])
       const shots = decompositionShots(project).map(planShotFrom)
       return {
@@ -1708,10 +1709,10 @@ window.__ModuleLoader__.load({
       const [decompGenre, setDecompGenre] = useState("")
       const [decompStyle, setDecompStyle] = useState("")
       const [decompShotDuration, setDecompShotDuration] = useState("auto")
-      const [decompAspect, setDecompAspect] = useState("9:16")
+      const [decompAspect, setDecompAspect] = useState("16:9")
       const [decompAudio, setDecompAudio] = useState("native_sync")
       const [decompVendor, setDecompVendor] = useState("")
-      const [decompModality, setDecompModality] = useState("t2v")
+      const [decompModality, setDecompModality] = useState("ref_video")
       const decompTarget = promptProfile(decompRules, decompVendor, decompModality)
       const projectId = project ? project.project_id : ""
       const loadedKey = useRef("")
@@ -2775,7 +2776,7 @@ window.__ModuleLoader__.load({
               duration_budget: stored.duration_budget || "auto",
               duration_max: null,
               delivery_kind: "prompt_text",
-              aspect_ratio: stored.aspect_ratio || "9:16",
+              aspect_ratio: stored.aspect_ratio || "16:9",
               // Keep dialogue/monologue by default; silent_for_dubbing is an
               // explicit choice, not the default for a script with lines.
               audio_mode: target.profile?.supports_audio === false ? "silent_for_dubbing" : stored.audio_mode || "native_sync",
@@ -3125,7 +3126,7 @@ window.__ModuleLoader__.load({
             shot,
             assets: assets || {},
             modality: shot.ai_mode || meta?.modalities?.[0] || "",
-            aspect: meta?.aspect_ratio || "9:16",
+            aspect: meta?.aspect_ratio || "16:9",
             audio_mode: shot.audio_mode || meta?.audio_mode || "native_sync",
             genre: (meta?.genres || []).join(","),
           })
@@ -3154,7 +3155,7 @@ window.__ModuleLoader__.load({
             decision: isRecommended ? "recommended" : "override",
             reason,
             modality: recommendation.modality,
-            aspect: meta?.aspect_ratio || "9:16",
+            aspect: meta?.aspect_ratio || "16:9",
             audio_mode: shot.audio_mode || meta?.audio_mode || "native_sync",
           })
           const { compilation, shot: updated } = result
@@ -3223,14 +3224,8 @@ window.__ModuleLoader__.load({
           notify("error", t("workbench.needGenres"))
           return
         }
-        if (activeMeta.vendors.length === 0) {
-          notify("error", t("workbench.needVendors"))
-          return
-        }
-        if (activeMeta.modalities.length === 0) {
-          notify("error", t("workbench.needModalities"))
-          return
-        }
+        if (!activeMeta.vendors?.length) activeMeta.vendors = ["seedance25@vercel-gateway"]
+        if (!activeMeta.modalities?.length) activeMeta.modalities = [promptProfile(rules,activeMeta.vendors[0]).modality]
         if (!assetsModel || !shotsModel) {
           notify("error", t("workbench.noModel"))
           return
@@ -6403,7 +6398,7 @@ window.__ModuleLoader__.load({
       const [desk, setDesk] = useState(() => {
         const defaults = loadWorkbenchMeta()
         return { stage: "story", input: "", busy: false, result: null, error: "", writer: "", limit: "", polish: true,
-          vendor: defaults.vendors?.[0], mode: defaults.modalities?.[0], aspect_ratio: defaults.aspect_ratio || "9:16", compare: [],
+          vendor: defaults.vendors?.[0] || "seedance25@vercel-gateway", mode: defaults.modalities?.[0], aspect_ratio: defaults.aspect_ratio || "16:9", compare: [],
           audio_mode: defaults.audio_mode || "native_sync", image_model: "通用", audio_model: "通用", music_model: "通用" }
       })
       const [constraintAudit, setConstraintAudit] = useState(null)

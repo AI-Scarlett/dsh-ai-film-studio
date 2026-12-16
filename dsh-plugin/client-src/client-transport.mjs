@@ -312,9 +312,10 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
 
     function promptProfile(rules, vendor, mode) {
       const catalog = rules?.vendors || []
-      const profile = catalog.find(item => item.id === vendor) || catalog[0]
+      const profile = catalog.find(item => item.id === (vendor || "seedance25@vercel-gateway")) || catalog[0]
       const modes = (rules?.modalities || []).filter(item => !profile?.modes?.length || profile.modes.includes(item.id))
-      const modality = modes.find(item => item.id === mode)?.id || modes[0]?.id || ""
+      const modality = modes.find(item => item.id === mode)?.id || modes.find(item=>item.id==='ref_video')?.id || modes.find(item=>item.id==='multi_ref')?.id || 'ref_video'
+      if(!modes.some(item=>item.id===modality)) modes.unshift({id:'ref_video',zh:'不支持参考生视频，请手动选择模式'})
       const duration = profile?.duration || {}
       const allowed = duration.enum?.filter(n => Number.isInteger(n) && n > 0)
       const max = allowed?.length ? Math.max(...allowed) : Number(duration.max || profile?.max_duration_sec) || undefined

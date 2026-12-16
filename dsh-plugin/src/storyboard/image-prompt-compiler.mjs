@@ -1,3 +1,5 @@
+import { assetSheet } from './asset-sheet.mjs'
+import {countText,lockShots} from '../prop-counts.mjs'
 const text = value => typeof value === 'string' ? value.trim() : ''
 const strings = value => (Array.isArray(value) ? value : [value]).map(text).filter(Boolean)
 const unique = values => [...new Set(values.filter(Boolean))]
@@ -72,16 +74,18 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
   const scene = resolve(shot.scene_name || shot.scene || shot.scene_title || shot.global_env_lock?.location || shot.scene_id)
   const people = unique([...(Array.isArray(shot.subjects) ? shot.subjects.map(row => resolve(row?.name || row?.asset_id)) : []), ...strings(shot.character_ids).map(resolve)])
   const context = people.filter(name => !zhState.includes(name)).join(english ? ', ' : '、')
+  if(!shot.prop_counts?.length) shot=lockShots([shot],options.assets?.props)[0]
   const detail = english ? enState : zhState
   const refs = unique([shot.scene_id, ...strings(shot.character_ids), ...strings(shot.prop_ids), ...strings(shot.refs), ...(Array.isArray(shot.subjects) ? shot.subjects.map(row => row?.asset_id) : [])].map(idOf))
   const task = compileImagePrompt({
     prompt_id: `${shot.shot_id || shot.id || 'shot'}_${boundary}_frame`, subject: context, scene,
-    action: detail, composition: [shot.shot_size, shot.angle, shot.composition].map(resolve).filter(Boolean).join(english ? ', ' : '，'),
+    action: detail, description:countText(shot,english?'en':'zh',boundary), composition: [shot.shot_size, shot.angle, shot.composition].map(resolve).filter(Boolean).join(english ? ', ' : '，'),
     lighting: resolve(shot.lighting || shot.global_env_lock?.lighting || shot.global_env_lock?.key_light_direction || shot.global_env_lock),
     style: resolve(shot.tone_style || options.toneStyle || shot.visual_style),
     reference_asset_ids: refs, locked_fields: shot.locked_fields, negative_constraints: shot.negative_constraints,
   }, { ...options, aspect: options.aspect || shot.aspect_ratio || '16:9', mode: 'keyframe' })
   if (!detail) task.missing.push(`${boundary}_state`)
+  if(shot.quantity_errors?.length) return {...task,boundary,status:'blocked',missing:shot.quantity_errors,prompt:'',prompt_zh:'',prompt_en:''}
   return { ...task, boundary, shot_id: idOf(shot.shot_id || shot.id) }
 }
 
@@ -89,13 +93,9 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
 function renderImage(parts, model, kind, aspect, english, hasRefs) {
   const say = (zh, en) => label(zh, en, english)
   const family = model.toLowerCase().replace(/[-_\s]/g,'')
-  const spec = {
-    character: say('人物定妆照，单人、单角度，干净中性背景','Cast portrait, one person, single view, plain neutral background'),
-    scene: say('场景空镜，空间层次清楚，固定陈设可辨，无人物','Unoccupied location plate, clear depth and placement of fixed objects'),
-    prop: say('单件道具设定图，中性背景，完整轮廓、结构和材质清晰','Isolated prop on a neutral background, complete silhouette, construction and material detail'),
-    keyframe: say('单幅电影静帧，画面仅表现这一瞬间','Single cinematic still showing one instant'),
-  }[kind] || say('单幅参考图','Single reference image')
-  const content = unique([spec, ...parts.map(clean)])
+  const content = kind === 'keyframe'
+    ? unique([say('单幅电影静帧，画面仅表现这一瞬间','Single cinematic still showing one instant'), ...parts.map(clean)])
+    : [assetSheet(kind).apply(unique(parts.map(clean)).join(say('。','. ')), english)]
   const ratio = say(`${aspect} 画幅`,`${aspect} aspect ratio`)
   if (family.includes('midjourney')) return `${content.join(', ')} --ar ${aspect}`
   if (family.includes('sdxl') || family.includes('stablediffusion')) return [...content,ratio].join(', ')
@@ -104,7 +104,8 @@ function renderImage(parts, model, kind, aspect, english, hasRefs) {
     ? (hasRefs ? say('保留参考图中主体的身份和比例，只更改下文明确指定的内容','Preserve identity and proportions from the references; change only the specified details') : say('建立可供后续编辑的清晰主体轮廓','Establish clear subject boundaries for later edits'))
     : family.includes('seedream') ? say('主体与背景分层明确，细节服从统一光源','Separate subject and background with consistent lighting')
     : family.includes('gptimage') ? say('请按以下构图生成一幅图，保持所述位置关系，不添加画外元素','Create one image with the specified spatial relationships and only the described elements') : ''
-  return [instruction,...content,ratio].filter(Boolean).join(say('。','. '))+say('。','.')
+  const ordered = kind==='keyframe' ? [instruction,...content,ratio] : [...content,instruction,ratio]
+  return ordered.filter(Boolean).join(say('。','. '))+say('。','.')
 }
 
 export function compileImagePrompt(input = {}, options = {}) {
@@ -142,7 +143,7 @@ export function compileImagePrompt(input = {}, options = {}) {
     prompt_id: String(input.prompt_id || input.asset_id || input.shot_id || ''), mode, kind, target_model:model,
     status: missing.length ? 'blocked' : 'draft', source_asset_ids: refs, inherited_locks: strings(input.locked_fields || input.visual_locks),
     aspect_ratio: aspect, prompt, prompt_zh:zh, prompt_en:english,
-    negative_prompt: unique(['text, subtitles, watermark, logo, split screen, collage', ...strings(input.negative_constraints || input.negative_prompt).map(usable)]).join(', '),
+    ...(mode === 'asset' ? assetSheet(kind,input).fields : {negative_prompt: unique(['text, subtitles, watermark, logo, split screen, collage', ...strings(input.negative_constraints || input.negative_prompt).map(usable)]).join(', ')}),
     missing, warnings,
   }
 }

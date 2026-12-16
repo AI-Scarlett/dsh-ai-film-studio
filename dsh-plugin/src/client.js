@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "0.12.0"
+    const CLIENT_BUILD_VERSION = "0.13.0"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔 / 黄种人",
@@ -2113,9 +2113,10 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
 
     function promptProfile(rules, vendor, mode) {
       const catalog = rules?.vendors || []
-      const profile = catalog.find(item => item.id === vendor) || catalog[0]
+      const profile = catalog.find(item => item.id === (vendor || "seedance25@vercel-gateway")) || catalog[0]
       const modes = (rules?.modalities || []).filter(item => !profile?.modes?.length || profile.modes.includes(item.id))
-      const modality = modes.find(item => item.id === mode)?.id || modes[0]?.id || ""
+      const modality = modes.find(item => item.id === mode)?.id || modes.find(item=>item.id==='ref_video')?.id || modes.find(item=>item.id==='multi_ref')?.id || 'ref_video'
+      if(!modes.some(item=>item.id===modality)) modes.unshift({id:'ref_video',zh:'不支持参考生视频，请手动选择模式'})
       const duration = profile?.duration || {}
       const allowed = duration.enum?.filter(n => Number.isInteger(n) && n > 0)
       const max = allowed?.length ? Math.max(...allowed) : Number(duration.max || profile?.max_duration_sec) || undefined
@@ -2608,6 +2609,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         narrative_purpose: String((shot && shot.narrative_purpose) || attributes["叙事目的"] || ""),
         blocking_summary: String((shot && shot.blocking_summary) || ""),
         shot_size_intent: String((shot && shot.shot_size_intent) || ""),
+        prop_counts: shot?.prop_counts, prop_states: shot?.prop_states, quantity_errors: shot?.quantity_errors,
         editing_transition: (shot && shot.editing_transition) || null,
         audio_mood: (shot && shot.audio_mood) || null,
         tone: String((shot && shot.tone) || ""),
@@ -2645,7 +2647,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         ...((report && report.scenes) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
       ])
       const props = dedupe([
-        ...((report && (report.items || report.props)) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
+        ...((report && (report.items || report.props)) || []).map((item) => ({ name: item.name, quantity:item.quantity, name_en:item.name_en, description: descriptionOf(item) })),
       ])
       const shots = decompositionShots(project).map(planShotFrom)
       return {
@@ -4323,10 +4325,10 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const [decompGenre, setDecompGenre] = useState("")
       const [decompStyle, setDecompStyle] = useState("")
       const [decompShotDuration, setDecompShotDuration] = useState("auto")
-      const [decompAspect, setDecompAspect] = useState("9:16")
+      const [decompAspect, setDecompAspect] = useState("16:9")
       const [decompAudio, setDecompAudio] = useState("native_sync")
       const [decompVendor, setDecompVendor] = useState("")
-      const [decompModality, setDecompModality] = useState("t2v")
+      const [decompModality, setDecompModality] = useState("ref_video")
       const decompTarget = promptProfile(decompRules, decompVendor, decompModality)
       const projectId = project ? project.project_id : ""
       const loadedKey = useRef("")
@@ -5390,7 +5392,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
               duration_budget: stored.duration_budget || "auto",
               duration_max: null,
               delivery_kind: "prompt_text",
-              aspect_ratio: stored.aspect_ratio || "9:16",
+              aspect_ratio: stored.aspect_ratio || "16:9",
               // Keep dialogue/monologue by default; silent_for_dubbing is an
               // explicit choice, not the default for a script with lines.
               audio_mode: target.profile?.supports_audio === false ? "silent_for_dubbing" : stored.audio_mode || "native_sync",
@@ -5740,7 +5742,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             shot,
             assets: assets || {},
             modality: shot.ai_mode || meta?.modalities?.[0] || "",
-            aspect: meta?.aspect_ratio || "9:16",
+            aspect: meta?.aspect_ratio || "16:9",
             audio_mode: shot.audio_mode || meta?.audio_mode || "native_sync",
             genre: (meta?.genres || []).join(","),
           })
@@ -5769,7 +5771,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             decision: isRecommended ? "recommended" : "override",
             reason,
             modality: recommendation.modality,
-            aspect: meta?.aspect_ratio || "9:16",
+            aspect: meta?.aspect_ratio || "16:9",
             audio_mode: shot.audio_mode || meta?.audio_mode || "native_sync",
           })
           const { compilation, shot: updated } = result
@@ -5838,14 +5840,8 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           notify("error", t("workbench.needGenres"))
           return
         }
-        if (activeMeta.vendors.length === 0) {
-          notify("error", t("workbench.needVendors"))
-          return
-        }
-        if (activeMeta.modalities.length === 0) {
-          notify("error", t("workbench.needModalities"))
-          return
-        }
+        if (!activeMeta.vendors?.length) activeMeta.vendors = ["seedance25@vercel-gateway"]
+        if (!activeMeta.modalities?.length) activeMeta.modalities = [promptProfile(rules,activeMeta.vendors[0]).modality]
         if (!assetsModel || !shotsModel) {
           notify("error", t("workbench.noModel"))
           return
@@ -9018,7 +9014,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const [desk, setDesk] = useState(() => {
         const defaults = loadWorkbenchMeta()
         return { stage: "story", input: "", busy: false, result: null, error: "", writer: "", limit: "", polish: true,
-          vendor: defaults.vendors?.[0], mode: defaults.modalities?.[0], aspect_ratio: defaults.aspect_ratio || "9:16", compare: [],
+          vendor: defaults.vendors?.[0] || "seedance25@vercel-gateway", mode: defaults.modalities?.[0], aspect_ratio: defaults.aspect_ratio || "16:9", compare: [],
           audio_mode: defaults.audio_mode || "native_sync", image_model: "通用", audio_model: "通用", music_model: "通用" }
       })
       const [constraintAudit, setConstraintAudit] = useState(null)

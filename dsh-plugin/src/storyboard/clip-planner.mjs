@@ -37,7 +37,10 @@ function dialogueParts(row, max) {
   return parts
 }
 
+import {lockShots} from '../prop-counts.mjs'
+import {referenceMode} from './modalities.mjs'
 function canMerge(a, b, min, max) {
+  if(!isDeepStrictEqual(a?.prop_counts,b?.prop_counts)) return false
   if (!a || a.duration_sec >= min || a.duration_sec + b.duration_sec > max) return false
   if (!a.scene_id || a.scene_id !== b.scene_id || !b.connect_prev || b.independent_start || b.start_frame_ref || a.end_frame_ref) return false
   if (a.dialogue || b.dialogue || a.handoff || b.handoff || /切|转场|闪回|cut/iu.test([b.transition,b.editing_transition?.in_cut,a.editing_transition?.out_cut].join(' '))) return false
@@ -70,12 +73,13 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
   const min = allowed[0], max = allowed.at(-1)
   const notices = [], rows = [], clips = [], output = [], ids = new Set()
   const known = new Set(['characters','scenes','props'].flatMap(kind => (assets?.[kind] || []).map(a => a.id || a.asset_id)))
-  for (const [i, source] of shots.entries()) {
+  for (const [i, source] of lockShots(shots,assets.props).entries()) {
+    if(source.quantity_errors.length) throw invalid(source.quantity_errors.join('；'))
     const row = structuredClone(source)
     row.shot_id = String(row.shot_id ?? row.id ?? `SHOT_${String(i+1).padStart(4,'0')}`).trim()
     if (!row.shot_id || ids.has(row.shot_id)) throw invalid(`镜号为空或重复：${row.shot_id}`)
     ids.add(row.shot_id)
-    const mode = normalizeModality(modality || row.ai_mode || profile.modes?.[0])
+    const mode = normalizeModality(modality || row.ai_mode || referenceMode(profile.modes))
     if (!profile.modes?.includes(mode)) throw invalid(`${profile.id} 不支持 ${modality || row.ai_mode}`)
     const inputDuration = row.duration_sec ?? row.duration_seconds
     const duration = inputDuration == null || inputDuration === '' ? Math.max(min, speechSeconds(row,lineOf(row)), Math.min(4,max)) : parseDurationInteger(inputDuration)
@@ -112,6 +116,7 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
   for (const row of rows) {
     const parts = dialogueParts(row,max)
     const count = Math.max(parts.length, Math.ceil(row.duration_sec / max))
+    if(count>1 && row.prop_counts.some(s=>s.start_quantity!==s.end_quantity)) throw invalid(`${row.shot_id} 涉及数量变化，请先按事件拆镜，避免重复增减`)
     if (output.length + count > 1000) throw invalid('单次规划超过 1000 个片段，请按场次分批处理')
     const actions = String(row.action || '').split(/(?<=[。；;！!?？])/u).filter(Boolean)
     let remaining = row.duration_sec

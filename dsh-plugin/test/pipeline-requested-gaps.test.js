@@ -28,12 +28,12 @@ test("production constraint scan removes money-sleeve and material-specific case
   assert.equal(findings.some((item) => item.category === "action_object_affordance" || item.category === "material_state"), false)
 })
 
-test("asset role and prompt require bilingual quality and a single-angle reference image", () => {
+test("asset role and prompt require bilingual quality and white turnaround sheets", () => {
   assert.match(ROLES[6].system, /prompt_en 必须为 40–90 个空格分词/)
-  assert.match(ROLES[6].system, /一张只取一个视角/)
+  assert.match(ROLES[6].system, /人物三视图白底/)
   const prompt = buildAssetPrompt({ rules: loadRules(), meta: { vendors: ["hailuo"], modalities: ["t2v"] }, learned: [], scene: { title: "scene", text: "a person" }, existing: {}, known: { characters: [{ name: "Lin", ethnicity: "East Asian", cultural_style: "modern urban" }] } })
   assert.match(prompt.prompt, /prompt_en/)
-  assert.match(prompt.prompt, /单人浅灰干净背景|单角度参考/)
+  assert.match(prompt.prompt, /人物三视图白底/)
 })
 
 test("compiled shots carry start and end frame prompts from state locks", async () => {

@@ -12,6 +12,8 @@ import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
 import { validateShotForDelivery } from "./validate-shot.mjs"
 import { assembleBody, dialogueContent, forbiddenBody, resolver } from "./prompt-body.mjs"
 import { finalizePromptText } from '../exporters/final-prompt.mjs'
+import {lockShots,countText,countErrors} from '../prop-counts.mjs'
+import {referenceMode} from './modalities.mjs'
 import { rewriteFingerprint,validateRewrittenPrompt } from './prompt-integrity.mjs'
 import { arbitrateGlobalStyle, lintCompiledPrompt } from "./prompt-linter.mjs"
 import { deriveReferenceRole } from "./reference-policy.mjs"
@@ -99,7 +101,7 @@ export function compileShotPrompt(shot, {
   modality = "",
   audioMode = "native_sync",
   catalog,
-  aspect = "9:16",
+  aspect = shot?.aspect_ratio || "16:9",
   assets = {},
   deliveryKind = "api_request_package",
   frameImages = [],
@@ -107,11 +109,14 @@ export function compileShotPrompt(shot, {
   toneStyle = "",
   prevShot = null,
 } = {}) {
+  if (!vendor && deliveryKind==='prompt_text') vendor=shot?.selected_vendor_profile || 'seedance25@vercel-gateway'
   if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const capability = capabilityFor(vendor, catalog)
+  if (!modality && deliveryKind==='prompt_text') modality=shot?.ai_mode || shot?.modality || referenceMode(capability?.modes)
   const warnings = []
   const errors = []
   shot = {...shot}
+  if (deliveryKind==='prompt_text' && !shot.ai_mode) shot.ai_mode=normalizeModality(modality)
   for (const key of ["subjects","actions","action_phases","prop_ids","character_ids","reference_images","reference_assets","reference_videos","reference_audios","refs","cast","prop_states"]) {
     if (shot[key] == null) continue
     if (!Array.isArray(shot[key]) || shot[key].some(v=>v==null || (["subjects","action_phases"].includes(key) && typeof v!=="object"))) {
@@ -293,6 +298,9 @@ export function compileShotPrompt(shot, {
     .filter(Boolean).flatMap(value=>String(value).split(/[,，;；]/u).map(s=>s.trim()).filter(Boolean))
   const negative = [...new Set([...baseNegative, ...negativeLocks])]
   const tail = [languageLock,...(capability.negative_field ? [] : baseNegative.filter(term=>!languageLock.toLowerCase().includes(term.toLowerCase()) && !/(不出现分身|不要出现分身|禁止分身|镜像或重复主体|duplicate subject|mirror copy|extra person)/iu.test(term)))]
+  if(!shot.prop_counts?.length) shot=lockShots([shot],assets.props)[0]
+  errors.push(...(shot.quantity_errors || []))
+  if(shot.prop_counts.length) tail.unshift(countText(shot,lang))
   const h3 = capability.prompt_template==='h3_six_section'
   const sourceText = h3 ? body.replace(/^summary: /mu,()=>`summary: ${stylePrefix ? stylePrefix+'。' : ''}`).replace(/^retention_analysis: (.*)$/mu,(_,locks)=>`retention_analysis: ${[locks,...tail].join('。')}`) : [stylePrefix,body,...tail].filter(Boolean).join(language?.separator || "。")
   let compiledPrompt = sourceText.trim()
@@ -326,6 +334,7 @@ export function compileShotPrompt(shot, {
   if (/(认真写字|伤心地走开|激烈打斗|优雅地|迅速地)/u.test(String(shot?.action || ""))) errors.push("action is expressed as emotion or degree; provide body part, direction, contact and landing state")
   if (/字幕浮现|片尾字幕|根据真实事件改编/u.test(sourceText) && !String(shot?.text_in_frame || "").trim()) errors.push("on-screen text requires a registered text_in_frame field")
   const lintResult = lintCompiledPrompt(compiledPrompt,shot,{lang})
+  errors.push(...countErrors(compiledPrompt,shot.prop_counts,lang))
   errors.push(...forbiddenBody(compiledPrompt),...lintResult.errors)
   warnings.push(...lintResult.warnings,...(finalized?.format_check.warnings || []))
   errors.push(...checkIntentPreservation(shot,compiledPrompt,assets,lang))
@@ -429,6 +438,7 @@ export function compileShotPrompt(shot, {
     compile_success:compileSuccess && finalStatus==='success',preflight_success:finalStatus==="success",generation_success:false,
     channel:capability.channel,verified_at:capability.verified_at,deliverable:capability.deliverable,
     compiled_prompt: deliverablePrompt,
+    prop_counts: shot.prop_counts,
     prompt: deliverablePrompt,
     compiled_parameters: {
       ...deliverableRequest,
@@ -487,8 +497,10 @@ function listLatestFrame(frames, shot, boundary) {
 
 /** Shared per-shot compiler/cache used by single-shot and batch export paths. */
 export function compileCachedShot(shot, options = {}) {
+  if(!options.vendor && options.deliveryKind==='prompt_text') options={...options,vendor:shot.selected_vendor_profile || 'seedance25@vercel-gateway'}
   const started = Date.now()
   const profile = capabilityFor(options.vendor, options.catalog)
+  if(!options.modality && options.deliveryKind==='prompt_text') options={...options,modality:shot.ai_mode || shot.modality || referenceMode(profile?.modes)}
   const frameSnapshots = (Array.isArray(options.frameImages) ? options.frameImages : [])
     .filter(frame => String(frame?.shot_id) === String(shot?.shot_id || shot?.id || ""))
     .map(frame => ({ frame_id: frame.frame_id || "", boundary: frame.boundary || "", version: frame.version || 0, sha256: frame.sha256 || "", review_status: frame.review_status || "", invalidated_at: frame.invalidated_at || null }))
@@ -501,14 +513,14 @@ export function compileCachedShot(shot, options = {}) {
     source_hash:contentHash(shot),
     previous_hash:contentHash(options.prevShot || null),
     global_style:options.globalStyle || '',
-    finalizer_version:2,
+    finalizer_version:3,
     shot_review_status: String(shot?.review_status || ""),
     shot_stale: Boolean(shot?.stale || shot?.invalidated_at),
     vendor_profile_id: String(options.vendor || ""),
     vendor_profile_hash: contentHash(profile || {}),
     modality: normalizeModality(options.modality) || String(options.modality || ""),
     delivery_kind: options.deliveryKind || "api_request_package",
-    aspect: options.aspect || "9:16",
+    aspect: options.aspect || shot.aspect_ratio || "16:9",
     audio_mode: options.audioMode || "native_sync",
     tone_style: String(options.toneStyle || shot?.tone_style || shot?.["影调风格"] || "").trim(),
     assets_hash: contentHash(options.assets || {}),
@@ -540,6 +552,7 @@ export function compileCachedShot(shot, options = {}) {
 }
 
 export function compileProjectPrompts(project, vendor = "", options = {}) {
+  if(!vendor && options.deliveryKind==='prompt_text') vendor=project?.meta?.vendors?.[0] || project?.shots?.[0]?.selected_vendor_profile || 'seedance25@vercel-gateway'
   if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const modalityFallback = options.modality === undefined || options.modality === null ? "" : options.modality
   const normalizedList = (project?.shots || []).map((source) => {
@@ -562,8 +575,8 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
     || project?.storyboard_settings?.tone_style
     || ""
   ).trim()
-  return normalizedList.map((shot, idx) => {
-    const modality = modalityFallback || shot.ai_mode || shot.modality
+  return lockShots(normalizedList,project.assets?.props || project.items).map((shot, idx) => {
+    const modality = modalityFallback || project.storyboard_meta?.modalities?.[0] || project.meta?.modalities?.[0] || shot.ai_mode || shot.modality
     const prevShot = idx > 0 ? normalizedList[idx - 1] : null
     const shotToneStyle = String(shot?.tone_style || shot?.["影调风格"] || projectToneStyle || "").trim()
     const compiled = compileCachedShot(shot, {
@@ -572,7 +585,7 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
     prevShot,
     toneStyle: shotToneStyle,
     audioMode: options.audioMode || shot.audio_mode || project?.storyboard_settings?.audio_mode || project?.storyboard_meta?.audio_mode || project?.meta?.audio_mode || "native_sync",
-    aspect: options.aspect || shot.aspect_ratio || project?.storyboard_settings?.aspect_ratio || project?.storyboard_meta?.aspect_ratio || project?.meta?.aspect_ratio || "9:16",
+    aspect: options.aspect || shot.aspect_ratio || project?.storyboard_settings?.aspect_ratio || project?.storyboard_meta?.aspect_ratio || project?.meta?.aspect_ratio || "16:9",
     catalog:options.catalog,globalStyle:options.globalStyle,
     assets: project?.assets || {},
     deliveryKind: options.deliveryKind || "api_request_package",

@@ -159,7 +159,10 @@ export async function generateStoryboard({
   if (text.length > maxScriptChars) {
     throw httpError(`剧本 ${text.length} 字，超过单次上限 ${maxScriptChars} 字，请分场次生成`, "SCRIPT_TOO_LONG", 413)
   }
+  meta = {...meta,aspect_ratio:meta.aspect_ratio || '16:9'}
+  if(!meta.vendors?.length) meta.vendors=[meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway']
   const axes = resolveAxes(rules, meta)
+  if(!meta.modalities?.length) meta.modalities=axes.modalities
   if (!meta.assets_only && axes.budget.duration_conflict) throw httpError(axes.budget.duration_conflict, "VENDOR_DURATION_CONFLICT", 409)
   const languageBrief = buildLanguageBrief({
     genreIds: Array.isArray(meta.genres) ? meta.genres : [],
@@ -167,6 +170,7 @@ export async function generateStoryboard({
   })
   if (!meta.assets_only && axes.vendors.length === 0) throw httpError("请至少勾选一个目标厂商")
   if (!meta.assets_only && axes.modalities.length === 0) throw httpError("请至少勾选一个生成模态")
+  if (!meta.assets_only && axes.vendors.some(v=>!axes.modalities.some(m=>v.modes.includes(m)))) throw httpError('目标模型不支持当前生成方式（默认为参考生视频），请改选模型或明确指定支持的模式。','VENDOR_MODALITY_CONFLICT')
   const assetsModel = normalizeSelection(selectionAssets) || bridge.current()
   const shotsModel = normalizeSelection(selectionShots) || bridge.current()
   if (!assetsModel) throw httpError("请先给「分镜资产」选择模型", "LLM_NO_MODEL", 409)
@@ -361,7 +365,7 @@ export async function generateStoryboard({
     try {
       const knownOne = { characters: [{ name: character.name, description: character.description || "", ethnicity: character.ethnicity, cultural_style: character.cultural_style }], scenes: [], props: [] }
       const repairRequest = buildAssetPrompt({ rules, meta: { ...meta, production_findings: preflightFindings }, learned, existing: locked, known: knownOne, crewBrief, languageBrief, scene: { title: character.name, text } })
-      const repairedRaw = await bridge.completeJson({ selection: assetsModel, system: repairRequest.system, prompt: `${repairRequest.prompt}\n\n【质量修复】上次失败项：${(character.prompt_quality?.issues || ["缺少已校验的定妆资料"]).join("；")}。只修复该人物英文资产提示词和单角度视图 views，必须通过机器校验，不得用中文填prompt_en。`, signal, maxTokens: 4096, label: `资产质量修复 · ${character.name}` })
+      const repairedRaw = await bridge.completeJson({ selection: assetsModel, system: repairRequest.system, prompt: `${repairRequest.prompt}\n\n【质量修复】上次失败项：${(character.prompt_quality?.issues || ["缺少已校验的定妆资料"]).join("；")}。只修复该人物英文资产提示词和人物三视图白底 views（front、side、back），必须通过机器校验，不得用中文填prompt_en。`, signal, maxTokens: 4096, label: `资产质量修复 · ${character.name}` })
       const repaired = normalizeAssets(repairedRaw, locked, { known: knownOne, worldDefaults: axes.worldDefaults }).characters.find((item) => item.name === character.name)
       if (repaired?.prompt_quality?.valid) Object.assign(character, repaired, { id: character.id })
       else assetQualityFailures.push({ asset_id: character.id, name: character.name, issues: repaired?.prompt_quality?.issues || (character.prompt_quality?.issues || ["缺少已校验的定妆资料"]) })
@@ -747,7 +751,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         const modality = body.modality || body.shot.ai_mode || body.shot.modality || ""
         const result = recommendVendorProfiles(body.shot, {
           modality,
-          aspect: body.aspect || body.shot.aspect_ratio || "9:16",
+          aspect: body.aspect || body.shot.aspect_ratio || "16:9",
           deliveryKind: body.delivery_kind || body.deliveryKind || "prompt_text",
           audioMode: body.audio_mode || body.shot.audio_mode || "native_sync",
           previousProfile: body.previous_profile || "",
@@ -1097,7 +1101,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
           vendor: profileId,
           prevShot: project.shots[project.shots.indexOf(shot)-1], toneStyle:project.meta?.tone_style,
           modality: body.modality || shot.ai_mode || shot.modality || "",
-          aspect: body.aspect || project.meta?.aspect_ratio || "9:16",
+          aspect: body.aspect || project.meta?.aspect_ratio || "16:9",
           audioMode: body.audio_mode || shot.audio_mode || "native_sync",
           assets: project.assets || EMPTY_ASSETS,
         }

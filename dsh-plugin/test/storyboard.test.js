@@ -110,22 +110,20 @@ test("generation uses a different model for the asset and shot stages", async ()
   assert.equal(result.counts.shots, 1)
 })
 
-test("generation refuses an empty script and a missing vendor", async () => {
+test("generation refuses an empty script and defaults to Seedance 2.5", async () => {
   const bridge = fakeBridge()
   await assert.rejects(
     () => generateStoryboard({ bridge, store: fakeStore(), rules, script: " ", meta: meta() }),
     (error) => error.code === "BAD_REQUEST",
   )
-  await assert.rejects(
-    () => generateStoryboard({
+  const result=await generateStoryboard({
       bridge,
       store: fakeStore(),
       rules,
       script: "第一场：x\n人物1。",
       meta: { ...meta(), vendors: [] },
-    }),
-    (error) => error.message.includes("厂商"),
-  )
+    })
+  assert.deepEqual(result.project.meta.vendors,['seedance25@vercel-gateway'])
 })
 
 function fakeRes() {

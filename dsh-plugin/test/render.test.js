@@ -193,8 +193,8 @@ function createFetch(state) {
           rules: {
             genres: [{ id: "g1", zh: "家庭伦理" }],
             styles: [{ id: "s1", zh: "写实电影" }],
-            vendors: [{ id: "hailuo", zh: "海螺 H3" }],
-            modalities: [{ id: "t2v", zh: "文生视频" }, { id: "i2v", zh: "图生视频" }],
+            vendors: [{ id: "hailuo", zh: "海螺 H3" },{id:'seedance25@vercel-gateway',zh:'Seedance 2.5',modes:['t2v','ref_video']}],
+            modalities: [{ id: "t2v", zh: "文生视频" }, { id: "i2v", zh: "图生视频" },{id:'ref_video',zh:'参考生视频'}],
             durations: [{ id: "3-5s", zh: "3-5s" }, { id: "6-8s", zh: "6-8s" }],
             aspects: [{ id: "9:16", zh: "竖屏" }, { id: "16:9", zh: "横屏" }],
             audioModes: [{ id: "silent_for_dubbing", zh: "后期配音" }],
@@ -778,9 +778,9 @@ test("an approved screenplay flows through breakdown into the Storyboard lab", a
   tree = harness.render()
   body = collectText(tree).join(" ")
   assert.match(body, /extract\.result/, "the breakdown result is rendered")
-  assert.deepEqual(state.started.vendors, ["hailuo"])
-  assert.deepEqual(state.started.modalities, ["t2v"])
-  assert.equal(state.started.aspect_ratio, "9:16")
+  assert.deepEqual(state.started.vendors, ["seedance25@vercel-gateway"])
+  assert.deepEqual(state.started.modalities, ["ref_video"])
+  assert.equal(state.started.aspect_ratio, "16:9")
   assert.equal(state.started.delivery_kind, "prompt_text")
   assert.match(body, /extract\.dialogueList/, "dialogue text is rendered")
   assert.match(body, /extract\.characterList/, "character text is rendered")

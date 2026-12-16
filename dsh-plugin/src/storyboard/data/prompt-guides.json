@@ -2,7 +2,7 @@
   "happywan@replicate": {
     "rules": ["有多份参考时，先逐一指定人物、商品、地点各自取用的特征；不要把定妆照背景带入正片。", "连续拍摄先交代共同空间，分时段描述视线或手部变化与对应声音；改变视点时才标切镜，最后留清楚的动作落点。"],
     "case_note": "Replicate 陈列的防晒棒短片分别绑定出镜人、商品和地点，港口长片先锁定共同环境再分段。",
-    "sources": [{"kind":"channel","title":"Replicate · HappyWan 公开生成案例","url":"https://replicate.com/alibaba/happywan/examples"}]
+    "sources": [{"kind":"official","title":"HappyWan · 概要、绑定、整体设定、分镜设计","url":"https://help.aliyun.com/zh/model-studio/happywan-video-generation-prompt-guide"},{"kind":"channel","title":"Replicate · HappyWan 公开生成案例","url":"https://replicate.com/alibaba/happywan/examples"}]
   },
   "wan27@aliyun-bailian": {
     "rules": ["文生先交代主体、环境和动作方向，再写景别、光源及运镜；图生以原图为起点，只补动态与镜头需求。", "多镜头按叙事顺序划定时间和景别，前后镜明确同一物体的位置；对白、环境声和配乐不要混成一条说话内容。"],
@@ -74,6 +74,11 @@
     "rules": ["先分清新拍、延长还是局部替换；参考图锁身份、参考视频锁轨迹时分别说明用途，不要一边要求保留一边要求重拍。", "长镜头沿动作因果排列数个阶段，交代方向、前后景与关键物件的位置变化；声音跟随事件落点，最后保留可衔接的姿态。"],
     "case_note": "Vercel 将延长片段、替换成片中的主体与从参考生成新场景分开；参考数量和标签以实际入口为准，不沿用其他渠道的硬上限。",
     "sources": [{"kind":"channel","title":"Vercel · Seedance 2.5 生成与延长","url":"https://vercel.com/changelog/seedance-2-5-now-available-on-vercel-ai-gateway"},{"kind":"channel","title":"Vercel · 视频编辑","url":"https://vercel.com/docs/ai-gateway/modalities/video-generation/video-editing"},{"kind":"channel","title":"Vercel · 多参考素材的编号","url":"https://vercel.com/docs/ai-gateway/modalities/video-generation/reference-to-video"}]
+  },
+  "happyoyster15@web": {
+    "rules": ["先锁定世界背景、角色外观与音色、光色、空间和环境音，再写因果相连的脚本及单独的画面和声音禁忌。", "长段按起、推、转、延、收安排。实时控制一次只改变一个动作、机位或环境变量；不要为凑段落增加人物道具。"],
+    "case_note": "采用 HappyOyster 系列 Directing 指南，非 1.5 API 合约。角色图和道具图须在实际网页绑定。",
+    "sources": [{"kind":"official","title":"阿里云 · HappyOyster 实时导演指南","url":"https://help.aliyun.com/zh/model-studio/happyoyster-guide"},{"kind":"official","title":"HappyOyster 网页入口","url":"https://www.happyoyster.cn/"}]
   },
   "kling45-preview@kling": {
     "rules": ["按时间段写清铺垫、动作和回应；图生沿用首图的材质、站位和光线，不能虚构 3.0 元素标签。", "写明何时跟随、何时停下、谁开口谁倾听；给结尾留出反应时间，接触音和动作同拍。"],

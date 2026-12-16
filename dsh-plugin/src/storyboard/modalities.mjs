@@ -22,3 +22,7 @@ export const FRAME_REQUIREMENTS = Object.freeze(Object.fromEntries(rows.map(mode
   frames: Object.freeze(mode.frames), video_required: mode.video_required === true, ref_images_required: mode.ref_images_required === true,
 })])))
 export const normalizeModality = value => aliases.get(String(value ?? "").trim().toLowerCase()) || ""
+// R2V is not first-frame animation. Unsupported channels must fail visibly.
+export function referenceMode(modes = []) {
+  return modes.includes('ref_video') ? 'ref_video' : modes.includes('multi_ref') ? 'multi_ref' : 'ref_video'
+}

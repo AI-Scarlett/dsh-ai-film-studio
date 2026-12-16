@@ -511,7 +511,7 @@ export function apply(ctx, config = {}) {
       const modality = args.modality || args.shot?.modality || args.shot?.ai_mode || ""
       return recommendVendorProfiles(args.shot || {}, {
         modality,
-        aspect: args.aspect_ratio || args.aspect || args.shot?.aspect_ratio || "9:16",
+        aspect: args.aspect_ratio || args.aspect || args.shot?.aspect_ratio || "16:9",
         assets: args.assets || args.shot?.assets || {},
         deliveryKind: args.delivery_kind || args.deliveryKind || "prompt_text",
         audioMode: args.audio_mode || args.shot?.audio_mode || "native_sync",

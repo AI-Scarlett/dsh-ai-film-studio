@@ -12,7 +12,7 @@ export function inspectReferenceAsset(asset={}) {
     numericCount(asset.layout_panels), numericCount(asset.panel_count), numericCount(asset.face_count))
   const evidenceText = [asset.asset_type,asset.layout_type,asset.layout,asset.name,asset.filename]
     .map(value => typeof value === "string" ? value : "").join(" ")
-  const explicitSheet = /contact[_ -]?sheet|multi[_ -]?view|setting[_ -]?sheet|turnaround|character[_ -]?sheet|collage|五视图|四视图|多视图|拼图|设定图|剧照|film[_ -]?still/iu.test(evidenceText)
+  const explicitSheet = /contact[_ -]?sheet|multi[_ -]?view|setting[_ -]?sheet|turnaround|character[_ -]?sheet|collage|五视图|三视图|四视图|多视图|拼图|设定图|剧照|film[_ -]?still/iu.test(evidenceText)
   const ratio = Number(asset.width) > 0 && Number(asset.height) > 0 ? Number(asset.width) / Number(asset.height) : 0
   const wideLayoutHint = ratio >= 2.2 && (Number(asset.layout_panels) > 1 || Number(asset.panel_count) > 1 || views.length > 1)
   const multiview = count > 1 || explicitSheet || wideLayoutHint

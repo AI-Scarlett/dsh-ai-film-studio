@@ -867,6 +867,7 @@ export async function writeCompleteStory(bridge, request = {}) {
     status: 'draft', review_status: 'needs_review', ending_checked: Boolean(ending), provider: selection.provider, model: selection.model }
 }
 
+import {COUNT_RULE,scriptCounts,lockShots} from './prop-counts.mjs'
 export async function writeScreenplay(bridge, request = {}) {
   request = { ...request }
   const mode = request.mode === "revise" ? "revise" : "create"
@@ -1024,7 +1025,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
   }
   const raw = await bridge.complete({
     selection,
-    system: mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM,
+    system: (mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM) + '\n' + COUNT_RULE,
     prompt,
     temperature: 0.2,
     signal: request.signal,
@@ -1096,7 +1097,8 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     synopsis: mode === "create" ? String(request.synopsis ?? "").trim() : undefined,
     structure_check: structureCheck,
     missing_modules: missingRequired(),
-    delivery_blocked: missingRequired().length > 0 || Boolean(preservation?.damage),
+    quantity_errors: scriptCounts(text).errors,
+    delivery_blocked: missingRequired().length > 0 || Boolean(preservation?.damage) || scriptCounts(text).errors.length > 0,
     preservation,
     constraint_preflight: { stage: "screenplay", findings: constraintPrefindings },
     constraint_audit: constraintPostflight,
@@ -1205,6 +1207,7 @@ export function normalizeDecomposition(payload, { title, body, model, target } =
     attributes: {},
   })).filter((item) => item.name)
   const items = toArray(source.items ?? source.props).map((item) => ({
+    quantity:item?.quantity, name_en:item?.name_en,
     ...(item?.id || item?.prop_id || item?.asset_id ? {id:String(item.id || item.prop_id || item.asset_id)} : {}),
     name: String(item?.name || "").trim(),
     description: String(item?.description || item?.prompt || ""),
@@ -1327,6 +1330,7 @@ export function normalizeDecomposition(payload, { title, body, model, target } =
       dialogue_speaker: String(item?.dialogue_speaker || item?.dialogue?.speaker || item?.speaker || ''),
       dialogue_mode: String(item?.dialogue_mode || item?.dialogue?.mode || ''),
       character_ids: toArray(item?.character_ids), prop_ids: toArray(item?.prop_ids),
+      prop_states:toArray(item?.prop_states), prop_counts:toArray(item?.prop_counts),
       tone_style: String(item?.tone_style || ''),
       speech_seconds: timing.total_seconds,
       speech_tone: timing.tone,
@@ -1377,16 +1381,21 @@ export function normalizeDecomposition(payload, { title, body, model, target } =
       },
     }
   })
+  const ledger=scriptCounts(body || screenplay.body,items)
+  for(const p of items) p.quantity=ledger.initial.get(p.name) ?? p.quantity
+  const locked=lockShots(shots,items,ledger)
+  const quantity_errors=[...ledger.errors,...locked.flatMap(s=>s.quantity_errors)]
   return {
+    quantity_errors,
     source: { kind: "screenplay", model: model || "" },
     analysis: {
       model: model || "",
-      status: invalidStateLocks.length ? "blocked" : "completed",
+      status: invalidStateLocks.length || quantity_errors.length ? "blocked" : "completed",
       summary: `剧本拆解：${dialogues.length} 句台词、${characters.length} 个人物、${items.length} 件物品、${scenes.length} 个场景、${beats.length} 个节拍、${shots.length} 个镜头${invalidStateLocks.length ? `；状态锁缺失/不完整 ${invalidStateLocks.length} 场` : ""}`,
     },
     scene_state_locks: sceneStateLocks,
     state_lock_errors: invalidStateLocks.map((item) => ({ scene_id: item.scene_id, reason: item.valid ? "" : "场次状态锁缺时间/地点/天气/服装/手持物或承接上一场状态" })),
-    delivery_blocked: invalidStateLocks.length > 0,
+    delivery_blocked: invalidStateLocks.length > 0 || quantity_errors.length > 0,
     screenplay,
     dialogues,
     characters,
@@ -1394,7 +1403,7 @@ export function normalizeDecomposition(payload, { title, body, model, target } =
     scenes,
     beats,
     visual_events: Array.isArray(source.visual_events) ? source.visual_events : [],
-    shots,
+    shots: locked,
     decomposition: {
       screenplay: { title: screenplay.title, body_chars: screenplay.body.length },
       dialogues: dialogues.length,
@@ -1469,10 +1478,12 @@ const DECOMPOSE_SHOT_RANGES = {
   "8-10s+": "8-10 秒+：长台词/情绪释放/复杂动作",
 }
 
+import {referenceMode} from './storyboard/modalities.mjs'
 function breakdownTarget(request, durationBudget) {
   const options = { ...request.meta, ...request }
   const list = v => [...new Set((Array.isArray(v) ? v : [v]).map(x => String(x || '').trim()).filter(Boolean))]
   const requested = list(options.vendors ?? options.vendor ?? options.vendor_id)
+  if (!requested.length) requested.push(options.vendor || options.vendor_id || 'seedance25@vercel-gateway')
   const rules = loadRules()
   const vendors = requested.map(id => {
     const vendor = rules.vendors.items.find(v => v.id === id || v.aliases?.includes(id))
@@ -1485,12 +1496,12 @@ function breakdownTarget(request, durationBudget) {
     return mode
   })
   const commonModes = vendors.length ? vendors[0].modes.filter(mode => vendors.every(v => v.modes.includes(mode))) : []
-  const modalities = modes.length ? modes : commonModes.slice(0, 1)
+  const modalities = modes.length ? modes : [referenceMode(commonModes)]
   if (vendors.length && (!modalities.length || modalities.some(mode => !commonModes.includes(mode)))) {
-    throw new LlmBridgeError('目标厂商不共同支持所选模态，请分别拆解。', 'VENDOR_MODALITY_CONFLICT')
+    throw new LlmBridgeError(`目标模型不共同支持${modes.length?'所选模式':'默认参考生视频'}，请改选模型或明确指定模式。`, 'VENDOR_MODALITY_CONFLICT')
   }
   const meta = { vendors: vendors.map(v => v.id), modalities, duration_budget: durationBudget, duration_max: options.duration_max ?? null,
-    aspect_ratio: options.aspect_ratio || '', audio_mode: options.audio_mode || '' }
+    aspect_ratio: options.aspect_ratio || '16:9', audio_mode: options.audio_mode || '' }
   const { budget } = resolveAxes(rules, meta)
   if (budget.duration_conflict) throw new LlmBridgeError(budget.duration_conflict, 'VENDOR_DURATION_CONFLICT')
   return { ...meta, allowed_durations: budget.allowed_durations ?? Array.from({ length: budget.max - budget.min + 1 }, (_, i) => budget.min + i),
@@ -1517,6 +1528,7 @@ function buildDecomposeChunkPrompt({ title, chunk, index, total, compact, langua
 每镜只能选 ${target.allowed_durations.join('/')} 秒；按动作、停顿、表演和对白分配时间，不追求填满最长时长。无原生音频或后期配音时，仍逐字保留 dialogue 与 dialogue_speaker 交给后期，不要求模型发声。
 按这个区间拆镜头（duration_sec 必须是秒的整数，禁止小数点）。台词/独白放不下时，优先延长到区间上限；仍放不下再拆镜，不要为了套时长删台词。
 【全流程生产硬约束】只依赖源剧本和已批准资产；服装与人物外貌连续；动作、道具和环境状态连续；不得新增无依据事实。缺少依据时标待确认。
+物品表 items 写 id、name、name_en、quantity（初始整数）；逐镜 prop_states 写 prop_id、name、start_quantity、end_quantity、visible_quantity（仅明确时填）；总数变化须绑定 event_id 和 quantity_reason，严格对应剧本物品变化标记，转手不增减。
 ${prefindings.length ? `【上游逻辑候选（不能静默丢弃；拆镜须保留 source anchor，必要时标待确认）】\n${JSON.stringify(prefindings).slice(0, 4000)}\n` : ""}
 ${visualEvents.length ? `【输入故事视觉事件（逐条保留 event_id，按剧情顺序分配到一个或多个镜头；不得改写事件意义）】\n${EVENT_AUDIT_INSTRUCTION}\n${JSON.stringify(visualEvents)}\n` : ""}
 ${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}${index === 1 ? "【开场硬约束】承接剧本第一个叙事节拍，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
@@ -2074,7 +2086,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
   }
   if (document.delivery_blocked && !external) {
     document.coverage = { ...auditDecompositionCoverage(document), event_coverage: document.event_coverage, failures: coverageFailures }
-    const stateLockMessage = `场次状态锁不合格，已打回编剧：${(document.state_lock_errors || []).map((item) => item.scene_id).filter(Boolean).join("、") || "缺少时间/地点/天气/服装/手持物或承接上一场状态"}`
+    const stateLockMessage = document.quantity_errors?.length ? document.quantity_errors.join('；') : `场次状态锁不合格，已打回编剧：${(document.state_lock_errors || []).map((item) => item.scene_id).filter(Boolean).join("、") || "缺少时间/地点/天气/服装/手持物或承接上一场状态"}`
     document.analysis.status = "blocked"
     document.analysis.summary = `${document.analysis.summary}；${stateLockMessage}`
     report({ stage: "stateLockRejected", message: stateLockMessage, state_lock_errors: document.state_lock_errors })

@@ -71,6 +71,7 @@ function lockedContent(text, shot, segment, lang, assets) {
   return errors
 }
 
+import {countErrors} from '../prop-counts.mjs'
 export function validateRewrittenPrompt({text,segment={},capability={},dialect,modality,shot=segment,assets={}}={}) {
   const value = String(text ?? '').trim()
   if (!value) return {ok:false,errors:['改写结果为空']}
@@ -80,5 +81,6 @@ export function validateRewrittenPrompt({text,segment={},capability={},dialect,m
   const format = lintPromptPackSegment({...segment,mode,duration_sec:segment.duration_sec ?? shot.duration_sec,compiled_prompt:value,prompt_measure:measure,prompt_dialect:d})
   const lint = lintCompiledPrompt(value,shot,{lang:d.lang})
   const errors = [...new Set([...format.errors,...lint.errors,...forbiddenBody(value.replace(quoted,'')),...lockedContent(value,shot,segment,d.lang,assets)])]
+  errors.push(...countErrors(value,segment.prop_counts || shot.prop_counts,d.lang))
   return {ok:!errors.length,errors,format_check:format,prompt_lint:lint,prompt_measure:measure}
 }

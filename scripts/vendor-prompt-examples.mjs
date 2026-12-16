@@ -8,7 +8,7 @@ const groups = runMatrix().filter(row => row.representative)
 const failures = groups.filter(r => r.errors.length)
 if (failures.length) throw new Error(failures.map(x => `${x.profile.id}: ${x.errors.join('；')}`).join('\n'))
 const labels = { t2v: '文生视频', i2v: '图生视频', multi_ref: '多素材参考', ref_video: '参考生成', start_end: '首尾帧', multi_shot: '关键帧过渡' }
-const table = ['# 返航的信号｜十六份视频模型档案，同一动作的写法', '',
+const table = ['# 返航的信号｜十七份视频模型档案，同一动作的写法', '',
   '灯塔值班室里，守塔人岑岚用右手把铜铃举到肩侧，铃口朝下，手腕停下后铃舌回落。原生对白版本说「船回来了。」英文版本使用人工预先配对的英文分镜和台词。无原生对白的版本按静音画面编排，声音另制。', '',
   '以下为**原创合成分镜经插件本地编译、导出后的原样正文**，未调用大模型润色或生成视频。相同模态有时会产生相近文字；不要把这些差异解读成模型优劣。所列秒数为本例选择，不是推荐上限。素材均为测试描述，需自行准备对应图片并在实际平台完成绑定。', '',
   '| 模型档案 | 本例入口 | 时长 | 对比重点 |', '|---|---|---:|---|']

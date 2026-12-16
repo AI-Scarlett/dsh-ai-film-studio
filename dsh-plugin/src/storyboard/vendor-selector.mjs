@@ -11,7 +11,7 @@ function clamp01(value) {
  */
 export function recommendVendorProfiles(shot, {
   modality = shot?.modality || shot?.ai_mode || "",
-  aspect = "9:16",
+  aspect = "16:9",
   audioMode = "native_sync",
   previousProfile = "",
   outcomes = {},

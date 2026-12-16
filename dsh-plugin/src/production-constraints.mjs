@@ -54,6 +54,7 @@ function stableId(stage, category, evidence) {
 }
 
 /** Bounded, deterministic tripwires. They report review candidates, never claim semantic certainty. */
+import {scriptCounts,lockShots} from './prop-counts.mjs'
 export function detectDeterministicFindings({ stage, text, context = {} }) {
   const source = String(text ?? "").slice(0, MAX_AUDIT_TEXT)
   const asEntries = (value) => Array.isArray(value) ? value : value && typeof value === "object" ? Object.entries(value).map(([id, item]) => item && typeof item === "object" ? { id: item.id || id, ...item } : { id, name: id, state: item }) : []
@@ -74,6 +75,9 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
   const contextEntries = referencedEntries.map((entry) => ({ searchable: textOf(entry) })).filter((item) => item.searchable)
   const garmentSource = contextEntries.map((item) => item.searchable).join("\n")
   const findings = []
+  const counts=scriptCounts(stage==='screenplay'?source:context.screenplay?.body || '',stateTables.prop_locks)
+  const countIssues=[...counts.errors,...lockShots(context.shots,stateTables.prop_locks).flatMap(s=>s.quantity_errors)]
+  for(const evidence of new Set(countIssues)) findings.push({id:stableId(stage,'prop_lock',evidence),stage,category:'prop_lock',severity:'blocker',claim:'物品数量不连续',evidence,suggestion:'核对物品数量与增减事件，区分总数和可见数。',source:'state-machine',confidence:'deterministic'})
   if (stage === "continuity" && stateTables.costume_locks.length === 0 && stateTables.prop_locks.length === 0 && stateTables.environment_locks.length === 0) {
     findings.push({ id: stableId(stage, "lock_table_missing", source.slice(0, 80)), stage, category: "lock_table_missing", severity: "review", claim: "连续性检查缺少服装锁、道具锁与环境锁表", evidence: source.slice(0, 120), suggestion: "先补齐状态锁表再执行连续性审核。", source: "state-machine", confidence: "deterministic" })
   }

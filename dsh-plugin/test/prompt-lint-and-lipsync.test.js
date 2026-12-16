@@ -284,7 +284,7 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
   assert.equal(pack.prompt_pack.header.tone_style, scriptTone)
   assert.equal(pack.prompt_pack.assets.characters[0].id, "char_xiaohe")
   // Asset negative constraints merged into the same prompt field
-  assert.match(pack.prompt_pack.assets.characters[0].prompt_zh, /禁止出现：低清, 畸形手, 水印/)
+  assert.match(pack.prompt_pack.assets.characters[0].prompt_zh, /禁止出现：.*畸形手.*水印.*低清/)
   assert.match(pack.prompt_pack.assets.characters[0].prompt_en, /Avoid: /)
   // One 镜头 group per compiled segment (matches the final 制作备注 / 投喂正文 layout)
   assert.equal(pack.prompt_pack.video_prompt_groups.length, 2)
@@ -324,8 +324,8 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
     assert.match(md, /#### 小禾 `char_xiaohe`/)
     // No separate - **负面提示词** bullet in assets; merged into prompt_zh / prompt_en
     assert.doesNotMatch(md, /- \*\*负面提示词\*\*：/)
-    assert.match(md, /- \*\*中文\*\*：七岁中国小女孩正面设定图。禁止出现：低清, 畸形手, 水印。/)
-    assert.match(md, /- \*\*英文\*\*：front portrait.*Avoid: /)
+    assert.match(md, /- \*\*中文\*\*：人物三视图白底.*七岁中国小女孩正面设定图。禁止出现：.*畸形手.*水印.*低清。/)
+    assert.match(md, /- \*\*英文\*\*：.*three-view.*front portrait.*Avoid: /)
     assert.match(md, /- \*\*跨镜锚点\*\*：七岁中国小女孩；洗旧蓝棉袄/)
     assert.match(md, /## 二、视频生成提示词/)
     assert.match(md, /### 镜头 1｜面馆/)

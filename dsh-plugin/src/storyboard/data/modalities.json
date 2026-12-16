@@ -34,10 +34,10 @@
     },
     {
       "id": "ref_video",
-      "zh": "参考视频",
+      "zh": "参考生视频",
       "en": "Reference video",
       "aliases": [
-        "reference_video"
+        "reference_video", "参考视频", "r2v"
       ],
       "frames": [],
       "ref_images_required": true

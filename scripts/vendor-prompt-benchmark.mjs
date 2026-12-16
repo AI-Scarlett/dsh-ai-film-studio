@@ -27,6 +27,7 @@ const scenarios = [
 
 const modesWithImages = new Set(['multi_ref', 'ref_video'])
 export const preferred = {
+  'happyoyster15@web': ['multi_ref', 12],
   'kling45-preview@kling': ['i2v', 15],
   'happywan@replicate': ['ref_video', 10], 'wan27@aliyun-bailian': ['t2v', 8],
   'minimax-h3@api': ['ref_video', 8], 'seedance20@vercel-gateway': ['multi_ref', 8],

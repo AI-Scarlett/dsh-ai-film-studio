@@ -64,6 +64,7 @@ function updateShot(shot,record,compilation) {
   }
 }
 
+import {referenceMode} from './modalities.mjs'
 export async function rewriteStoryboardPrompts({bridge,store,projectId,vendor='',modality='',shotIds=[],selection,signal,toneStyle='',batchSize=4}={}) {
   if (!bridge) throw Object.assign(new Error('LLM bridge is unavailable'),{code:'LLM_UNAVAILABLE',status:503})
   const project=structuredClone(store?.getProject?.(projectId))
@@ -75,13 +76,13 @@ export async function rewriteStoryboardPrompts({bridge,store,projectId,vendor=''
   for (const [i,shot] of (project.shots || []).entries()) {
     const id=idOf(shot)
     if (wanted.size && !wanted.has(id)) continue
-    const mode=modality || shot.ai_mode || shot.modality || 't2v'
+    const mode=modality || shot.ai_mode || shot.modality || project.meta?.modalities?.[0] || referenceMode(capabilityFor(vendor || shot.selected_vendor_profile || project.meta?.vendors?.[0])?.modes)
     const vid=vendor || shot.selected_vendor_profile || Object.keys(shot.compiled_prompts?.[mode] || shot.prompts?.[mode] || {})[0]
     const capability=capabilityFor(vid)
     if (!capability || !id) continue
     const previous=shot.compiled_prompts?.[mode]?.[vid]
     const base=compileShotPrompt({...shot,prompt_rewrite:undefined},{vendor:vid,modality:mode,deliveryKind:'prompt_text',assets,
-      aspect:shot.aspect_ratio || project.meta?.aspect_ratio || previous?.aspect_ratio || '9:16',
+      aspect:shot.aspect_ratio || project.meta?.aspect_ratio || previous?.aspect_ratio || '16:9',
       audioMode:shot.audio_mode || project.meta?.audio_mode || previous?.audio_mode || 'native_sync',
       prevShot:project.shots[i-1],toneStyle:toneStyle || project.meta?.tone_style || previous?.tone_style || '',frameImages:project.frame_images || []})
     if (!base.rewrite_source_hash || shot.stale || shot.invalidated_at || shot.ir_status==='blocked') {

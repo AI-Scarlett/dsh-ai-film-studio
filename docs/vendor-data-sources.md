@@ -1,11 +1,11 @@
 # 视频提示词写作依据与证据边界
 
-整理日期：2026-12-15。这里研究的是**怎样写清给模型看的内容**，不需要接入视频生成 API。档案是模型、版本及使用入口的组合，16 份档案不等于 16 家厂商。旧模板仍可用于迁移，不能据此判断对应服务今天可用。
+整理日期：2026-12-16。这里研究的是**怎样写清给模型看的内容**，不需要接入视频生成 API。档案是模型、版本及使用入口的组合，17 份档案不等于 17 家厂商。旧模板仍可用于迁移，不能据此判断对应服务今天可用。
 
 ## 如何使用
 
 1. 先选目标模型与生成方式。文生需要交代画面，图生从首图的状态出发；多参考分清素材负责什么，首尾帧写连接两个状态的过程，多镜头才安排切换。
-2. 看[同一个镜头的十六种交付正文](vendor-prompt-examples.md)，再查下表对应案例。模型原理、渠道输入方式、创作者经验和本地模板分开看。例如 `[Image 1]` 是特定渠道的引用方式，`@（首帧静帧）` 是工作室手工插图标记，不是所有产品都能解析的指令。
+2. 看[同一个镜头的十七种交付正文](vendor-prompt-examples.md)，再查下表对应案例。模型原理、渠道输入方式、创作者经验和本地模板分开看。例如 `[Image 1]` 是特定渠道的引用方式，`@（首帧静帧）` 是工作室手工插图标记，不是所有产品都能解析的指令。
 3. 规则收录在[档案写作指导](../dsh-plugin/src/storyboard/data/prompt-guides.json)中。`rules` 为本项目归纳的创作建议，`case_note` 说明示范依据，`sources` 标记官方、渠道或社区，`archived` 标记历史档案。无公开证据时不推算硬上限，不从第三方样例反推厂商保证。
 
 ## 案例与可迁移的写法
@@ -17,6 +17,7 @@
 | MiniMax H3 | [官方多模态生成示例](https://platform.minimax.io/docs/guides/video-generation.md)、[社区 H3-0014](https://github.com/ecomimagelab/awesome-minimax-h3-prompts) | 身份、动作、视线、声音按来源分工；用目光和下颌细节表达开口前的犹豫 | 六段式属于工作室整理方式；官方还展示了普通自然语言，不是只允许六段式 |
 | Seedance 2.0 | [BytePlus 指南](https://docs.byteplus.com/en/docs/modelark/seedance-2-0-prompt-guide)、[Vercel 参考素材](https://vercel.com/docs/ai-gateway/modalities/video-generation/reference-to-video)、[imagineVid 创作者案例汇编](https://github.com/imagineVid/Awesome-seedance-2-0-prompts-and-skills) | 将抽象心情换成可见动作；图与视频分别按上传顺序编号 | [Replicate 档案](https://replicate.com/bytedance/seedance-2.0/api/schema)的限制不能当作 Vercel 官方上限 |
 | Seedance 2.5 | [Vercel 新片与延长](https://vercel.com/changelog/seedance-2-5-now-available-on-vercel-ai-gateway)、[局部替换](https://vercel.com/docs/ai-gateway/modalities/video-generation/video-editing) | 新拍、续拍和局部替换分别写明确目标，长镜头跟踪位置和接触关系 | 不能从 2.0 推断 2.5 的硬上限；渠道支持的功能不等于插件已全部实现 |
+| HappyOyster 1.5 · 实时导演 | [阿里云系列指南](https://help.aliyun.com/zh/model-studio/happyoyster-guide) | 世界观、人物、风格、场景、完整脚本、负面清单 | 仅网页提示词，1.5 接口及真实生成未验证 |
 | Kling 4.5 Preview | [官方说明](https://kling.ai/blog/kling45preview-is-now-live-subscribers-get-early-access)、[创作者案例整理](https://www.ai-primer.com/creative/stories/kling-4-5-preview-access-pricing) | 3–45 秒；铺垫、动作、反应和收幅，按接触时刻标拟音 | 仅纳入文生、单图起始，16,000 tokens 不折算为字符；时间码是工作室约定，不套用 3.0 参数 |
 | Kling 3.0 | [fal Standard](https://fal.ai/docs/model-api-reference/video-generation-api/kling-video-v3-standard)、[fal 多镜头示例](https://fal.ai/learn/tools/how-to-use-kling-3-0-pro) | 多镜头分配各段时间、方向和落点；元素槽位只引用已绑定素材 | Pro 案例提供写法参考，不替代 Standard 规格 |
 | Veo 3.1 | [Google Cloud 最佳实践](https://docs.cloud.google.com/gemini/platform/models/video/best-practice)、[社区双人对话对照](https://github.com/manallen/awesome-ai-video-prompts/blob/main/prompts/scenes/scene-04-two-person-dialogue.json) | 文生跨场重用同一人物与声音特征；发言人、环境声和动作分清 | Google 建议用冒号引出台词以减少文字渲染；若入口不同，以该入口为准。未测 token 时不以字符数冒充 |
