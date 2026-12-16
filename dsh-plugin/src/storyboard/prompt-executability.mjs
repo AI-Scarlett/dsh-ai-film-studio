@@ -170,10 +170,10 @@ export function auditPromptExecutability(compiled = {}, shot = {}) {
   addDimension("continuity_consistency", continuityScore, 8, assetRefsOk ? "状态与资产引用一致" : "资产引用存在异常", hasEventOrPurpose ? text(shot.event_id || shot.beat_id) : "unlinked")
 
   // 8. Audio & dialogue feasibility
-  const dialogueText = text(shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue)
+  const dialogueText = text(shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue) || (typeof shot.voice_over === 'string' ? shot.voice_over : '')
   const audioError = list(compiled.errors).some(err => /音频|台词|音色|对白|audio/i.test(text(err)))
-  if (dialogueText && !text(shot.dialogue_speaker || shot.speaker)) {
-    humanReviewItems.push({ type: "DIALOGUE_SPEAKER_CHECK", field: "dialogue_speaker", message: "存在对白但未标注说话人，请人工核对口型归属。" })
+  if (dialogueText && !text(shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker)) {
+    humanReviewItems.push({ type: "DIALOGUE_SPEAKER_CHECK", field: "dialogue_speaker", message: "存在台词但未标注说话人，请人工核对声音归属。" })
   }
   addDimension("audio_dialogue_feasibility", audioError ? 25 : 100, 6, audioError ? "声音或对白存在冲突" : dialogueText ? "对白与音频配置可行" : "无对白冲突", dialogueText ? dialogueText.slice(0, 40) : "silent", "execution_feasibility")
 

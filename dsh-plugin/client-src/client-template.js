@@ -1742,7 +1742,6 @@ window.__ModuleLoader__.load({
           const target = promptProfile(nextRules, stored.vendors?.[0], stored.modalities?.[0])
           setDecompVendor(target.profile?.id || "")
           setDecompModality(target.modality)
-          if (target.profile?.supports_audio === false) setDecompAudio("silent_for_dubbing")
         }).catch(() => { if (!cancelled) setDecompRules(null) })
         return () => { cancelled = true }
       }, [])
@@ -2068,11 +2067,10 @@ window.__ModuleLoader__.load({
               value: decompAspect,
               onChange: (event) => setDecompAspect(event.target.value),
             }, (decompRules?.aspects || []).map((item) => h("option", { key: item.id, value: item.id }, item.zh || item.id)))),
-          h(Field, { label: t("workbench.audio") },
+          h(Field, { label: t("workbench.audio"), hint: decompTarget.profile?.supports_audio === false ? "此模型不支持原生语音；有台词请换模型或明确选后配。" : "" },
             h("select", {
               className: "fs-select",
               value: decompAudio,
-              disabled: decompTarget.profile?.supports_audio === false,
               onChange: (event) => setDecompAudio(event.target.value),
             }, (decompRules?.audioModes || []).map((item) => h("option", { key: item.id, value: item.id }, item.zh || item.id)))),
           h(Field, { label: t("workbench.vendors"), hint: decompTarget.seconds ? `${decompTarget.seconds} s` : "" },
@@ -2083,7 +2081,6 @@ window.__ModuleLoader__.load({
                 const target = promptProfile(decompRules, event.target.value, decompModality)
                 setDecompVendor(event.target.value)
                 setDecompModality(target.modality)
-                if (target.profile?.supports_audio === false) setDecompAudio("silent_for_dubbing")
               },
             }, (decompRules?.vendors || []).map((item) => h("option", { key: item.id, value: item.id }, `${item.zh || item.en} · ${item.id}`)))),
           h(Field, { label: t("workbench.modalities") },
@@ -2570,6 +2567,7 @@ window.__ModuleLoader__.load({
     }
 
     const PREP_STAGES = ["story", "screenplay", "breakdown", "plan", "assets", "prompts"]
+    const VIDEO_LANGUAGES = [{id:"auto",zh:"中文优先（按模型适配）"},{id:"en",zh:"英文"},{id:"bilingual",zh:"中英双语"}]
     const MEDIA_PROFILES = {
       image: ["通用", "GPT Image", "Seedream", "Nano Banana", "FLUX", "Midjourney", "SDXL"],
       audio: ["通用", "ElevenLabs", "MiniMax Audio", "Fish Audio", "CosyVoice"],
@@ -2611,7 +2609,7 @@ window.__ModuleLoader__.load({
       const compare = ["plan", "prompts"].includes(stage)
       const alternatives = (rules?.vendors || []).filter(p => p.id !== profile?.id && p.modes?.includes(modality))
       const selected = compare ? alternatives.filter(p => state.compare?.includes(p.id)) : []
-      const audio = profile?.supports_audio === false ? "silent_for_dubbing" : state.audio_mode
+      const audio = state.audio_mode || "native_sync"
       const options = (label, value, list, change, hint = "") => h(Field, { label, hint },
         h("select", { className: "fs-select", "aria-label": label, value, disabled: busy,
           onChange: e => change(e.target.value) }, list.map(([id, name]) => h("option", { key: id, value: id }, name))))
@@ -2642,7 +2640,7 @@ window.__ModuleLoader__.load({
           if (video) {
             if (!profile || !modality) throw new Error(t("workbench.needVendors"))
             Object.assign(meta, { vendors: [profile.id, ...selected.map(item => item.id)], modalities: [modality], aspect_ratio: state.aspect_ratio,
-              audio_mode: audio, duration_budget: "auto", image_model: state.image_model, audio_model: state.audio_model,
+              audio_mode: audio, prompt_language: state.prompt_language || "auto", duration_budget: "auto", image_model: state.image_model, audio_model: state.audio_model,
               music_model: state.music_model, duration_max: null })
             if (state.limit) {
               const duration = Number(state.limit)
@@ -2685,10 +2683,11 @@ window.__ModuleLoader__.load({
                 value => edit({ vendor: value, mode: "", limit: "", compare: [] }), seconds ? `${seconds} s` : ""),
               options(t("workbench.modalities"), modality, modes.map(item => [item.id, item.zh || item.id]), value => edit({ mode: value, compare: [] })),
               preset("aspect_ratio", rules.aspects || [], t("workbench.aspect")),
-              options(t("workbench.audio"), audio, (rules.audioModes || []).filter(item => profile?.supports_audio !== false || item.id === "silent_for_dubbing").map(item => [item.id, item.zh]), value => edit({ audio_mode: value })),
+              options(t("workbench.audio"), audio, (rules.audioModes || []).map(item => [item.id, item.zh]), value => edit({ audio_mode: value }), profile?.supports_audio === false ? "此模型不支持原生语音；有台词请换模型或明确选后配。" : ""),
+              stage === "prompts" && options("视频提示词语言", state.prompt_language || "auto", VIDEO_LANGUAGES.map(item => [item.id, item.zh]), value => edit({ prompt_language: value }), "资产固定中英双语。跨语种导出会调用所选模型翻译并复核，台词保持原文。"),
               h(Field, { label: t("workbench.durationMax") }, h("input", { type: "number", min: 1, max, step: 1, className: "fs-input", value: state.limit,
                 placeholder: t("prepare.baseline"), disabled: busy, onChange: e => edit({ limit: e.target.value }) })),
-              ...Object.entries(MEDIA_PROFILES).map(([kind, names]) => options(t(`prepare.${kind}`), state[`${kind}_model`], names.map(name => [name, name]), value => edit({ [`${kind}_model`]: value }))))),
+              ...Object.entries(MEDIA_PROFILES).filter(([kind]) => kind !== "audio" || audio === "silent_for_dubbing").map(([kind, names]) => options(t(`prepare.${kind}`), state[`${kind}_model`], names.map(name => [name, name]), value => edit({ [`${kind}_model`]: value }))))),
             compare && alternatives.length > 0 && h("details", { className: "fs-details" },
               h("summary", null, `${t("prepare.compare")} · ${selected.length}`),
               h("div", { className: "fs-check-list" }, alternatives.map(item => h("label", { key: item.id, className: "fs-check" },
@@ -2757,7 +2756,7 @@ window.__ModuleLoader__.load({
       const autoSyncRef = useRef("")
       const filmProjectId = project ? project.project_id : ""
       const rememberDuration = (sourceMeta) => setGeneratedDuration(sourceMeta
-        ? { budget: sourceMeta.duration_budget || "3-5s", max: sourceMeta.duration_max ?? null }
+        ? { budget: sourceMeta.duration_budget || "auto", max: sourceMeta.duration_max ?? null }
         : null)
 
       useEffect(() => {
@@ -2806,7 +2805,8 @@ window.__ModuleLoader__.load({
               aspect_ratio: stored.aspect_ratio || "16:9",
               // Keep dialogue/monologue by default; silent_for_dubbing is an
               // explicit choice, not the default for a script with lines.
-              audio_mode: target.profile?.supports_audio === false ? "silent_for_dubbing" : stored.audio_mode || "native_sync",
+              audio_mode: stored.audio_mode || "native_sync",
+              prompt_language: stored.prompt_language || "auto",
               vendors: target.profile ? [target.profile.id] : [],
               modalities: target.modality ? [target.modality] : [],
               world_defaults: projectWorld(project),
@@ -3597,7 +3597,9 @@ window.__ModuleLoader__.load({
             : null,
           h(Field, { label: t("workbench.aspect") },
             selectOptions(rules.aspects, meta.aspect_ratio, (value) => setMeta({ ...meta, aspect_ratio: value }))),
-          h(Field, { label: t("workbench.audio") },
+          h(Field, { label: "视频提示词语言", hint: "资产固定中英双语。跨语种导出调用模型翻译并复核，台词不翻译。" },
+            selectOptions(VIDEO_LANGUAGES, meta.prompt_language || "auto", value => setMeta({ ...meta, prompt_language: value }))),
+          h(Field, { label: t("workbench.audio"), hint: target.profile?.supports_audio === false ? "此模型不支持原生语音；有台词请换模型或明确选后配。" : "" },
             selectOptions(rules.audioModes, meta.audio_mode, (value) => setMeta({ ...meta, audio_mode: value })))),
         h("details", { className: "fs-details" },
           h("summary", null, t("workbench.advanced")),

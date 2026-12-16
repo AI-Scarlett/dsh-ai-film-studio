@@ -188,7 +188,7 @@ test("production export requires real role records, manual decisions and an inde
     {shot_performances:[{...row,character_id:"C1",start_pose:"upright",micro_timeline:["raises hand"]}]},
     {character_visual_assets:[{character_id:"C1",visual_dna_locked:{hair:"black hair"}}]},
     {scenes:[{scene_id:"SCENE_01",location:"study"}]},{costumes:[],props:[]},
-    {image_tasks:[{...row,prompt:"a door"}]},{shots:[{...row,action_sequence:["point"]}]},
+    {image_tasks:[{...row,prompt:"a door",target_model:"FLUX",aspect_ratio:"16:9"}]},{shots:[{...row,action_sequence:["point"]}]},
     {reviews:[{...row,verdict:"APPROVED",issues:[]}]},
   ]
   const pack=async (name,options={})=>writeProductionPack(project,join(dir,name),vendor,{modality:"t2v",crewOutputs:store.snapshot("film"),...options})

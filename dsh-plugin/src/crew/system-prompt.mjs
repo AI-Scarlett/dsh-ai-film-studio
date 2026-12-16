@@ -30,7 +30,10 @@ export function buildSystemPrompt({ role, stage = role?.audit_stage || role?.sta
   const selected = ruleIndexes[stage] || [1, 2, 3, 4, 5, 6]
   const constraints = PRODUCTION_CONSTRAINTS.split("\n").filter(line =>
     selected.some(index => line.startsWith(index + "."))).join("\n")
-  const rules = [objective || role?.system, constraints]
+  const meta = project.storyboard_meta || project.meta || {}
+  const rules = [objective || role?.system, constraints,
+    meta.audio_mode === 'silent_for_dubbing' ? '已选静音后配：保留完整台词与说话人，视频不发声。' : '配音、对白、独白、旁白和画外音默认由视频模型生成原生音频，台词逐字保留。画内说话同步口型，内心独白与画外音不驱动口型。无原生能力须报告冲突，不得自行改后配。',
+    `资产提示词默认提供中文 prompt 与英文 prompt_en，角色保留 anchors。视频提示词语言：${({en:'英文',bilingual:'中英双语',zh:'中文'})[meta.prompt_language] || '中文优先，按模型档案适配'}；不得翻译原声台词。保留厂商专用格式和引用语法。`]
   if (repair) return [...rules, "只改有逐字证据的问题，保留未受影响的事件、场景、人物、动作、对白、锁定字段及标识。无法确定的内容原样保留。"].join("\n")
 
   const roleLabel = role ? `${role.id} ${role.name}` : `阶段 ${stage || "general"} 专业岗位`

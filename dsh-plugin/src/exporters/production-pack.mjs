@@ -11,6 +11,7 @@ import { evaluateDeliveryGate, markDraftFilename } from "../delivery-gate.mjs"
 import { modelCapability } from "../storyboard/vendor-capabilities.mjs"
 import { createArtifact } from "../artifact-contracts.mjs"
 import { buildStructuredPromptPack, renderPromptPackMarkdown } from "./prompt-pack-markdown.mjs"
+import { localizePack } from './prompt-language.mjs'
 
 const PACKAGE_DIRS = ["00_brief", "01_story", "02_screenplay", "03_review", "04_beats", "04_shots", "05_crew", "06_assets", "07_shots", "07_prompts", "08_prompts", "09_qc", "10_delivery"]
 
@@ -362,6 +363,7 @@ export async function writeProductionPack(project, destination, vendor = "", opt
   usePackageAssetPaths(pack, prepared.pathMap)
   if (pack.delivery_kind === "api_request_package") await deliverAssets(pack.prompts,base,options)
   const finalProject = { ...inheritProject(prepared.project,options.crewOutputs,project), shots:pack.shots }
+  if (pack.delivery_kind === 'prompt_text') await localizePack(pack.prompt_pack, options.promptLanguage || merged.storyboard_meta?.prompt_language || merged.meta?.prompt_language, options)
   finalProject.constraint_audit = await reviewDelivery(finalProject,pack.prompts,options)
   if (options.currentCrew && JSON.stringify(options.currentCrew()) !== JSON.stringify(options.crewOutputs))
     finalProject.inheritance_issues.push("导出期间岗位版本已变化，请重新审核")

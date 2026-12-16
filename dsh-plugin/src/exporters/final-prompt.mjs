@@ -364,7 +364,7 @@ export function lintPromptPackSegment(segment = {}) {
   const continuity = segment.frame_continuity || {}
   const dialect = segment.prompt_dialect || {}
   const lang = dialect.lang === "en" ? "en" : "zh"
-  const slots = slotsForLang(lang)
+  const slots = slotsForLang(dialect.slot_lang || lang)
   const numbered = dialect.numbered_references === true || dialect.named_references === true
   const multiline = dialect.multiline === true
   const timelineRequired = dialect.timeline_required === true
@@ -410,7 +410,8 @@ export function lintPromptPackSegment(segment = {}) {
   if (segment.prompt_measure?.ok === false) {
     errors.push(`投喂正文超限：${segment.prompt_measure.value}/${segment.prompt_measure.limit} ${segment.prompt_measure.counting}`)
   }
-  if (lang === "en" && /\p{Script=Han}/u.test(text)) errors.push("英文厂商指令中仍有中文，请翻译画面与影调描述，保留原语言对白")
+  const languageText = dialect.slot_lang ? text.replace(/@（[^）]+）|【[^】]+】/gu, '') : text
+  if (lang === "en" && /\p{Script=Han}/u.test(languageText)) errors.push("英文厂商指令中仍有中文，请翻译画面与影调描述，保留原语言对白")
   if (segment.prompt_measure?.unknown || segment.prompt_measure?.limit === null) warnings.push("计数器或上限未确认，请在目标模型中核对长度")
   return { ok: errors.length === 0, errors: [...new Set(errors)], warnings: [...new Set(warnings)] }
 }

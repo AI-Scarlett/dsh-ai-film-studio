@@ -16,13 +16,13 @@ function mockProject(shot) {
 const review={reviews:[{shot_id:'S1',passed:true,issues:[]}]}
 const candidate='Fixed eye-level medium shot. Lin stands beside the desk in soft overhead light, raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks softly in Mandarin: "别走！". Tone & Style: cool natural light.'
 
-test('Prompt text protects dialogue, hides rig fields and switches unsupported audio to dubbing',()=>{
+test('Prompt text protects dialogue, hides rig fields and honors explicit dubbing',()=>{
   const shot=spoken()
   const en=compileShotPrompt(shot,opts)
   assert.equal(en.status,'success',en.errors.join(';'))
   assert.match(en.compiled_prompt,/"别走！"/)
   assert.doesNotMatch(en.compiled_prompt,/Lin：|left shoe|both shoes|torso remains still|right forearm, right index finger/)
-  const silent=compileShotPrompt({...shot,action_phases:[{...shot.action_phases[0],motion:'Lin speaks "别走！"'}]}, {...opts,vendor:'runway45@magnific'})
+  const silent=compileShotPrompt({...shot,action_phases:[{...shot.action_phases[0],motion:'Lin speaks "别走！"'}]}, {...opts,vendor:'runway45@magnific',audioMode:'silent_for_dubbing'})
   assert.equal(silent.status,'success',silent.errors.join(';'))
   assert.equal(silent.audio_mode,'silent_for_dubbing')
   assert.doesNotMatch(silent.compiled_prompt,/别走|speaks|lip movement/)

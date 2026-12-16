@@ -9,7 +9,7 @@ import { capabilityFor, normalizeModality } from './storyboard/vendor-capabiliti
 import { promptDialectFor } from './storyboard/prompt-dialect.mjs'
 import { buildPreproductionAssets, renderPreproductionAssets } from './storyboard/preproduction-assets.mjs'
 import { rewriteStoryboardPrompts } from './storyboard/prompt-rewrite.mjs'
-import { buildBoardPack } from './exporters/prompt-pack-markdown.mjs'
+import { buildLocalizedBoardPack } from './exporters/prompt-pack-markdown.mjs'
 
 const kinds = ['characters','scenes','props']
 const list = x => Array.isArray(x) ? x : []
@@ -139,13 +139,14 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
   }
   const rows=source.source_shots || source.shots || source.planShots
   const original=(Array.isArray(rows)?validateRows(rows):await parseBoard(bridge,selection,body,signal)).map(s=>({...s,world_defaults:resolveWorldLock(meta.world_defaults,s.world_defaults)}))
-  const plans=choices.map(choice=>({...choice,...planClips(original,{...choice,assets:source.assets,duration_max:meta.duration_max})}))
+  const plans=choices.map(choice=>({...choice,...planClips(original,{...choice,assets:source.assets,duration_max:meta.duration_max,audio_mode:meta.audio_mode})}))
   const shared={...base,source_shots:original,shots:original,assets:source.assets || {},known:source.known || inventory(source,original)}
   if(stage==='plan') return {...shared,shots:plans[0].shots,variants:plans.map(({profile,...v})=>v),body:JSON.stringify(plans[0].shots,null,2),markdown:plans.map(planText).join('\n\n')}
   const memory={lockedAssetLists:()=>({characters:[],props:[],scenes:[]}),enabledLearned:()=>[],saveProject:async p=>p}
   let assets=shared.assets
   const issues=[]
-  const missingAssets=kinds.some(k=>list(shared.known[k]).some(x=>!list(assets[k]).some(a=>a.name===x.name && (a.prompt || a.prompt_zh))))
+  const bilingual = a => (a.prompt || a.prompt_zh) && (a.prompt_en || a.english_prompt)
+  const missingAssets=kinds.some(k=>list(shared.known[k]).some(x=>!list(assets[k]).some(a=>a.name===x.name && bilingual(a))))
   if(stage==='assets' || missingAssets || !kinds.some(k=>list(assets[k]).length)) {
     const generated=await generateStoryboard({bridge,rules,store:memory,script:boardSource(original),knownAssets:shared.known,selectionAssets:selection,selectionShots:selection,signal,meta:{...meta,assets_only:true}})
     assets=generated.assets
@@ -154,7 +155,12 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
         if(!existing?.name || !(existing.prompt || existing.prompt_zh) || existing.status==='rejected') continue
         const i=assets[k].findIndex(a=>a.name===existing.name)
         if(i<0) assets[k].push(existing)
-        else assets[k][i]={...existing,id:existing.id || assets[k][i].id}
+        else {
+          const generatedAsset=assets[k][i]
+          assets[k][i]={...existing,id:existing.id || generatedAsset.id,
+            prompt_en:existing.prompt_en || existing.english_prompt || generatedAsset.prompt_en,
+            anchors:existing.anchors?.length ? existing.anchors : generatedAsset.anchors}
+        }
       }
     }
     issues.push(...generated.asset_quality_failures.filter(x=>!assets[x.kind || 'characters']?.some(a=>a.name===x.name && (a.prompt || a.prompt_zh) && a.prompt_quality?.valid!==false)).map(x=>`${x.name}：${x.issues.join('；')}`))
@@ -166,13 +172,14 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
     }
   }
   if(stage==='assets') {
+    for (const kind of kinds) for (const asset of list(assets[kind])) if (!bilingual(asset)) issues.push(`${asset.name || asset.id}：资产需中英双语提示词`)
     const tasks=buildPreproductionAssets({shots:original,assets,meta})
     return {...shared,assets,issues:[...issues,...tasks.issues],status:issues.length || tasks.issues.some(i=>i.severity==='blocker')?'blocked':'draft',preproduction:tasks,body:JSON.stringify(assets,null,2),markdown:`# ${title} · 前置资料\n\n${renderPreproductionAssets(tasks)}`}
   }
   const variants=[]
   for(const plan of plans) {
     const {vendor,modality,profile,clips,notices}=plan
-    const variantMeta={...meta,vendors:[vendor],modalities:[modality],duration_budget:'auto',audio_mode:profile.supports_audio?meta.audio_mode || 'native_sync':'silent_for_dubbing'}
+    const variantMeta={...meta,vendors:[vendor],modalities:[modality],duration_budget:'auto',audio_mode:meta.audio_mode || 'native_sync'}
     const built=await completeShots({bridge,selection,rules,assets,plan,meta:variantMeta,signal})
     let board={id:'preview',title,meta:variantMeta,assets,shots:built.shots}
     const review=[]
@@ -185,7 +192,7 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
       const result=await rewriteStoryboardPrompts({bridge,store,projectId:board.id,vendor,modality,shotIds,selection,signal,toneStyle:meta.tone_style})
       review.push(...result.results.map(({shot_id,status,errors})=>({shot_id,status,errors})))
     }
-    const {markdown,structured}=buildBoardPack({...board,vendor,modality})
+    const {markdown,structured}=await buildLocalizedBoardPack({...board,vendor,modality},{bridge,selection,signal})
     const failures=review.filter(x=>x.status!=='success').map(x=>`${x.shot_id}：${x.errors.join('；')}`)
     const warnings=[...notices,...built.issues,...failures,...(structured.format_check?.errors || []),...structured.preproduction.issues.map(x=>x.message)]
     variants.push({vendor,modality,clips,shots:board.shots,review,issues:warnings,markdown,structured})

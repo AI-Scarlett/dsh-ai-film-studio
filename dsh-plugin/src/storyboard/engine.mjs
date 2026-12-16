@@ -17,7 +17,8 @@ import { timelinePolicyForDuration } from "./validate-shot.mjs"
 
 import { readFileSync } from 'node:fs'
 import { auditShotTiming, normalizeShotDuration, parseDurationInteger, retimePhases } from './timing.mjs'
-import { computeDialogueMinDuration } from './prompt-linter.mjs'
+import { computeDialogueMinDuration, resolveDialogueMode } from './prompt-linter.mjs'
+import { clipAudioMode, dialogueText, voiceOverPrefix } from './audio-policy.mjs'
 import { buildLanguageBrief, GENRE_STORIES, STYLE_GUIDES, resolveGenreProfile } from './language.mjs'
 import { PRODUCTION_CONSTRAINTS } from '../production-constraints.mjs'
 import { normalizeModality, STANDARD_MODALITIES, vendorCapabilities } from './vendor-capabilities.mjs'
@@ -144,12 +145,12 @@ export const ASPECTS = {
 
 export const AUDIO_MODES = {
   native_sync: {
-    zh: '原生音画同步',
-    rule: '可保留环境音效与极短台词，台词必须放在引号内且不超出台词字数配额',
+    zh: '原生音频（音画同步）',
+    rule: '对白、配音、独白、旁白和画外音均由视频模型原生发声，逐字保留原文，禁止自行静音或转后配。画内对白用 on_screen，同步口型；内心独白、旁白、画外音用 voice_over，人物闭口，不驱动口型。两者均写明说话人、音色和语速；时长不足建议延长或拆镜，不删改台词',
   },
   silent_for_dubbing: {
     zh: '纯画面静音（后期配音）',
-    rule: '剔除一切台词与音效，人物全程闭口微表情表演，末句锁死：无字幕，无背景音乐，无对白',
+    rule: '视频静音，人物全程闭口微表情表演，不生成对白、音效、音乐或字幕；分镜 dialogue 保留全部原句供后期配音',
   },
 }
 
@@ -222,14 +223,14 @@ export function resolveAxes(rules, meta = {}) {
   const vendors = (Array.isArray(meta.vendors) && meta.vendors.some(Boolean) ? meta.vendors : [meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway'])
     .map((id) => rules.vendors.items.find((item) => item.id === id || item.aliases?.includes(id)))
     .filter(Boolean)
-  let budget = DURATION_BUDGETS[meta.duration_budget] ?? DURATION_BUDGETS['3-5s']
+  let budget = DURATION_BUDGETS[meta.duration_budget] ?? DURATION_BUDGETS.auto
   if (budget.flexible && Number(meta.duration_max) > 0) {
     const max = Math.max(budget.min, Math.min(600, Math.floor(Number(meta.duration_max))))
     budget = { ...budget, max, zh: `按需自动（单镜 ≤${max}s）` }
   }
   const ratio = String(meta.aspect_ratio || '16:9')
   const aspect = { id: ratio, ...(ASPECTS[ratio] || { zh: ratio, rule: '按目标画幅设计构图' }) }
-  const audio = vendors.length && vendors.every(v => !v.supports_audio) ? AUDIO_MODES.silent_for_dubbing : AUDIO_MODES[meta.audio_mode] ?? AUDIO_MODES.native_sync
+  const audio = AUDIO_MODES[meta.audio_mode] ?? AUDIO_MODES.native_sync
   // Vendor duration limits are hard constraints: the same shot list must be
   // valid for every selected vendor. Restrict (or auto-size) the budget to the
   // integer seconds they all accept. Incompatible vendor sets are surfaced.
@@ -260,7 +261,7 @@ export function resolveAxes(rules, meta = {}) {
   budget = { ...budget, maxActions: Math.min(durationActionLimit(budget.max), ...vendors.map(v=>v.max_actions || Infinity)),
     timeline: timelinePolicyForDuration(budget.max).mode,
     rule: budget.rule + '。按实际秒数填写连续 action_phases，6秒至少1段，8秒及以上至少2段，时间轴必须从0覆盖到末秒。' }
-  return { genres, style, budget, aspect, audio, vendors, modalities, worldDefaults,
+  return { genres, style, budget, aspect, audio, requestedAudioMode:meta.audio_mode, vendors, modalities, worldDefaults,
     deliveryKind: meta.delivery_kind ?? meta.deliveryKind ?? 'prompt_text', image_model: meta.image_model, tone_style: worldDefaults.tone_style || meta.tone_style }
 }
 
@@ -630,7 +631,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 3. 每镜只写一种主导运镜（写在 camera 字段），不要写厂商提示词。
 4. ${timelineNote}
 5. refs 与 character_ids、prop_ids 只填资产 id；用 @asset_id 引用，不要展开成长提示词。逐镜 prop_states 保留 prop_id、name、start_quantity、end_quantity、visible_quantity。总数变化必须依据剧本填写 event_id 和 quantity_reason，遮挡与转手不得改变总数。
-6. 台词：${axes.audio.zh}。dialogue 保留原文。
+6. 台词：${axes.audio.zh}。${axes.audio.rule}。dialogue 保留原文。
 7. 每镜只写一份 Shot IR：action_sequence 必须含起势、物理过程、变化、落点；start_state 是起幅定格，end_state 是收幅定格。拍摄角度写在 angle。遵守项目影调与场景光源。首尾帧画面由编译器生成，不要自己写 prompts。
 8. 输出 tone 和 speech_rate。
 9. 每镜写全 15 字段：scene_id 场景ID、duration_sec、shot_size 景别、angle 拍摄角度、camera 运镜方式、composition 构图、image_description 画面描述、action 人物动作、expression 人物表情、dialogue 台词、sfx 音效、lighting 光影、transition 转场、ai_mode AI 生成方式。
@@ -693,7 +694,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 
 /** One plan field, flattened to a single prompt line. */
 function planValue(item, key) {
-  const value = key === 'dialogue' ? item?.dialogue?.line ?? item?.dialogue?.text ?? item?.dialogue : item?.[key]
+  const value = key === 'dialogue' ? dialogueText(item) : item?.[key]
   return value == null ? '' : String(value).replace(/\s+/g, ' ').trim()
 }
 
@@ -714,6 +715,7 @@ function planBlock(plan) {
         item?.start_state && `起幅：${JSON.stringify(item.start_state)}`,
         item?.end_state && `落幅：${JSON.stringify(item.end_state)}`,
         item?.dialogue_speaker && `说话人：${item.dialogue_speaker}`,
+        resolveDialogueMode(item) === 'voice_over' && '画外音，不驱动口型',
         item?.planning_instruction && `重排要求：${item.planning_instruction}`,
         item?.scene_id && `场景ID：${item.scene_id}`,
         item?.narrative_purpose && `目的：${item.narrative_purpose}`,
@@ -772,7 +774,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 2. camera、action、dialogue、duration_sec、time_range、connect_prev 已由拆解固定，原样保留，不要改写、不要补写；dialogue 即使静音模式也不得清空。只输出 index 对齐、refs、intent 与Shot IR字段，禁止输出 prompts、prompt 或 negative_prompt。
 3. refs：参考生视频或多参考必须按绑定顺序写本镜真实资产 id，明确人物身份、场景空间、道具外观各自用途。缺资料标记待补，不虚构素材，不转文生视频。非参考模式无需参考时填 []。
 4. 每镜只写一种主导运镜；camera 已固定，禁止改成其他运镜或叠加运镜。
-5. 时长以清单的 duration_sec 为准（秒的整数，禁止小数点）；动作与视频中可出声的台词仍须符合本档位配额（动作 ≤ ${axes.budget.maxActions}，可出声台词 ≤ ${axes.budget.maxChars} 字），超载时写得更精炼；dialogue 字段本身保留原文，不受字数上限影响。
+5. 时长以清单的 duration_sec 为准（秒的整数，禁止小数点）；动作 ≤ ${axes.budget.maxActions} 个；台词超过 ${axes.budget.maxChars} 字时标注延长或拆镜建议，不得删改原文。
 6. 台词：${axes.audio.zh}。${axes.audio.rule}。对白、独白、旁白都算台词；shots[].dialogue 必须保留清单原文。
 7. 动作、起止状态、主体定义和物理接触写进Shot IR结构字段；参考资产写@asset_id，不按厂商改写动作时间轴。
 8. 台词时长按语速核算；不够时保留台词原文，并在intent标注建议延长或拆镜；输出tone与speech_rate。
@@ -1113,12 +1115,13 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const rawRefs = [...new Set((Array.isArray(raw?.refs) ? raw.refs : []).map(id => catalog.has(String(id)) ? String(id) : String(id).replace(/^@/, '')))]
     const unknownRefs = rawRefs.filter((id) => !catalog.has(id))
     const refs = rawRefs.filter((id) => catalog.has(id))
-    const dialogue = String(raw?.dialogue?.line ?? raw?.dialogue?.text ?? raw?.dialogue ?? '').trim()
+    const dialogue = dialogueText(raw).trim()
+    const dialogueMode = resolveDialogueMode(raw)
     const timingInput = {
       dialogue,
       action,
       duration_sec: rawDuration,
-      tone: raw?.tone,
+      tone: raw?.tone || (dialogueMode === 'voice_over' ? '独白' : undefined),
       rate: raw?.speech_rate,
       budget: axes.budget,
     }
@@ -1158,7 +1161,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     }
     const shotId = shotOffset + index + 1
     if (timing.over_budget) {
-      notices.push(`第${shotId}镜台词约需 ${timing.needed_seconds}s，超过 ${axes.budget.zh} 上限；建议拆镜、延长档位或精简台词`)
+      notices.push(`第${shotId}镜台词约需 ${timing.needed_seconds}s，超过 ${axes.budget.zh} 上限；建议拆镜或延长档位，保留原句`)
     } else if (timing.warning) {
       notices.push(`第${shotId}镜台词约需 ${timing.needed_seconds}s，当前 ${duration}s 可能不够；建议延长或拆镜`)
     }
@@ -1219,14 +1222,14 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       start: compileBoundaryFrame(frameSource, 'start', frameOptions),
       end: compileBoundaryFrame(frameSource, 'end', frameOptions),
     }
-    const speaker = raw?.dialogue_speaker || raw?.dialogue?.speaker || raw?.speaker || ''
-    const silent = axes.audio === AUDIO_MODES.silent_for_dubbing || raw?.audio_mode === 'silent_for_dubbing'
-    const audioByVendor = Object.fromEntries(slots.map(({vendor}) => [vendor.id, silent || !vendor.supports_audio ? 'silent_for_dubbing' : 'native_sync']))
+    const speaker = raw?.dialogue_speaker || raw?.dialogue?.speaker || raw?.speaker || voiceOverPrefix(dialogue)
+    const requestedMode = axes.requestedAudioMode || (axes.audio === AUDIO_MODES.silent_for_dubbing ? 'silent_for_dubbing' : undefined)
+    const audioByVendor = Object.fromEntries(slots.map(({vendor}) => [vendor.id, clipAudioMode(raw,vendor,requestedMode,Boolean(dialogue))]))
     for (const slot of slots) {
       const compiled = compileShotPrompt({
         ...raw,world_defaults:axes.worldDefaults,first_frame_image:undefined,last_frame_image:undefined,source_video:undefined,input_video:undefined,
         start_frame_prompt: boundaryFrames.start, end_frame_prompt: boundaryFrames.end,
-        action_phases: actionPhases, dialogue_speaker: speaker, dialogue_mode: raw?.dialogue_mode || raw?.dialogue?.mode,
+        action_phases: actionPhases, dialogue_speaker: speaker, dialogue_mode: dialogueMode,
         reference_videos:media("reference_videos"),reference_audios:media("reference_audios"),reference_assets:[],
         shot_id: stableShotId,
         duration_sec: duration,
@@ -1272,7 +1275,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       shot_id: stableShotId,
       character_ids: raw?.character_ids || refs.filter(id => catalog.get(id)?.kind === "char"),
       prop_ids: raw?.prop_ids || refs.filter(id => catalog.get(id)?.kind === "prop"),
-      camera_motion:raw?.camera_motion, voice_profile:raw?.voice_profile, voice_over:raw?.voice_over, native_audio:raw?.native_audio,
+      camera_motion:raw?.camera_motion, voice_profile:raw?.voice_profile, voice_over:dialogueMode === 'voice_over', native_audio:Boolean(dialogue && Object.values(audioByVendor).includes('native_sync')),
       music:raw?.music, text_in_frame:raw?.text_in_frame, text_delivery:raw?.text_delivery,
       handoff: raw?.handoff, global_env_lock: raw?.global_env_lock, action_complexity: raw?.action_complexity,
       reference_videos:media("reference_videos"),reference_audios:media("reference_audios"),
@@ -1304,7 +1307,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       // Keep the dialogue/monologue on every shot even in silent mode: the
       // field is the dubbing script, not a spoken line in the generated video.
       dialogue,
-      dialogue_mode: String(raw?.dialogue_mode ?? raw?.dialogue?.mode ?? '').trim(),
+      dialogue_mode: dialogueMode,
       facial_orientation: String(raw?.facial_orientation ?? raw?.face_orientation ?? '').trim(),
       dialogue_speaker: String(speaker).trim(),
       global_style: String(raw?.global_style ?? raw?.style_prefix ?? '').trim(),
@@ -1422,6 +1425,7 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       prop_ids: item?.prop_ids ?? modelShot?.prop_ids,
       global_env_lock: item?.global_env_lock ?? modelShot?.global_env_lock,
       audio_mode: item?.audio_mode,
+      audio_by_vendor: item?.audio_by_vendor, selected_vendor_profile: item?.selected_vendor_profile || item?.vendor_id,
       duration_sec: item?.duration_sec ?? item?.duration_seconds,
       connect_prev: planConnectPrev(item),
       scene_id: item?.scene_id || item?.scene || modelShot?.scene_id || modelShot?.scene,
@@ -1436,7 +1440,7 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       emotion: modelShot?.emotion ?? item?.emotion,
       language_reason: modelShot?.language_reason ?? item?.language_reason,
       dialogue: item?.dialogue,
-      dialogue_mode: item?.dialogue_mode || item?.dialogue?.mode || modelShot?.dialogue_mode || '',
+      dialogue_mode: resolveDialogueMode(item) || modelShot?.dialogue_mode || '',
       facial_orientation: item?.facial_orientation ?? modelShot?.facial_orientation ?? '',
       dialogue_speaker: item?.dialogue_speaker || item?.dialogue?.speaker || modelShot?.dialogue_speaker || modelShot?.speaker || '',
       sfx: item?.sfx || modelShot?.sfx,

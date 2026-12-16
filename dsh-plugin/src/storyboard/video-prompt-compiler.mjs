@@ -11,6 +11,8 @@ import { countActions, describeAction } from "./shot-contract.mjs"
 import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
 import { validateShotForDelivery } from "./validate-shot.mjs"
 import { assembleBody, dialogueContent, forbiddenBody, resolver } from "./prompt-body.mjs"
+import { clipAudioMode, supportsNativeAudio, voiceOverPrefix, dialogueText } from './audio-policy.mjs'
+import { resolveDialogueMode } from './prompt-linter.mjs'
 import { finalizePromptText } from '../exporters/final-prompt.mjs'
 import {lockShots,countText,countErrors} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
@@ -101,7 +103,7 @@ function filterEmptySceneRefs(shot, modality) {
 export function compileShotPrompt(shot, {
   vendor = "",
   modality = "",
-  audioMode = "native_sync",
+  audioMode,
   catalog,
   aspect = shot?.aspect_ratio || "16:9",
   assets = {},
@@ -147,12 +149,10 @@ export function compileShotPrompt(shot, {
   const duration = isSpecialDuration ? resolvedDur.special : Number(shot?.duration_sec)
   const original = shot
   const line = dialogueContent(shot)
+  audioMode = clipAudioMode(shot, capability, audioMode, Boolean(line))
   if (Array.isArray(shot.dialogue)) errors.push('多句结构化对白须先按说话人拆分为独立镜头')
-  else if (line) shot={...shot, dialogue:line, dialogue_mode:shot.dialogue_mode || shot.dialogue?.mode, dialogue_speaker:shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker}
-  if (promptTextOnly && capability && !capability.supports_audio && audioMode==='native_sync') {
-    audioMode='silent_for_dubbing'
-    warnings.push('目标模型无原生音频，原对白和声音保留在后期配音计划')
-  }
+  else if (line) shot={...shot, dialogue:line, dialogue_mode:resolveDialogueMode(shot), native_audio:audioMode==='native_sync',
+    dialogue_speaker:shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker || voiceOverPrefix(dialogueText(shot))}
   if (promptTextOnly && ['t2v','start_end','i2v'].includes(mode) && !shot.reference_images && !shot.reference_assets) shot={...shot,reference_images:[]}
   const actionCount = countActions(shot)
   const durationExceeded = !isSpecialDuration && Number.isFinite(duration) && Boolean(capability?.max_duration_sec && duration > capability.max_duration_sec)
@@ -193,10 +193,8 @@ export function compileShotPrompt(shot, {
   warnings.push(...shotContract.warnings)
   if (!normalizeModality(modality)) errors.push("未知生成模式")
   if (!isSpecialDuration && (!Number.isInteger(duration) || duration <= 0)) errors.push("duration_sec must be an explicit positive integer; do not infer a default")
-  if (audioMode === "native_sync" && shot?.dialogue && !capability.supports_audio) {
-    dropped.push("native_audio")
-    errors.push(`${vendor} 不支持原生音频；改用支持音频的模型或拆分后期配音`)
-  }
+  const audioBlocked = audioMode === 'native_sync' && line && !supportsNativeAudio(capability, true)
+  if (audioBlocked) errors.unshift(`${vendor} 不支持原生音频对白；请更换支持原生音频的模型，或显式选择静音（后期配音）`)
   const refs = filterEmptySceneRefs(shot, mode)
   if (["ref_video","multi_ref","v2v"].includes(mode) && refs.length > capability.max_reference_images) {
     errors.push(`${vendor} 最多 ${capability.max_reference_images} 张参考图`)
@@ -292,9 +290,9 @@ export function compileShotPrompt(shot, {
     if (item.status === 'rejected') errors.push('提示词文本参考资产未通过审核')
   }
   if (!promptTextOnly && refs.length && referenceRecords.some((item) => !item.file && !item.url)) errors.push("参考资产缺少可提交的真实文件或可访问 URL")
-  const silent = audioMode === "silent_for_dubbing" || shot.native_audio === false && Boolean(shot.dialogue) || !capability.supports_audio
+  const silent = audioMode === "silent_for_dubbing"
   const dialogue=shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
-  const nativeAudio=Boolean(!silent && dialogue && capability.supports_audio)
+  const nativeAudio=Boolean(!silent && dialogue && !audioBlocked)
   const visualRefs=promptTextOnly && ['t2v','i2v','start_end'].includes(mode) ? [] : referenceRecords
   const {body,sections,negativeLocks = [],toneStyle: resolvedToneStyle = "",frameContinuity} = assembleBody(shot,capability,assets,visualRefs,silent,errors,{toneStyle,prevShot,modality:mode,deliveryKind})
   const stylePrefix = arbitrateGlobalStyle(globalStyle || shot?.global_style || shot?.style_prefix || "", shot, lang)
@@ -363,6 +361,7 @@ export function compileShotPrompt(shot, {
     prompt_extend: shot?.prompt_extend,
     cfg_scale: shot?.cfg_scale,
     ingredients_mode: shot?.ingredients_mode,
+    generate_audio: capability.param_names?.generate_audio ? !silent : undefined,
     reference_images: referenceRecords,
     reference_videos: (shot?.reference_videos?.length ? shot.reference_videos : mode === "v2v" && (shot.source_video || shot.input_video) ? [shot.source_video || shot.input_video] : []).map((item) => typeof item === "string" ? { file: item } : item),
     reference_audios: (shot?.reference_audios || []).map((item) => typeof item === "string" ? { file: item } : item),
@@ -488,7 +487,7 @@ export function compileShotPrompt(shot, {
     dropped_fields: dropped,
     warnings,
     errors,
-    remedies: errors.length ? ["拆分镜头", "调整动作", "更换模型", "调整生成模式"] : [],
+    remedies: audioBlocked ? ['更换支持原生音频的模型','显式选择静音（后期配音）'] : errors.length ? ["拆分镜头", "调整动作", "更换模型", "调整生成模式"] : [],
   }
   if (promptTextOnly && (finalStatus==='success' || requiresTranslation)) {
     result.rewrite_source_hash = rewriteFingerprint(original, compiledPrompt, {aspect, audioMode:result.audio_mode, modality:mode, vendor, assets, dialect:result.prompt_dialect, continuity:result.frame_continuity, refs:result.reference_list,
@@ -522,7 +521,7 @@ export function compileCachedShot(shot, options = {}) {
     source_hash:contentHash(shot),
     previous_hash:contentHash(options.prevShot || null),
     global_style:options.globalStyle || '',
-    finalizer_version:4,
+    finalizer_version:5,
     world_defaults:options.world_defaults || null,
     shot_review_status: String(shot?.review_status || ""),
     shot_stale: Boolean(shot?.stale || shot?.invalidated_at),
@@ -531,7 +530,7 @@ export function compileCachedShot(shot, options = {}) {
     modality: normalizeModality(options.modality) || String(options.modality || ""),
     delivery_kind: options.deliveryKind || "api_request_package",
     aspect: options.aspect || shot.aspect_ratio || "16:9",
-    audio_mode: options.audioMode || "native_sync",
+    audio_mode: clipAudioMode(shot,profile,options.audioMode,Boolean(dialogueContent(shot))),
     tone_style: String(options.toneStyle || shot?.tone_style || shot?.["影调风格"] || "").trim(),
     assets_hash: contentHash(options.assets || {}),
     keyframe_fingerprints: frameSnapshots,
@@ -596,7 +595,7 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
     modality,
     prevShot,
     toneStyle: shotToneStyle,
-    audioMode: options.audioMode || shot.audio_mode || project?.storyboard_settings?.audio_mode || project?.storyboard_meta?.audio_mode || project?.meta?.audio_mode || "native_sync",
+    audioMode: options.audioMode || project?.storyboard_settings?.audio_mode || project?.storyboard_meta?.audio_mode || project?.meta?.audio_mode,
     aspect: options.aspect || shot.aspect_ratio || project?.storyboard_settings?.aspect_ratio || project?.storyboard_meta?.aspect_ratio || project?.meta?.aspect_ratio || "16:9",
     catalog:options.catalog,globalStyle:options.globalStyle,
     assets: project?.assets || {},

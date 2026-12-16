@@ -73,6 +73,29 @@ export function batchScope(project, outputs, batch) {
     outputs: Object.fromEntries(Object.entries(outputs).map(([id,out]) => [id,{...out,data:filter(out.data)}])) }
 }
 export const shotLists = { "04":"shots", "05":"shot_camera_specs", "06":"shot_performances", "10":"image_tasks", "11":"shots", "12":"reviews" }
+function reviewIssues(row, label) {
+  const errors = []
+  const present = value => typeof value === 'string' && value.trim().length > 0
+  let rejected = row?.status === 'REVISION_REQUIRED' || (label !== '全片' && row?.verdict !== 'APPROVED')
+  let count = 0
+  for (const field of ['issues','rework_tasks']) {
+    const items = row?.[field] ?? []
+    if (!Array.isArray(items)) { errors.push(`${label} ${field} 必须为数组`); continue }
+    for (const item of items) {
+      if (field === 'rework_tasks' && ['RESOLVED','COMPLETED','CLOSED'].includes(item?.status)) continue
+      if (['A','B'].includes(item?.severity)) rejected = true
+      count++
+      if (!['A','B','C','D'].includes(item?.severity) || !present(item?.responsible_agent) || !/^(?:0[1-9]|1[01])$/.test(item.responsible_agent)
+        || !present(item.location || item.shot_id || (label === '全片' ? '' : label))
+        || !present(item.problem || item.description) || !present(item.suggestion || item.revision_instruction)) {
+        errors.push(`${label} ${field} 需明确等级、位置、问题、唯一责任岗（01–11）和修正指令`)
+      }
+    }
+  }
+  if (rejected && !count && label !== '全片') errors.push(`${label} 退回缺少具体问题或返工单`)
+  if (rejected) errors.push(`${label} 终审未通过`)
+  return errors
+}
 export function coverageIssues(id, data, shots) {
   const key = shotLists[id]
   if (!key) {
@@ -82,13 +105,14 @@ export function coverageIssues(id, data, shots) {
   }
   const list = Array.isArray(data?.[key]) ? data[key] : []
   const issues = []
+  if (id === '12') issues.push(...reviewIssues(data, '全片'))
   const seen = new Set()
   for (const row of list) {
     const identity = shotId(row) + (id === "06" ? "/"+row?.character_id : "")
     if (!shotId(row) || seen.has(identity) || !shots.some(s => shotId(s) === shotId(row))) issues.push("镜头缺失、重复或越界 "+identity)
     seen.add(identity)
     const required = { "04":["action","actions","subjects","shot_size_intent","narrative_purpose","beat_id","scene_id","start_state","end_state","duration_sec"],
-      "05":["camera_motion","composition","lighting"],"06":["character_id","micro_timeline"],"10":["prompt"],"11":["action_sequence"],"12":["verdict"] }
+      "05":["camera_motion","composition","lighting"],"06":["character_id","micro_timeline"],"10":["prompt","target_model","aspect_ratio"],"11":["action_sequence"],"12":["verdict"] }
     for (const field of required[id] || []) if (!row?.[field] || typeof row[field] === "object" && !Object.keys(row[field]).length) issues.push(shotId(row)+" 缺少 "+field)
     if (id === "04" && row) {
       const director = {...row,shot_size:row.shot_size_intent,dialogue_speaker:row.dialogue?.speaker || row.dialogue_speaker}
@@ -96,7 +120,8 @@ export function coverageIssues(id, data, shots) {
       issues.push(...[...validation.errors,...validateActionPhasesByDuration(row.action_phases,row.duration_sec,row)].map(e=>shotId(row)+" "+e))
     }
     if (id === "05" && row) issues.push(...validateCameraMotion(row).map(e=>shotId(row)+" "+e))
-    if (id === "12" && (row?.verdict !== "APPROVED" || row.issues?.some?.(i => ["A","B"].includes(i.severity)) || row.rework_tasks?.some?.(task => task.status === "PENDING" && ["A","B"].includes(task.severity)))) issues.push(shotId(row)+" 终审未通过")
+    if (id === '10' && row?.task_type === 'VARIANT' && !['09.state_timeline','04.start_state','04.end_state'].includes(row.state_source)) issues.push(shotId(row)+' 变体缺少 09 状态时间线或 04 起止态来源')
+    if (id === '12') issues.push(...reviewIssues(row, shotId(row)))
   }
   for (const s of shots) {
     if (!list.some(row => shotId(row) === shotId(s))) issues.push("漏镜 "+shotId(s))

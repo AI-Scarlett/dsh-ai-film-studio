@@ -100,7 +100,8 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
   if (!dialogue && (shot.native_audio || /开口(?:说|道)?|张嘴说|begins? to speak/i.test(description))) errors.push("无台词不可开口或开启 native_audio")
   if (native && (!shot.voice_profile?.timbre || !shot.voice_profile?.speaking_rate || !shot.dialogue_speaker)) errors.push("原生对白缺少说话人、音色或语速")
   if (dialogue && isSpecialDuration && !Number.isFinite(capability?.max_duration_sec)) errors.push("特殊时长缺少对白可行性上限")
-  if ((shot.voice_over || dialogueMode === "voice_over") && ![...refs,...(shot.reference_audios || [])].some(r=>norm(r.character_id || r.asset_id)===norm(shot.dialogue_speaker))) errors.push("画外音缺少说话人或音色参考")
+  // An off-screen speaker need not appear in visual references. The native
+  // speaker, timbre and rate checks above apply to both kinds of speech.
 
   // 分镜层硬约束 1：口型镜头隔离原则（On-Screen Lip-Sync Lock）
   if (dialogue && audioMode !== "silent_for_dubbing" && shot.native_audio !== false && dialogueMode !== "voice_over") {

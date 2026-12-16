@@ -12,7 +12,7 @@ import {capabilityFor} from '../src/storyboard/vendor-capabilities.mjs'
 import {evaluateDeliveryGate} from '../src/delivery-gate.mjs'
 
 const vendor = 'pixverse-v7@wavespeed'
-const assets = {characters:[{id:'C1',name:'Lin',prompt:'蓝外套，干净背景'}], scenes:[{id:'SCENE_01',name:'Study',prompt:'书桌，空房间'}], props:[]}
+const assets = {characters:[{id:'C1',name:'Lin',prompt:'蓝外套，干净背景',prompt_en:'Blue coat, clean background',anchors:['蓝外套']}], scenes:[{id:'SCENE_01',name:'Study',prompt:'书桌，空房间',prompt_en:'Desk in an empty room'}], props:[]}
 const input = () => ({title:'《一个片段》',meta:{aspect_ratio:'16:9'},shots:[validShotIR()],assets:structuredClone(assets),vendor,modality:'t2v'})
 
 test('board pack needs no project approvals, stays read-only and marks invalid input as draft',()=>{
@@ -33,7 +33,9 @@ test('board pack needs no project approvals, stays read-only and marks invalid i
   assert.doesNotMatch(markdown,/已按厂商约束以内联方式并入/)
   assert.ok(structured.preproduction.images.length >= 2)
   assert.equal(structured.preproduction.editing.length,1)
-  for(const heading of ['## 五、图片生产提示词','## 六、声音生产提示词','## 七、剪辑说明']) assert.ok(markdown.includes(heading))
+  assert.deepEqual(markdown.match(/^## .+$/gm),['## 阅读说明（重要）','## 目录','## 一、素材资产提示词','## 二、视频生成提示词','## 三、通用负面提示词','## 四、使用说明'])
+  for(const heading of ['### 图片生产提示词','### 声音生产提示词','### 剪辑说明']) assert.ok(markdown.includes(heading))
+  assert.match(markdown,/编译状态\*\*：1\/1 .*status=success。$/)
   assert.equal(buildBoardPack({...source,shots:[]}).structured.draft,true)
   assert.equal(buildBoardPack({...source,vendor:'not-a-profile'}).structured.draft,true)
   assert.equal(buildBoardPack({...source,meta:{partial:true}}).structured.draft,true)

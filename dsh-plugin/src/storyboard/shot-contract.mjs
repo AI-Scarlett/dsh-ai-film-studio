@@ -1,4 +1,5 @@
 import { MOVES } from "./intent-rules.mjs"
+import { isVoiceOver } from './audio-policy.mjs'
 import { PHYSICAL_FIELDS, HANDOFF_ORDER } from "../rules-config.mjs"
 const REFERENCE_ROLES = new Set([
   "identity_face", "identity_side", "identity_back", "outfit", "scene", "prop",
@@ -142,7 +143,7 @@ export function validateCameraMotion(shot = {}) {
   return errors
 }
 
-export function validateShotIR(shot = {}, { durationSec = shot.duration_sec, maxActions = 2, knownAssetIds = null } = {}) {
+export function validateShotIR(shot = {}, { durationSec = shot.duration_sec, maxActions = 2, knownAssetIds = null, assets } = {}) {
   const errors = []
   const id = String(shot.shot_id || shot.id || "shot")
   const duration = Number(durationSec)
@@ -244,13 +245,19 @@ export function validateShotIR(shot = {}, { durationSec = shot.duration_sec, max
   const dialogue = shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue
   if (String(dialogue || "").trim()) {
     const speaker = String(shot.dialogue_speaker || shot.speaker || shot.dialogue?.speaker || "").trim()
-    if (!speaker || !(shot.subjects || []).some((subject) => [subject.asset_id, subject.id, subject.name, subject.label].some((value) => String(value || "").trim() === speaker))) {
-      errors.push("dialogue speaker must match a declared subject")
+    const matches = row => [row?.asset_id,row?.id,row?.name,row?.label,row?.speaker,row?.speaker_id,row?.character_id,row?.voice_id]
+      .some(value => value && String(value).trim().replace(/^@/,'') === speaker.replace(/^@/,''))
+    const offscreen = isVoiceOver(shot)
+    const declared = (shot.subjects || []).some(subject => matches(subject) && (offscreen || subject.kind !== 'voice'))
+    const registeredVoice = offscreen && (matches(shot.voice_profile) ||
+      [assets?.characters,assets?.voices,shot.cast,shot.reference_audios].some(rows => Array.isArray(rows) && rows.some(matches)))
+    if (!speaker || (!declared && !registeredVoice)) {
+      errors.push("dialogue speaker must match a declared subject or registered off-screen voice")
     }
     const units = spokenUnits(dialogue)
     const requiredSeconds = Math.max(units.chinese / 4, units.englishWords / 2.5)
     if (Number.isFinite(duration) && duration > 0 && requiredSeconds > duration) {
-      errors.push(`dialogue needs about ${requiredSeconds.toFixed(1)}s but shot duration is ${duration}s; shorten or split it`)
+      errors.push(`dialogue needs about ${requiredSeconds.toFixed(1)}s but shot duration is ${duration}s; extend or split the shot`)
     }
   }
   if (shot.text_in_frame && /no subtitles|no on-screen text|無字幕|无字幕/iu.test(String(shot.prompt || shot.compiled_prompt || ""))) {

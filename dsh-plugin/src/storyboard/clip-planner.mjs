@@ -1,13 +1,13 @@
 /** Per-model planning produces a new draft, never overwrites approved source shots. */
 import { capabilityFor, normalizeModality } from './vendor-capabilities.mjs'
 import { vendorAllowedDurations, snapDurationToAllowed } from './engine.mjs'
-import { computeDialogueMinDuration } from './prompt-linter.mjs'
+import { computeDialogueMinDuration, resolveDialogueMode } from './prompt-linter.mjs'
+import { clipAudioMode, dialogueText as lineOf, supportsNativeAudio } from './audio-policy.mjs'
 import { parseDurationInteger, retimePhases, recommendShotDuration } from './timing.mjs'
 import { isDeepStrictEqual } from 'node:util'
 
 const unique = values => [...new Set(values.filter(Boolean))]
 const stamp = sec => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`
-const lineOf = row => String(row.dialogue?.line ?? row.dialogue?.text ?? row.dialogue ?? '')
 const invalid = message => Object.assign(new Error(message), { code: 'INVALID_CLIP_PLAN', status: 400 })
 
 function speechSeconds(row, dialogue) {
@@ -65,7 +65,7 @@ function mergeRows(a, b) {
 }
 
 /** Plan for exactly one model. The caller may pass the same input to several independent plans. */
-export function planClips(shots, { vendor, modality, assets = {}, duration_max, allowed_durations } = {}) {
+export function planClips(shots, { vendor, modality, assets = {}, duration_max, allowed_durations, audio_mode, audioMode = audio_mode } = {}) {
   const profile = typeof vendor === 'string' ? capabilityFor(vendor) : vendor
   if (!profile?.id || !Array.isArray(shots) || !shots.length) throw invalid('须提供有效模型和非空分镜清单')
   const allowed = (vendorAllowedDurations(profile) || []).filter(n => (!(Number(duration_max) > 0) || n <= Number(duration_max)) && (!allowed_durations || allowed_durations.includes(n)))
@@ -93,14 +93,18 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
     row.vendor_id = profile.id
     row.selected_vendor_profile = profile.id
     row.duration_sec = duration
-    row.audio_mode = profile.supports_audio === false || row.audio_mode === 'silent_for_dubbing' ? 'silent_for_dubbing' : 'native_sync'
-    if (row.audio_mode === 'silent_for_dubbing') row.native_audio = false
+    const hasLine = Boolean(lineOf(row).trim())
+    row.audio_mode = clipAudioMode(source, profile, audioMode, hasLine)
+    row.audio_by_vendor = {[profile.id]:row.audio_mode}
+    row.native_audio = hasLine && row.audio_mode === 'native_sync'
+    if (row.native_audio && !supportsNativeAudio(profile,true)) notices.push(`${row.shot_id}：${profile.id} 不支持原生音频对白，编译将阻断；请更换模型或显式选择静音（后期配音）`)
     row.source_shot_ids = Array.isArray(row.source_shot_ids) && row.source_shot_ids.length ? row.source_shot_ids : [row.shot_id]
     row.event_ids = unique([row.event_id,...(row.event_ids || [])])
     row.beat_ids = unique([row.beat_id,...(row.beat_ids || [])])
     row.dialogue_speaker ||= row.dialogue?.speaker || row.speaker || ''
-    row.dialogue_mode ||= row.dialogue?.mode || ''
+    row.dialogue_mode = resolveDialogueMode(row)
     row.dialogue = lineOf(row)
+    if (typeof row.voice_over === 'string') row.voice_over = true
     row.script_anchor ||= row.source_text || ''
     row.source_time_range = row.time_range
     row.source_segments = [{ shot_id: row.shot_id, duration_sec: duration, time_range: row.time_range, action: row.action, dialogue: row.dialogue, script_anchor: row.script_anchor, event_ids: row.event_ids, beat_ids: row.beat_ids }]
@@ -139,7 +143,14 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
         if (ids.has(item.shot_id)) throw invalid(`拆分镜号已存在：${item.shot_id}`)
         ids.add(item.shot_id)
         item.dialogue = parts[i] || ''
-        if (!item.dialogue) { item.dialogue_mode = 'none'; item.dialogue_speaker = ''; item.native_audio = false }
+        if (!item.dialogue) {
+          item.dialogue_mode = 'none'
+          item.dialogue_speaker = ''
+          item.native_audio = false
+          item.voice_over = false
+          item.audio_mode = clipAudioMode(row,profile,audioMode,false)
+          item.audio_by_vendor = {[profile.id]:item.audio_mode}
+        }
         const start = Math.ceil(i*actions.length/count), end = Math.ceil((i+1)*actions.length/count)
         item.action = actions.slice(start,end).join('') || ''
         if (i) { delete item.start_state; item.connect_prev = true; item.prev_shot_id = output.at(-1).shot_id; item.start_frame_ref = ''; item.independent_start = false; delete item.transition }

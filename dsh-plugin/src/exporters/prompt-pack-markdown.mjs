@@ -1,4 +1,5 @@
 import { assetSheet } from '../storyboard/asset-sheet.mjs'
+import { localizePack } from './prompt-language.mjs'
 import {projectWorld,visualIssues} from '../storyboard/visual-world.mjs'
 import {resolveWorldLock,WORLD_FIELDS} from '../world-lock.mjs'
 /**
@@ -29,7 +30,7 @@ export * from "./final-prompt.mjs"
 const DEFAULT_UNIVERSAL_NEGATIVE_ZH = "低清, 变形, 畸形手, 水印, 台标, 多余手指, 肢体穿模, 悬浮失真"
 
 const READING_NOTES = Object.freeze([
-  "本包每个镜头两块：**制作备注**在前（给出图/剪辑时看，勿复制给模型，含挂图清单与起幅方式）；**投喂正文**在后（整段复制给视频大模型）。正文里的 `@（…）` 是插图/插帧标记：`@（人物参考图）`=角色定妆图，`@（资产参考图）`=场景/道具设定图，`@（上一镜尾帧）`=承接镜首帧，`@（首帧静帧）`/`@（尾帧静帧）`=插值静帧。",
+  "本包每个镜头两块：**制作备注**给出图/剪辑时看，勿复制给模型；**投喂正文**整块复制，保留换行。仅描述式槽位使用 `@（人物参考图）`=角色定妆图，`@（资产参考图）`=场景/道具设定图，`@（上一镜尾帧）`=承接镜首帧，`@（首帧静帧）`/`@（尾帧静帧）`=插值静帧。编号或命名引用按厂商原生语法，不另加标记。",
 ])
 
 const VIDEO_READING_NOTE = "每个片段对应一个正文代码块；六段式须保留六行标题，时间轴按本片段从 0 秒起算。文生视频不挂图；参考模式按本镜清单顺序及名称绑定素材，不要把标记当文件名。待修复片段不得直接投喂。"
@@ -79,6 +80,10 @@ function normalizeAssetEntry(item = {}, kind = "characters",world_defaults,error
     : cleanStr(item.anchors)
       ? [cleanStr(item.anchors)]
       : []
+  if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(id)) errors.push(`${name}：需提供英文资产 ID`)
+  if (!rawPromptZh || !/\p{Script=Han}/u.test(rawPromptZh)) errors.push(`${name}：缺少中文提示词`)
+  if (!rawPromptEn || !/[a-z]{2}/i.test(rawPromptEn) || /仅用中文|待补全|^(?:none|null|n\/a)$/i.test(rawPromptEn)) errors.push(`${name}：缺少英文提示词`)
+  if (kind === 'characters' && !anchors.length) errors.push(`${name}：缺少跨镜锚点`)
   return {
     id,
     name,
@@ -98,7 +103,7 @@ function sceneDisplayFor(shot = {}, sceneNameById = new Map()) {
 }
 
 function dialogueOf(shot = {}) {
-  const raw = shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue ?? ""
+  const raw = shot.dialogue?.line ?? shot.dialogue?.text ?? (shot.dialogue || (typeof shot.voice_over === 'string' ? shot.voice_over : ''))
   return cleanStr(raw)
 }
 
@@ -151,6 +156,12 @@ export function buildBoardPack({ title, meta = {}, shots = [], assets = {}, vend
   return { structured, markdown: renderPromptPackMarkdown(structured) }
 }
 
+export async function buildLocalizedBoardPack(input, context) {
+  const {structured} = buildBoardPack(input)
+  await localizePack(structured,input.meta?.prompt_language,context)
+  return {structured, markdown:renderPromptPackMarkdown(structured)}
+}
+
 function boardPrompts(pack, options, meta) {
   const vendors = options.vendor ? [options.vendor] : meta.vendors?.length ? meta.vendors : [pack.shots?.[0]?.selected_vendor_profile]
   const modes = options.modality ? [options.modality] : meta.modalities?.length ? meta.modalities : [null]
@@ -180,8 +191,8 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
   const visualTone = cleanStr(world_defaults.tone_style || options.visualTone || meta.visual_tone || defaultToneStyle)
   const firstPrompt = prompts[0] || {}
   const vendorProfile = cleanStr(options.vendor || firstPrompt.vendor_id || firstPrompt.vendor || pack.vendor_selection?.vendor_id || "未指定厂商")
-  const aspectRatio = cleanStr(options.aspect || firstPrompt.compiled_parameters?.aspect_ratio || meta.aspect_ratio || "16:9")
-  const audioMode = cleanStr(options.audioMode || meta.audio_mode || "native_sync")
+  const aspectRatio = cleanStr(options.aspect || meta.aspect_ratio || firstPrompt.aspect_ratio || firstPrompt.compiled_parameters?.aspect_ratio || "16:9")
+  const audioMode = cleanStr(options.audioMode || meta.audio_mode || prompts.find(item=>item.audio_mode==='native_sync')?.audio_mode || firstPrompt.audio_mode || "native_sync")
   const preproduction = buildPreproductionAssets({shots: pack.shots || [], assets: pack.assets || {}, meta: {...meta, world_defaults, aspect_ratio: aspectRatio, tone_style: defaultToneStyle, audio_mode: audioMode}})
 
   const errors = []
@@ -228,6 +239,13 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
     const { compiled_prompt: compiledPrompt, prompt_dialect: dialect, reference_list: referenceList, frame_continuity: frameContinuity, tone_style: toneStyle } = final
     const fingerprint = createHash("sha256").update(compiledPrompt).digest("hex")
     const issues = [...(item.errors || []), ...(item.format_check?.errors || [])]
+    if (options.vendor && capabilityFor(options.vendor, options.catalog)?.id !== capability?.id) issues.push('厂商与目标规格不一致，需重新编译')
+    if (options.modality && mode !== options.modality) issues.push('模态与目标规格不一致，需重新编译')
+    if (item.aspect_ratio && item.aspect_ratio !== aspectRatio) issues.push('画幅与目标规格不一致，需重新编译')
+    if (dialogue && item.audio_mode && (options.audioMode || meta.audio_mode) && item.audio_mode !== audioMode) issues.push('音频与目标规格不一致，需重新编译')
+    if (Number(meta.duration_max) > 0 && Number(item.duration_sec) > Number(meta.duration_max)) issues.push('片段超过锁定的单镜时长上限，请重新规划')
+    if (!item.compilation_id || !item.executability_audit?.prompt_fingerprint || !item.compile_success) issues.push('缺少成功编译记录或正文审核指纹')
+    if (compiledPrompt.includes('```')) issues.push('正文包含嵌套代码围栏')
     issues.push(...visualIssues(world_defaults,compiledPrompt))
     // API payloads use the vendor's request syntax, not the manual insertion grammar.
     if (item.delivery_kind !== "api_request_package") issues.push(...final.format_check.errors)
@@ -307,9 +325,8 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
     "**先出资产图**：用第一部分提示词生成并锁定角色/场景/道具设定图，人工审核一致性。",
     "**再看制作备注 / 投喂正文**：每镜先读制作备注里的挂图清单与起幅方式（给自己看），再复制整段正文给视频模型。正文里的每个 `@（…）` 是一个插图/插帧位置，按括号内标注上传对应图：人物参考图/资产参考图/上一镜尾帧/首帧静帧/尾帧静帧。",
     "**首尾帧衔接**：真正的衔接靠「上传上一镜尾帧图作为本镜首帧图」这个动作，不靠文字代号；正文开头的 `@（上一镜尾帧）` 即标示该首帧位。",
-    `**口型与音频**：当前厂商档案 ${vendorProfile}，音频模式 ${audioMode}；若模型支持原生音频，正文对白可驱动口型；否则后期配音，可删去对白句。`,
+    audioMode === 'silent_for_dubbing' ? '**口型与音频**：静音画面，按声音说明单独配音。' : '**口型与音频**：默认由视频模型原生生成对白、配音、独白与旁白；画内同步口型，画外音不驱动画面人物开口。',
     "**画面文字**：字幕、片尾字按平台规范后期添加，不写进提示词正文。",
-    `**编译状态**：${passedCount}/${totalCount} 个片段通过本地检查；这不代表已生成或验收图片、音频和视频。`,
   ]
 
   const vendorConstraints = []
@@ -393,6 +410,8 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   const settings=Object.entries(WORLD_FIELDS).filter(([k])=>world[k] && k!=='tone_style').map(([k,label])=>`${label}：${world[k]}`)
   if(settings.length) lines.push(`> 世界观设定（制作核对）：${settings.join('；')}。`)
   lines.push(`> 视频厂商档案：${structured.header.vendor_profile}，画幅 ${structured.header.aspect_ratio}。`)
+  const language = structured.header.prompt_language || 'auto'
+  lines.push(`> 资产：中英双语。视频：${({auto:'中文优先，按模型档案适配',zh:'中文',en:'英文',bilingual:'中英双语，每次仅复制一种语言'})[language]}。台词保留原文；译文不改变厂商请求语种。`)
   for (const constraint of structured.vendor_constraints || []) {
     lines.push(`> 厂商提示词约束（${constraint.vendor_id} / ${constraint.modality}）：${constraint.summary}。`)
   }
@@ -415,7 +434,6 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   lines.push("- [二、视频生成提示词](#二视频生成提示词)")
   lines.push("- [三、通用负面提示词](#三通用负面提示词)")
   lines.push("- [四、使用说明](#四使用说明)")
-  if (structured.preproduction) lines.push("- [五、图片生产提示词](#五图片生产提示词)", "- [六、声音生产提示词](#六声音生产提示词)", "- [七、剪辑说明](#七剪辑说明)")
   lines.push("")
 
   // 一、素材资产提示词
@@ -464,7 +482,7 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       lines.push(`- 时长：${durLabel} ｜ 场景：${seg.scene || "未标注场景"}`)
       lines.push(`- 厂商：${seg.vendor_id || structured.header.vendor_profile}${seg.prompt_dialect?.template_label ? `（${seg.prompt_dialect.template_label}）` : ""} ｜ 模态：${seg.mode} ｜ 镜号：${seg.shot_id}`)
       if (seg.time_range) lines.push(`- 时间范围：${seg.time_range}`)
-      lines.push(`- 对白：${seg.dialogue_display || "无对白"}`)
+      lines.push(`- 对白：${seg.dialogue_display || "无对白"}${seg.dialogue_mode === 'voice_over' ? '（画外音，不驱动口型）' : ''}`)
       lines.push("")
       lines.push("**制作备注（给出图/剪辑时看，勿复制给模型）**")
       lines.push("")
@@ -477,7 +495,13 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       for (const warning of seg.format_check?.warnings || []) lines.push(`- 提醒：${warning}`)
       lines.push("")
       if (seg.compiled_prompt && !seg.compiled_prompt.includes("```")) {
-        lines.push(seg.format_check?.ok ? "**投喂正文**" : "**待修复草稿，勿投喂**", "", "```text", seg.compiled_prompt, "```")
+        const copy = seg.translation
+        if (!seg.format_check?.ok || !copy && language !== 'auto' && language !== seg.prompt_dialect?.lang) {
+          lines.push('**待修复草稿，勿投喂**', '', '```text', seg.compiled_prompt, '```')
+        } else {
+          if (!copy || language === 'bilingual') lines.push('**投喂正文**', '', '```text', seg.compiled_prompt, '```')
+          if (copy) lines.push('', `**${copy.lang === 'en' ? '英文' : '中文'}译文（已复核，按平台语言能力选用）**`, '', '```text', copy.text, '```')
+        }
       } else lines.push("（没有可用正文，请按待修复项重新生成。）")
       lines.push("")
     }
@@ -499,11 +523,19 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   // 四、使用说明
   lines.push("## 四、使用说明")
   lines.push("")
-  structured.usage_notes.forEach((note, idx) => {
+  structured.usage_notes.filter(note => !note.includes('编译状态')).forEach((note, idx) => {
     lines.push(`${idx + 1}. ${note}`)
   })
   lines.push("")
-  if (structured.preproduction) lines.push(renderPreproductionAssets(structured.preproduction), "")
+  if (structured.preproduction) {
+    const appendix = renderPreproductionAssets(structured.preproduction)
+      .replace(/^### /gm, '#### ').replace(/^## [五六七]、/gm, '### ')
+    lines.push('<details>', '<summary>制作附录：图片、声音与剪辑（不复制到视频正文）</summary>', '', appendix, '</details>', '')
+  }
+  const {passed, total} = structured.compile_summary || {}
+  const success = total > 0 && passed === total && structured.format_check?.ok && !structured.draft
+  lines.push('本地校验不代表厂商已接受请求、媒体已生成或项目已获审批。', '',
+    total ? `**编译状态**：${passed}/${total} 个片段通过本地检查；提示词包 status=${success ? 'success' : 'draft'}。` : '**编译状态**：未编译。')
 
   return lines.join("\n")
 }

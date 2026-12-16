@@ -17,7 +17,7 @@ import { compileCachedShot } from "./storyboard/video-prompt-compiler.mjs"
 import { rewriteStoryboardPrompts } from "./storyboard/prompt-rewrite.mjs"
 import { previewMigration, migrateProject } from "./project-migration.mjs"
 import { prepareMaterials, boardSource } from "./preparation.mjs"
-import { buildBoardPack } from "./exporters/prompt-pack-markdown.mjs"
+import { buildLocalizedBoardPack } from "./exporters/prompt-pack-markdown.mjs"
 import {
   buildAssetPrompt,
   buildGoldenPrompt,
@@ -843,7 +843,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       const body = await readJsonBody(req, path==="/keyframes/reference" ? 12*1024*1024 : MAX_BODY_BYTES)
       if (path === "/prompt-pack") {
         if (!Array.isArray(body?.shots) || !body.shots.length) throw httpError("没有可导出的镜头")
-        return sendJson(res, 200, {ok:true, result:buildBoardPack(body)})
+        return sendJson(res, 200, {ok:true, result:await buildLocalizedBoardPack(body,{bridge,selection:body.selection || bridge?.current?.(),signal:controller.signal})})
       }
       if (path === "/prepare") {
         const run = () => prepareMaterials({bridge,rules,generateStoryboard,request:body,signal:controller.signal})

@@ -25,7 +25,7 @@ const compact = value => String(value ?? '').normalize('NFKC').replace(/[\s。.,
 function lockedContent(text, shot, segment, lang, assets) {
   const errors = []
   const line = dialogueContent(shot)
-  const silent = segment.audio_mode === 'silent_for_dubbing' || shot.audio_mode === 'silent_for_dubbing' || shot.native_audio === false
+  const silent = (segment.audio_mode || shot.audio_mode) === 'silent_for_dubbing'
   const lines = [...text.matchAll(quoted)].map(m=>m[1] ?? m[2] ?? m[3])
   const visual = text.replace(quoted, '')
   const render = resolver(shot,assets,lang)

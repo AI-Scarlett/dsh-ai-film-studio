@@ -1,6 +1,7 @@
 import { compileBoundaryFrame, compileImagePrompt, frameResolver } from './image-prompt-compiler.mjs'
 import { estimateDialogueTiming } from './timing.mjs'
-import { localizeSpeakingRate, resolveFrameContinuity } from './prompt-linter.mjs'
+import { localizeSpeakingRate, resolveFrameContinuity, resolveDialogueMode } from './prompt-linter.mjs'
+import { resolveAudioMode } from './audio-policy.mjs'
 
 const str = value => typeof value === 'string' ? value.trim() : ''
 const oneLine = value => str(value).replace(/\s+/gu,' ')
@@ -103,7 +104,7 @@ function dialogueRows(shot) {
       const prefix = phrase.match(/^\s*([^：:，。？！“”\n]{1,20})[：:]\s*(.+)$/u)
       const body = cue(prefix ? prefix[2] : phrase)
       if (!body) continue
-      const voiceOver = row?.mode === 'voice_over' || shot.dialogue_mode === 'voice_over' || (!shot.dialogue && shot.voice_over)
+      const voiceOver = resolveDialogueMode({...shot,dialogue:phrase,dialogue_mode:row?.mode || shot.dialogue_mode,dialogue_speaker:speaker,tone:row?.tone || shot.tone}) === 'voice_over'
       rows.push({line:body, speaker:prefix ? prefix[1].trim() : speaker || (voiceOver ? '旁白' : ''),mode:voiceOver ? 'voice_over' : 'on_screen',profile:row?.voice_profile, tone:row?.tone, rate:row?.speech_rate})
     }
   }
@@ -121,7 +122,8 @@ function voiceDirection(model) {
 function soundtrack(shots,assets,meta,issue) {
   const audio = { voices:[],dialogues:[],ambience:[],foley:[],music:[] }
   const editing = []
-  const voiceModel = str(meta.audio_model || meta.voice_model) || '通用'
+  const modeFor = shot => resolveAudioMode(shot,meta.vendors?.[0],meta.audio_mode)
+  const voiceModel = shots.length && shots.every(shot=>modeFor(shot)==='silent_for_dubbing') ? str(meta.audio_model || meta.voice_model) || '通用' : '视频模型原生音频'
   const musicModel = str(meta.music_model) || '通用'
   const voices = new Map()
   const cast = array(assets.characters)
@@ -136,7 +138,7 @@ function soundtrack(shots,assets,meta,issue) {
       if (timbre && previous.timbre && previous.timbre !== timbre) issue('VOICE_CONFLICT',`${speaker}的音色与已登记声线冲突，沿用已登记声线`,shotKey,key)
       if (previous.timbre || !timbre) return previous
     }
-    const voice = {voice_id:previous?.voice_id || id(source.voice_id || profile?.voice_id || person?.voice_id) || `VOICE_${voices.size+1}`,speaker, target_model:voiceModel, timbre, rate:source.speaking_rate || profile?.speaking_rate, prompt:join([timbre,voiceDirection(voiceModel),'人声干声，近距离清晰收音，无环境声、无配乐'])}
+    const voice = {voice_id:previous?.voice_id || id(source.voice_id || profile?.voice_id || person?.voice_id) || `VOICE_${voices.size+1}`,speaker, target_model:voiceModel, timbre, rate:source.speaking_rate || profile?.speaking_rate, prompt:join([timbre,voiceDirection(voiceModel),'保持人声清晰，音色前后一致'])}
     voices.set(key,voice)
     return voice
   }
@@ -151,6 +153,9 @@ function soundtrack(shots,assets,meta,issue) {
     const location = resolve(shot.scene_name || shot.scene || shot.scene_id)
     const segment = {shot_id:key,start_sec:cursor,end_sec:end,duration_sec:valid ? duration : null}
     const rows = dialogueRows(shot)
+    const audioMode = modeFor(shot)
+    const native = audioMode === 'native_sync'
+    const target = native ? '视频模型原生音频' : str(meta.audio_model || meta.voice_model) || '后期配音'
     let elapsed = 0
     for (const [index,row] of rows.entries()) {
       const speaker = resolve(row.speaker)
@@ -162,8 +167,8 @@ function soundtrack(shots,assets,meta,issue) {
       const timing = estimateDialogueTiming(row.line,{tone,rate,speaker,isOS:row.mode === 'voice_over'})
       const start = elapsed
       elapsed = sec(start+timing.total_seconds)
-      const instruction = join([voice.timbre, row.mode === 'voice_over' ? '画外音，不驱动口型' : '贴合画面人物口型',tone,localizeSpeakingRate(rate,'zh'),timing.total_seconds > 0 ? `预计${timing.total_seconds}秒` : '', '逐字读原句，不加旁白或音效'])
-      audio.dialogues.push({shot_id:key,line_index:index+1,voice_id:voice.voice_id,speaker,mode:row.mode,target_model:voiceModel,line:row.line,prompt:row.line,direction:instruction,estimated_start_sec:start,estimated_end_sec:elapsed})
+      const instruction = join([native ? '原生发声' : '后期配音',voice.timbre, row.mode === 'voice_over' ? '画外音，不驱动口型' : native ? '贴合画面人物口型' : '按镜头时长配音',tone,localizeSpeakingRate(rate,'zh'),timing.total_seconds > 0 ? `预计${timing.total_seconds}秒` : '', '逐字读原句，不读角色名和指令'])
+      audio.dialogues.push({shot_id:key,line_index:index+1,voice_id:voice.voice_id,speaker,mode:row.mode,audio_mode:audioMode,target_model:target,line:row.line,prompt:row.line,direction:instruction,estimated_start_sec:start,estimated_end_sec:elapsed})
     }
     if (valid && elapsed > duration) issue('DIALOGUE_OVERFLOW',`对白估计${elapsed}秒，超过镜头${duration}秒；保留原句，调整时长或拆镜`,key,undefined,'blocker')
     const ambient = cue(shot.audio_mood?.ambient || shot.ambient || shot.ambience || shot.environment_sound)
@@ -175,7 +180,7 @@ function soundtrack(shots,assets,meta,issue) {
     if (bgm) audio.music.push({...segment,target_model:musicModel,prompt:join([/suno|udio/iu.test(musicModel) ? 'Instrumental, no vocals' : '纯器乐',bgm,shot.emotion,rows.length ? '给对白留出频段和动态空间' : '', '自然收尾，不含对白及拟音'])})
     const continuity = resolveFrameContinuity(shot,{prevShot:shots[i-1],modality:shot.ai_mode})
     editing.push({...segment,scene:location,previous_shot_id:i ? shotId(shots[i-1],i-1) : '',next_shot_id:shots[i+1] ? shotId(shots[i+1],i+1) : '',
-      prompt:join([shot.editing_transition?.in_cut || (i ? '' : '起片'),continuity.mode === 'continue_prev_end_frame' ? '核对上一镜尾帧与本镜首帧衔接' : '独立起幅',shot.camera,shot.editing_transition?.out_cut || shot.transition,rows.length ? '检查对白起止与口型，原声与后配择一' : '',bgm ? '按配乐提示衔接' : '不额外加配乐'])})
+      prompt:join([shot.editing_transition?.in_cut || (i ? '' : '起片'),continuity.mode === 'continue_prev_end_frame' ? '核对上一镜尾帧与本镜首帧衔接' : '独立起幅',shot.camera,shot.editing_transition?.out_cut || shot.transition,rows.length && (native ? '核对原生音频起止，避免重复叠加人声' : '静音画面，核对后期配音起止'),native && rows.some(row=>row.mode==='on_screen') && '核对画内对白口型',bgm ? '按配乐提示衔接' : '不额外加配乐'])})
     cursor=end
   }
   audio.voices=[...voices.values()]
@@ -210,7 +215,7 @@ export function renderPreproductionAssets(result={},section='') {
     }
   }
   if (!section || section==='audio') {
-    lines.push('## 六、声音生产提示词','逐句干声、底噪、音效和配乐分轨；对白框仅含原句，表演指令不要朗读。时间为估计值，合成后复核。')
+    lines.push('## 六、声音生产提示词','按逐句标注的声音模式制作，原生音频由视频模型直接生成，不重复叠加人声。对白框仅含原句，表演指令不要朗读。时间为估计值，合成后复核。')
     for (const [k,title] of Object.entries({voices:'声音设定',dialogues:'逐句配音',ambience:'环境声',foley:'拟音与音效',music:'配乐'})) {
       lines.push(`### ${title}`)
       const rows=array(result.audio?.[k])

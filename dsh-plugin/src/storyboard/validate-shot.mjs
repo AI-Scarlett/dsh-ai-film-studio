@@ -135,7 +135,7 @@ export function validateShotForDelivery(shot = {}, {
   const slots=validateIntentSlots(shot,{durationSec,modality,isSpecialDuration,capability,audioMode,assets,deliveryKind})
   errors.push(...slots.errors)
   warnings.push(...slots.warnings)
-  const ir = validateShotIR(shot, { durationSec:isSpecialDuration ? capability?.max_duration_sec : durationSec, maxActions, knownAssetIds, deliveryKind })
+  const ir = validateShotIR(shot, { durationSec:isSpecialDuration ? capability?.max_duration_sec : durationSec, maxActions, knownAssetIds, deliveryKind, assets })
   errors.push(...ir.errors)
 
   errors.push(...validateActionPhasesByDuration(shot?.action_phases, durationSec, shot, { isSpecialDuration }))

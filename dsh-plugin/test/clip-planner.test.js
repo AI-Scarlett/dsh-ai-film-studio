@@ -60,10 +60,11 @@ test('normalization keeps timing, frame ratio and audio policy through text-only
     assert.equal(shot.compilation_reports[0].delivery_kind,'prompt_text')
     assert.equal(shot.compilation_reports[0].status,'success',shot.compilation_reports[0].errors.join(';'))
   }
-  const silent = normalizeShots([validShotIR({dialogue:'Wait!',dialogue_speaker:'Lin'})],{axes:axesFor('runway45@magnific'),assets}).shots[0]
-  assert.equal(silent.audio_mode,'silent_for_dubbing')
-  assert.equal(silent.dialogue,'Wait!')
-  assert.ok(!silent.compilation_reports[0].errors.some(e=>e.includes('不支持原生音频')))
+  const blocked = normalizeShots([validShotIR({dialogue:'Wait!',dialogue_speaker:'Lin'})],{axes:axesFor('runway45@magnific'),assets}).shots[0]
+  assert.equal(blocked.audio_mode,'native_sync')
+  assert.equal(blocked.dialogue,'Wait!')
+  assert.equal(blocked.generation_status,'blocked')
+  assert.ok(blocked.compilation_reports[0].errors.some(e=>e.includes('不支持原生音频')))
 })
 
 test('image-led text drafts use generated frame plans without inventing submitted files', () => {

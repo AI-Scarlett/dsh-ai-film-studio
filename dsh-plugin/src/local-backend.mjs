@@ -705,6 +705,7 @@ export function createLocalBackend(config = {}) {
       const artifacts = listArtifacts(db, projectId)
       const written = await writeProductionPack(project, destination, selection.vendor, {
         ...runtime,signal,
+        promptLanguage:body?.prompt_language,
         modality: body?.modality || null,
         deliveryKind,
         vendorSelection: selection.vendorSelection,

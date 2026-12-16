@@ -1,4 +1,5 @@
 import { POSTURES,MOVES } from "./intent-rules.mjs"
+import { dialogueText, voiceOverPrefix } from './audio-policy.mjs'
 import { PHYSICAL_FIELDS } from "../rules-config.mjs"
 import {
   resolveDialogueMode,
@@ -71,8 +72,8 @@ export function resolver(shot,assets,lang) {
 // Strip only a demonstrable speaker prefix. A colon inside the line belongs to the writer.
 export function dialogueContent(shot = {}) {
   const speaker = cleanId(shot.dialogue_speaker || shot.speaker || shot.dialogue?.speaker).trim()
-  const raw = String(shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue ?? "").trim()
-  const names = new Set([speaker])
+  const raw = dialogueText(shot).trim()
+  const names = new Set([speaker, voiceOverPrefix(raw)])
   for (const row of shot.subjects || []) {
     const aliases = [row?.asset_id, row?.id, row?.name].map(cleanId).filter(Boolean)
     if (aliases.includes(speaker)) aliases.forEach(name => names.add(name))
@@ -202,13 +203,14 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
   let speech = ""
   if (!silent && String(line || "").trim()) {
     const quotedLine = zh ? `“${line}”` : `"${line}"`
-    const speakerName = render(shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker || "")
+    const speaker = render(shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker || "")
+    const speakerName = !zh && /^(旁白|画外音)$/u.test(speaker) ? 'the narrator' : speaker
     const timbre = render(shot.voice_profile?.timbre || "")
     const localizedRate = localizeSpeakingRate(shot.voice_profile?.speaking_rate, capability.lang)
     const isVoiceOver = shot.voice_over === true || dialogueMode === "voice_over"
     if (zh) {
       if (isVoiceOver) {
-        speech = [`画外音`, speakerName, timbre, localizedRate, `说道：${quotedLine}`].filter(Boolean).join("，")
+        speech = ['原生画外音，画面人物闭口，不驱动口型', speakerName, timbre, localizedRate, quotedLine].filter(Boolean).join("，")
       } else {
         const orientation = shot.facial_orientation ? `以${shot.facial_orientation}入镜` : ''
         const prefix = [(speakerName || '人物') + orientation, "嘴唇清晰张合，自然的眨眼与呼吸微动", timbre && `用${timbre}`, localizedRate].filter(Boolean).join("，")
@@ -216,7 +218,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
       }
     } else {
       const delivery=[timbre,localizedRate && `${localizedRate} pace`].filter(Boolean).join(', ')
-      speech = `${isVoiceOver ? 'Voice-over by ' : ''}${speakerName}${delivery ? ` (${delivery})` : ''}${isVoiceOver ? '' : ' speaks with synchronized lip movement'}: ${quotedLine}`
+      speech = `${isVoiceOver ? 'Native voice-over, mouths remain closed, no lip sync. Voice by ' : ''}${speakerName}${delivery ? ` (${delivery})` : ''}${isVoiceOver ? '' : ' speaks with synchronized lip movement'}: ${quotedLine}`
     }
   }
 
@@ -228,7 +230,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     // Dialogue is emitted once, in the sound section. The visual description
     // may also contain a quoted copy, which would otherwise be spoken twice.
     const visual = stripStaticTermsForDynamicShot(value, shot).replace(/[：:]?\s*(?:“([^”]+)”|"([^"]+)"|「([^」]+)」)/gu,(match,a,b,c)=>line && (a||b||c)===line ? '' : match)
-    if (!silent) return visual
+    if (!silent && dialogueMode !== 'voice_over') return visual
     return (line ? visual.replaceAll(line, '') : visual)
       .replace(/(?:开口(?:说话|说道|说)?|张嘴(?:说话|说)?|说完台词|说话|嘴唇清晰张合|对白|台词|\b(?:speaks?|speaking|says?|talking)\b)[：:]?/giu, '')
       .replace(/“”|""/gu, '')
@@ -245,7 +247,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     action:sanitize(join([...(phases.length ? phases : actions),transfer])),
     camera:sanitize(camera),
     performance:sanitize(join([shot.expression,...(Array.isArray(shot.performance) ? shot.performance.map(p=>[p.character_id,p.start_pose,p.micro_timeline,p.end_pose,p.vocal_direction]) : [shot.performance])])),
-    speech,sound:silent ? (zh?"人物闭口，静音，后期配音":"Mouths closed. Silent, dub in post") : render(shot.sfx),music:silent ? "" : render(shot.music),
+    speech,sound:silent ? (zh?"人物闭口，静音":"Mouths closed. Silent") : render(shot.sfx),music:silent ? "" : render(shot.music),
     end:sanitize(describeState(shot.end_state,render,zh,shot.start_state,closeFraming)), locks:join(locks),
   }
   const s=sections

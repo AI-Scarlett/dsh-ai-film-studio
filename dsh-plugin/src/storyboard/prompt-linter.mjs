@@ -203,13 +203,13 @@ const textOf = (value) => {
   return String(value ?? "").trim()
 }
 
+import { dialogueText, isVoiceOver } from './audio-policy.mjs'
+
 export function resolveDialogueMode(shot = {}) {
   const explicit = String(shot?.dialogue_mode ?? shot?.dialogue?.mode ?? "").trim().toLowerCase()
+  if (dialogueText(shot).trim() && isVoiceOver(shot)) return 'voice_over'
   if (explicit) return explicit
-  const line = String(shot?.dialogue?.line ?? shot?.dialogue?.text ?? shot?.dialogue ?? "").trim()
-  if (!line) return "none"
-  if (shot?.voice_over === true) return "voice_over"
-  return ""
+  return dialogueText(shot).trim() ? '' : 'none'
 }
 
 export function localizeSpeakingRate(rate, lang = "zh") {
@@ -405,7 +405,7 @@ export function lintCompiledPrompt(promptText = "", shot = {}, { lang = "zh" } =
   if (HIGH_ANGLE_PATTERN.test(text) && LOOK_DOWN_PATTERN.test(text)) {
     errors.push("机位与视线冲突：提示词同时出现俯视/俯拍与角色低头看下方")
   }
-  if (LIP_SYNC_ACTIVE_PATTERN.test(text)) {
+  if (LIP_SYNC_ACTIVE_PATTERN.test(text.replace(/不驱动口型/gu,''))) {
     if (/(电影剧照|剧照|保持静止|定格)/u.test(text)) {
       errors.push("口型与静态词冲突：口型对白提示词中含剧照/保持静止/定格等抑制动态词汇")
     }
