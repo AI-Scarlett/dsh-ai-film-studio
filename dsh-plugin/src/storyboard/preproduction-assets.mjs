@@ -46,9 +46,11 @@ function variantsFor(asset, kind, shots) {
   return variants
 }
 
+import {resolveWorldLock} from '../world-lock.mjs'
 function imageTasks(shots,assets,meta,issue) {
   const images = []
-  const options = { assets, aspect:str(meta.aspect_ratio) || '16:9', imageModel:meta.image_model || meta.imageModel, toneStyle:meta.tone_style || meta.visual_tone, language:meta.image_language || 'both' }
+  const world_defaults=resolveWorldLock(meta.world_defaults,meta.era_env_lock)
+  const options = { assets, world_defaults, aspect:str(meta.aspect_ratio) || '16:9', imageModel:meta.image_model || meta.imageModel, toneStyle:world_defaults.tone_style || meta.tone_style || meta.visual_tone, language:meta.image_language || 'both' }
   const add = task => {
     images.push(task)
     if (task.status === 'blocked') issue('IMAGE_INPUT_MISSING',`${labels[task.kind]}「${task.name}」缺可用资料：${task.missing.join('、')}`,task.shot_id,task.asset_id,'blocker')
@@ -65,7 +67,7 @@ function imageTasks(shots,assets,meta,issue) {
       for (const [n,variant] of variantsFor(asset,kind,shots).entries()) {
         const variantId = `${key}_variant_${n+1}`
         const description = `以${name}主参考图为基准，仅改变以下可见状态：${variant.delta}；保持其余${kind === 'character' ? '面部身份与身体比例' : kind === 'scene' ? '空间拓扑与固定陈设' : '造型、尺寸和材质'}一致`
-        const change = compileImagePrompt({kind,asset_id:variantId,description,reference_asset_ids:[key],style:options.toneStyle,status:base.status === 'blocked' ? 'rejected' : 'draft'},options)
+        const change = compileImagePrompt({kind,ethnicity:asset.ethnicity,cultural_style:asset.cultural_style,asset_id:variantId,description,reference_asset_ids:[key],style:options.toneStyle,status:base.status === 'blocked' ? 'rejected' : 'draft'},options)
         add({...change,asset_id:key,variant_id:variant.variant_id || variantId,shot_ids:variant.shot_ids,name:`${name} · ${variant.name}`})
       }
     }

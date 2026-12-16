@@ -548,6 +548,7 @@ export function apply(ctx, config = {}) {
       }
       await storyboardReady
       const result = await generateStoryboard({
+        readProject: readProjectSnapshot,
         bridge,
         store: storyboardStore,
         rules: storyboardRules,

@@ -19,10 +19,10 @@ window.__ModuleLoader__.load({
     const CLIENT_BUILD_VERSION = "__CLIENT_VERSION__"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
-      "东亚裔 / 黄种人",
-      "欧美高加索 / 白种人",
-      "中东 / 阿拉伯裔",
-      "非洲裔 / 黑种人",
+      "东亚裔",
+      "欧洲裔",
+      "阿拉伯裔",
+      "非洲裔",
       "南亚裔",
       "拉美混血",
       "东南亚裔",
@@ -260,12 +260,12 @@ window.__ModuleLoader__.load({
         })
       }
       const descriptionOf = (item) => String((item && (item.description || item.prompt || item.role)) || "").trim()
-      const worldDefaults = (project && project.world_defaults) || { ethnicity: "", cultural_style: "" }
+      const worldDefaults = projectWorld(project)
       const mapCharacter = (item) => ({
         name: item.name,
         description: descriptionOf(item),
-        ethnicity: String((item && item.ethnicity) || worldDefaults.ethnicity || "").trim(),
-        cultural_style: String((item && item.cultural_style) || worldDefaults.cultural_style || "").trim(),
+        ethnicity: String(item?.ethnicity || "").trim(),
+        cultural_style: String(item?.cultural_style || "").trim(),
       })
       const characters = dedupe([
         ...((project && project.characters) || []).map(mapCharacter),
@@ -638,6 +638,41 @@ window.__ModuleLoader__.load({
         optional.map((label) => h("span", { key: label, className: "fs-flowstep", "data-optional": true }, label)))
     }
 
+    const WORLD_FIELDS = ["exact_era", "country", "region", "culture", "technology", "architecture", "transport", "props", "costume", "lighting", "tone_style", "forbidden_items", "ethnicity", "cultural_style"]
+    function cleanWorld(value) {
+      return Object.fromEntries(WORLD_FIELDS.map(key => [key, typeof value?.[key] === "string" ? value[key].trim() : ""]))
+    }
+    function projectWorld(project) {
+      const lock = project?.story_development?.bible?.era_env_lock
+      const world = cleanWorld(project?.world_defaults)
+      if (lock && project.story_development.status === "COMPLETED") {
+        world.exact_era ||= lock.exact_era || ""
+        world.region ||= lock.region_and_climate || ""
+        world.culture ||= lock.social_class_env || ""
+        world.tone_style ||= lock.visual_tone || ""
+        world.technology ||= lock.era_tech_rules?.allowed_tech?.join?.("、") || ""
+        world.forbidden_items ||= lock.era_tech_rules?.anachronism_blacklist?.join?.("、") || ""
+      }
+      return cleanWorld(world)
+    }
+    function WorldEditor({ t, value, onChange, disabled, scope }) {
+      const [reviewed, setReviewed] = useState("")
+      const values = cleanWorld(value)
+      const fingerprint = JSON.stringify([scope, values])
+      const label = key => t(`world.${key === 'cultural_style' ? 'culturalStyle' : key}`)
+      const pending = WORLD_FIELDS.filter(key => !values[key] && key !== "ethnicity" && key !== "cultural_style")
+      return h("details", { className: "fs-details" },
+        h("summary", null, [t("world.title"), values.exact_era, values.region || values.country, reviewed === fingerprint ? t("world.checked") : pending.length ? `${t("world.pending")} ${pending.length}` : ""].filter(Boolean).join(" · ")),
+        h("p", { className: "fs-muted" }, t("world.hint")),
+        h("div", { className: "fs-form-grid" }, WORLD_FIELDS.map(key => h(Field, { key, label: label(key) },
+          h("input", { className: "fs-input", "aria-label": label(key), disabled, value: value?.[key] || "",
+            list: key === "ethnicity" ? "fs-ethnicity-presets" : key === "cultural_style" ? "fs-cultural-style-presets" : undefined,
+            placeholder: key === "ethnicity" ? t("world.ethnicityPlaceholder") : key === "cultural_style" ? t("world.culturalStylePlaceholder") : undefined,
+            onChange: e => { setReviewed(""); onChange({ ...value, [key]: e.target.value }) },
+          })))),
+        pending.length ? h("p", { className: "fs-muted" }, `${t("world.pending")}：${pending.map(label).join(" / ")}`) : null,
+        h(Btn, { disabled: disabled || reviewed === fingerprint, onClick: () => { onChange(values); setReviewed(fingerprint) } }, reviewed === fingerprint ? t("world.checked") : t("world.check")))
+    }
     function WorldPresetDatalists({ rules }) {
       const ethList = (rules?.ethnicities || []).map((item) => item.zh).filter(Boolean)
       const culList = (rules?.culturalStyles || []).map((item) => item.zh).filter(Boolean)
@@ -672,8 +707,7 @@ window.__ModuleLoader__.load({
       const [rules, setRules] = useState(null)
       const [episodeCount, setEpisodeCount] = useState("1")
       const [duration, setDuration] = useState("90-120 秒")
-      const [defaultEthnicity, setDefaultEthnicity] = useState("")
-      const [defaultCulturalStyle, setDefaultCulturalStyle] = useState("")
+      const [writerWorld, setWriterWorld] = useState(() => projectWorld(project))
       const [requirement, setRequirement] = useState("")
       const [generating, setGenerating] = useState(false)
       const [creating, setCreating] = useState(false)
@@ -709,8 +743,7 @@ window.__ModuleLoader__.load({
           setSynopsis("")
           setStoryMode("use")
           setGenre(loadDefaultSelection(DEFAULT_GENRE_KEY))
-          setDefaultEthnicity("")
-          setDefaultCulturalStyle("")
+          setWriterWorld({})
           setRequirement("")
           setNarrative(null)
           return
@@ -719,8 +752,7 @@ window.__ModuleLoader__.load({
         loadedBriefFor.current = projectId
         setTitle("")
         setGenre(loadDefaultSelection(DEFAULT_GENRE_KEY))
-        setDefaultEthnicity(String(project?.world_defaults?.ethnicity || ""))
-        setDefaultCulturalStyle(String(project?.world_defaults?.cultural_style || ""))
+        setWriterWorld(projectWorld(project))
         setRequirement("")
         setNarrative(project?.narrative_design || null)
         setStoryDevelopment(project?.story_development || null)
@@ -812,6 +844,7 @@ window.__ModuleLoader__.load({
         try {
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
           const started = await startAiJob("narrative", {
+            world_defaults: cleanWorld(writerWorld),
             title: title.trim() || name.trim() || (project && project.name) || "未命名短剧",
             synopsis: synopsis.trim(),
             genre: genreLabel,
@@ -858,6 +891,7 @@ window.__ModuleLoader__.load({
         try {
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
           const started = await startAiJob("synopsis", {
+            world_defaults: cleanWorld(writerWorld),
             mode: storyMode,
             seed,
             genre: genreLabel,
@@ -894,6 +928,7 @@ window.__ModuleLoader__.load({
         try {
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
           const started = await startAiJob("story_development", {
+            world_defaults: cleanWorld(writerWorld),
             project_id: projectId,
             logline_idea: seed,
             genre: genreLabel,
@@ -911,6 +946,7 @@ window.__ModuleLoader__.load({
           }
           if (!state || state.status !== "done") throw new Error(state?.error?.message || t("storyDev.failed"))
           setStoryDevelopment(state.result)
+          if (state.result.status === "COMPLETED") setWriterWorld(current => projectWorld({ world_defaults: current, story_development: state.result }))
           if (projectId) {
             await apiCall("film_update_project", { project_id: projectId }, { story_development: state.result })
             await refresh({ silent: true })
@@ -943,10 +979,7 @@ window.__ModuleLoader__.load({
         setAutoSaved(false)
         autoSavedRef.current = ""
         try {
-          const worldDefaults = {
-            ethnicity: defaultEthnicity.trim(),
-            cultural_style: defaultCulturalStyle.trim(),
-          }
+          const worldDefaults = cleanWorld(writerWorld)
           let id = projectId
           if (!id) {
             const created = await apiCall("film_create_project", {}, {
@@ -958,11 +991,10 @@ window.__ModuleLoader__.load({
             if (!id) throw new Error(t("projects.created"))
             chooseProject(id)
           } else {
-            const prevEth = String(project?.world_defaults?.ethnicity || "")
-            const prevCul = String(project?.world_defaults?.cultural_style || "")
+            const previous = cleanWorld(project?.world_defaults)
             const patch = {}
             if (synopsis.trim() && synopsis.trim() !== (project?.brief || "")) patch.brief = synopsis.trim()
-            if (worldDefaults.ethnicity !== prevEth || worldDefaults.cultural_style !== prevCul) patch.world_defaults = worldDefaults
+            if (WORLD_FIELDS.some(key => worldDefaults[key] !== previous[key])) patch.world_defaults = worldDefaults
             if (Object.keys(patch).length > 0) {
               await apiCall("film_update_project", { project_id: id }, patch)
             }
@@ -1004,10 +1036,7 @@ window.__ModuleLoader__.load({
           const created = await apiCall("film_create_project", {}, {
             name: name.trim(),
             brief: synopsis.trim(),
-            world_defaults: {
-              ethnicity: defaultEthnicity.trim(),
-              cultural_style: defaultCulturalStyle.trim(),
-            },
+            world_defaults: cleanWorld(writerWorld),
           })
           const id = created && created.project_id
           if (!id) throw new Error(t("projects.created"))
@@ -1026,10 +1055,7 @@ window.__ModuleLoader__.load({
         try {
           await apiCall("film_update_project", { project_id: projectId }, {
             brief: synopsis,
-            world_defaults: {
-              ethnicity: defaultEthnicity.trim(),
-              cultural_style: defaultCulturalStyle.trim(),
-            },
+            world_defaults: cleanWorld(writerWorld),
           })
           await refresh({ silent: true })
           notify("ok", t("projects.storySaved"))
@@ -1126,23 +1152,7 @@ window.__ModuleLoader__.load({
               onChange: (event) => setEpisodeCount(event.target.value),
             }))),
           h(WorldPresetDatalists, { rules }),
-          h("div", { className: "fs-form-grid" },
-            h(Field, { label: t("world.ethnicity") },
-              h("input", {
-                className: "fs-input",
-                list: "fs-ethnicity-presets",
-                value: defaultEthnicity,
-                placeholder: t("world.ethnicityPlaceholder"),
-                onChange: (event) => setDefaultEthnicity(event.target.value),
-              })),
-            h(Field, { label: t("world.culturalStyle") },
-              h("input", {
-                className: "fs-input",
-                list: "fs-cultural-style-presets",
-                value: defaultCulturalStyle,
-                placeholder: t("world.culturalStylePlaceholder"),
-                onChange: (event) => setDefaultCulturalStyle(event.target.value),
-              }))),
+          h(WorldEditor, { t, scope: projectId, value: writerWorld, onChange: setWriterWorld, disabled: generating || creating || savingStory }),
           h(Field, {
             label: t("ai.synopsis"),
             hint: project ? t("projects.storyHint") : t("ai.synopsisAllHint"),
@@ -1875,7 +1885,7 @@ window.__ModuleLoader__.load({
             aspect_ratio: decompAspect,
             audio_mode: decompAudio,
             delivery_kind: "prompt_text",
-            world_defaults: project?.world_defaults || undefined,
+            world_defaults: projectWorld(project),
             costumes: project?.costumes || [],
             model: decompModel,
             projectId,
@@ -2582,6 +2592,16 @@ window.__ModuleLoader__.load({
       }, [])
       const patch = values => setState(prev => ({ ...prev, ...values }))
       const edit = values => patch({ ...values, result: null, error: "" })
+      const importedWorld = useMemo(() => {
+        if (!/^\s*(?:\{|```json)/i.test(input)) return null
+        try {
+          const data = parseStageInput(input)
+          const source = data?.document || data?.project || data
+          const world = source?.meta?.world_defaults || source?.world_defaults
+          return world ? cleanWorld({ ...world, tone_style: world.tone_style || source.meta?.tone_style }) : null
+        } catch { return null }
+      }, [input])
+      const deskWorld = state.world_defaults || importedWorld || {}
       const models = allModelOptions(modelCatalog)
       const defaultWriter = ({ story: modelSettings.narrative, screenplay: modelSettings.writer,
         breakdown: modelSettings.decompose, assets: modelSettings.assets })[stage] || modelSettings.shots || modelCatalog?.default
@@ -2607,7 +2627,7 @@ window.__ModuleLoader__.load({
           if (!/\.(?:txt|md|markdown|json)$/i.test(file.name) || file.size > 2 * 1024 * 1024) throw new Error(t("prepare.badFile"))
           const text = await file.text()
           if (/\.json$/i.test(file.name)) JSON.parse(text)
-          edit({ input: text })
+          edit({ input: text, world_defaults: undefined })
         } catch (err) { patch({ error: err.message }) } finally { patch({ busy: false }) }
       }
       const run = async () => {
@@ -2615,6 +2635,10 @@ window.__ModuleLoader__.load({
         try {
           const source = parseStageInput(input)
           const meta = { delivery_kind: "prompt_text" }
+          if (state.world_defaults || importedWorld) {
+            meta.world_defaults = cleanWorld(deskWorld)
+            meta.tone_style = meta.world_defaults.tone_style
+          }
           if (video) {
             if (!profile || !modality) throw new Error(t("workbench.needVendors"))
             Object.assign(meta, { vendors: [profile.id, ...selected.map(item => item.id)], modalities: [modality], aspect_ratio: state.aspect_ratio,
@@ -2648,11 +2672,14 @@ window.__ModuleLoader__.load({
               options(t("prepare.writer"), writer?.key || "", models.length ? models.map(item => [item.key, item.label]) : [["", selectionKey(defaultWriter) || t("ai.noModels")]], value => edit({ writer: value }))),
             h("div", { className: "fs-row" },
               h(Field, { label: t("prepare.import") }, h("input", { type: "file", accept: ".txt,.md,.markdown,.json", disabled: busy, onChange: importFile })),
-              latest?.body && h(Btn, { disabled: busy, onClick: () => edit({ input: latest.body, stage: "breakdown" }) }, t("prepare.useScript")),
-              projectShots?.length ? h(Btn, { disabled: busy, onClick: () => edit({ stage: "plan", input: JSON.stringify({ title: project.name,
+              latest?.body && h(Btn, { disabled: busy, onClick: () => edit({ input: latest.body, stage: "breakdown", world_defaults: projectWorld(project) }) }, t("prepare.useScript")),
+              project && h(Btn, { disabled: busy, onClick: () => edit({ world_defaults: projectWorld(project) }) }, t("world.import")),
+              projectShots?.length ? h(Btn, { disabled: busy, onClick: () => edit({ stage: "plan", world_defaults: projectWorld(project), input: JSON.stringify({ title: project.name,
                 shots: projectShots.map(planShotFrom), known: workbenchSeedFromProject(project).knownAssets }, null, 2) }) }, t("prepare.useShots")) : null),
             h(Field, { label: t("prepare.input") }, h("textarea", { className: "fs-textarea fs-code", rows: 10, value: input,
-              disabled: busy, "aria-label": t("prepare.input"), onChange: e => edit({ input: e.target.value }) })),
+              disabled: busy, "aria-label": t("prepare.input"), onChange: e => edit({ input: e.target.value, ...(/^\s*(?:\{|```json)/i.test(e.target.value) ? {world_defaults:undefined} : {}) }) })),
+            h(WorldPresetDatalists, { rules }),
+            h(WorldEditor, { t, scope: stage, value: deskWorld, disabled: busy, onChange: world_defaults => edit({ world_defaults }) }),
             video && (bootstrapError ? h("p", { className: "fs-error" }, bootstrapError) : !rules ? h(Spinner) : h("div", { className: "fs-form-grid" },
               options(t("prepare.video"), profile?.id || "", (rules.vendors || []).map(item => [item.id, `${item.zh || item.en} · ${item.id}`]),
                 value => edit({ vendor: value, mode: "", limit: "", compare: [] }), seconds ? `${seconds} s` : ""),
@@ -2782,7 +2809,7 @@ window.__ModuleLoader__.load({
               audio_mode: target.profile?.supports_audio === false ? "silent_for_dubbing" : stored.audio_mode || "native_sync",
               vendors: target.profile ? [target.profile.id] : [],
               modalities: target.modality ? [target.modality] : [],
-              world_defaults: stored.world_defaults || { ethnicity: "", cultural_style: "" },
+              world_defaults: projectWorld(project),
               production_findings: Array.isArray(project?.analysis_reports?.at(-1)?.constraint_preflight?.findings) ? project.analysis_reports.at(-1).constraint_preflight.findings : [],
               constraintModel: modelSettings.constraint || modelSettings.decompose || modelSettings.shots || null,
             })
@@ -2800,9 +2827,7 @@ window.__ModuleLoader__.load({
         if (!bootstrap || !project) return undefined
         const shotCount = decompositionShots(project).length
         const screenplayCount = Array.isArray(project.screenplays) ? project.screenplays.length : 0
-        const worldEth = String(project.world_defaults?.ethnicity || "")
-        const worldCul = String(project.world_defaults?.cultural_style || "")
-        const key = `${project.project_id}:${(bootstrap.data && bootstrap.data.projects ? bootstrap.data.projects.length : 0)}:${shotCount}:${screenplayCount}:${worldEth}:${worldCul}`
+        const key = `${project.project_id}:${(bootstrap.data && bootstrap.data.projects ? bootstrap.data.projects.length : 0)}:${shotCount}:${screenplayCount}:${JSON.stringify(projectWorld(project))}`
         if (autoSyncRef.current === key) return undefined
         autoSyncRef.current = key
         const projects = (bootstrap.data && Array.isArray(bootstrap.data.projects)) ? bootstrap.data.projects : []
@@ -2817,18 +2842,16 @@ window.__ModuleLoader__.load({
               setProjectId(stored.id || "")
               setTitle(stored.title || "")
               setScript(seed.script || stored.script || "")
-              if (stored.meta || (seed.world_defaults && (seed.world_defaults.ethnicity || seed.world_defaults.cultural_style))) {
-                const storedWorld = stored.meta?.world_defaults
-                const effectiveWorld = (storedWorld && (storedWorld.ethnicity || storedWorld.cultural_style))
-                  ? storedWorld
-                  : seed.world_defaults
+              if (stored.meta || seed.world_defaults) {
+                const effectiveWorld = cleanWorld({ ...seed.world_defaults, ...stored.meta?.world_defaults })
                 const currentSelection = loadWorkbenchMeta().settingsProjectId === project.project_id
                 setMeta((current) => ({
                   ...current,
                   ...stored.meta,
                   ...(currentSelection ? current : {}),
                   delivery_kind: "prompt_text",
-                  ...(effectiveWorld && (effectiveWorld.ethnicity || effectiveWorld.cultural_style) ? { world_defaults: effectiveWorld } : {}),
+                  world_defaults: effectiveWorld,
+                  tone_style: effectiveWorld.tone_style || stored.meta?.tone_style || "",
                 }))
                 if (stored.meta) rememberDuration(stored.meta)
               }
@@ -2847,9 +2870,7 @@ window.__ModuleLoader__.load({
           return () => { cancelled = true }
         }
         const seed = workbenchSeedFromProject(project)
-        if (seed.world_defaults && (seed.world_defaults.ethnicity || seed.world_defaults.cultural_style)) {
-          setMeta((current) => ({ ...(current || {}), world_defaults: seed.world_defaults }))
-        }
+        setMeta(current => ({ ...current, world_defaults: seed.world_defaults, tone_style: seed.world_defaults.tone_style }))
         if (!seed.script && seed.planShots.length === 0) return undefined
         setTitle(seed.title)
         setScript(seed.script)
@@ -2902,6 +2923,8 @@ window.__ModuleLoader__.load({
       }
       const payloadMeta = (sourceMeta = meta) => ({
         ...(sourceMeta || {}),
+        world_defaults: cleanWorld(sourceMeta.world_defaults),
+        tone_style: sourceMeta.world_defaults?.tone_style?.trim() || sourceMeta.tone_style || "",
         delivery_kind: "prompt_text",
         filmProjectId: sourceMeta.filmProjectId || project?.project_id,
         filmProjectName: sourceMeta.filmProjectName || project?.name,
@@ -2924,9 +2947,7 @@ window.__ModuleLoader__.load({
         setScript(seed.script)
         setKnownAssets(seed.knownAssets)
         setPlanShots(seed.planShots)
-        if (seed.world_defaults && (seed.world_defaults.ethnicity || seed.world_defaults.cultural_style)) {
-          setMeta((current) => ({ ...(current || {}), world_defaults: seed.world_defaults }))
-        }
+        setMeta(current => ({ ...current, world_defaults: seed.world_defaults, tone_style: seed.world_defaults.tone_style }))
         setNotices([])
         setBackfilled(false)
         notify("ok", t("workbench.synced"))
@@ -2940,7 +2961,10 @@ window.__ModuleLoader__.load({
           setTitle(stored.title || "")
           setScript(stored.script || "")
           if (stored.meta) {
-            setMeta((current) => ({ ...(current || {}), ...stored.meta, delivery_kind: "prompt_text", filmProjectId: stored.meta.filmProjectId || "" }))
+            const inherited = project && stored.meta.filmProjectId === project.project_id ? projectWorld(project) : {}
+            const world = cleanWorld({ ...inherited, ...stored.meta.world_defaults })
+            world.tone_style ||= stored.meta.tone_style || ""
+            setMeta(current => ({ ...current, ...stored.meta, world_defaults: world, tone_style: world.tone_style, delivery_kind: "prompt_text", filmProjectId: stored.meta.filmProjectId || "" }))
             rememberDuration(stored.meta)
           }
           setAssets(stored.assets || null)
@@ -3425,6 +3449,9 @@ window.__ModuleLoader__.load({
                 : null,
               topAction)),
           h("p", { className: "fs-muted" }, stageHelp),
+          h(WorldEditor, { t, scope: projectId || project?.project_id, disabled: generating, value: meta.world_defaults,
+            onChange: world_defaults => setMeta(current => ({ ...current, world_defaults, tone_style: world_defaults.tone_style || "" })) }),
+          project && h("div", { className: "fs-row" }, h(Btn, { disabled: generating, onClick: () => setMeta(current => ({ ...current, world_defaults: projectWorld(project), tone_style: projectWorld(project).tone_style })) }, t("world.import"))),
           flow,
           h("div", { className: "fs-row" },
             h("span", { className: "fs-muted" }, t("workbench.currentSelection")),
@@ -3571,29 +3598,7 @@ window.__ModuleLoader__.load({
           h(Field, { label: t("workbench.aspect") },
             selectOptions(rules.aspects, meta.aspect_ratio, (value) => setMeta({ ...meta, aspect_ratio: value }))),
           h(Field, { label: t("workbench.audio") },
-            selectOptions(rules.audioModes, meta.audio_mode, (value) => setMeta({ ...meta, audio_mode: value }))),
-          h(Field, { label: t("world.ethnicity") },
-            h("input", {
-              className: "fs-input",
-              list: "fs-ethnicity-presets",
-              value: meta.world_defaults?.ethnicity || "",
-              placeholder: t("world.ethnicityPlaceholder"),
-              onChange: (event) => setMeta({
-                ...meta,
-                world_defaults: { ...(meta.world_defaults || {}), ethnicity: event.target.value },
-              }),
-            })),
-          h(Field, { label: t("world.culturalStyle") },
-            h("input", {
-              className: "fs-input",
-              list: "fs-cultural-style-presets",
-              value: meta.world_defaults?.cultural_style || "",
-              placeholder: t("world.culturalStylePlaceholder"),
-              onChange: (event) => setMeta({
-                ...meta,
-                world_defaults: { ...(meta.world_defaults || {}), cultural_style: event.target.value },
-              }),
-            }))),
+            selectOptions(rules.audioModes, meta.audio_mode, (value) => setMeta({ ...meta, audio_mode: value })))),
         h("details", { className: "fs-details" },
           h("summary", null, t("workbench.advanced")),
           h("span", { className: "fs-section-label" }, t("workbench.vendors")),
@@ -4264,6 +4269,7 @@ window.__ModuleLoader__.load({
         setScores(null)
         try {
           const started = await startAiJob("score", {
+            world_defaults: projectWorld(project),
             title: latest.title,
             body: latest.body,
             criteria: criteria.trim() || undefined,
@@ -4296,7 +4302,7 @@ window.__ModuleLoader__.load({
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
             narrative: project?.narrative_design || null,
-            world_defaults: project?.world_defaults || undefined,
+            world_defaults: projectWorld(project),
             model: optimizeSelection,
             requirement: requirement.trim(),
             opinions,
@@ -4330,7 +4336,7 @@ window.__ModuleLoader__.load({
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
             narrative: project?.narrative_design || null,
-            world_defaults: project?.world_defaults || undefined,
+            world_defaults: projectWorld(project),
             model: writerSelection,
             review: scores || undefined,
             doctor: optimized || undefined,
@@ -4786,6 +4792,7 @@ window.__ModuleLoader__.load({
       }
 
       return h("div", { className: "fs-col" },
+        h("p", { className: "fs-muted" }, t("world.appearanceHint")),
         rows.length === 0
           ? h(Empty, null, t("cast.empty"))
           : h("div", { className: "fs-grid" }, rows.map((item, index) => {
@@ -4892,13 +4899,11 @@ window.__ModuleLoader__.load({
 
     function CastSection({ studio }) {
       const { t, project, request, busy, refresh } = studio
-      const [worldEthnicity, setWorldEthnicity] = useState("")
-      const [worldCulturalStyle, setWorldCulturalStyle] = useState("")
+      const [castWorld, setCastWorld] = useState(() => projectWorld(project))
       const projectId = project ? project.project_id : ""
       useEffect(() => {
-        setWorldEthnicity(String(project?.world_defaults?.ethnicity || ""))
-        setWorldCulturalStyle(String(project?.world_defaults?.cultural_style || ""))
-      }, [projectId, project?.world_defaults?.ethnicity, project?.world_defaults?.cultural_style])
+        setCastWorld(projectWorld(project))
+      }, [projectId, JSON.stringify(projectWorld(project))])
 
       if (!project) return h(Empty, null, t("selectProjectFirst"))
       const characters = project.characters || []
@@ -4912,7 +4917,7 @@ window.__ModuleLoader__.load({
           "save-world-defaults",
           "film_update_project",
           { project_id: project.project_id },
-          { world_defaults: { ethnicity: worldEthnicity.trim(), cultural_style: worldCulturalStyle.trim() } },
+          { world_defaults: cleanWorld(castWorld) },
           t("world.saved"),
         )
         if (result.ok) await refresh({ silent: true })
@@ -4929,23 +4934,7 @@ window.__ModuleLoader__.load({
             onClick: saveWorldDefaults,
           }, busy === "save-world-defaults" ? t("saving") : t("world.save")),
         },
-        h("div", { className: "fs-form-grid" },
-          h(Field, { label: t("world.ethnicity") },
-            h("input", {
-              className: "fs-input",
-              list: "fs-ethnicity-presets",
-              value: worldEthnicity,
-              placeholder: t("world.ethnicityPlaceholder"),
-              onChange: (event) => setWorldEthnicity(event.target.value),
-            })),
-          h(Field, { label: t("world.culturalStyle") },
-            h("input", {
-              className: "fs-input",
-              list: "fs-cultural-style-presets",
-              value: worldCulturalStyle,
-              placeholder: t("world.culturalStylePlaceholder"),
-              onChange: (event) => setWorldCulturalStyle(event.target.value),
-            })))),
+        h(WorldEditor, { t, scope: projectId, value: castWorld, onChange: setCastWorld, disabled: busy === "save-world-defaults" })),
         h(Card, {
           title: `${t("cast.characters")} · ${t("cast.count", { count: characters.length })}`,
           actions: h(Btn, {
@@ -4960,7 +4949,7 @@ window.__ModuleLoader__.load({
         h(CharacterProfileEditor, {
           studio,
           characters,
-          worldDefaults: { ethnicity: worldEthnicity.trim(), cultural_style: worldCulturalStyle.trim() },
+          worldDefaults: cleanWorld(castWorld),
         })),
 
         h(Card, {
@@ -6409,6 +6398,7 @@ window.__ModuleLoader__.load({
       const [constraintDecisionNote, setConstraintDecisionNote] = useState("")
       const [busy, setBusy] = useState("")
       const [updating, setUpdating] = useState(false)
+      const [manualUpdate, setManualUpdate] = useState(null)
       const [confirmModal, setConfirmModal] = useState(null)
       const [notice, setNotice] = useState(null)
       const [loading, setLoading] = useState(true)
@@ -6726,10 +6716,16 @@ window.__ModuleLoader__.load({
         ? `${t("update.versionRunning", { version: hostRunningVer })}${versionStale ? t("update.versionDiskSuffix", { diskVersion: diskVer }) : ""}`
         : t("update.versionHostPending")
 
+      const describeInstall = info => info ? t('update.source', {kind:t(`update.kind.${info.kind}`),ref:info.ref,update:info.update}) : ''
+      const showCurrent = version => notify('ok', t('update.upToDate', {version:version || diskVer || runningVer}))
       const requestPluginUpdate = async () => {
+        setManualUpdate(null)
         setUpdating(true)
         try {
-          const plan = await apiCreateUpdatePlan()
+          // A cached web bundle is not proof of the installed version.
+          const plan = await apiCreateUpdatePlan(diskVer || hostRunningVer)
+          if (plan.upToDate) return showCurrent(plan.currentVersion)
+          if (plan.manual) return setManualUpdate(plan)
           const profiles = (plan.profiles || []).map((item) => `${item.name} (v${item.currentVersion})`).join(", ")
           const planDetails = t("update.planDetails", {
             version: plan.version || "fixed commit",
@@ -6739,19 +6735,21 @@ window.__ModuleLoader__.load({
           })
           setConfirmModal({
             title: t("update.confirmTitle"),
-            prompt: `${t("update.confirmPrompt")}\n\n${planDetails}`,
+            prompt: `${t("update.confirmPrompt")}\n${describeInstall(plan.installation)}\n${planDetails}`,
             confirmText: t("update.confirmAction"),
             onConfirm: async () => {
               setUpdating(true)
               notify("ok", t("update.inProgress"))
               try {
                 const res = await apiUpdatePlugin(plan.planId)
+                if (res?.upToDate) return showCurrent(res.currentVersion)
                 const first = res && Array.isArray(res.results) ? res.results[0] : null
                 const ver = first && first.updatedVersion ? ` (v${first.updatedVersion})` : ""
                 const commit = first && first.commit ? ` [${String(first.commit).slice(0, 7)}]` : ""
                 notify("ok", t("update.success", { ver, commit }), { reload: true })
                 void refresh({ silent: true })
               } catch (error) {
+                if (error?.code === 'UPDATE_UP_TO_DATE') return showCurrent()
                 notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
               } finally {
                 setUpdating(false)
@@ -6760,7 +6758,7 @@ window.__ModuleLoader__.load({
           })
         } catch (error) {
           if (error && error.code === "UPDATE_UP_TO_DATE") {
-            notify("ok", t("update.upToDate", { version: runningVer }))
+            showCurrent()
             void refresh({ silent: true })
           } else {
             notify("error", t("update.failed", { message: error && error.message ? error.message : String(error) }))
@@ -6823,6 +6821,16 @@ window.__ModuleLoader__.load({
               ? h("div", { className: "fs-notice", "data-kind": "error" },
                 h("span", null, `${t("gatewayMissing")} — ${t("gatewayMissingHint")}`))
               : null,
+            manualUpdate && h('div', {className:'fs-card',role:'status',style:{overflowWrap:'anywhere'}},
+              h('p',null,describeInstall(manualUpdate.installation)),
+              h('p',null,t(`update.reason.${manualUpdate.installation.blocked}`)),
+              h('p',null,t('update.manual',{current:manualUpdate.currentVersion,version:manualUpdate.version})),
+              h('input',{className:'fs-input',readOnly:true,value:manualUpdate.targetSpec,'aria-label':t('update.copy'),onFocus:e=>e.target.select()}),
+              h(Btn,{onClick:async()=>{
+                try { await navigator.clipboard.writeText(manualUpdate.targetSpec); notify('ok',t('update.copied')) }
+                catch { notify('error',t('update.copyFailed')) }
+              }},t('update.copy')),
+              h(Btn,{onClick:()=>setManualUpdate(null)},t('cancel'))),
             h(Notice, { notice, onClose: dismissNotice, t })),
           project && (tab === "projects" || tab === "system")
             ? h("div", { className: "fs-wrap" }, h(PipelineBar, { studio }))

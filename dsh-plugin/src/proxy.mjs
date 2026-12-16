@@ -13,10 +13,8 @@
 import { callGateway, callGatewayRaw, findTool, toolCatalog, timeoutForTool } from "./gateway-client.mjs"
 import {
   createManagedPluginUpdatePlan,
-  createPluginUpdatePlan,
   DEFAULT_UPDATE_REPO,
   executeManagedPluginUpdate,
-  executePluginUpdate,
   readPluginVersion,
   resolveLatestUpdate,
 } from "./updater.mjs"
@@ -132,12 +130,8 @@ export function createProxyHandler({
   updatePlugin,
   createUpdatePlan,
 } = {}) {
-  const planUpdate = createUpdatePlan || (pluginManager ? createManagedPluginUpdatePlan : createPluginUpdatePlan)
-  const applyUpdate = updatePlugin || (pluginManager
-    ? options => options.plan?.hostManaged
-      ? executeManagedPluginUpdate({ ...options, pluginManager })
-      : executePluginUpdate(options)
-    : executePluginUpdate)
+  const planUpdate = createUpdatePlan || createManagedPluginUpdatePlan
+  const applyUpdate = updatePlugin || executeManagedPluginUpdate
   const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const options = {
     allowRemote: config.allowRemoteGateway === true,
@@ -268,7 +262,7 @@ export function createProxyHandler({
     const planId = typeof payload.planId === "string" ? payload.planId : ""
     const plan = pendingUpdatePlans.get(planId)
     pendingUpdatePlans.delete(planId)
-    if (!plan) {
+    if (!plan || plan.expiresAt <= Date.now()) {
       fail(res, 409, "UPDATE_PLAN_NOT_FOUND", "该更新计划已用过或已过期，请重新检查版本并确认。")
       return
     }
@@ -298,7 +292,7 @@ export function createProxyHandler({
             const now = Date.now()
             for (const [id, plan] of pendingUpdatePlans) if (plan.expiresAt <= now) pendingUpdatePlans.delete(id)
             const plan = await planUpdate({ repoSpec: config.updateRepo || "", fetchImpl, pluginManager })
-            pendingUpdatePlans.set(plan.id, plan)
+            if (plan.id && !plan.summary?.upToDate && !plan.summary?.manual) pendingUpdatePlans.set(plan.id, plan)
             while (pendingUpdatePlans.size > 8) pendingUpdatePlans.delete(pendingUpdatePlans.keys().next().value)
             json(res, 200, { ok: true, result: plan.summary })
           } catch (error) {
@@ -369,12 +363,8 @@ export function createPluginUpdateFetchHandler({
   updatePlugin,
   now = Date.now,
 } = {}) {
-  const planUpdate = createUpdatePlan || (pluginManager ? createManagedPluginUpdatePlan : createPluginUpdatePlan)
-  const applyUpdate = updatePlugin || (pluginManager
-    ? options => options.plan?.hostManaged
-      ? executeManagedPluginUpdate({ ...options, pluginManager })
-      : executePluginUpdate(options)
-    : executePluginUpdate)
+  const planUpdate = createUpdatePlan || createManagedPluginUpdatePlan
+  const applyUpdate = updatePlugin || executeManagedPluginUpdate
   const pendingUpdatePlans = new Map()
   const headers = {
     "content-type": "application/json; charset=utf-8",
@@ -393,7 +383,7 @@ export function createPluginUpdateFetchHandler({
           if (plan.expiresAt <= timestamp) pendingUpdatePlans.delete(id)
         }
         const plan = await planUpdate({ repoSpec: config.updateRepo || "", fetchImpl, pluginManager })
-        pendingUpdatePlans.set(plan.id, plan)
+        if (plan.id && !plan.summary?.upToDate && !plan.summary?.manual) pendingUpdatePlans.set(plan.id, plan)
         while (pendingUpdatePlans.size > 8) pendingUpdatePlans.delete(pendingUpdatePlans.keys().next().value)
         return respond(200, { ok: true, result: plan.summary })
       } catch (error) {

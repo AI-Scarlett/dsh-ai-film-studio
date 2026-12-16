@@ -3,9 +3,13 @@ import assert from "node:assert/strict"
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, win32 as win32Path } from "node:path"
+import { createPluginUpdateFetchHandler } from '../src/proxy.mjs'
+import { createClientTransport } from '../client-src/client-transport.mjs'
 
 import {
   DEFAULT_UPDATE_REPO,
+  createManagedPluginUpdatePlan,
+  executeManagedPluginUpdate,
   createPluginUpdatePlan,
   resolvePinnedUpdateSpec,
   resolveLatestUpdate,
@@ -17,6 +21,77 @@ import {
 } from "../src/updater.mjs"
 
 const PINNED_SHA = "0123456789abcdef0123456789abcdef01234567"
+const priorSHA = 'a'.repeat(40)
+function managed(overrides={}) {
+  const bundle={name:'dsh-ai-film-studio',installed:true,availability:'profile',official:false,removable:true,enabled:true,
+    version:'0.12.0',source:`git+ssh://git@github.com/AI-Scarlett/dsh-ai-film-studio.git#${priorSHA}`,update:'git',...overrides}
+  const calls=[]
+  const pluginManager={async listBundles(){return [{...bundle}]},async updateBundle(name,version,opts){
+    calls.push(opts); Object.assign(bundle,{version,source:opts.spec});return {step:'install',result:{version,application:'restart-required'}}
+  }}
+  return {bundle,calls,pluginManager,fetchImpl:updateFetch({tag_name:'v0.13.0'})}
+}
+
+test('same 0.13.0 has no target, modal or executable plan even on a tag or read-only profile',async()=>{
+  for(const overrides of [{},{source:`${DEFAULT_UPDATE_REPO}#v0.13.0`,update:undefined},{source:'C:\\private\\local',removable:false}]) {
+    const state=managed({...overrides,version:'0.13.0'})
+    const handler=createPluginUpdateFetchHandler({...state,config:{}})
+    const reply=await (await handler(new Request('https://localhost/update'))).json()
+    assert.equal(reply.ok,true);assert.equal(reply.result.upToDate,true)
+    for(const key of ['planId','version','commit','targetSpec','manual']) assert.ok(!(key in reply.result))
+    assert.deepEqual(state.calls,[])
+  }
+  const old={ok:true,result:{planId:'legacy',version:'0.13.0',currentVersion:'0.13.0'}}
+  const client=createClientTransport({fetchImpl:async()=>Response.json(old)})
+  const checked=await client.apiCreateUpdatePlan('0.13.0')
+  assert.equal(checked.upToDate,true);assert.equal(checked.planId,undefined);assert.equal(checked.version,undefined)
+  for(const version of ['0.13','v0.13.0']) {
+    const state=managed({version,source:'file:C:\\local'})
+    const plan=await createManagedPluginUpdatePlan(state)
+    assert.equal(plan.summary.upToDate,true);assert.equal(plan.id,undefined)
+    assert.equal((await resolveLatestUpdate({...state,currentVersion:version})).available,false)
+  }
+})
+
+test('tag, Windows local path, unsupported manager and invalid origins get precise read-only diagnostics',async()=>{
+  for(const [source,update,reason] of [[`${DEFAULT_UPDATE_REPO}#v0.12.0`,undefined,'tag'],['file:C:\\private\\film',undefined,'local'],['C:\\private\\film',undefined,'local'],['\\\\server\\private\\film',undefined,'local'],[`${DEFAULT_UPDATE_REPO}#${priorSHA}`,undefined,'notGit'],[`${DEFAULT_UPDATE_REPO}#${priorSHA}&path:private`,'git','unknown'],[`${DEFAULT_UPDATE_REPO}#%FF`,'git','unknown'],['https://github.com/other/private#v0.12.0','git','unknown']]) {
+    const state=managed({source,update})
+    const plan=await createManagedPluginUpdatePlan(state)
+    assert.equal(plan.id,undefined);assert.equal(plan.summary.manual,true);assert.equal(plan.summary.installation.blocked,reason)
+    assert.equal(plan.summary.targetSpec,`${DEFAULT_UPDATE_REPO}#${PINNED_SHA}`)
+    assert.doesNotMatch(JSON.stringify(plan),/private/);assert.deepEqual(state.calls,[])
+  }
+})
+
+test('old managed plan sees newly installed target before dispatch; cannot replay',async()=>{
+  const state=managed(), handler=createPluginUpdateFetchHandler({...state,config:{}})
+  const get=await (await handler(new Request('https://localhost/update'))).json()
+  assert.ok(get.result.planId)
+  const post=()=>handler(new Request('https://localhost/update',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirm:true,planId:get.result.planId})}))
+  Object.assign(state.bundle,{version:'0.13.0',source:DEFAULT_UPDATE_REPO+'#v0.13.0',update:undefined})
+  const res=await (await post()).json();assert.equal(res.result.upToDate,true);assert.equal(res.result.targetSpec,undefined)
+  assert.equal((await post()).status,409);assert.deepEqual(state.calls,[])
+})
+
+test('managed update verifies commit, version and manager restoration without retry',async()=>{
+  for (const source of [`git+https://github.com/AI-Scarlett/dsh-ai-film-studio.git#${priorSHA}`,`git@github.com:AI-Scarlett/dsh-ai-film-studio.git#${priorSHA}`,`${DEFAULT_UPDATE_REPO}#${priorSHA}&path:/`]) {
+    const state=managed({source}),plan=await createManagedPluginUpdatePlan(state)
+    const result=await executeManagedPluginUpdate({...state,plan})
+    assert.equal(result.success,true);assert.equal(result.results[0].restartRequired,true);assert.equal(state.calls.length,1)
+  }
+  for(const outcome of ['wrongCommit','restored','failedRestore','interrupted']) {
+    const state=managed(),plan=await createManagedPluginUpdatePlan(state)
+    state.pluginManager.updateBundle=async()=>{
+      state.calls.push(outcome)
+      if(outcome==='wrongCommit'){state.bundle.version='0.13.0';return {step:'install',result:{application:'applied'}}}
+      if(outcome==='interrupted'){state.bundle.installed=false;throw new Error('private')}
+      if(outcome==='failedRestore')state.bundle.installed=false
+      return {step:'install',result:{application:'failed'},restore:{application:'applied'}}
+    }
+    await assert.rejects(()=>executeManagedPluginUpdate({...state,plan}),e=>e.code===(outcome==='restored'?'DSH_MANAGER_OPERATION_FAILED':'UPDATE_RECOVERY_REQUIRED') && !e.message.includes('private'))
+    assert.equal(state.calls.length,1)
+  }
+})
 const updateFetch = (release) => async (url) => ({
   ok: true,
   json: async () => String(url).includes("/commits/") ? { sha: PINNED_SHA } : release,
@@ -278,12 +353,10 @@ test("executePluginUpdate pins and installs the latest stable release", async ()
   }
 })
 
-test("default auto-update repairs a floating legacy Profile spec even when the release package version is already current", async () => {
+test("legacy same-version installs are not rewritten even when floating", async () => {
   const dir = mkdtempSync(join(tmpdir(), "film-studio-legacy-update-"))
   try {
-    const desktop = join(dir, "profiles", "desktop")
-    const { packageDir } = prepareProfile(dir, "desktop", "0.10.21", DEFAULT_UPDATE_REPO)
-    const cliBin = prepareDshCli(dir)
+    prepareProfile(dir, "desktop", "0.10.21", DEFAULT_UPDATE_REPO)
     const calls = []
     const result = await executePluginUpdate({
       dshHome: dir,
@@ -291,18 +364,10 @@ test("default auto-update repairs a floating legacy Profile spec even when the r
       fetchImpl: updateFetch({ tag_name: "v0.10.21", draft: false, prerelease: false }),
       env: {},
       resourcesPath: "",
-      execFileImpl: (command, args, _opts, callback) => {
-        calls.push({ command, args })
-        writeFileSync(join(packageDir, "package.json"), JSON.stringify({ version: "0.10.21" }))
-        writeFileSync(join(desktop, "pnpm-lock.yaml"), `dsh-ai-film-studio@https://codeload.github.com/AI-Scarlett/dsh-ai-film-studio/tar.gz/${PINNED_SHA}:\n`)
-        callback(null, "Done", "")
-      },
+      execFileImpl: () => { calls.push('unexpected'); throw new Error('unexpected write') },
     })
-    assert.equal(calls.length, 1)
-    assert.equal(calls[0].command, cliBin)
-    assert.deepEqual(calls[0].args, ["plugin", "--profile", "desktop", "add", `${DEFAULT_UPDATE_REPO}#v0.10.21`])
-    assert.equal(result.success, true)
-    assert.equal(result.release.version, "0.10.21")
+    assert.deepEqual(calls, [])
+    assert.deepEqual(result,{upToDate:true,currentVersion:'0.10.21'})
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 

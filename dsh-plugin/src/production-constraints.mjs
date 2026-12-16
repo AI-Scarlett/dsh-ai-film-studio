@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { formatWorldDefaultsBrief } from "./character-profile.mjs"
+import { resolveWorldLock, worldConflicts } from './world-lock.mjs'
 import { shotsFingerprint } from "./audit-status.mjs"
 
 const MAX_AUDIT_TEXT = 48_000
@@ -75,6 +76,10 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
   const contextEntries = referencedEntries.map((entry) => ({ searchable: textOf(entry) })).filter((item) => item.searchable)
   const garmentSource = contextEntries.map((item) => item.searchable).join("\n")
   const findings = []
+  for (const {claim,evidence} of worldConflicts(text,context)) {
+    findings.push({id:stableId(stage,'world_lock',evidence),stage,category:'world_lock',severity:'blocker',claim,evidence,
+      suggestion:'核对项目年代、技术条件与禁用物品；有明确的架空或跨时代设定时，先核对其适用范围。', source:'state-machine',confidence:'deterministic'})
+  }
   const counts=scriptCounts(stage==='screenplay'?source:context.screenplay?.body || '',stateTables.prop_locks)
   const countIssues=[...counts.errors,...lockShots(context.shots,stateTables.prop_locks).flatMap(s=>s.quantity_errors)]
   for(const evidence of new Set(countIssues)) findings.push({id:stableId(stage,'prop_lock',evidence),stage,category:'prop_lock',severity:'blocker',claim:'物品数量不连续',evidence,suggestion:'核对物品数量与增减事件，区分总数和可见数。',source:'state-machine',confidence:'deterministic'})
@@ -245,7 +250,7 @@ function normalizeModelFindings(raw, stage, text, deterministic, { model = null,
 
 function auditPrompt({ stage, text, context, deterministic }) {
   const compactContext = {
-    world_defaults: context?.world_defaults || {},
+    world_defaults: resolveWorldLock(context),
     synopsis: String(context?.synopsis || context?.brief || ""),
     characters: (context?.characters || []),
     costumes: (context?.costumes || []),
@@ -283,7 +288,7 @@ export async function auditProductionArtifact({ bridge, stage, text, context = {
       project_id:context.project_id,
       selection: chosen,
       system: `你是影视制作流程的连续性与逻辑审校员。只审核，不改写。生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。所有 finding.evidence 必须是当前产物的逐字连续引用。没有证据的不输出。重点：服装状态、道具交接、环境锁、相邻镜起止状态。`,
-      prompt: `${context?.world_defaults ? `【世界观默认族裔与文化服饰基调】${formatWorldDefaultsBrief(context.world_defaults)}\n` : ""}${auditPrompt({ stage: validStage, text: content, context, deterministic })}`,
+      prompt: `【世界观默认族裔与文化服饰基调】${formatWorldDefaultsBrief(context) || '待确认，勿臆测'}\n${auditPrompt({ stage: validStage, text: content, context, deterministic })}`,
       signal,
       maxTokens: 4096,
       label: `生产约束检查 · ${validStage}`,

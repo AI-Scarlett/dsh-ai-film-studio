@@ -72,6 +72,7 @@ function lockedContent(text, shot, segment, lang, assets) {
 }
 
 import {countErrors} from '../prop-counts.mjs'
+import {checkWorldRewrite} from './visual-world.mjs'
 export function validateRewrittenPrompt({text,segment={},capability={},dialect,modality,shot=segment,assets={}}={}) {
   const value = String(text ?? '').trim()
   if (!value) return {ok:false,errors:['改写结果为空']}
@@ -82,5 +83,6 @@ export function validateRewrittenPrompt({text,segment={},capability={},dialect,m
   const lint = lintCompiledPrompt(value,shot,{lang:d.lang})
   const errors = [...new Set([...format.errors,...lint.errors,...forbiddenBody(value.replace(quoted,'')),...lockedContent(value,shot,segment,d.lang,assets)])]
   errors.push(...countErrors(value,segment.prop_counts || shot.prop_counts,d.lang))
+  errors.push(...checkWorldRewrite(value,segment.world_defaults || shot.world_defaults,d.lang))
   return {ok:!errors.length,errors,format_check:format,prompt_lint:lint,prompt_measure:measure}
 }

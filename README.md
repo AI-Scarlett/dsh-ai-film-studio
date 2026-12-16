@@ -6,6 +6,10 @@
 
 新项目默认 **16:9 · Seedance 2.5 · 参考生视频**。请先准备并绑定参考素材；如要纯文本生成，请明确选择文生视频。人物三视图白底，场景和道具四视图。物品总数与可见数分开核对，剧情增减须登记原因。
 
+### 世界观与视觉基准
+
+在项目中填写年代、国家、地域、文化、科技、建筑、交通、道具、服装、光源、影调和禁用项。角色个人设定优先于默认族裔与服饰；不从国籍推断外貌。未指定的内容可留空。故事年代不决定摄影年代，架空题材可自定技术规则。穿帮检查只覆盖已登记的禁用词和部分有明确年份的技术，不替代人工审校。
+
 ### 独立生产
 
 从「独立生产」选择完整故事、文学剧本、拆解、片段规划、资产或提示词。粘贴正文或导入 TXT、Markdown、JSON，无须把外部资料冒充已审批项目。用 JSON 保留镜号、来源、道具状态与模型变体，用 Markdown 复制正文。独立任务不自动写入项目，请在离开前下载结果。切换模型后由原分镜重新计算片段，不覆盖原稿。正式制作包仍需在项目中完成审批。远程 Python Gateway 的项目导出只保存快照；提示词包由工作台的 Host 文本编译器导出。
@@ -14,11 +18,11 @@
 
 可用 `film_prepare_materials`，参数为 `stage`（`story` / `screenplay` / `breakdown` / `plan` / `assets` / `prompts`）、`input`（正文或上一步 JSON）、`meta`（如 `{"vendors":["seedance25@vercel-gateway"],"modalities":["ref_video"],"aspect_ratio":"16:9"}`），可选 `selection`、`polish`。见[案例依据](docs/vendor-data-sources.md)与[不同模型的原样输出](docs/vendor-prompt-examples.md)。运行 `npm run test:vendors` 做文本回归，不渲染视频。
 
-**最新版本：0.13.0** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.13.0) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.13.0/dsh-ai-film-studio-0.13.0.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.13.0/dsh-ai-film-studio-0.13.0.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.13.0/release/0.13.0/manifest.json) · MIT License
+**最新版本：0.14.0** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.14.0) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.14.0/dsh-ai-film-studio-0.14.0.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.14.0/dsh-ai-film-studio-0.14.0.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.14.0/release/0.14.0/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：**0.13.0 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.13.0 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.14.0 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.14.0 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

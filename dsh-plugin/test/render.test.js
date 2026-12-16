@@ -165,6 +165,10 @@ function gatewayResult(tool, state) {
 
 function createFetch(state) {
   return async function fetch(url, init) {
+    if (state.updateReply && String(url).endsWith('/api/dsh-ai-film-studio/update')) {
+      state.updateRequests.push(init.method || 'GET')
+      return Response.json({ok:true,result:state.updateReply})
+    }
     if (String(url).includes("/film-studio/api/comfy")) {
       return {
         ok: true,
@@ -556,6 +560,26 @@ function translate(key, params) {
   return key
 }
 
+test('update button never asks to confirm 0.13.0 to 0.13.0, and manual migration offers a copyable SHA',async()=>{
+  const spec='github:AI-Scarlett/dsh-ai-film-studio#'+'a'.repeat(40)
+  const state={calls:[],updateRequests:[],updateReply:{currentVersion:'0.13.0',version:'0.13.0',planId:'must-not-apply'}}
+  const harness=createHarness(translate)
+  const plugin=loadBundle(state).factory(()=>harness.React)
+  plugin.apply({locale:{bind:()=>key=>key,register:()=>()=>{}},effect:f=>{f();return ()=>{}},slots:{inject:(_,f)=>{f();return ()=>{}},register:(o,c)=>{if(o.name==='main')harness.setPage(c);return ()=>{}}}})
+  harness.render();await settle();harness.render();await settle()
+  const click=async()=>{
+    const button=findNodes(harness.render(),n=>n.tag==='button' && collectText(n).join('')==='update.button')[0]
+    assert.ok(button);await button.props.onClick();await settle();return harness.render()
+  }
+  const current=collectText(await click()).join(' ')
+  assert.match(current,/update\.upToDate/);assert.doesNotMatch(current,/update\.confirmAction|update\.failed|update\.manual/)
+  state.updateReply={currentVersion:'0.13.0',version:'0.14.0',manual:true,targetSpec:spec,installation:{kind:'tag',ref:'v0.13.0',blocked:'tag',update:'none'}}
+  const manual=await click()
+  assert.ok(findNodes(manual,n=>n.tag==='input' && n.props.value===spec && n.props.readOnly).length)
+  assert.match(collectText(manual).join(' '),/update\.copy/)
+  assert.deepEqual(state.updateRequests,['GET','GET'])
+})
+
 test("the workbench renders every tab against recorded gateway data", async () => {
   const harness = createHarness(translate)
   const state = { calls: [] }
@@ -631,20 +655,37 @@ test("the workbench renders every tab against recorded gateway data", async () =
     if (expected === "projects") {
       assert.match(body, /projects\.(newTitle|continueTitle)/, "the project story card is rendered")
       assert.match(body, /ai\.synopsis/, "the synopsis field is rendered")
+      assert.match(body, /world\.pending/)
+      for (const key of ['exact_era','country','region','culture','technology','architecture','transport','costume','props','lighting','tone_style','forbidden_items','ethnicity','culturalStyle']) {
+        assert.ok(findNodes(tree, node => node.props?.['aria-label'] === `world.${key}`).length, `world setting: ${key}`)
+      }
     }
     if (expected === "prepare") {
       const input = findNodes(tree, node => node.props?.["aria-label"] === "prepare.input")[0]
       input.props.onChange({ target: { value: "一句话创意" } })
       tree = harness.render()
+      const setting = key => findNodes(tree, node => node.props?.['aria-label'] === `world.${key}`)[0]
+      setting('exact_era').props.onChange({target:{value:' 1998年冬 '}})
+      tree = harness.render()
+      setting('tone_style').props.onChange({target:{value:'现代摄影，冷色夜景'}})
+      tree = harness.render()
+      findNodes(tree, node => node.tag === 'button' && collectText(node).join('') === 'world.check')[0].props.onClick()
+      tree = harness.render()
+      assert.equal(setting('exact_era').props.value, '1998年冬')
+      assert.match(collectText(tree).join(' '), /world\.checked/)
       await findNodes(tree, node => node.tag === "button" && collectText(node).join("") === "prepare.run")[0].props.onClick()
       assert.equal(state.prepared.stage, "story")
       assert.equal(state.prepared.meta.delivery_kind, "prompt_text")
+      assert.equal(state.prepared.meta.world_defaults.exact_era, '1998年冬')
+      assert.equal(state.prepared.meta.world_defaults.ethnicity, '')
+      assert.equal(state.prepared.meta.tone_style, '现代摄影，冷色夜景')
       assert.equal(state.prepared.input, "一句话创意")
       assert.equal(state.prepared.selection.model, "m1")
       tree = harness.render()
       findNodes(tree, node => node.tag === "button" && collectText(node).join("").startsWith("prepare.next"))[0].props.onClick()
       tree = harness.render()
       assert.equal(findNodes(tree, node => node.props?.["aria-label"] === "prepare.stage")[0].props.value, "screenplay")
+      assert.equal(setting('exact_era').props.value, '1998年冬')
       assert.equal(JSON.parse(findNodes(tree, node => node.props?.["aria-label"] === "prepare.input")[0].props.value).body, "从前有个村庄")
     }
     if (expected === "extract") {
@@ -655,9 +696,12 @@ test("the workbench renders every tab against recorded gateway data", async () =
     }
     if (expected === "cast") {
       assert.match(body, /黑色手机/, "items from the analysis are rendered")
+      assert.match(body, /world\.appearanceHint/)
+      assert.ok(findNodes(tree, node => node.props?.['aria-label'] === 'world.forbidden_items').length)
     }
     if (expected === "wbShots") {
       assert.match(body, /已保存分镜/, "a saved storyboard project is listed")
+      assert.ok(findNodes(tree, node => node.props?.['aria-label'] === 'world.tone_style').length)
     }
     if (expected === "learning") {
       assert.match(body, /learning\.hint/, "the feed-learning tab explains itself")

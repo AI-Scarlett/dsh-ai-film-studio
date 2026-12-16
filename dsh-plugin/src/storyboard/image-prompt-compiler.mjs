@@ -1,5 +1,7 @@
 import { assetSheet } from './asset-sheet.mjs'
 import {countText,lockShots} from '../prop-counts.mjs'
+import {resolveWorldLock} from '../world-lock.mjs'
+import {visualContext,visualIssues} from './visual-world.mjs'
 const text = value => typeof value === 'string' ? value.trim() : ''
 const strings = value => (Array.isArray(value) ? value : [value]).map(text).filter(Boolean)
 const unique = values => [...new Set(values.filter(Boolean))]
@@ -79,6 +81,7 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
   const refs = unique([shot.scene_id, ...strings(shot.character_ids), ...strings(shot.prop_ids), ...strings(shot.refs), ...(Array.isArray(shot.subjects) ? shot.subjects.map(row => row?.asset_id) : [])].map(idOf))
   const task = compileImagePrompt({
     prompt_id: `${shot.shot_id || shot.id || 'shot'}_${boundary}_frame`, subject: context, scene,
+    world_defaults:shot.world_defaults, character_ids:shot.character_ids, prop_ids:shot.prop_ids, prop_counts:shot.prop_counts,
     action: detail, description:countText(shot,english?'en':'zh',boundary), composition: [shot.shot_size, shot.angle, shot.composition].map(resolve).filter(Boolean).join(english ? ', ' : '，'),
     lighting: resolve(shot.lighting || shot.global_env_lock?.lighting || shot.global_env_lock?.key_light_direction || shot.global_env_lock),
     style: resolve(shot.tone_style || options.toneStyle || shot.visual_style),
@@ -115,6 +118,7 @@ export function compileImagePrompt(input = {}, options = {}) {
   const model = clean(options.imageModel || options.image_model || input.image_model || input.target_model) || '通用'
   const aspect = text(options.aspect || input.aspect_ratio) || '16:9'
   const kind = mode === 'keyframe' ? mode : input.kind || input.asset_kind || 'asset'
+  const lock=resolveWorldLock(options.world_defaults,input.world_defaults,input.era_env_lock)
   const refs = unique(strings(input.reference_asset_ids || input.refs).map(idOf))
   const anchors = strings(input.visual_anchors || input.anchors).map(usable).filter(Boolean)
   const action = usable(input.action || input.action_process)
@@ -134,6 +138,12 @@ export function compileImagePrompt(input = {}, options = {}) {
   const zhDetails = mode === 'keyframe' || anchors.length || usable(input.description)
   const zhParts = zhBody ? [zhBody, ...anchors.filter(a=>!zhBody.includes(a)), usable(input.style)] : hasChinese && zhDetails ? source : []
   const enParts = enBody ? [enBody, ...anchors.filter(a=>!han.test(a)&&!enBody.includes(a)), !han.test(input.style) && usable(input.style)] : !hasChinese ? source : []
+  missing.push(...visualIssues(lock,...source,base,en))
+  for(const [parts,isEnglish] of [[zhParts,false],[enParts,true]]) {
+    if(!parts.length) continue
+    const context=visualContext(kind,lock,input,isEnglish,parts.join(' '))
+    if(context) parts.push(context)
+  }
   const zh = !missing.length && zhParts.length ? renderImage(zhParts,model,kind,aspect,false,refs.length) : ''
   const english = !missing.length && enParts.length ? renderImage(enParts,model,kind,aspect,true,refs.length) : ''
   if (!missing.length && (!zh || !english)) warnings.push(zh ? '缺少独立英文稿，未伪造翻译' : '缺少独立中文稿，未伪造翻译')
@@ -143,7 +153,7 @@ export function compileImagePrompt(input = {}, options = {}) {
     prompt_id: String(input.prompt_id || input.asset_id || input.shot_id || ''), mode, kind, target_model:model,
     status: missing.length ? 'blocked' : 'draft', source_asset_ids: refs, inherited_locks: strings(input.locked_fields || input.visual_locks),
     aspect_ratio: aspect, prompt, prompt_zh:zh, prompt_en:english,
-    ...(mode === 'asset' ? assetSheet(kind,input).fields : {negative_prompt: unique(['text, subtitles, watermark, logo, split screen, collage', ...strings(input.negative_constraints || input.negative_prompt).map(usable)]).join(', ')}),
+    ...(mode === 'asset' ? assetSheet(kind,{...input,world_defaults:lock}).fields : {negative_prompt: unique(['text, subtitles, watermark, logo, split screen, collage',lock.forbidden_items, ...strings(input.negative_constraints || input.negative_prompt).map(usable)]).join(', ')}),
     missing, warnings,
   }
 }

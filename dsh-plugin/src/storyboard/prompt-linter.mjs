@@ -26,11 +26,12 @@ export const SPEED_ZH = Object.freeze({
 
 export const DIALOGUE_MODES = Object.freeze(["on_screen", "voice_over", "none"])
 
-export const DEFAULT_TONE_STYLE_ZH = "中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）"
-export const DEFAULT_TONE_STYLE_EN = "Chinese realist cinematic style, warm yet cool afternoon natural light, shallow depth of field, nostalgic film texture with subtle grain and no over-smoothed beauty filter"
+export const DEFAULT_TONE_STYLE_ZH = "依照场景实际光源与时段，保持色彩、明暗和材质连续"
+export const DEFAULT_TONE_STYLE_EN = "Consistent color, contrast and materials under the established scene lighting and time of day"
 
 export function resolveToneStyle(shot = {}, { lang = "zh", toneStyle = "" } = {}) {
   const explicit = [
+    shot?.world_defaults?.tone_style,
     shot?.tone_style,
     shot?.visual_tone_style,
     shot?.["影调风格"],
@@ -41,6 +42,10 @@ export function resolveToneStyle(shot = {}, { lang = "zh", toneStyle = "" } = {}
     .find(Boolean) || ""
   if (explicit) {
     return explicit.replace(/^影调风格[：:]\s*/u, "").replace(/[。.\s]+$/u, "")
+  }
+  const light=shot?.world_defaults?.lighting || shot?.lighting
+  if(typeof light==='string' && light.trim() && light.length<=80 && !/[。.!?！?\n]/u.test(light) && (lang==='zh' || !/\p{Script=Han}/u.test(light))) {
+    return lang==='zh' ? `沿用${light}，保持色彩与材质连续` : `Consistent color and materials under ${light}`
   }
   return lang === "zh" ? DEFAULT_TONE_STYLE_ZH : DEFAULT_TONE_STYLE_EN
 }

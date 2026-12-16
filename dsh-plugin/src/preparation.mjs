@@ -1,4 +1,5 @@
 import {countText} from './prop-counts.mjs'
+import {resolveWorldLock} from './world-lock.mjs'
 import {referenceMode} from './storyboard/modalities.mjs'
 /** Standalone text production. No project mutations, media paths, uploads or approval inheritance. */
 import { writeCompleteStory, writeScreenplay, decomposeScreenplay, normalizeSelection } from './ai.mjs'
@@ -115,6 +116,8 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
   const source=inputOf(input)
   if (!source || typeof source!=='object') throw bad('无效的上游数据')
   const meta={...source.meta,...request.meta,delivery_kind:'prompt_text',useLockedAssets:false}
+  meta.world_defaults=resolveWorldLock(request.meta?.world_defaults,request.world_defaults,source.world_defaults,source.meta?.world_defaults,source.era_env_lock,source.story_development?.bible?.era_env_lock,source.bible?.era_env_lock)
+  meta.tone_style=meta.world_defaults.tone_style || meta.tone_style
   meta.aspect_ratio ||= '16:9'
   if(!list(meta.vendors).length) meta.vendors=[meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway']
   const selection=normalizeSelection(request.selection || request.model) || bridge?.current?.()
@@ -123,7 +126,7 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
   const base={stage,title,status:'draft',review_status:'needs_review',meta,issues:[]}
   if(stage==='story'||stage==='screenplay') {
     if(!body) throw bad('上游正文不能为空')
-    const args={title,model:selection,signal,genre:meta.genre,duration:meta.duration,requirement:meta.requirement}
+    const args={title,model:selection,signal,world_defaults:meta.world_defaults,genre:meta.genre,duration:meta.duration,requirement:meta.requirement}
     const result=stage==='story'?await writeCompleteStory(bridge,{...args,synopsis:body}):await writeScreenplay(bridge,{...args,story:body,synopsis:body})
     return {...base,...result,markdown:`# ${result.title || title}\n\n${result.body}`}
   }
@@ -131,11 +134,11 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
   if(choices.length===1) meta.modalities=[choices[0].modality]
   if(stage==='breakdown') {
     if(choices.length!==1) throw bad('拆解时先选一个模型与模态；再用片段规划进行多模型对比。')
-    const document=await decomposeScreenplay(bridge,{body,title,model:selection,signal,external_draft:true,vendors:[choices[0].vendor],modalities:[choices[0].modality],duration_budget:meta.duration_budget || 'auto',duration_max:meta.duration_max,style:meta.style,genres:meta.genres,aspect_ratio:meta.aspect_ratio,audio_mode:meta.audio_mode})
+    const document=await decomposeScreenplay(bridge,{body,title,world_defaults:meta.world_defaults,model:selection,signal,external_draft:true,vendors:[choices[0].vendor],modalities:[choices[0].modality],duration_budget:meta.duration_budget || 'auto',duration_max:meta.duration_max,style:meta.style,genres:meta.genres,aspect_ratio:meta.aspect_ratio,audio_mode:meta.audio_mode})
     return {...base,...document,stage,meta,title,body:JSON.stringify(document.shots,null,2),markdown:`# ${title} · ${choices[0].vendor}\n\n${boardSource(document.shots).split('\n').join('\n\n')}`}
   }
   const rows=source.source_shots || source.shots || source.planShots
-  const original=Array.isArray(rows)?validateRows(rows):await parseBoard(bridge,selection,body,signal)
+  const original=(Array.isArray(rows)?validateRows(rows):await parseBoard(bridge,selection,body,signal)).map(s=>({...s,world_defaults:resolveWorldLock(meta.world_defaults,s.world_defaults)}))
   const plans=choices.map(choice=>({...choice,...planClips(original,{...choice,assets:source.assets,duration_max:meta.duration_max})}))
   const shared={...base,source_shots:original,shots:original,assets:source.assets || {},known:source.known || inventory(source,original)}
   if(stage==='plan') return {...shared,shots:plans[0].shots,variants:plans.map(({profile,...v})=>v),body:JSON.stringify(plans[0].shots,null,2),markdown:plans.map(planText).join('\n\n')}
@@ -164,7 +167,7 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
   }
   if(stage==='assets') {
     const tasks=buildPreproductionAssets({shots:original,assets,meta})
-    return {...shared,assets,issues:[...issues,...tasks.issues],status:issues.length?'blocked':'draft',preproduction:tasks,body:JSON.stringify(assets,null,2),markdown:`# ${title} · 前置资料\n\n${renderPreproductionAssets(tasks)}`}
+    return {...shared,assets,issues:[...issues,...tasks.issues],status:issues.length || tasks.issues.some(i=>i.severity==='blocker')?'blocked':'draft',preproduction:tasks,body:JSON.stringify(assets,null,2),markdown:`# ${title} · 前置资料\n\n${renderPreproductionAssets(tasks)}`}
   }
   const variants=[]
   for(const plan of plans) {

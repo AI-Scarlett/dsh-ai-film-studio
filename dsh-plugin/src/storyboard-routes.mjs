@@ -136,7 +136,9 @@ function planSceneTitles(plan) {
  *   screenplay breakdown; a non-empty `planShots` is a fixed shot list the shot
  *   stage must fill instead of re-breaking the script.
  */
+import {resolveWorldLock} from './world-lock.mjs'
 export async function generateStoryboard({
+  readProject,
   bridge,
   store,
   rules,
@@ -160,6 +162,10 @@ export async function generateStoryboard({
     throw httpError(`剧本 ${text.length} 字，超过单次上限 ${maxScriptChars} 字，请分场次生成`, "SCRIPT_TOO_LONG", 413)
   }
   meta = {...meta,aspect_ratio:meta.aspect_ratio || '16:9'}
+  const filmId=meta.filmProjectId || meta.projectId || meta.project_id
+  const saved=filmId && typeof readProject==='function' ? await readProject(filmId) : null
+  meta.world_defaults=resolveWorldLock(meta.world_defaults,saved?.world_defaults,saved?.story_development?.bible?.era_env_lock,meta.era_env_lock)
+  meta.tone_style=meta.world_defaults.tone_style || meta.tone_style
   if(!meta.vendors?.length) meta.vendors=[meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway']
   const axes = resolveAxes(rules, meta)
   if(!meta.modalities?.length) meta.modalities=axes.modalities
@@ -1006,6 +1012,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         }
         try {
           const runGeneration = () => generateStoryboard({
+            readProject,
             bridge,
             store,
             rules,

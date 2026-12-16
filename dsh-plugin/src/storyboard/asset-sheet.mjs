@@ -1,3 +1,4 @@
+import {enrichVisual} from './visual-world.mjs'
 const sheets = {
   character: {
     views: ['front','side','back'],
@@ -24,7 +25,7 @@ const sheets = {
 
 export function assetSheet(kind, input = {}) {
   const rule = sheets[String(kind).replace(/s$/, '')] || sheets.character
-  const custom = [input.negative_constraints || input.negative_prompt, input.negative_prompt_en].flat().filter(Boolean)
+  const custom = [input.negative_constraints || input.negative_prompt, input.negative_prompt_en, input.world_defaults?.forbidden_items].flat().filter(Boolean)
   function negative(english) {
     const base = english ? `${rule.negEn}, text, watermark, logo` : `${rule.neg}, 文字, 水印, 台标`
     const extras = custom.flatMap(s => String(s).split(/[,，、;；]/)).map(s => s.trim()).filter(s => s &&
@@ -38,7 +39,7 @@ export function assetSheet(kind, input = {}) {
     const clean = String(value).replace(spec, '')
     const normalized = rule===sheets.character && !english ? clean.replace(/人物三视图白底|人物白底三视图|纯白底(?:（#FFFFFF）)?(?:人物)?(?:全身)?三视图/gu,'') : clean
     const body = normalized.replace(/单一?角度|单视图|单幅参考图|半身|胸上|(?:中性)?(?:白灰色?|浅灰色?|灰色|棋盘格|中性)(?:无缝)?(?:背景|底)|single[- ]view|one view only|chest-up|(?:on a )?(?:(?:light )?gr[ae]y|neutral|checkerboard)(?: seamless)? background/gi, '').replace(/^[，,。 .；;]+/, '')
-    return spec + (english ? '. ' : '。') + body
+    return enrichVisual(spec + (english ? '. ' : '。') + body,kind,input.world_defaults,input,english)
   }
   const fields = { background_mode:'white', views:[...rule.views], negative_prompt:negative(false), negative_prompt_en:negative(true) }
   return {apply, fields, prompts:{...fields, prompt:apply(input.prompt), prompt_en:apply(input.prompt_en,true)}}

@@ -14,6 +14,8 @@ import { assembleBody, dialogueContent, forbiddenBody, resolver } from "./prompt
 import { finalizePromptText } from '../exporters/final-prompt.mjs'
 import {lockShots,countText,countErrors} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
+import {projectWorld,visualContext,visualIssues} from './visual-world.mjs'
+import {resolveWorldLock} from '../world-lock.mjs'
 import { rewriteFingerprint,validateRewrittenPrompt } from './prompt-integrity.mjs'
 import { arbitrateGlobalStyle, lintCompiledPrompt } from "./prompt-linter.mjs"
 import { deriveReferenceRole } from "./reference-policy.mjs"
@@ -108,6 +110,7 @@ export function compileShotPrompt(shot, {
   globalStyle = "",
   toneStyle = "",
   prevShot = null,
+  world_defaults,
 } = {}) {
   if (!vendor && deliveryKind==='prompt_text') vendor=shot?.selected_vendor_profile || 'seedance25@vercel-gateway'
   if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
@@ -116,6 +119,8 @@ export function compileShotPrompt(shot, {
   const warnings = []
   const errors = []
   shot = {...shot}
+  const lock=resolveWorldLock(world_defaults,shot.world_defaults,shot.era_env_lock)
+  if(Object.values(lock).some(Boolean)) shot.world_defaults=lock
   if (deliveryKind==='prompt_text' && !shot.ai_mode) shot.ai_mode=normalizeModality(modality)
   for (const key of ["subjects","actions","action_phases","prop_ids","character_ids","reference_images","reference_assets","reference_videos","reference_audios","refs","cast","prop_states"]) {
     if (shot[key] == null) continue
@@ -301,6 +306,8 @@ export function compileShotPrompt(shot, {
   if(!shot.prop_counts?.length) shot=lockShots([shot],assets.props)[0]
   errors.push(...(shot.quantity_errors || []))
   if(shot.prop_counts.length) tail.unshift(countText(shot,lang))
+  const worldLine=visualContext('video',lock,shot,lang==='en',body)
+  if(worldLine) tail.unshift(worldLine)
   const h3 = capability.prompt_template==='h3_six_section'
   const sourceText = h3 ? body.replace(/^summary: /mu,()=>`summary: ${stylePrefix ? stylePrefix+'。' : ''}`).replace(/^retention_analysis: (.*)$/mu,(_,locks)=>`retention_analysis: ${[locks,...tail].join('。')}`) : [stylePrefix,body,...tail].filter(Boolean).join(language?.separator || "。")
   let compiledPrompt = sourceText.trim()
@@ -335,6 +342,7 @@ export function compileShotPrompt(shot, {
   if (/字幕浮现|片尾字幕|根据真实事件改编/u.test(sourceText) && !String(shot?.text_in_frame || "").trim()) errors.push("on-screen text requires a registered text_in_frame field")
   const lintResult = lintCompiledPrompt(compiledPrompt,shot,{lang})
   errors.push(...countErrors(compiledPrompt,shot.prop_counts,lang))
+  errors.push(...visualIssues(lock,shot.action,shot.image_description,compiledPrompt))
   errors.push(...forbiddenBody(compiledPrompt),...lintResult.errors)
   warnings.push(...lintResult.warnings,...(finalized?.format_check.warnings || []))
   errors.push(...checkIntentPreservation(shot,compiledPrompt,assets,lang))
@@ -439,6 +447,7 @@ export function compileShotPrompt(shot, {
     channel:capability.channel,verified_at:capability.verified_at,deliverable:capability.deliverable,
     compiled_prompt: deliverablePrompt,
     prop_counts: shot.prop_counts,
+    world_defaults: shot.world_defaults,
     prompt: deliverablePrompt,
     compiled_parameters: {
       ...deliverableRequest,
@@ -513,7 +522,8 @@ export function compileCachedShot(shot, options = {}) {
     source_hash:contentHash(shot),
     previous_hash:contentHash(options.prevShot || null),
     global_style:options.globalStyle || '',
-    finalizer_version:3,
+    finalizer_version:4,
+    world_defaults:options.world_defaults || null,
     shot_review_status: String(shot?.review_status || ""),
     shot_stale: Boolean(shot?.stale || shot?.invalidated_at),
     vendor_profile_id: String(options.vendor || ""),
@@ -555,6 +565,7 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
   if(!vendor && options.deliveryKind==='prompt_text') vendor=project?.meta?.vendors?.[0] || project?.shots?.[0]?.selected_vendor_profile || 'seedance25@vercel-gateway'
   if (!String(vendor || "").trim()) throw Object.assign(new Error("编译前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
   const modalityFallback = options.modality === undefined || options.modality === null ? "" : options.modality
+  const world_defaults=resolveWorldLock(options.world_defaults,projectWorld(project))
   const normalizedList = (project?.shots || []).map((source) => {
     const nested = !source.field_sources && source?.parameters?.storyboard && typeof source.parameters.storyboard === "object"
       ? source.parameters.storyboard
@@ -580,6 +591,7 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
     const prevShot = idx > 0 ? normalizedList[idx - 1] : null
     const shotToneStyle = String(shot?.tone_style || shot?.["影调风格"] || projectToneStyle || "").trim()
     const compiled = compileCachedShot(shot, {
+    world_defaults,
     vendor,
     modality,
     prevShot,

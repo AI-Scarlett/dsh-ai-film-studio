@@ -257,8 +257,9 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
   assert.match(compiled.compiled_prompt, new RegExp(`影调风格：${customTone.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`))
 
   const fallbackCompiled = compileShotPrompt(zhShot({ tone_style: "" }), { vendor: zhVendor, modality: "t2v", assets: zhAssets })
-  assert.equal(fallbackCompiled.tone_style, DEFAULT_TONE_STYLE_ZH)
-  assert.match(fallbackCompiled.compiled_prompt, /影调风格：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜）/)
+  assert.ok(fallbackCompiled.tone_style===DEFAULT_TONE_STYLE_ZH || fallbackCompiled.tone_style.includes(zhShot().lighting))
+  assert.match(fallbackCompiled.compiled_prompt, /影调风格：.+连续/)
+  assert.doesNotMatch(fallbackCompiled.tone_style,/午后自然光|怀旧胶片/)
 
   // Project-level tone_style must flow into every compiled shot even when shot2 omits shot.tone_style
   const scriptTone = "中国现实主义夜间电影质感，雨后湿润路面反光，强烈冷暖光影对比，35mm 胶片颗粒感"

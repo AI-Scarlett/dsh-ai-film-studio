@@ -148,19 +148,15 @@ function cleanText(value) {
   return String(value ?? "").trim()
 }
 
-/** Normalize project-level `{ ethnicity, cultural_style }` defaults. */
+import { resolveWorldLock, WORLD_FIELDS } from './world-lock.mjs'
+/** Normalize project defaults while preserving the shape of legacy projects. */
 export function normalizeWorldDefaults(raw) {
-  if (!raw || typeof raw !== "object") return { ethnicity: "", cultural_style: "" }
-  const source = raw.world_defaults && typeof raw.world_defaults === "object" ? raw.world_defaults : raw
-  return {
-    ethnicity: cleanText(source.ethnicity ?? source.default_ethnicity ?? source.race),
-    cultural_style: cleanText(source.cultural_style ?? source.default_cultural_style ?? source.costume_style),
-  }
+  return resolveWorldLock(raw)
 }
 
 export function hasWorldDefaults(worldDefaults) {
   const normalized = normalizeWorldDefaults(worldDefaults)
-  return Boolean(normalized.ethnicity || normalized.cultural_style)
+  return Object.values(normalized).some(Boolean)
 }
 
 /** Resolve one character's effective biological ethnicity and cultural attire style. */
@@ -225,16 +221,16 @@ export function culturalStyleAttireHint(culturalStyle) {
 /** Format project-level defaults for LLM prompt injection. */
 export function formatWorldDefaultsBrief(worldDefaults) {
   const defaults = normalizeWorldDefaults(worldDefaults)
-  if (!defaults.ethnicity && !defaults.cultural_style) return ""
-  const parts = []
+  if (!Object.values(defaults).some(Boolean)) return ""
+  const parts = Object.entries(WORLD_FIELDS).filter(([key])=>defaults[key] && !['ethnicity','cultural_style'].includes(key))
+    .map(([key,label])=>`${label}：${defaults[key]}`)
   if (defaults.ethnicity) {
-    const hint = ethnicityVisualHint(defaults.ethnicity)
-    parts.push(`默认生物族裔/物种：${defaults.ethnicity}${hint ? `（参考骨相/肤色锚点：${hint}）` : ""}`)
+    parts.push(`默认生物族裔/物种：${defaults.ethnicity}（参考骨相/肤色锚点只取自已确认的人物档案或参考图，不从族裔推断）`)
   }
   if (defaults.cultural_style) {
-    const attireHint = culturalStyleAttireHint(defaults.cultural_style)
-    parts.push(`默认地域文化/时代服饰体系：${defaults.cultural_style}${attireHint ? `（参考服饰体系：${attireHint}）` : ""}`)
+    parts.push(`默认地域文化/时代服饰体系：${defaults.cultural_style}（参考服饰体系服从角色身份和年代，不按族裔套用）`)
   }
+  parts.push('仅继承与本镜有关的可见事实；人物个别设定优先，国籍、地域与族裔相互独立。摄影美学不等同于故事年代，无依据的内容标待确认，不要推测。')
   return parts.join("；")
 }
 

@@ -19,6 +19,7 @@ import { homedir } from "node:os"
 import { join, resolve, relative, isAbsolute } from "node:path"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { normalizeWorldDefaults } from "./character-profile.mjs"
+import { resolveWorldLock, worldIssues, WORLD_FIELDS } from './world-lock.mjs'
 import { openProjectDb, saveProjectRecord, listArtifacts, normalizeProjectAssets, listGenerationFeedback } from "./project-db.mjs"
 import { writeProductionPack } from "./exporters/production-pack.mjs"
 import { SHOT_REVIEW_ISSUES, repairHintForReviewIssue } from "./storyboard/shot-contract.mjs"
@@ -351,7 +352,7 @@ export function createLocalBackend(config = {}) {
         brief: String(body?.brief ?? ""),
         narrative_design: null,
         story_development: null,
-        world_defaults: normalizeWorldDefaults(body?.world_defaults ?? body),
+        world_defaults: normalizeWorldDefaults(body),
         owner: null,
         status: "draft",
         stage: "created",
@@ -428,12 +429,14 @@ export function createLocalBackend(config = {}) {
         if (!body.narrative || typeof body.narrative !== "object") throw localError("invalid_payload", "narrative must be an object", 400)
         project.narrative_design = body.narrative
       }
-      if (body?.world_defaults !== undefined || body?.default_ethnicity !== undefined || body?.default_cultural_style !== undefined) {
-        if (body?.world_defaults !== undefined && (!body.world_defaults || typeof body.world_defaults !== "object")) {
+      if (body?.world_defaults !== undefined || body?.default_ethnicity !== undefined || body?.default_cultural_style !== undefined || body?.era_env_lock || Object.keys(WORLD_FIELDS).some(k=>typeof body?.[k]==='string')) {
+        if (body?.world_defaults !== undefined && (!body.world_defaults || typeof body.world_defaults !== "object" || Array.isArray(body.world_defaults))) {
           throw localError("invalid_payload", "world_defaults must be an object", 400)
         }
         project.world_defaults = normalizeWorldDefaults({
           ...(project.world_defaults || {}),
+          ...Object.fromEntries(Object.entries(resolveWorldLock(body.era_env_lock)).filter(([,v])=>v)),
+          ...Object.fromEntries(Object.keys(WORLD_FIELDS).filter(k=>typeof body[k]==='string').map(k=>[k,body[k]])),
           ...(body?.world_defaults || {}),
           ...(body?.default_ethnicity !== undefined ? { ethnicity: body.default_ethnicity } : {}),
           ...(body?.default_cultural_style !== undefined ? { cultural_style: body.default_cultural_style } : {}),
@@ -456,6 +459,9 @@ export function createLocalBackend(config = {}) {
       if (skippedReview) project.events.push({ event: "screenplay_review_skipped", at: now(), details: { reason: skippedReview.reason, screenplay_version: latest.version } })
       if (!body || typeof body !== "object") throw localError("invalid_payload", "analysis document is required", 400)
       const document = clone(body)
+      document.world_defaults = resolveWorldLock(project,latest,document)
+      const worldErrors=worldIssues([document.shots,document.scenes,document.items],document.world_defaults)
+      if(worldErrors.length) throw localError('world_lock_conflict',worldErrors.join('；'),409)
       const eventFailures = Array.isArray(document.coverage_failures)
         ? document.coverage_failures
         : Array.isArray(document.event_coverage?.failures) ? document.event_coverage.failures : []
@@ -480,6 +486,7 @@ export function createLocalBackend(config = {}) {
           normalizeImportedShotDurations(item)
           item.shot_id = item.shot_id || newId("decomp")
           item.source = "decomposition"
+          item.world_defaults = clone(document.world_defaults)
           item.screenplay_version = latest.version
           item.status = item.status || "draft"
           project.shots.push(item)
@@ -499,6 +506,7 @@ export function createLocalBackend(config = {}) {
       }
       const item = {
         screenplay_id: newId("screenplay"),
+        world_defaults: resolveWorldLock(project,body),
         version: (current?.version || 0) + 1,
         title: String(body?.title || "未命名剧本"),
         body: String(body?.body || ""),

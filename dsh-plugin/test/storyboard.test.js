@@ -493,7 +493,8 @@ test("each storyboard stage has its own fixed persona", () => {
   const shots = buildShotsPrompt({ rules, meta: meta(), learned: [], scene, assets: emptyAssets, maxShots: 6 })
   assert.match(shots.system, /分镜导演/)
   assert.match(shots.system, /导演台四要素/)
-  assert.match(shots.prompt, /35mm/)
+  assert.match(shots.prompt, /遵守项目影调与场景光源/)
+  assert.doesNotMatch(shots.prompt, /午后自然光|画面默认写实电影/)
   const plan = buildPlannedShotsPrompt({ rules, meta: meta(), learned: [], assets: emptyAssets, plan: [] })
   assert.match(plan.system, /分镜 Shot IR 执行师/)
   const redraw = buildShotRedrawPrompt({
@@ -821,7 +822,7 @@ test("storyboard engine separates biological ethnicity and cultural attire acros
     known,
   })
   assert.match(assetReq.system, /生物族裔与文化服饰分离规范/)
-  assert.match(assetReq.prompt, /项目默认族裔与文化服饰基调/)
+  assert.match(assetReq.prompt, /项目世界观与角色默认设定/)
   assert.match(assetReq.prompt, /char｜林晚｜族裔=东亚裔 \/ 黄种人｜文化服饰=现代都市商务/)
   assert.match(assetReq.prompt, /char｜塔里克｜族裔=中东 \/ 阿拉伯裔｜文化服饰=现代都市商务/)
   assert.match(assetReq.prompt, /"ethnicity"/)

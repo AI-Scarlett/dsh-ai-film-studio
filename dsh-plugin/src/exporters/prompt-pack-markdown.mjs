@@ -1,4 +1,6 @@
 import { assetSheet } from '../storyboard/asset-sheet.mjs'
+import {projectWorld,visualIssues} from '../storyboard/visual-world.mjs'
+import {resolveWorldLock,WORLD_FIELDS} from '../world-lock.mjs'
 /**
  * Structured prompt-pack builder & human-ready Markdown renderer aligned with the
  * final 《项目名》_分镜提示词包.md delivery format:
@@ -60,13 +62,15 @@ function mergeNegativeIntoAssetPrompt(promptText, negativeText, lang = "zh") {
   return `${trimEndPunct(base)}. Avoid: ${trimEndPunct(neg)}.`
 }
 
-function normalizeAssetEntry(item = {}, kind = "characters") {
+function normalizeAssetEntry(item = {}, kind = "characters",world_defaults,errors) {
   const id = cleanStr(item.id || item.asset_id || item.character_id || item.scene_id || item.prop_id)
   const name = cleanStr(item.name || item.display_name || id || "未命名")
-  const rejected = item.status === 'rejected' || item.prompt_quality?.valid === false
+  const conflicts=visualIssues(world_defaults,item.prompt_zh,item.prompt,item.prompt_en,item.english_prompt)
+  errors.push(...conflicts.map(e=>`${name}：${e}`))
+  const rejected = conflicts.length>0 || item.status === 'rejected' || item.prompt_quality?.valid === false
   const rawPromptZh = rejected ? '' : cleanStr(item.prompt_zh || item.prompt)
   const rawPromptEn = rejected ? '' : cleanStr(item.prompt_en || item.english_prompt)
-  const {apply, fields} = assetSheet(kind, item)
+  const {apply, fields} = assetSheet(kind, {...item,world_defaults})
   const negativePrompt = fields.negative_prompt
   const promptZh = mergeNegativeIntoAssetPrompt(apply(rawPromptZh), negativePrompt, "zh")
   const promptEn = mergeNegativeIntoAssetPrompt(apply(rawPromptEn,true), fields.negative_prompt_en, "en")
@@ -170,25 +174,26 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
   const meta = pack.meta || pack.storyboard_meta || {}
   const prompts = pack.prompts ?? boardPrompts(pack, options, meta)
   const genre = cleanStr(options.genre || meta.genre_label || (Array.isArray(meta.genres) ? meta.genres.join(" / ") : "") || "写实剧情")
-  const visualTone = cleanStr(options.visualTone || meta.visual_tone || "写实电影、35mm 胶片质感、自然光")
-  const projectToneStyle = cleanStr(options.toneStyle || meta.tone_style || pack.project?.tone_style || pack.project?.["影调风格"] || "")
+  const world_defaults=resolveWorldLock(options.world_defaults,projectWorld(pack.project),projectWorld(pack))
+  const projectToneStyle = cleanStr(world_defaults.tone_style || options.toneStyle || meta.tone_style || pack.project?.tone_style || pack.project?.["影调风格"] || "")
   const defaultToneStyle = resolveToneStyle({ tone_style: projectToneStyle }, { lang: "zh" })
+  const visualTone = cleanStr(world_defaults.tone_style || options.visualTone || meta.visual_tone || defaultToneStyle)
   const firstPrompt = prompts[0] || {}
   const vendorProfile = cleanStr(options.vendor || firstPrompt.vendor_id || firstPrompt.vendor || pack.vendor_selection?.vendor_id || "未指定厂商")
   const aspectRatio = cleanStr(options.aspect || firstPrompt.compiled_parameters?.aspect_ratio || meta.aspect_ratio || "16:9")
   const audioMode = cleanStr(options.audioMode || meta.audio_mode || "native_sync")
-  const preproduction = buildPreproductionAssets({shots: pack.shots || [], assets: pack.assets || {}, meta: {...meta, aspect_ratio: aspectRatio, tone_style: defaultToneStyle, audio_mode: audioMode}})
+  const preproduction = buildPreproductionAssets({shots: pack.shots || [], assets: pack.assets || {}, meta: {...meta, world_defaults, aspect_ratio: aspectRatio, tone_style: defaultToneStyle, audio_mode: audioMode}})
 
+  const errors = []
   const assets = {
-    characters: (pack.assets?.characters || []).map((item) => normalizeAssetEntry(item, "characters")),
-    scenes: (pack.assets?.scenes || []).map((item) => normalizeAssetEntry(item, "scenes")),
-    props: (pack.assets?.props || []).map((item) => normalizeAssetEntry(item, "props")),
+    characters: (pack.assets?.characters || []).map((item) => normalizeAssetEntry(item, "characters",world_defaults,errors)),
+    scenes: (pack.assets?.scenes || []).map((item) => normalizeAssetEntry(item, "scenes",world_defaults,errors)),
+    props: (pack.assets?.props || []).map((item) => normalizeAssetEntry(item, "props",world_defaults,errors)),
   }
   const assetIndex = buildAssetIndex(pack.assets || assets)
 
   const shots = pack.shots || []
   const shotIndexes = new Map(shots.map((shot, index) => [cleanId(shot.shot_id || shot.id), index]))
-  const errors = []
   if (shotIndexes.size !== shots.length || shotIndexes.has("")) errors.push("镜头编号为空或重复")
   if (!shots.length || !prompts.length) errors.push("没有可交付的镜头或目标模型")
   if (meta.partial || meta.asset_quality_failures?.length) errors.push("上游分镜或资产尚未生成完整")
@@ -223,6 +228,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
     const { compiled_prompt: compiledPrompt, prompt_dialect: dialect, reference_list: referenceList, frame_continuity: frameContinuity, tone_style: toneStyle } = final
     const fingerprint = createHash("sha256").update(compiledPrompt).digest("hex")
     const issues = [...(item.errors || []), ...(item.format_check?.errors || [])]
+    issues.push(...visualIssues(world_defaults,compiledPrompt))
     // API payloads use the vendor's request syntax, not the manual insertion grammar.
     if (item.delivery_kind !== "api_request_package") issues.push(...final.format_check.errors)
     if (!compiledPrompt || item.status !== "success" || item.format_check?.ok === false) issues.push("正文编译或格式校验未通过")
@@ -342,6 +348,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
     scope: pack.delivery_gate ? "production" : "preproduction",
     header: {
       generator: "film-studio",
+      world_defaults,
       genre,
       visual_tone: visualTone,
       tone_style: defaultToneStyle,
@@ -382,6 +389,9 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   lines.push("")
   lines.push(`> 由 ${structured.header.generator} 生成。题材：${structured.header.genre}。视觉基调：${structured.header.visual_tone}。`)
   lines.push(`> 影调风格：${structured.header.tone_style}。`)
+  const world=structured.header.world_defaults || {}
+  const settings=Object.entries(WORLD_FIELDS).filter(([k])=>world[k] && k!=='tone_style').map(([k,label])=>`${label}：${world[k]}`)
+  if(settings.length) lines.push(`> 世界观设定（制作核对）：${settings.join('；')}。`)
   lines.push(`> 视频厂商档案：${structured.header.vendor_profile}，画幅 ${structured.header.aspect_ratio}。`)
   for (const constraint of structured.vendor_constraints || []) {
     lines.push(`> 厂商提示词约束（${constraint.vendor_id} / ${constraint.modality}）：${constraint.summary}。`)

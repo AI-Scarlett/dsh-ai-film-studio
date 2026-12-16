@@ -15,7 +15,14 @@ import { readJsonBody } from "./proxy.mjs"
 import { authorizeOwnerRequest } from "./request-auth.mjs"
 import { estimateDialogueTiming, normalizeShotDuration } from "./storyboard/timing.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
-import { formatWorldDefaultsBrief, normalizeWorldDefaults } from "./character-profile.mjs"
+import { formatWorldDefaultsBrief } from "./character-profile.mjs"
+import { resolveWorldLock, worldIssues } from './world-lock.mjs'
+
+function worldResult(request, text) {
+  const world_defaults=resolveWorldLock(request,request.project,request.screenplay)
+  const world_errors=worldIssues(text,world_defaults)
+  return {world_defaults,world_errors,...(world_errors.length ? {delivery_blocked:true} : {})}
+}
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore, PRODUCTION_CONSTRAINTS } from "./production-constraints.mjs"
 import { completeStoryPrompt, developStory } from "./story-development.mjs"
 import { loadRules, resolveAxes } from "./storyboard/engine.mjs"
@@ -639,7 +646,7 @@ export async function optimizeScreenplay(bridge, request = {}) {
   const opinions = Array.isArray(request.opinions)
     ? request.opinions.map((item) => typeof item === "string" ? item : JSON.stringify(item)).join("\n")
     : String(request.opinions ?? "")
-  const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
+  const worldBrief = formatWorldDefaultsBrief(resolveWorldLock(request,request.project,request.screenplay))
   const prompt = `请根据以下故事概要、修改要求与评审意见，只改被点名的场次。不要输出完整剧本。
 
 【故事概要（全剧事实基线，不能改）】
@@ -692,7 +699,7 @@ ${body}`
         .flatMap((patch) => [patch.field_value, patch.value])
       const preservation = auditRewritePreservation(body, patchedBody, { allowedDialogueChanges })
       if (!preservation.ok) throw new Error(`Patch preservation audit failed: ${JSON.stringify(preservation)}`)
-      return { provider: request.model.provider, model: request.model.model, title: request.title || "未命名", body: patchedBody, changes: patches.map((patch) => `${patch.scene_id}:${patch.op}:${patch.field}`), patches, preservation, edit_mode: "scene_patch" }
+      return { ...worldResult(request,patchedBody), provider: request.model.provider, model: request.model.model, title: request.title || "未命名", body: patchedBody, changes: patches.map((patch) => `${patch.scene_id}:${patch.op}:${patch.field}`), patches, preservation, edit_mode: "scene_patch" }
     } catch (error) {
       patchError = error
     }
@@ -702,7 +709,7 @@ ${body}`
   try { payload = parseJsonLoose(fallback.text) } catch { payload = null }
   const nextBody = ensureNarrativeProjectInfo(typeof payload?.body === "string" && payload.body.trim() ? payload.body.trim() : fallback.text, request.narrative)
   const finalAudit = nextBody === fallback.text ? fallback.audit : auditRewritePreservation(body, nextBody)
-  return { provider: request.model.provider, model: request.model.model, title: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : (request.title || "未命名"), body: nextBody, changes: asList(payload?.changes), preservation: finalAudit, edit_mode: "full_rewrite_fallback", patch_error: String(patchError?.message || patchError) }
+  return { ...worldResult(request,nextBody), provider: request.model.provider, model: request.model.model, title: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : (request.title || "未命名"), body: nextBody, changes: asList(payload?.changes), preservation: finalAudit, edit_mode: "full_rewrite_fallback", patch_error: String(patchError?.message || patchError) }
 }
 
 /** Compact one review result into the writer's revision prompt. */
@@ -857,13 +864,14 @@ export async function writeCompleteStory(bridge, request = {}) {
   const selection = normalizeSelection(request.model || request.selection) || bridge.current()
   if (!selection) throw new LlmBridgeError('没有可用的故事模型', 'LLM_NO_MODEL')
   const call = { ...completeStoryPrompt(request, seed), selection, signal: request.signal, maxTokens: 16384, label: '故事概要 · 完整故事正文' }
+  call.prompt += `\n【世界设定】${formatWorldDefaultsBrief(request) || '年代与地域未指定，缺依据标待确认，不推测人物族裔。'}`
   const result = bridge.completeJson ? await bridge.completeJson(call) : parseJsonLoose(await bridge.complete(call))
   const body = typeof result?.body === 'string' ? result.body.trim() : ''
   const ending = typeof result?.ending === 'string' ? result.ending.trim() : ''
   if (!body || body === seed || /(?:未完待续|下回分解|待补充)[。…]*$/u.test(body) || (ending && !body.endsWith(ending))) {
     throw new LlmBridgeError('未生成独立完整的故事正文或结尾不一致，请重新生成', 'STORY_BODY_INCOMPLETE')
   }
-  return { title: String(request.title || result.title || '未命名故事').trim(), body, synopsis: seed,
+  return { ...worldResult(request,body), title: String(request.title || result.title || '未命名故事').trim(), body, synopsis: seed,
     status: 'draft', review_status: 'needs_review', ending_checked: Boolean(ending), provider: selection.provider, model: selection.model }
 }
 
@@ -880,6 +888,7 @@ export async function writeScreenplay(bridge, request = {}) {
   }
   if (projectId && typeof request.readProject === "function") {
     const savedProject = await request.readProject(projectId)
+    request.world_defaults = resolveWorldLock(savedProject,request)
     const savedStory = savedProject?.story_development || null
     if ((suppliedHandoff || savedStory) && String(savedStory?.status || "").toUpperCase() !== "COMPLETED") {
       throw new LlmBridgeError("项目中保存的故事开发状态尚未 COMPLETED，不能进入编剧", "STORY_DEVELOPMENT_INCOMPLETE")
@@ -906,7 +915,8 @@ export async function writeScreenplay(bridge, request = {}) {
     request.synopsis = request.story_development?.input?.logline_idea || request.story_handoff.bible?.project_setup?.logline || '以本次完整故事开发交接包为事实基线'
   }
   const title = String(request.title || storyTitle || "未命名剧本").trim() || "未命名剧本"
-  const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
+  request.world_defaults = resolveWorldLock(request,request.project,request.screenplay,request.story)
+  const worldBrief = formatWorldDefaultsBrief(request.world_defaults)
   const constraintPrefindings = detectDeterministicFindings({
     stage: "screenplay",
     text: String(request.synopsis || request.body || ""),
@@ -1025,7 +1035,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
   }
   const raw = await bridge.complete({
     selection,
-    system: (mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM) + '\n' + COUNT_RULE,
+    system: (mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM) + '\n' + COUNT_RULE + '\n在项目信息中保留已确认的年代、地域、技术条件与视觉基准，场景陈设和道具遵守时代条件；未提供且不能确定的标待确认，不要编造年份、族裔或刻板外貌。',
     prompt,
     temperature: 0.2,
     signal: request.signal,
@@ -1099,6 +1109,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     missing_modules: missingRequired(),
     quantity_errors: scriptCounts(text).errors,
     delivery_blocked: missingRequired().length > 0 || Boolean(preservation?.damage) || scriptCounts(text).errors.length > 0,
+    ...worldResult(request,text),
     preservation,
     constraint_preflight: { stage: "screenplay", findings: constraintPrefindings },
     constraint_audit: constraintPostflight,
@@ -1786,6 +1797,7 @@ export function assertScreenplayApprovedForBreakdown(project, request = {}) {
     screenplay_version: Number(latest.version),
     current_screenplay_version: Number(latest.version),
     screenplay_skip_reason: skipped?.reason || "",
+    world_defaults: resolveWorldLock(project,latest,request),
     breakdown_gate: true,
   }
 }
@@ -1853,7 +1865,8 @@ export async function decomposeScreenplay(bridge, request = {}) {
   const durationBudget = Object.hasOwn(DECOMPOSE_SHOT_RANGES, requestedBudget) ? requestedBudget : 'auto'
   const target = breakdownTarget(request, durationBudget)
   const visualEvents = Array.isArray(request.visual_events) ? request.visual_events.filter(item => item && typeof item === "object") : []
-  const worldBrief = formatWorldDefaultsBrief(normalizeWorldDefaults(request.world_defaults ?? request))
+  request={...request,world_defaults:resolveWorldLock(request,request.project,request.screenplay)}
+  const worldBrief = formatWorldDefaultsBrief(request.world_defaults)
   const languageBrief = buildLanguageBrief({
     genreIds: Array.isArray(request.genres) ? request.genres : [],
     genreNames: Array.isArray(request.genreNames) ? request.genreNames : [],
@@ -2017,6 +2030,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
     scenes: dedupeByName(merged.scenes),
   }, { title, body, target, model: `${selection.provider}/${selection.model}` })
   document.target = target
+  document.world_defaults = request.world_defaults
   if (external) {
     document.external_draft = true
     document.status = 'draft'
@@ -2061,7 +2075,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
     try {
       const repaired = await bridge.completeJson({ selection,
         system: "你是分镜覆盖修复器。只能修复现有 shots 的 event_id/event_ids、scene_id、beat_id、action、image_description、start_state、end_state 与 narrative_purpose。必须保留镜头数量、剧本原文和人物/道具 ID；不能编造未知资产或剧情。只返回 {shots:[...]}，每项包含 shot_id 与本次修复字段。",
-        prompt: `输入故事事件：\n${JSON.stringify(visualEvents)}\n\n已知资产：\n${JSON.stringify(knownAssets)}\n\n现有镜头：\n${JSON.stringify(document.shots)}\n\n覆盖失败：\n${JSON.stringify(coverageFailures)}\n\n${EVENT_AUDIT_INSTRUCTION}`,
+        prompt: `世界设定：${worldBrief || '待确认'}\n输入故事事件：\n${JSON.stringify(visualEvents)}\n\n已知资产：\n${JSON.stringify(knownAssets)}\n\n现有镜头：\n${JSON.stringify(document.shots)}\n\n覆盖失败：\n${JSON.stringify(coverageFailures)}\n\n${EVENT_AUDIT_INSTRUCTION}`,
         signal: request.signal, maxTokens: 8192, temperature: 0.1, label: "拆解 · 事件覆盖定向修复" })
       const patchRows = Array.isArray(repaired?.shots) ? repaired.shots : []
       const byId = new Map(patchRows.filter(row => row && typeof row === "object").map(row => [String(row.shot_id || row.id || ""), row]))
@@ -2078,6 +2092,8 @@ export async function decomposeScreenplay(bridge, request = {}) {
     }
   }
   document.event_coverage = { ...eventCoverage, repair_attempted: repairAttempted, failures: coverageFailures }
+  document.world_errors=worldIssues([body,document.shots,document.scenes,document.items,document.characters],document.world_defaults)
+  coverageFailures.push(...document.world_errors)
   document.coverage_failures = coverageFailures
   report({ stage: "eventCoverage", matrix: document.event_coverage, message: coverageFailures.length ? `事件覆盖仍有 ${coverageFailures.length} 项失败` : "拆解阶段事件覆盖通过" })
   if (coverageFailures.length) {
@@ -2120,6 +2136,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
     document.coverage.failures = coverageFailures
   }
   for (const shot of document.shots) if (shot.timing_warning) coverageFailures.push(`dialogue_overflow:${shot.id}`)
+  for (const shot of document.shots) shot.world_defaults={...document.world_defaults}
   if (!document.coverage.ok || coverageFailures.length || document.state_lock_errors.length) {
     document.delivery_blocked = true
     document.coverage.ok = false

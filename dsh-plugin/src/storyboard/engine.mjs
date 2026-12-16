@@ -1,3 +1,4 @@
+import {visualIssues} from './visual-world.mjs'
 import {lockShots} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
 import { assetSheet } from './asset-sheet.mjs'
@@ -255,12 +256,12 @@ export function resolveAxes(rules, meta = {}) {
   const modalities = [...new Set((Array.isArray(meta.modalities) && meta.modalities.length ? meta.modalities : [meta.modality || referenceMode(commonModes)])
     .map((id) => normalizeModality(id))
     .filter((id) => STANDARD_MODALITIES.some((item) => item.id === id)))]
-  const worldDefaults = normalizeWorldDefaults(meta?.world_defaults ?? meta)
+  const worldDefaults = normalizeWorldDefaults(meta)
   budget = { ...budget, maxActions: Math.min(durationActionLimit(budget.max), ...vendors.map(v=>v.max_actions || Infinity)),
     timeline: timelinePolicyForDuration(budget.max).mode,
     rule: budget.rule + '。按实际秒数填写连续 action_phases，6秒至少1段，8秒及以上至少2段，时间轴必须从0覆盖到末秒。' }
   return { genres, style, budget, aspect, audio, vendors, modalities, worldDefaults,
-    deliveryKind: meta.delivery_kind ?? meta.deliveryKind ?? 'prompt_text', image_model: meta.image_model, tone_style: meta.tone_style }
+    deliveryKind: meta.delivery_kind ?? meta.deliveryKind ?? 'prompt_text', image_model: meta.image_model, tone_style: worldDefaults.tone_style || meta.tone_style }
 }
 
 /** Enabled learned genes, already compressed per category by the store. */
@@ -310,7 +311,7 @@ ${genreText}
 【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
 
 ━━━━ 生物族群与文化服饰防漂移准则 ━━━━
-${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 族裔（生物 DNA：肤色、骨相轮廓、眼型瞳色、发质发色）与文化服饰（服装剪裁、面料、纹样、头饰）必须拆开控制，严禁因族裔触发刻板服饰。
+${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 角色档案（族裔与实际外貌独立记录）与文化服饰（服装剪裁、面料、纹样、头饰）必须拆开控制，严禁因族裔触发刻板服饰。
 2. 跨语种防漂移：中文厂商与英文厂商（Sora/Veo/Runway 等）提示词都必须写清简洁且具象的身份锚点（如“东亚青年男性，深灰西装” / “Middle Eastern Arab man, wheat skin, trimmed dark beard, charcoal trench coat”），禁止只写人名或空泛标签，防止英文模型默认画成白人、中文模型默认画成东亚面孔，并防止多角色同框混脸。
 3. 篇幅克制：分镜视频提示词只保留核心精简锚点（如“东亚青年男性”“阿拉伯长袍男子”），不要把整段定妆照长描述硬塞进视频提示词里。
 
@@ -335,7 +336,7 @@ ${learnedBlock(learned)}
 站位：角色@九宫格位置（左1/3、居中、右1/3、下1/3、上1/3）+ 朝向 + 状态；多角色写关系（对峙/合围/高低差）。
 角度：平视/仰拍/俯拍/过肩/主观/荷兰角/上帝视角 + 程度（如低角度仰拍15°）。
 光照：主光方向（前光/前侧45°/侧光/侧逆/逆光/顶光/底光）+ 色温氛围 + 环境光效（丁达尔/雾气/月光/火光）+ 时段。
-默认美学：写实电影、35mm 胶片质感、真实物理质感；按厂商语言表达，并始终保留厂商要求的纯净度尾句。
+影调以已确认的项目风格、场景时段与光源为准，不由故事年代推断拍摄年代；按厂商语言表达，并始终保留厂商要求的纯净度尾句。
 
 ━━━━ 六大防崩坏红线（违反即作废，必须逐条自检）━━━━
 1. 时长不超载：duration_sec 必须为秒的整数（禁止出现小数点），动作数量与台词字数严格落入轴 C 配额；动作写多了就拆镜。
@@ -518,9 +519,9 @@ export function buildAssetSystem(rules, meta, learned) {
 
 ━━━━ 生物族裔与文化服饰分离规范 ━━━━
 ${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 每个角色必须同时锁定两层：
-   - ethnicity（生物族裔/族群/物种，属于不可变 DNA）：必须具象化为肤色基调、骨骼轮廓（眉弓高低、鼻梁形态、颧骨、眼窝深浅）、眼型与瞳色、天然发色与发质，绝不能只甩一个抽象民族标签。
+   - ethnicity 只记录明确设定，未知留空。外貌锚点只取自角色描述和确认的参考图，禁止根据族裔、国家或地域推断五官。
    - cultural_style（地域文化/时代服饰体系，属于可调服化道）：决定服装剪裁、面料、纹样、头饰配饰；严禁触发刻板印象（例如现代侦探设定的阿拉伯裔穿风衣西装，赛博朋克里的东亚人穿机能风，不自动套用沙漠长袍或古装）。
-2. 定妆单图里完整锁定族裔骨相锚点与服饰体系，确保后续跨镜与跨厂商生成不变脸。
+2. 定妆三视图完整锁定角色外貌锚点与服饰体系，确保后续跨镜与跨厂商生成不变脸。
 
 ━━━━ 投喂学习基因（优先于基线偏好）━━━━
 ${learnedBlock(learned)}
@@ -556,20 +557,20 @@ ${knownEntitiesBlock(normalizeKnownAssets(known), axes.worldDefaults)}
 `
   return {
     system: `${buildAssetSystem(rules, meta, learned)}\n\n【阶段生产约束】${PRODUCTION_CONSTRAINTS}`,
-    prompt: `【阶段生产约束】只核对本阶段服装、材质和环境；发现候选问题标注 evidence 和待确认，不要无依据改事实。\n${worldBrief ? `项目服装/外貌默认：${worldBrief}\n` : ""}资产必须匹配人物档案与场景天气；拿不准的服装/状态不要补造，应在备注里标待确认。
+    prompt: `【阶段生产约束】只核对本阶段服装、材质和环境；发现候选问题标注 evidence 和待确认，不要无依据改事实。\n${worldBrief ? `项目世界观与视觉基准：${worldBrief}\n` : ""}资产必须匹配人物档案与场景天气；拿不准的服装/状态不要补造，应在备注里标待确认。
 【任务】从下面的剧本片段中抽取本段需要的视觉资产，并写出可直接用于生图的设定提示词。
 ${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置检查候选】\n${JSON.stringify(meta.production_findings)}\n不可静默删除候选中涉及的事实；证据不足则保留待确认，不要擅自编造修复。\n` : ""}
 
 【已锁定资产（跨集复用，不要重复生成）】
 ${existingBlock(existing, axes.worldDefaults)}
-${worldBrief ? `\n【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ''}${knownSection}
+${worldBrief ? `\n【项目世界观与角色默认设定】\n${worldBrief}\n` : ''}${knownSection}
 ${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
 ${languageBrief ? `【题材/画面风格基线】\n${languageBrief}\n` : ''}
 【本段剧本 · ${scene.title}】
 ${scene.text}
 
 【抽取与写法要求】
-1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，views 只写 ["front","side","back"]，不带剧情道具，必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中把族裔特征具象化（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
+1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，views 只写 ["front","side","back"]，不带剧情道具，必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中只基于档案描述个人特征（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
 2. 场景：纯白底四视图，正面、左侧、右侧、俯视，2×2 白色留边，${axes.aspect.id} 画幅，画面中不许出现人物；写清空间结构、陈设材质、光源方向与色温。
 3. 道具：纯白底单件道具四视图，正面、侧面、背面、俯视，禁止人物、手和人体模型，写清材质、尺寸感与磨损；同图等比例2×2排列。文字内容须后期添加或放入经批准的首帧。
 4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
@@ -630,7 +631,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 4. ${timelineNote}
 5. refs 与 character_ids、prop_ids 只填资产 id；用 @asset_id 引用，不要展开成长提示词。逐镜 prop_states 保留 prop_id、name、start_quantity、end_quantity、visible_quantity。总数变化必须依据剧本填写 event_id 和 quantity_reason，遮挡与转手不得改变总数。
 6. 台词：${axes.audio.zh}。dialogue 保留原文。
-7. 每镜只写一份 Shot IR：action_sequence 必须含起势、物理过程、变化、落点；start_state 是起幅定格，end_state 是收幅定格。拍摄角度写在 angle。画面默认写实电影、35mm 胶片质感。首尾帧画面由编译器生成，不要自己写 prompts。
+7. 每镜只写一份 Shot IR：action_sequence 必须含起势、物理过程、变化、落点；start_state 是起幅定格，end_state 是收幅定格。拍摄角度写在 angle。遵守项目影调与场景光源。首尾帧画面由编译器生成，不要自己写 prompts。
 8. 输出 tone 和 speech_rate。
 9. 每镜写全 15 字段：scene_id 场景ID、duration_sec、shot_size 景别、angle 拍摄角度、camera 运镜方式、composition 构图、image_description 画面描述、action 人物动作、expression 人物表情、dialogue 台词、sfx 音效、lighting 光影、transition 转场、ai_mode AI 生成方式。
 10. 每镜写 emotion 和 language_reason。
@@ -661,7 +662,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "dialogue_speaker": "对白说话人的主体 asset_id；无对白填空字符串",
       "sfx": "环境音/动作音/特殊音效，没有填空字符串",
       "lighting": "光源方向+明暗+色调",
-      "tone_style": "影调风格（如：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜））",
+      "tone_style": "遵守已确认影调；无指定时按场景光源、天气、时间和情绪描述",
       "prev_shot_id": "若承接上一镜尾帧，填上一镜 ID（如 S01），否则留空",
       "start_frame_ref": "首帧引用锚点（如 @S01_尾帧，可直接 @ 上一镜尾帧图片作为首帧）",
       "end_frame_ref": "本镜尾帧输出锚点（如 @S02_尾帧，供下一镜承接）",
@@ -793,7 +794,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "expression": "人物情绪与面部变化",
       "sfx": "环境音/动作音/特殊音效，没有填空字符串",
       "lighting": "光源方向+明暗+色调",
-      "tone_style": "影调风格（如：中国现实主义电影感、温暖而微凉的午后自然光、浅景深、怀旧胶片质感（略带颗粒感、无过度磨皮滤镜））",
+      "tone_style": "遵守已确认影调；无指定时按场景光源、天气、时间和情绪描述",
       "prev_shot_id": "若承接上一镜尾帧，填上一镜 ID（如 S01），否则留空",
       "start_frame_ref": "首帧引用锚点（如 @S01_尾帧，可直接 @ 上一镜尾帧图片作为首帧）",
       "end_frame_ref": "本镜尾帧输出锚点（如 @S02_尾帧，供下一镜承接）",
@@ -946,7 +947,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
     const key = String(item?.name ?? '').trim()
     if (key) knownByName.set(key, item)
   }
-  const worldDefaults = options?.worldDefaults ?? null
+  const worldDefaults = normalizeWorldDefaults(options?.worldDefaults)
   const locked = new Set([
     ...(existing.characters ?? []).map((item) => item.name),
     ...(existing.scenes ?? []).map((item) => item.name),
@@ -968,6 +969,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
     const errors = []
     const zh = String(asset.prompt || "").trim()
     const en = String(asset.prompt_en || "").trim()
+    errors.push(...visualIssues(worldDefaults,zh,en))
     if (!zh || !en) errors.push("中英提示词必须同时提供")
     if (!/\p{Script=Han}/u.test(zh) || !/[a-z]/iu.test(en) || /\p{Script=Han}/u.test(en)) errors.push('中英文提示词语言不匹配')
     if (kind === 'scene') {
@@ -992,8 +994,8 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
     if (!name) continue
     const knownChar = knownByName.get(name)
     const profile = resolveCharacterProfile({
-      ethnicity: raw?.ethnicity ?? raw?.race ?? raw?.species ?? knownChar?.ethnicity,
-      cultural_style: raw?.cultural_style ?? raw?.culturalStyle ?? raw?.attire_system ?? knownChar?.cultural_style,
+      ethnicity: knownChar?.ethnicity || raw?.ethnicity || raw?.race || raw?.species,
+      cultural_style: knownChar?.cultural_style || raw?.cultural_style || raw?.culturalStyle || raw?.attire_system,
     }, worldDefaults)
     const anchors = (Array.isArray(raw?.anchors) ? raw.anchors : []).map((a) => String(a).trim()).filter(Boolean)
     const missingAnchors = new Set(anchors).size < 3
@@ -1005,7 +1007,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
     const hasAnatomy = /\b(bones?|cheekbones?|cheeks?|brows?|nose|eyes?|iris|skin|hair|jaw|skull)\b/i.test(englishOnly)
     const hasAttire = /\b(attire|clothing|coat|dress|uniform|garment|robe|suit|outfit|wardrobe|shirt|jacket|sweater|tracksuit|hoodie|vest|cardigan)\b/i.test(englishOnly)
     const hasMaterial = /\b(cotton|leather|wool|silk|linen|denim|metal|nylon|canvas|fabric|woolen)\b/i.test(englishOnly)
-    const sheet = assetSheet('character', raw)
+    const sheet = assetSheet('character', {...raw,...profile,world_defaults:worldDefaults})
     const promptIssues = validateAssetPrompt({prompt:promptZh, prompt_en:promptEn}, 'character')
     if (missingAnchors) promptIssues.push('缺少三个独立角色锚点')
     if (!/岁|年幼|幼童|少年|青年|中年|老人|老年|儿童|女孩|男孩/u.test(promptZh)) promptIssues.push('人物缺年龄感')
@@ -1047,7 +1049,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       background_mode: String(raw?.background_mode ?? '').trim(),
     }
     const errors = validateAssetPrompt(scene, "scene")
-    Object.assign(scene, assetSheet('scene', {...raw,...scene}).prompts)
+    Object.assign(scene, assetSheet('scene', {...raw,...scene,world_defaults:worldDefaults}).prompts)
     if (errors.length) notices.push(`场景「${name}」资产质量失败：${errors.join('；')}`)
     scenes.push({ ...scene, prompt: errors.length ? "" : scene.prompt, prompt_en: errors.length ? "" : scene.prompt_en, status: errors.length ? "rejected" : "draft", prompt_quality: { valid: errors.length === 0, issues: errors } })
   }
@@ -1069,7 +1071,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       state: String(raw?.state ?? 'pristine').trim(),
     }
     const errors = validateAssetPrompt(prop, "prop")
-    Object.assign(prop, assetSheet('prop', {...raw,...prop}).prompts)
+    Object.assign(prop, assetSheet('prop', {...raw,...prop,world_defaults:worldDefaults}).prompts)
     if (errors.length) notices.push(`道具「${name}」资产质量失败：${errors.join('；')}`)
     props.push({ ...prop, prompt: errors.length ? "" : prop.prompt, prompt_en: errors.length ? "" : prop.prompt_en, status: errors.length ? "rejected" : "draft", prompt_quality: { valid: errors.length === 0, issues: errors } })
   }
@@ -1211,7 +1213,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const compiledByModality = {}
     const compilationReports = []
     const stableShotId = String(raw?.shot_id ?? raw?.id ?? '').trim() || `SHOT_${String(shotOffset + index + 1).padStart(4, '0')}`
-    const frameOptions = { assets, imageModel: axes.image_model, aspect: axes.aspect.id, toneStyle: axes.tone_style }
+    const frameOptions = { world_defaults:axes.worldDefaults, assets, imageModel: axes.image_model, aspect: axes.aspect.id, toneStyle: axes.tone_style }
     const frameSource = { ...raw, shot_id: stableShotId, duration_sec: duration, action, action_phases: actionPhases, dialogue, refs }
     const boundaryFrames = {
       start: compileBoundaryFrame(frameSource, 'start', frameOptions),
@@ -1222,7 +1224,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const audioByVendor = Object.fromEntries(slots.map(({vendor}) => [vendor.id, silent || !vendor.supports_audio ? 'silent_for_dubbing' : 'native_sync']))
     for (const slot of slots) {
       const compiled = compileShotPrompt({
-        ...raw,first_frame_image:undefined,last_frame_image:undefined,source_video:undefined,input_video:undefined,
+        ...raw,world_defaults:axes.worldDefaults,first_frame_image:undefined,last_frame_image:undefined,source_video:undefined,input_video:undefined,
         start_frame_prompt: boundaryFrames.start, end_frame_prompt: boundaryFrames.end,
         action_phases: actionPhases, dialogue_speaker: speaker, dialogue_mode: raw?.dialogue_mode || raw?.dialogue?.mode,
         reference_videos:media("reference_videos"),reference_audios:media("reference_audios"),reference_assets:[],
@@ -1266,7 +1268,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
         : ''
 
     const shot = {
-      ...pickSourceFields(raw), aspect_ratio: axes.aspect.id,
+      ...pickSourceFields(raw), world_defaults:axes.worldDefaults, aspect_ratio: axes.aspect.id,
       shot_id: stableShotId,
       character_ids: raw?.character_ids || refs.filter(id => catalog.get(id)?.kind === "char"),
       prop_ids: raw?.prop_ids || refs.filter(id => catalog.get(id)?.kind === "prop"),
@@ -1308,7 +1310,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       global_style: String(raw?.global_style ?? raw?.style_prefix ?? '').trim(),
       sfx: String(raw?.sfx ?? raw?.audio_mood?.ambient ?? '').trim(),
       lighting: String(raw?.lighting ?? raw?.light ?? '').trim(),
-      tone_style: String(raw?.tone_style || raw?.visual_tone_style || raw?.['影调风格'] || axes.tone_style || '').trim(),
+      tone_style: String(axes.worldDefaults?.tone_style || raw?.tone_style || raw?.visual_tone_style || raw?.['影调风格'] || axes.tone_style || '').trim(),
       prev_shot_id: String(raw?.prev_shot_id ?? raw?.continue_from_shot ?? '').trim(),
       start_frame_ref: String(raw?.start_frame_ref ?? '').trim(),
       end_frame_ref: String(raw?.end_frame_ref ?? '').trim(),

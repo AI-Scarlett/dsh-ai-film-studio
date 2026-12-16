@@ -1,4 +1,6 @@
 import { narrativePolicy, resolveDialogueBudget } from "./rules-config.mjs"
+import { resolveWorldLock, worldIssues } from './world-lock.mjs'
+import { formatWorldDefaultsBrief } from './character-profile.mjs'
 
 const SCENE_BOUNDARY = /第\s*\d+\s*场|内景|外景|特写|全景|运镜|推镜头/u
 const VAGUE_ERA = /现代|古代|当代|某年/
@@ -190,9 +192,13 @@ export function validateStoryBible(bible, input = {}) {
   if (redundantSight.length) errors.push({ code: "VISUAL_SPEECH", field: "five_act_narrative", message: `对白复述观众已看到的信息：${redundantSight.slice(0, 2).join("；")}` })
   if (SCENE_BOUNDARY.test(body)) errors.push({ code: "BOUNDARY", field: "five_act_narrative", message: "故事圣经不能含场次/镜头标记" })
   const exactEra = String(bible?.era_env_lock?.exact_era || "")
-  if (!exactEra || VAGUE_ERA.test(exactEra)) errors.push({ code: "VAGUE_ERA", field: "era_env_lock.exact_era", message: "需要具体年份和季节" })
+  if (!exactEra || (VAGUE_ERA.test(exactEra) && !/架空|虚构|平行世界/u.test(exactEra))) errors.push({ code: "VAGUE_ERA", field: "era_env_lock.exact_era", message: "请确认具体年代与季节；架空作品保留自定义纪年" })
+  const expected=resolveWorldLock(input).exact_era
+  if (expected && exactEra && !exactEra.includes(expected) && !expected.includes(exactEra)) errors.push({code:'ERA_LOCK_CONFLICT',field:'era_env_lock.exact_era',message:`请保留项目设定「${expected}」`})
   const forbidden = [...stringList(bible?.era_env_lock?.era_tech_rules?.anachronism_blacklist), ...stringList(bible?.era_env_lock?.era_dialogue_rules?.forbidden_terms)]
-  if (forbidden.some((word) => body.includes(word))) errors.push({ code: "ERA_LEXICON", field: "five_act_narrative", message: `命中年代禁词：${forbidden.filter((word) => body.includes(word)).join("、")}` })
+  const lock=resolveWorldLock(input,bible)
+  const conflicts=worldIssues(body,{...lock,forbidden_items:[lock.forbidden_items,...forbidden].filter(Boolean).join('、')})
+  if (conflicts.length) errors.push({ code: 'ERA_LEXICON', field: 'five_act_narrative', message: conflicts.join('；') })
   if (characters.some((item) => !item?.voice_profile)) errors.push({ code: "SCHEMA", field: "world_and_assets.characters.voice_profile", message: "每个A级人物需要voice_profile" })
   return { ok: errors.length === 0, errors, char_count: count, timing }
 }
@@ -243,12 +249,13 @@ export function validateStoryStructure(structure, bible) {
 
 function bibleSystem(input) {
   const band = narrativeLengthBand(input), room = dialogueRoom(input)
-  return `独立故事策划师。${narrativePolicy(input)}。只输出严格符合提供JSON Schema的Story Bible对象，不写场次号、景别或运镜。主要剧情事件必须是可观察动作链，含人物、道具、场景、动作、前后状态和意义。题材${room.genre}，总时长${band.minTotal}-${band.maxTotal}秒，对白常用${room.turn}字/句、硬上限${room.hardTurn}字。具体年份和季节写入era_env_lock；每位A级角色必须有voice_profile。失败时只修复指令点名字段，不触碰其他已通过字段。`
+  return `独立故事策划师。${narrativePolicy(input)}。只输出严格符合提供JSON Schema的Story Bible对象，不写场次号、景别或运镜。主要剧情事件必须是可观察动作链，含人物、道具、场景、动作、前后状态和意义。题材${room.genre}，总时长${band.minTotal}-${band.maxTotal}秒，对白常用${room.turn}字/句、硬上限${room.hardTurn}字。已知年代和季节写入era_env_lock，架空故事保留自身纪年；缺依据标待确认，不要擅自指定年份或族裔。每位A级角色必须有voice_profile。失败时只修复指令点名字段，不触碰其他已通过字段。\n项目视觉约束：${formatWorldDefaultsBrief(input) || '待确认'}`
 }
 const REVIEW_SYSTEM = "独立故事责编审查九条红线。每项FAIL提供证据和单字段fix_instruction，输出全部checks数组JSON。"
 const STRUCTURE_SYSTEM = "故事策划师只将锁定故事圣经结构化为节拍表与分集大纲。不新增锁定外人物、场景、道具，不改变结局，每个beat有beat_id并绑定已有scene_id。输出JSON。"
 export async function developStory(bridge, request = {}, { onProgress } = {}) {
   const input = developmentInput(request)
+  input.world_defaults=resolveWorldLock(request,request.project)
   if (!input.logline_idea) throw Object.assign(new Error("故事灵感为空"), { code: "BAD_REQUEST" })
   const budget = storyBudget(input)
   let bible = null, review = null

@@ -44,7 +44,7 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
       return envelope.result
     }
 
-    async function apiCreateUpdatePlan() {
+    async function apiCreateUpdatePlan(installedVersion = "") {
       let response = await fetch(UPDATE_ENDPOINT, { headers: { accept: "application/json" } })
       let envelope = await readEnvelope(response)
       if (response.status === 404) {
@@ -59,7 +59,15 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
         error.code = envelope?.error?.code || "UPDATE_PLAN_FAILED"
         throw error
       }
-      return envelope.result
+      const plan = envelope.result
+      // Old hosts may return a usable-looking plan for the already installed release.
+      const normalize = v => String(v || '').trim().replace(/^v/i, '').replace(/^(\d+\.\d+)$/, '$1.0')
+      const current = normalize(installedVersion || plan.currentVersion)
+      const target = normalize(plan.version)
+      if (plan.upToDate || (target && (target === current || target === normalize(plan.currentVersion)))) {
+        return { upToDate:true, currentVersion:plan.upToDate ? plan.currentVersion || current : target, installation:plan.installation }
+      }
+      return plan
     }
 
     async function apiUpdatePlugin(planId) {
