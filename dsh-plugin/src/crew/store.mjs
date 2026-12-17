@@ -35,6 +35,13 @@ export class CrewStore {
     await mkdir(this.dir, { recursive: true })
     this.db = openProjectDb(this.dir)
     this.db.exec("PRAGMA busy_timeout=3000")
+    // Only observations from the active runner and explicit review decisions.
+    // Legacy output versions are not evidence of an LLM invocation.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS crew_trace(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL, role_id TEXT NOT NULL,
+      run_id TEXT, kind TEXT NOT NULL, at TEXT NOT NULL, payload TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS crew_trace_project ON crew_trace(project_id,id DESC);
+      CREATE INDEX IF NOT EXISTS crew_trace_role ON crew_trace(project_id,role_id,id DESC);`)
     this.db.exec(`CREATE TABLE IF NOT EXISTS shot_confirmations(
       project_id TEXT, fingerprint TEXT, document TEXT, PRIMARY KEY(project_id,fingerprint));
       CREATE TABLE IF NOT EXISTS delivery_cases(
@@ -138,6 +145,24 @@ export class CrewStore {
     const outputs = {}
     for (const row of rows) if (!Object.hasOwn(outputs, row.role_id)) outputs[row.role_id] = JSON.parse(row.document)
     return outputs
+  }
+
+  recordCrewEvent(projectId,roleId,{kind,run_id=null,...payload}) {
+    this.db.prepare('INSERT INTO crew_trace(project_id,role_id,run_id,kind,at,payload) VALUES(?,?,?,?,?,?)')
+      .run(projectId,roleId,run_id,kind,new Date().toISOString(),JSON.stringify(payload))
+  }
+
+  listCrewEvents(projectId,roleId='',limit=50,offset=0) {
+    const where=roleId?'project_id=? AND role_id=?':'project_id=?'
+    const args=roleId?[projectId,roleId]:[projectId]
+    const rows=this.db.prepare(`SELECT id,role_id,run_id,kind,at,payload FROM crew_trace WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`)
+      .all(...args,Math.min(100,Math.max(1,Number.parseInt(limit,10)||50)),Math.max(0,Number.parseInt(offset,10)||0))
+    return rows.map(({payload,...row})=>({...JSON.parse(payload),...row}))
+  }
+
+  crewCallCounts(projectId) {
+    return this.db.prepare(`SELECT role_id, sum(kind='generation') AS call_count, sum(kind='audit') AS audit_call_count,
+      run_id AS latest_run_id, max(id) AS latest_id FROM crew_trace WHERE project_id=? AND kind IN ('generation','audit') GROUP BY role_id`).all(projectId)
   }
 
   recordCases(project,pack,exportId) {
@@ -249,7 +274,7 @@ export class CrewStore {
   }
 
   /** Save one role output and bump its version. */
-  save(projectId, roleId, output, expectedVersion) {
+  save(projectId, roleId, output, expectedVersion, trace = null) {
     const write = async () => {
       const start = Date.now()
       try { this.db.exec("BEGIN IMMEDIATE") } finally {
@@ -265,6 +290,7 @@ export class CrewStore {
         this.db.prepare("INSERT INTO crew_outputs(project_id,role_id,version,document,updated_at) VALUES(?,?,?,?,?)")
           .run(projectId,roleId,version,JSON.stringify(entry),entry.updated_at || new Date().toISOString())
         this.#register(projectId, roleId, version, entry)
+        if (trace) this.recordCrewEvent(projectId,roleId,{...trace,version,from_version:current})
         this.db.exec("COMMIT")
         return structuredClone(entry)
       } catch (error) {

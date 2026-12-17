@@ -1,5 +1,6 @@
 import { assetSheet } from '../storyboard/asset-sheet.mjs'
 import { localizePack } from './prompt-language.mjs'
+import { audioLockErrors } from '../storyboard/prompt-integrity.mjs'
 import {projectWorld,visualIssues} from '../storyboard/visual-world.mjs'
 import {resolveWorldLock,WORLD_FIELDS} from '../world-lock.mjs'
 /**
@@ -249,6 +250,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
     issues.push(...visualIssues(world_defaults,compiledPrompt))
     // API payloads use the vendor's request syntax, not the manual insertion grammar.
     if (item.delivery_kind !== "api_request_package") issues.push(...final.format_check.errors)
+    if (compiledPrompt && item.delivery_kind==='prompt_text' && capability) issues.push(...audioLockErrors(compiledPrompt,shot,item,dialect,pack.assets || assets))
     if (!compiledPrompt || item.status !== "success" || item.format_check?.ok === false) issues.push("正文编译或格式校验未通过")
     if (!capability || !capability.modes.includes(mode)) issues.push("目标模型或模态不受支持")
     if (index == null || !shotId || seen.has(key)) issues.push("镜头编号未匹配或同一模型/模态重复")

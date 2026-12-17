@@ -1005,6 +1005,8 @@ window.__ModuleLoader__.load({
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
           const started = await startAiJob("writer", {
             mode: "create",
+            project_id: id,
+            require_asset_bible: true,
             title: (title.trim() || name.trim() || (project && project.name) || "未命名剧本"),
             synopsis: synopsis.trim(),
             genre: genreLabel,
@@ -1085,6 +1087,7 @@ window.__ModuleLoader__.load({
           {
             title: result.title || title.trim() || "未命名剧本",
             body: result.body,
+            asset_bible: result.asset_bible,
             author: `AI编剧 (${result.provider}/${result.model})`,
             revision_request: approved,
           },
@@ -1335,7 +1338,7 @@ window.__ModuleLoader__.load({
           h("span", { className: "fs-muted" }, `${t("updatedAt")}: ${formatTime(item.updated_at)}`)))))
       return h("div", { className: "fs-wrap" },
         h(AiWriterCard, { studio, onDone: "screenplay" }),
-        studio.project ? h(DeliveryCenter,{studio,key:studio.project.project_id}) : null,
+        studio.project ? h('section',{ref:studio.crewAnchor,tabIndex:-1,'aria-label':t('tab.crew')},h(DeliveryCenter,{studio,key:studio.project.project_id})) : null,
         history)
     }
 
@@ -2566,6 +2569,328 @@ window.__ModuleLoader__.load({
           : null)
     }
 
+    const PLAN_STAGES = ['source','confirm','permissions','ledger','master','clips','assets','audit','history']
+    const PLAN_LOCKS = ['dialogue','events','identity','appearance','relationships','costume','toneStyle','voice','quantity','revealOrder','shotCount','shotDuration','camera']
+    const PLAN_DRAFT_KEY = 'dsh-film-studio:planning:v1'
+    const PLAN_BUDGETS = ['auto','2-3s','3-5s','6-8s','8-10s+']
+    function planningMode(profile) {
+      const modes = profile?.modes || []
+      return ['ref_video','multi_ref','t2v','i2v'].find(m=>modes.includes(m)) || modes[0] || 'ref_video'
+    }
+    function newPlanningDraft() {
+      const saved=typeof loadWorkbenchMeta==='function' ? loadWorkbenchMeta() : {}
+      const vendor=Array.isArray(saved.vendors) && typeof saved.vendors[0]==='string' && saved.vendors[0] || 'seedance25@vercel-gateway'
+      const modality=Array.isArray(saved.modalities) && typeof saved.modalities[0]==='string' && saved.modalities[0] || 'ref_video'
+      return { text:'', pack:'', step:'source', edits:{}, selected:[], confirmed:false, options:{
+        mode:'faithful', vendor, modality, aspect_ratio:['16:9','9:16'].includes(saved.aspect_ratio)?saved.aspect_ratio:'16:9',
+        audioMode:['native_sync','silent_for_dubbing'].includes(saved.audio_mode)?saved.audio_mode:'native_sync', musicMode:'post',
+        referenceStyle:'manual',durationBudget:PLAN_BUDGETS.includes(saved.duration_budget)?saved.duration_budget:'auto',
+        locks:Object.fromEntries(PLAN_LOCKS.map((key,i)=>[key,i<10])),
+      }}
+    }
+    function planningPayload(state, selection, spatial=false) {
+      const options = {...state.options}
+      for (const key of ['targetSec','maxSec']) {
+        if (!options[key]) delete options[key]
+        else options[key] = Number(options[key])
+      }
+      return {text:state.text, ...(state.projectId && {projectId:state.projectId}), ...(state.pack.trim() && {pack:state.pack}), options, edits:state.edits,
+        ...(selection && {[spatial?'spatialIds':'polishIds']:state.selected,selection})}
+    }
+    function planningHistory() {
+      const rows = JSON.parse(localStorage.getItem(PLAN_DRAFT_KEY) || '[]')
+      if (!Array.isArray(rows)) throw new Error('Invalid draft history')
+      return rows.filter(r=>r && typeof r.text==='string' && typeof r.pack==='string' && r.options?.locks && r.edits && typeof r.stamp==='number')
+    }
+    function PlanningDesk({studio, state, setState, standalone, close, openCrew}) {
+      const {t,project,modelCatalog,modelSettings,notify}=studio
+      const tr=key=>t(`planning.${key}`)
+      const {step,options,result,confirmed,busy,dirty,edits,selected}=state
+      const patch=values=>setState(prev=>({...prev,...values}))
+      const [vendors,setVendors]=useState([])
+      const [history,setHistory]=useState([])
+      const [catalogError,setCatalogError]=useState('')
+      const top=useRef(null)
+      const output=result?.source
+      const sourceText=latestScreenplay(project)?.body || projectStory(project)
+      const models=allModelOptions(modelCatalog)
+      const writer=models.find(m=>m.key===(state.writer || selectionKey(modelSettings.shots || modelCatalog?.default))) || models[0]
+      const list=v=>Array.isArray(v)?v:[]
+      const clips=list(result?.clips)
+      const profile=vendors.find(v=>v.id===options.vendor)
+      const clipModes=list(profile?.modes)
+      const execution=list(result?.execution).filter(r=>r && typeof r==='object')
+      const handoffs=list(result?.handoffs).filter(r=>r && typeof r==='object')
+      const needsSpatial=c=>c.spatial?.blocked===true || (c.spatial?.required && !c.spatial.lock)
+      const blockedSelection=clips.some(c=>selected.includes(c.id) && needsSpatial(c))
+      const pendingLocks=Object.keys(state.lockDrafts || {}).length>0
+      const linked=!!state.projectId && state.projectId===project?.project_id && state.text===sourceText
+      const referenced=new Set(clips.flatMap(c=>list(c.bindings).map(b=>b?.id)).filter(Boolean))
+      const sourceLines=useMemo(()=>state.text.split(/\r?\n/u),[state.text])
+      const unresolved=list(output?.issues).filter(i=>i.severity==='error' && /备选|编辑标记/u.test(i.message))
+      const loadHistory=()=>{try { setHistory(planningHistory()) } catch { patch({error:tr('storage')}) }}
+      useEffect(()=>{
+        let stopped=false
+        apiStoryboardBootstrap().then(data=>{
+          if(stopped) return
+          const catalog=list(data?.rules?.vendors)
+          setVendors(catalog)
+          setState(prev=>{
+            // Only reconcile new drafts; never silently rebind saved work.
+            if(!catalog.length || prev.result || prev.busy || prev.text || Object.keys(prev.edits).length) return prev
+            const vendor=catalog.find(v=>v.id===prev.options.vendor) || catalog.find(v=>v.id==='seedance25@vercel-gateway')
+            if(!vendor || (vendor.id===prev.options.vendor && vendor.modes?.includes(prev.options.modality))) return prev
+            return {...prev,options:{...prev.options,vendor:vendor.id,modality:planningMode(vendor)}}
+          })
+        }).catch(err=>{if(!stopped) setCatalogError(err.message)})
+        return ()=>{stopped=true}
+      },[])
+      useEffect(()=>{
+        if(step==='history') loadHistory()
+        top.current?.scrollIntoView?.({block:'start'})
+        top.current?.focus?.({preventScroll:true})
+      },[step,state.locate])
+      const go=(key,locate='')=>patch({step:key,locate,error:''})
+      const resetInputs=fields=>patch({...fields,...(fields.text!==undefined && {projectId:fields.projectId,options:{...(fields.options || options),voiceProfiles:{},dialogueChanges:{}}}),result:null,edits:{},lockDrafts:{},confirmed:false,error:'',dirty:false,selected:[],locate:'',name:'',correction:undefined,created:null})
+      const configure=fields=>patch({options:{...options,...fields,...((fields.locks?.dialogue || fields.allowTrim===false || fields.mode) && {dialogueChanges:{}})},edits:{},lockDrafts:{},dirty:true,configDirty:true,selected:[],error:'',locate:''})
+      const validSource=state.text.trim() && state.text.length<=150000 && state.pack.length<=400000
+      const run=async (next,polish=false,correction,spatial=false)=>{
+        if(busy || !validSource || pendingLocks || (polish && (spatial || blockedSelection)) || ((polish || spatial) && (!writer?.selection || dirty || !confirmed || !selected.length || selected.length>4))) return
+        if(state.projectId && !linked) return patch({error:tr('staleProject')})
+        patch({busy:true,error:''})
+        try {
+          const draft=correction!==undefined?{...state,text:correction,projectId:undefined,edits:{}}:state
+          const plan=await postStoryboard('/production/plan',planningPayload(draft,polish || spatial ? writer.selection : null,spatial))
+          if(!plan?.source || !Array.isArray(plan.clips) || !Array.isArray(plan.issues)) throw new Error(t('prepare.badResult'))
+          const kept={...draft.edits}
+          if(polish) for(const clip of plan.clips) {
+            if(selected.includes(clip.id) && clip.polished && clip.prompt) kept[clip.id]={...kept[clip.id],prompt:clip.prompt,sourceHash:clip.sourceHash,reviewHash:clip.reviewHash}
+          }
+          patch({text:draft.text,projectId:draft.projectId,correction:undefined,result:plan,step:next,edits:kept,dirty:false,configDirty:false,locate:'',selected:[],name:state.name || plan.source.title || ''})
+        } catch(err) { patch({error:err.message}) } finally { patch({busy:false}) }
+      }
+      const loadFile=async (e,key)=>{
+        const file=e.target.files?.[0]
+        e.target.value=''
+        if(!file || busy) return
+        patch({busy:true,error:''})
+        try {
+          const limit=key==='pack'?400000:150000
+          if(!/\.(txt|md|markdown)$/iu.test(file.name) || file.size>4*limit) throw new Error(tr('invalid'))
+          const text=await file.text()
+          if(!text.trim() || text.length>limit) throw new Error(tr('invalid'))
+          resetInputs({[key]:text,...(key==='text' && {options:{...options,title:file.name.replace(/\.[^.]+$/u,'')}})})
+        } catch(err) {patch({error:err.message})} finally {patch({busy:false})}
+      }
+      const save=removeStamp=>{
+        try {
+          const prev=planningHistory()
+          const rows=removeStamp ? prev.filter(r=>r.stamp!==removeStamp) : [{...planningPayload(state),text:state.correction??state.text,pack:state.pack,stamp:Date.now(),name:state.name || state.text.trim().slice(0,36)},...prev]
+          localStorage.setItem(PLAN_DRAFT_KEY,JSON.stringify(rows))
+          setHistory(rows)
+          if(!removeStamp) notify('ok',tr('saved'))
+        } catch {patch({error:tr('storage')})}
+      }
+      const editClip=(clip,values)=>{
+        const next={...edits}
+        if(values) next[clip.id]={...next[clip.id],...values,sourceHash:clip.sourceHash,reviewHash:undefined}
+        else delete next[clip.id]
+        const lockDrafts={...state.lockDrafts}
+        if(!values || values.spatialLock) delete lockDrafts[clip.id]
+        patch({edits:next,lockDrafts,dirty:true,error:''})
+      }
+      const applyLock=(clip,raw)=>{
+        try {
+          const spatialLock=JSON.parse(raw)
+          if(!spatialLock || typeof spatialLock!=='object' || Array.isArray(spatialLock)) throw new Error()
+          editClip(clip,{spatialLock})
+        } catch {patch({error:`${clip.id} · ${tr('invalidLock')}`})}
+      }
+      const script=['screenplay','composite'].includes(output?.type) && typeof result?.screenplay==='string' ? result.screenplay.trim() : ''
+      const create=async ()=>{
+        if(!confirmed || dirty || busy || state.created || !state.name?.trim()) return
+        patch({busy:true,error:''})
+        let id
+        try {
+          const name=state.name.trim()
+          const created=await apiCall('film_create_project',{}, {name,brief:script?'':state.text})
+          id=created?.project_id
+          if(!id) throw new Error(t('prepare.badResult'))
+          patch({created:id})
+          if(script) await apiCall('film_update_screenplay',{project_id:id},{title:name,body:script,author:'quickstart'})
+          studio.chooseProject(id)
+          await studio.refresh({silent:true})
+          notify('ok',t('quick.created'))
+          studio.goTab(script?'screenplay':'projects')
+        } catch(err) {
+          if(id) studio.chooseProject(id)
+          patch({error:(id?tr('partial')+' ':'')+err.message})
+        } finally {patch({busy:false})}
+      }
+      const download=kind=>{
+        const name=(state.name || 'production').replace(/[\\/:*?"<>|\u0000-\u001f]/gu,'_').slice(0,90)
+        const md=kind==='md'
+        if(!downloadText(`${name}.DRAFT.${kind}`,md?result.markdown:JSON.stringify(result,null,2),md?'text/markdown;charset=utf-8':'application/json')) patch({error:t('prepare.downloadError')})
+      }
+      const button=(label,fn,disabled=false,primary=false)=>h(Btn,{onClick:fn,disabled:!!(busy || disabled),variant:primary?'primary':undefined},label)
+      const row=(...children)=>h('div',{className:'fs-row'},...children)
+      const note=text=>h('p',{className:'fs-muted'},text)
+      const details=(label,value)=>value!=null && h('details',null,h('summary',null,label),h(Pre,{value}))
+      const chooser=(key,value,items,onChange)=>h(Field,{label:tr(key)},h('select',{className:'fs-select','aria-label':tr(key),disabled:busy,value,onChange:e=>onChange(e.target.value)},items.map(([id,name])=>h('option',{value:id,key:id},name))))
+      const choice=(key,items)=>chooser(key,options[key],items.map(id=>[id,tr(id)]),v=>configure({[key]:v}))
+      const check=(label,checked,onChange,disabled=false)=>h('label',{className:'fs-row'},h('input',{type:'checkbox',checked:!!checked,disabled:busy || disabled,onChange:e=>onChange(e.target.checked)}),label)
+      const input=(key,label)=>h('div',{className:'fs-col'},h(Field,{label:tr(label),hint:`${state[key].length} / ${key==='text'?150000:400000}`},
+        h('textarea',{className:'fs-textarea',rows:key==='text'?10:4,disabled:busy,'aria-label':tr(label),value:state[key],onChange:e=>resetInputs({[key]:e.target.value,created:null})})),
+        h(Field,{label:tr('import')},h('input',{type:'file',disabled:busy,accept:'.txt,.md,.markdown',onChange:e=>loadFile(e,key)})))
+      const editNumber=(key,value,change)=>h(Field,{label:tr(key)},h('input',{className:'fs-input',type:'number',min:1,step:1,disabled:busy,'aria-label':tr(key),value:value??'',onChange:e=>change(e.target.value)}))
+      const spatialControl=(clip,key,label=key)=>h(Field,{label:tr(label)},h('input',{className:'fs-input',type:'text',maxLength:300,disabled:busy || clip.spatial.origin==='approved',
+        'aria-label':`${tr(label)} ${clip.id}`,value:edits[clip.id]?.[key]??clip.spatial[key]??'',onChange:e=>editClip(clip,{[key]:e.target.value})}))
+      const cardList=(items,render)=>list(items).length?items.map((item,i)=>h('div',{className:'fs-item',key:i},render(item,i))):note(tr('empty'))
+      const executionLog=()=>h('section',{className:'fs-col'},h('h3',null,tr('execution')),note(tr('executionHint')),
+        execution.length ? cardList(execution,r=>{
+          const status=['local','not_run','blocked','partial','reviewed'].includes(r.status)?r.status:'unverified'
+          return h('div',null,row(h('strong',null,[r.id,r.name].filter(Boolean).join(' · ')),h(Badge,{tone:status==='blocked'?'error':'neutral'},status==='unverified'?tr(status):tr(`status.${status}`))),
+            typeof r.detail==='string' ? note(r.detail) : details(tr('details'),r.detail))
+        }) : note(tr('noExecution')))
+      const projectLog=()=>state.projectId && h('section',{className:'fs-col'},h('h3',null,tr('handoffs')),
+        !linked?note(tr('staleProject')):h('div',null,
+          note(tr('handoffHint')),handoffs.length ? cardList(handoffs,r=>h('div',null,
+            row(h('strong',null,[r.id,r.name].filter(Boolean).join(' · ')),h(Badge,{tone:r.current===true?'ok':'neutral'},r.status || tr('unverified')),r.current===false && note(tr('notCurrent'))),
+            typeof r.detail==='string'?note(r.detail):details(tr('details'),r.detail))) : note(tr('noExecution')),
+          button(tr('goCrew'),openCrew,!openCrew),button(tr('checkProject'),()=>run(step),dirty || pendingLocks)))
+      const spatialEditor=clip=>{
+        const proposed=clip.spatialProposal
+        const draft=state.lockDrafts?.[clip.id]
+        const initial=edits[clip.id]?.spatialLock || clip.spatial?.lock
+        const approved=clip.spatial?.origin==='approved'
+        const needsRepair=list(clip.spatialProposalIssues).length>0
+        return h('div',{className:'fs-col'},
+          clip.spatial && h('details',null,h('summary',null,tr('slate')),
+            h('pre',{className:'fs-code',style:{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}},clip.spatial.slate || tr('unverified')),
+            note(tr('slateHelp')),details(tr('optics'),initial?.optics)),
+          ...list(clip.spatialProposalIssues).map(msg=>h('p',{className:'fs-warn'},msg)),
+          approved && note(tr('approvedLock')),
+          proposed && h('details',null,h('summary',null,tr('proposal')),h(Pre,{value:proposed}),note(tr('lockHint')),
+            needsRepair && note(tr('repairProposal')),
+            button(tr('applyProposal'),()=>applyLock(clip,JSON.stringify(proposed)),draft!=null || approved || needsRepair || !!edits[clip.id]?.spatialLock && dirty)),
+          !approved && h('details',null,h('summary',null,tr('manualLock')),note(tr('lockHint')),note(tr('slateHelp')),
+            proposed && button(tr('copyProposal'),()=>patch({lockDrafts:{...state.lockDrafts,[clip.id]:JSON.stringify(proposed,null,2)}}),draft!=null),
+            h('textarea',{className:'fs-textarea fs-code',rows:6,maxLength:24000,disabled:busy,'aria-label':`${tr('manualLock')} ${clip.id}`,
+              value:draft??(initial?JSON.stringify(initial,null,2):''),onChange:e=>patch({lockDrafts:{...state.lockDrafts,[clip.id]:e.target.value},error:''})}),
+            row(button(tr('applyLock'),()=>applyLock(clip,draft),draft==null),button(tr('cancelLock'),()=>{
+              const lockDrafts={...state.lockDrafts};delete lockDrafts[clip.id];patch({lockDrafts,error:''})
+            },draft==null))))
+      }
+      const evidence=item=>item.line && details(`L${item.line}`,sourceLines[Number(item.line)-1])
+      const ledgers=key=>h('div',{className:'fs-col'},h('strong',null,tr(key)),cardList(list(output[key]).filter(v=>!state.locate || v.id===state.locate),item=>h('div',null,
+        h('strong',null,[item.id,item.speaker,item.mode,item.eventId].filter(Boolean).join(' · ')),h('p',null,item.text),item.direction && note(item.direction),evidence(item))))
+      const inspect=(audit,original=false)=>{
+        if(!audit) return null
+        const cv=audit.coverage || {}
+        return h('section',{className:'fs-col'},h('h3',null,tr(original?'old':'current')),
+          row(h(Badge,{tone:list(audit.issues).some(i=>i.severity==='error')?'error':'neutral'},audit.status || `${list(audit.issues).length}`),`${tr('time')}: ${audit.totalSec??'—'}`),
+          ...['dialogues','events'].map(key=>{
+            const coverage=cv[key] || (key==='dialogues'?cv:null)
+            return coverage?.total!=null && h('div',{key},`${tr(key)}: ${coverage.covered??tr('unverified')}/${coverage.total}`, ...['missing','duplicates'].map(k=>list(coverage[k]).length>0 && note(`${tr(k)}: ${coverage[k].join('、')}`)))
+          }),
+          cardList(audit.issues,issue=>row(h(Badge,{tone:issue.severity==='error'?'error':'warn'},issue.severity),[issue.clipId,issue.dialogueId,issue.message].filter(Boolean).join(' · '),
+            !original && clips.some(c=>c.id===issue.clipId) && button(tr('locate'),()=>go('clips',issue.clipId)),
+            confirmed && !dirty && list(output.dialogues).some(d=>d.id===issue.dialogueId) && button(tr('dialogues'),()=>go('ledger',issue.dialogueId)))))
+      }
+      const stage=()=>{
+        if(step==='history') return [note(tr('local')),cardList(history,d=>row(formatTime(d.stamp),d.name,
+          button(tr('restore'),()=>setState({...newPlanningDraft(),text:d.text,pack:d.pack,projectId:d.projectId,options:{referenceStyle:'manual',durationBudget:'auto',aspect_ratio:'16:9',modality:planningMode(vendors.find(v=>v.id===d.options.vendor)),...d.options},edits:d.edits,name:d.name})),button(t('delete'),()=>save(d.stamp))))]
+        if(step==='source') return [note(tr('affected')),row(sourceText && button(`${tr('script')} · ${project.name} · ${tr('checkProject')}`,()=>resetInputs({text:sourceText,projectId:project.project_id,options:{...options,title:project.name}})),standalone && button(tr('desk'),()=>resetInputs({text:standalone,options:{...options,title:''}}))),
+          state.projectId && note(linked?tr('projectLinked'):tr('staleProject')),
+          input('text','original'),h(Field,{label:tr('projectName')},h('input',{className:'fs-input',disabled:busy,value:options.title || '',onChange:e=>resetInputs({options:{...options,title:e.target.value}})})),input('pack','pack'),row(button(tr('plan'),()=>run('confirm'),!validSource,true),button(tr('clear'),()=>setState(newPlanningDraft())))]
+        if(!output) return null
+        if(step==='confirm') return [h('h3',null,`${output.title || ''} · ${output.type}`),
+          row(...['dialogues','events','shots','characters','scenes','props'].map(key=>h(Badge,{key},`${tr(key)} · ${list(output[key]).length}`)),output.targetSec && `${output.targetSec}s`),
+          details(tr('sections'),output.sections),details(tr('toneStyle'),output.toneStyle),details(tr('musicTimeline'),output.musicBrief),
+          details(tr('assetSummary'),{characters:output.characters,scenes:output.scenes,props:output.props}),
+          details(tr('evidence'),sourceLines.map((s,i)=>`${i+1}  ${s}`).join('\n')),
+          list(output.issues).map((issue,i)=>h('div',{key:i,className:'fs-warn'},`L${issue.line} · ${issue.message}`,evidence(issue))),
+          (unresolved.length>0 || state.correction!=null) && h('div',{className:'fs-col'},note(tr('fixSource')),
+            ...unresolved.map(issue=>h(Field,{key:issue.line,label:`L${issue.line}`},h('textarea',{className:'fs-textarea',disabled:busy,rows:3,value:(state.correction??state.text).split(/\r?\n/u)[issue.line-1],onChange:e=>{
+              const lines=(state.correction??state.text).split(/\r?\n/u)
+              lines[issue.line-1]=e.target.value.replace(/[\r\n]+/gu,' ')
+              patch({correction:lines.join('\n'),confirmed:false})
+            }}))),button(tr('reparse'),()=>run('confirm',false,state.correction),!state.correction?.trim() || state.correction.length>150000,true)),
+          check(tr('accepted'),confirmed,v=>patch({confirmed:v}),!!unresolved.length),result.originalAudit && h('details',null,h('summary',null,tr('old')),inspect(result.originalAudit,true)),
+          projectLog(),h('details',null,h('summary',null,tr('execution')),executionLog())]
+        if(step==='permissions') return [note(tr('affected')),catalogError && note(catalogError),h('div',{className:'fs-form-grid'},
+          choice('mode',['faithful','director','timed','free']),chooser('vendor',options.vendor,[...(!profile?[[options.vendor,options.vendor]]:[]),...vendors.map(v=>[v.id,`${v.zh || v.en || v.id} · ${v.id}`])],vendor=>configure({vendor,modality:planningMode(vendors.find(v=>v.id===vendor))})),
+          chooser('modality',options.modality || '',[['',tr('auto')],...(!options.modality || clipModes.includes(options.modality)?[]:[[options.modality,options.modality]]),...clipModes.map(m=>[m,m])],modality=>configure({modality})),
+          chooser('aspect',options.aspect_ratio,['16:9','9:16'].map(a=>[a,a]),aspect_ratio=>configure({aspect_ratio})),
+          chooser('referenceStyle',options.referenceStyle,[['manual',tr('manualRefs')],['native',tr('nativeRefs')]],referenceStyle=>configure({referenceStyle})),
+          chooser('durationBudget',options.durationBudget,PLAN_BUDGETS.map(b=>[b,b==='auto'?tr('automaticPace'):b]),durationBudget=>configure({durationBudget})),
+          ...['targetSec','maxSec'].map(k=>editNumber(k,options[k],v=>configure({[k]:v}))),choice('audioMode',['native_sync','silent_for_dubbing','post','mute']),choice('musicMode',['post','native','none'])),
+          note(tr('budgetHint')),note(tr('preflight')),
+          h('strong',null,tr('locks')),row(...PLAN_LOCKS.map(k=>check(tr(k),options.locks[k],v=>configure({locks:{...options.locks,[k]:v}})))),
+          h('strong',null,tr('voices')),note(tr('voiceHint')),
+          cardList(output.characters,actor=>row(...['timbre','accent'].map(field=>h(Field,{key:field,label:`${actor.name} · ${tr(field)}`},
+            h('input',{className:'fs-input',disabled:busy,maxLength:120,value:options.voiceProfiles?.[actor.id]?.[field] || '',onChange:e=>configure({voiceProfiles:{...options.voiceProfiles,[actor.id]:{...options.voiceProfiles?.[actor.id],[field]:e.target.value}}})}))))),
+          row(...['allowTrim','allowNewEvents','allowDubbing'].map(k=>{
+            const locked=k==='allowTrim'?options.locks.dialogue:k==='allowNewEvents'?options.locks.events:false
+            return check(tr(k),!locked && (options[k]??options.mode==='free'),v=>configure({[k]:v}),locked)
+          })),!options.locks.dialogue && (options.allowTrim??options.mode==='free') && h('details',null,h('summary',null,tr('revise')),
+            cardList(output.dialogues,d=>{
+              const before=d.originalText || d.text, change=options.dialogueChanges?.[d.id]
+              const update=value=>{
+                const next={...options.dialogueChanges}
+                if(value==null) delete next[d.id]
+                else next[d.id]={before,speaker:d.speaker,after:before,confirmed:false,...change,...value}
+                configure({dialogueChanges:next})
+              }
+              return h('div',null,note(`${d.id} · ${d.speaker}：${before}`),h('textarea',{className:'fs-textarea',disabled:busy,value:change?.after??before,onChange:e=>update({after:e.target.value,confirmed:false})}),
+                change && row(check(tr('approveChange'),change.confirmed,v=>update({confirmed:v})),button(tr('reset'),()=>update(null))))
+            }))]
+        if(step==='ledger') return [details(tr('revise'),result.changes),ledgers('dialogues'),ledgers('events')]
+        if(step==='master') return [details(tr('shots'),output.shots),cardList(result.master,item=>h('div',null,h('strong',null,`${item.id} · ${item.title || ''}`),h('p',null,item.action),details(tr('details'),item)))]
+        if(step==='assets') return [note(tr('assetHint')),cardList(result.assets,a=>h('div',null,row(h('strong',null,[a.id,a.name,a.kind,a.parentId].filter(Boolean).join(' · ')),
+          h(Badge,{tone:'neutral'},tr(a.required===true?'requiredAsset':a.required===false?'optionalAsset':referenced.has(a.id)?'boundAsset':'unverified'))),
+          a.prompt && note(a.prompt),details(tr('details'),a))),
+          ...['timeline','voices','musicTimeline','tracks'].map(k=>details(`${tr(k)} · ${list(result[k]).length}`,result[k]))]
+        if(step==='clips') return [h('strong',null,`${options.vendor} · ${options.aspect_ratio} · ${clips.length} · ${result.totalSec}s`),note(tr('preflight')),
+          chooser('writer',writer?.key || '',models.map(m=>[m.key,m.label]),writer=>patch({writer})),
+          row(button(`${tr('spatialReview')} · ${selected.length}/4`,()=>run('clips',false,undefined,true),!writer?.selection || !selected.length || dirty || pendingLocks),
+            button(`${tr('polish')} · ${selected.length}/4`,()=>run('clips',true),!writer?.selection || !selected.length || dirty || pendingLocks || blockedSelection),selected.join('、')),
+          blockedSelection && note(tr('blockedSelection')),projectLog(),
+          ...list(result.issues).filter(issue=>['polish_failed','spatial_failed'].includes(issue.code)).map(issue=>note(issue.message)),
+          cardList(clips.filter(c=>!state.locate || c.id===state.locate),clip=>{
+            const edit=edits[clip.id]
+            return h('div',{className:'fs-col'},row(h('strong',null,`${clip.id} · ${clip.startSec}–${clip.endSec}s`),`${tr('min')} ${clip.minSec}s`,clip.polished && h(Badge,null,tr('polished'))),
+              clip.spatial ? h('section',{className:'fs-col'},
+                needsSpatial(clip) && h('div',{className:'fs-error'},tr('blockedSelection')),
+                h('strong',null,tr('spatial')),note(`${tr('layout')}：${clip.spatial.layout || '—'}`),
+                spatialControl(clip,'camera','cameraPosition'),note(`${tr('action')}：${clip.spatial.action || clip.action || '—'}`),
+                spatialControl(clip,'transition'),note(`${tr('continuity')}：${clip.spatial.continuity || '—'}`),
+                h('div',{className:'fs-warn'},`${tr('review')}：${clip.spatial.review || tr('unverified')}`),
+                edit?.prompt!=null && (edit.camera!=null || edit.transition!=null) && note(tr('spatialConflict'))) : note(clip.action),
+              spatialEditor(clip),clip.dialogue && h('p',null,[clip.speaker,clip.dialogue].filter(Boolean).join('：')),
+              details(tr('bindings'),clip.bindings),details(tr('audioMode'),clip.audio),
+              editNumber('duration',edit?.durationSec??clip.durationSec,v=>editClip(clip,{durationSec:Number(v)})),
+              h(Field,{label:tr('prompt')},h('textarea',{className:'fs-textarea fs-code',rows:7,disabled:busy,'aria-label':`${tr('prompt')} ${clip.id}`,value:edit?.prompt??clip.prompt??'',onChange:e=>editClip(clip,{prompt:e.target.value})})),
+              row(check(tr('select'),selected.includes(clip.id),v=>patch({selected:v?[...selected,clip.id]:selected.filter(id=>id!==clip.id)}),!selected.includes(clip.id) && selected.length>=4),edit && button(tr('reset'),()=>editClip(clip,null)),dirty && button(tr('retry'),()=>run('clips'),pendingLocks)))
+          })]
+        if(step==='audit') return [inspect(result.originalAudit,true),inspect(result),projectLog(),executionLog(),note(tr('draft')),
+          row(...['md','json'].map(kind=>button(`${tr('export')} · ${kind.toUpperCase()}`,()=>download(kind),dirty || (kind==='md' && !result.markdown)))),
+          h('details',null,h('summary',null,tr('create')),note(tr(script?'asScript':'asBrief')),details(tr('details'),script || state.text),
+            h(Field,{label:tr('projectName')},h('input',{className:'fs-input',disabled:busy,value:state.name || '',onChange:e=>patch({name:e.target.value})})),
+            button(tr('create'),create,dirty || !state.name?.trim() || state.created))]
+      }
+      const index=PLAN_STAGES.indexOf(step)
+      const canVisit=key=>!pendingLocks && (['source','history'].includes(key) || (output && (key==='confirm' || (confirmed && (!dirty || key==='permissions' || (key==='clips' && !state.configDirty))))))
+      return h('div',{className:'fs-wrap'},h(Card,{title:tr('title'),subtitle:tr('intro'),actions:button(t('close'),close)},
+        h('div',{className:'fs-col'},h('nav',{className:'fs-row','aria-label':tr('title')},...PLAN_STAGES.map((key,i)=>h('button',{type:'button',key,className:cx('fs-btn','sm',step===key && 'primary'),'aria-current':step===key?'step':undefined,disabled:busy || !canVisit(key),onClick:()=>go(key)},`${i+1} ${tr(key)}`))),
+          row(button(tr('save'),()=>save(),!validSource || pendingLocks),busy && h(Spinner),pendingLocks && note(tr('lockPending')),dirty && note(tr('dirty')),dirty && button(tr('retry'),()=>run(step==='permissions'?'ledger':'audit'),!confirmed || pendingLocks,true)),
+          state.error && h('div',{className:'fs-warn',role:'alert'},state.error),
+          h('h2',{className:'fs-card-title',ref:top,tabIndex:-1},tr(step)),state.locate && button(`${tr('back')} · ${tr(step)}`,()=>go(step)),
+          stage(),
+          row(index>0 && button(tr('back'),()=>go(step==='history'?'source':PLAN_STAGES[index-1]),step!=='history' && !canVisit(PLAN_STAGES[index-1])),
+            index>0 && index<7 && button(`${tr('next')} · ${tr(PLAN_STAGES[index+1])}`,()=>dirty?run(PLAN_STAGES[index+1]):go(PLAN_STAGES[index+1]),!confirmed || pendingLocks,true)))))
+    }
+
     const PREP_STAGES = ["story", "screenplay", "breakdown", "plan", "assets", "prompts"]
     const VIDEO_LANGUAGES = [{id:"auto",zh:"中文优先（按模型适配）"},{id:"en",zh:"英文"},{id:"bilingual",zh:"中英双语"}]
     const MEDIA_PROFILES = {
@@ -2574,8 +2899,56 @@ window.__ModuleLoader__.load({
       music: ["通用", "Suno", "Udio"],
     }
 
+    function BibleReview({ t, result, state, patch, submit, save }) {
+      const text = state.bibleText ?? JSON.stringify(result.asset_bible, null, 2)
+      let bible, issue
+      try {
+        bible = JSON.parse(text)
+        if (!bible?.world || typeof bible.world !== "object" || Array.isArray(bible.world) ||
+            !["characters", "scenes", "props", "timeline"].every(key => Array.isArray(bible[key]))) issue = t("bible.shape")
+      } catch { issue = t("bible.invalid") }
+      const disabled = Boolean(issue || state.busy)
+      const confirmed = !disabled && state.bibleConfirmed === true
+      const draft = () => {
+        const next = { ...result, asset_bible: bible, bible_confirmed: confirmed }
+        delete next.visual_locks
+        delete next.visual_errors
+        delete next.timeline_frames
+        return next
+      }
+      const frames = Array.isArray(result.timeline_frames) ? result.timeline_frames : []
+      const display = value => typeof value === "number" || (typeof value === "string" && value.trim()) ? value : t("bible.unknown")
+      return h(Card, { title: t("bible.title") }, h("div", { className: "fs-col" },
+        h("p", null, t("bible.guide")),
+        h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
+          h("caption", null, t("bible.timeline")),
+          h("thead", null, h("tr", null, ["ID", ...["date", "scene", "season", "age"].map(key => t(`bible.${key}`))].map(label => h("th", { key: label, scope: "col" }, label)))),
+          h("tbody", null, frames.length ? frames.map((frame, i) => h("tr", { key: i },
+            ...["id", "date", "scene", "season"].map(key => h("td", { key }, display(frame?.[key]))),
+            h("td", null, Array.isArray(frame?.characters) ? frame.characters.map(c => `${display(c?.name)}: ${display(c?.age)}`).join(" · ") || "—" : t("bible.unknown"))))
+            : h("tr", null, h("td", { colSpan: 5 }, t("bible.unknown")))))),
+        result.issues?.length ? h(Pre, { value: result.issues }) : null,
+        state.bibleText !== undefined && h("p", { className: "fs-warn" }, t("bible.changed")),
+        h(Field, { label: t("bible.editor"), hint: t("bible.hint") }, h("textarea", {
+          className: "fs-textarea fs-code", rows: 16, value: text, disabled: state.busy, spellCheck: false,
+          "aria-label": t("bible.editor"), "aria-invalid": Boolean(issue),
+          onChange: e => patch({ bibleText: e.target.value, bibleConfirmed: false }),
+        })),
+        issue && h("p", { role: "alert", className: "fs-error" }, issue),
+        h("label", { className: "fs-check" }, h("input", { type: "checkbox", checked: confirmed, disabled,
+          onChange: e => patch({ bibleConfirmed: e.target.checked }) }), t("bible.confirm")),
+        h("div", { className: "fs-row" },
+          h(Btn, { variant: "primary", disabled: !confirmed, onClick: () => confirmed && submit(draft()) }, `${t("prepare.next")} · ${t("prepare.screenplay")}`),
+          h(Btn, { disabled, onClick: () => !disabled && save("json", JSON.stringify(draft(), null, 2), "_bible") }, t("bible.export")))))
+    }
+
     // State lives on StudioPage, not in localStorage: changing tabs preserves
     // draft and in-flight work, without persisting pasted material to disk.
+    function focusPreparationHandoff(node) {
+      node?.focus({ preventScroll: true })
+      node?.scrollIntoView({ block: "start" })
+    }
+
     function PreparationDesk({ studio, state, setState }) {
       const { t, modelCatalog, project, modelSettings } = studio
       const { stage, input, busy, result, error } = state
@@ -2589,7 +2962,8 @@ window.__ModuleLoader__.load({
         return () => { stopped = true }
       }, [])
       const patch = values => setState(prev => ({ ...prev, ...values }))
-      const edit = values => patch({ ...values, result: null, error: "" })
+      const edit = values => patch({ handedOff: state.handedOff && !("input" in values || "stage" in values),
+        ...values, result: null, error: "", bibleText: undefined, bibleConfirmed: false })
       const importedWorld = useMemo(() => {
         if (!/^\s*(?:\{|```json)/i.test(input)) return null
         try {
@@ -2629,7 +3003,7 @@ window.__ModuleLoader__.load({
         } catch (err) { patch({ error: err.message }) } finally { patch({ busy: false }) }
       }
       const run = async () => {
-        patch({ busy: true, error: "", result: null })
+        patch({ busy: true, error: "", result: null, handedOff: false })
         try {
           const source = parseStageInput(input)
           const meta = { delivery_kind: "prompt_text" }
@@ -2651,11 +3025,12 @@ window.__ModuleLoader__.load({
           const next = await postStoryboard("/prepare", { stage, input: source, meta,
             selection: writer?.selection || defaultWriter, polish: stage === "prompts" && state.polish })
           if (!next?.body && !next?.markdown && !next?.shots?.length && !next?.assets && !next?.variants?.length && !next?.issues?.length) throw new Error(t("prepare.badResult"))
-          patch({ result: next })
+          patch({ result: next, bibleText: undefined, bibleConfirmed: false })
         } catch (err) { patch({ error: err.message }) } finally { patch({ busy: false }) }
       }
       const nextStage = PREP_STAGES[PREP_STAGES.indexOf(stage) + 1]
-      const handoff = stage => edit({ stage, input: JSON.stringify(result, null, 2) })
+      const handoff = (stage, data = result) => edit({ stage, input: JSON.stringify(data, null, 2), handedOff: true })
+      const reviewBible = stage === "story" && result?.asset_bible != null && !["partial", "failed", "aborted", "error"].includes(String(result.status).toLowerCase())
       const save = (format, text, suffix = "") => {
         const name = `${result.title || stage}${suffix}`.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 90)
         if (!downloadText(`${name}.${format}`, text, format === "md" ? "text/markdown;charset=utf-8" : "application/json")) patch({ error: t("prepare.downloadError") })
@@ -2665,6 +3040,10 @@ window.__ModuleLoader__.load({
       return h("div", { className: "fs-wrap" },
         h(Card, { title: t("prepare.title"), subtitle: t("prepare.hint") },
           h("div", { className: "fs-col" },
+            state.handedOff && h("div", { className: "fs-notice", "data-kind": "ok", role: "status", tabIndex: -1, ref: focusPreparationHandoff },
+              h("div", { className: "fs-notice-text" },
+                h("strong", null, t("prepare.loaded"), t(`prepare.${stage}`)),
+                h("div", null, t("prepare.continue")))),
             h("div", { className: "fs-form-grid" },
               options(t("prepare.stage"), stage, PREP_STAGES.map(key => [key, t(`prepare.${key}`)]), value => edit({ stage: value })),
               options(t("prepare.writer"), writer?.key || "", models.length ? models.map(item => [item.key, item.label]) : [["", selectionKey(defaultWriter) || t("ai.noModels")]], value => edit({ writer: value }))),
@@ -2697,18 +3076,19 @@ window.__ModuleLoader__.load({
               onChange: e => edit({ polish: e.target.checked }) }), t("prepare.polish")),
             h("div", { className: "fs-row" }, h(Btn, { variant: "primary", onClick: run, disabled: busy || !input.trim() || (video && !modality) }, busy ? t("prepare.waiting") : t("prepare.run"))),
             error && h("p", { role: "alert", className: "fs-error" }, error))),
-        result && h(Card, { title: result.title || t("prepare.result") },
+        reviewBible && h(BibleReview, { t, result, state, patch, save, submit: data => handoff("screenplay", data) }),
+        result && h(Card, { title: reviewBible ? t("bible.original") : result.title || t("prepare.result") },
           h("div", { className: "fs-row" },
             h(Badge, { tone: blocked ? "error" : toneForStatus(result.status) }, result.status || "draft"),
             video && h(Badge, null, `${result.meta?.vendors?.join(" / ") || profile?.id} · ${result.meta?.modalities?.join(" / ") || modality}`),
             markdown && h(Btn, { onClick: () => save("md", markdown) }, t("workbench.exportMd")),
             h(Btn, { onClick: () => save("json", JSON.stringify(result, null, 2)) }, t("workbench.exportJson")),
-            !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
+            !reviewBible && !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
             !blocked && stage === "prompts" && h(Btn, { onClick: () => handoff("plan") }, t("prepare.replan"))),
           blocked && h("p", { className: "fs-warn" }, t("prepare.review")),
           ...(Array.isArray(result.variants) ? result.variants : []).filter(v => v.markdown).map(v => h(Btn, { key: `${v.vendor}-${v.modality}`,
             onClick: () => save("md", v.markdown, `_${v.vendor}_${v.modality}`) }, `${t("prepare.exportVariant")} · ${v.vendor} · ${v.modality}`)),
-          result.issues?.length ? h(Pre, { value: result.issues }) : null,
+          !reviewBible && result.issues?.length ? h(Pre, { value: result.issues }) : null,
           h(Pre, { value: markdown || result }),
           markdown && h("details", { className: "fs-details" }, h("summary", null, t("viewRaw")), h(Pre, { value: result }))))
     }
@@ -4334,6 +4714,8 @@ window.__ModuleLoader__.load({
         try {
           const started = await startAiJob("writer", {
             mode: "revise",
+            project_id: project.project_id,
+            asset_bible: latest.asset_bible,
             title: latest.title,
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
@@ -4391,6 +4773,7 @@ window.__ModuleLoader__.load({
         const payload = {
           title: optimized.title || latest.title,
           body: optimized.body,
+          asset_bible: optimized.asset_bible || latest.asset_bible,
           author: `AI优化 (${optimized.provider}/${optimized.model})`,
           revision_request: approved,
         }
@@ -4416,6 +4799,7 @@ window.__ModuleLoader__.load({
         const payload = {
           title: writerResult.title || latest.title,
           body: writerResult.body,
+          asset_bible: writerResult.asset_bible || latest.asset_bible,
           author: `AI编剧 (${writerResult.provider}/${writerResult.model})`,
           revision_request: approved,
         }
@@ -6386,6 +6770,18 @@ window.__ModuleLoader__.load({
       const [catalogLoading, setCatalogLoading] = useState(true)
       const [storyboardProjects, setStoryboardProjects] = useState([])
       const [tab, setTab] = useState("projects")
+      const [planning,setPlanning]=useState(newPlanningDraft)
+      const [planningOpen,setPlanningOpen]=useState(false)
+      const crewAnchor=useRef(null)
+      const [crewTarget,setCrewTarget]=useState('')
+      useEffect(()=>{
+        if(!crewTarget || tab!=='projects') return
+        if(crewTarget===project?.project_id) {
+          crewAnchor.current?.scrollIntoView?.({block:'start'})
+          crewAnchor.current?.focus?.({preventScroll:true})
+        }
+        setCrewTarget('')
+      },[crewTarget,tab,project?.project_id])
       const [desk, setDesk] = useState(() => {
         const defaults = loadWorkbenchMeta()
         return { stage: "story", input: "", busy: false, result: null, error: "", writer: "", limit: "", polish: true,
@@ -6628,6 +7024,7 @@ window.__ModuleLoader__.load({
         storyboardProjects,
         refreshStoryboardProjects,
         goTab: setTab,
+        crewAnchor,
         loading,
         updated,
       }), [t, gateway, constraintAudit, constraintAudits, constraintBusy, constraintError, constraintHistoryLoading, constraintDecisionNote, runProductionAudit, projects, project, selectedId, chooseProject, refresh, request, busy, notice, notify, dismissNotice, modelCatalog, modelSettings, catalogLoading, updateModelSettings, storyboardProjects, refreshStoryboardProjects, loading, updated])
@@ -6683,6 +7080,11 @@ window.__ModuleLoader__.load({
         }, h("span", null, label), OPTIONAL_TABS.has(id) ? h("span", { className: "fs-tab-optional" }, t("tab.optional")) : null))
       }
 
+      const planningEntry = (tab==='projects' || tab==='prepare') && (planningOpen
+        ? h(PlanningDesk,{studio,state:planning,setState:setPlanning,standalone:typeof desk.result?.body==='string'?desk.result.body:desk.input,close:()=>setPlanningOpen(false),
+            openCrew:()=>{setPlanningOpen(false);setTab('projects');setCrewTarget(project?.project_id || '')}})
+        : h('div',{className:'fs-wrap'},h('div',{className:'fs-item'},h('div',{className:'fs-row fs-row-between'},
+            h('strong',null,t('planning.title')),h(Btn,{onClick:()=>setPlanningOpen(true)},t('planning.open'))))))
       const body = tab === "prepare" ? h(PreparationDesk, { studio, state: desk, setState: setDesk }) : loading && !projects.length
         ? h("div", { className: "fs-empty fs-loading" }, h(Spinner), " ", t("loading"))
         : tab === "projects"
@@ -6839,7 +7241,7 @@ window.__ModuleLoader__.load({
             : project && tab !== "prepare"
               ? h("div", { className: "fs-wrap" }, h(FlowStrip, { studio, activeTab: tab }))
               : null,
-          h(Boundary, null, body),
+          h(Boundary, null, planningEntry, body),
           h("footer", { className: "fs-footer" },
             h("span", null, t("updated"), ": ", updated ? updated.toLocaleTimeString() : "—"),
             h("span", null, gateway ? gateway.gatewayBaseUrl : ""))),

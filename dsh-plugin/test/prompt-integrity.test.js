@@ -5,6 +5,7 @@ import {compileCachedShot,compileProjectPrompts,compileShotPrompt,resolvePromptR
 import {isCurrentExecutabilityAudit} from '../src/storyboard/prompt-executability.mjs'
 import {rewriteStoryboardPrompts,validateRewrittenPrompt} from '../src/storyboard/prompt-rewrite.mjs'
 import {capabilityFor} from '../src/storyboard/vendor-capabilities.mjs'
+import {assembleBody} from '../src/storyboard/prompt-body.mjs'
 
 const vendor='veo31@gateway'
 const opts={vendor,modality:'t2v',deliveryKind:'prompt_text'}
@@ -14,7 +15,34 @@ function mockProject(shot) {
   return {getProject:()=>project,saveProject:async data=>{project=data;return data}}
 }
 const review={reviews:[{shot_id:'S1',passed:true,issues:[]}]}
-const candidate='Fixed eye-level medium shot. Lin stands beside the desk in soft overhead light, raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks softly in Mandarin: "别走！". Tone & Style: cool natural light.'
+
+test('shared blocking is not narrated for each reference; distinct prop changes survive',()=>{
+  const start='女儿站在院门外积雪中，面朝木门，左手拎铝提桶，右手收在胸前'
+  const end='女儿右拳贴在暗红色木门中部，左手仍拎铝提桶，嘴张开呼出白气'
+  const state=(position_facing,condition)=>({characters:{daughter:{position_facing,held_props:['pail']},door:{position_facing},pail:{position_facing}},props:{pail:{position:position_facing,holder:'daughter',condition}}})
+  const assets={characters:[{id:'daughter',name:'85岁女儿'}],props:[{id:'pail',name:'缠红布条旧铝提桶'}],scenes:[{id:'door',name:'老院门'}]}
+  const {body}=assembleBody({start_state:state(start,'完好'),end_state:state(end,'桶底结冰')},{lang:'zh'},assets,[],true,[])
+  for(const fact of [start.replace('铝提桶','缠红布条旧铝提桶'),'女儿右拳贴在','桶底结冰']) assert.equal(body.split(fact).length,2,body)
+  assert.doesNotMatch(body,/手持缠红布条旧铝提桶/)
+  assert.doesNotMatch(body,/由85岁女儿持有|嘴张开|85岁女儿，女儿/)
+})
+
+test('MiniMax H3 restores omitted summary style before review, retaining voice and score',async()=>{
+  const shot=validShotIR({tone_style:'自然光纪实',dialogue:'Lin：鞋呢？',dialogue_speaker:'Lin',voice_over:true,dialogue_mode:'voice_over',voice_profile:{timbre:'沙哑',tone:'心疼发颤',speaking_rate:'slow'},music:'钢琴',image_description:'女孩低头，嘴唇微动'})
+  const h3={...opts,vendor:'minimax-h3@api'}
+  const draft=compileShotPrompt(shot,h3).compiled_prompt
+  assert.match(draft,/^overall_soundscape: .*沙哑，心疼发颤.*鞋呢？.*\nnon_diegetic_music: 钢琴$/mu)
+  assert.doesNotMatch(draft,/嘴唇微动/)
+  const prompt=draft.replace('影调风格：自然光纪实','')
+  const bridge={completeJson:async ({label})=>label.startsWith('提示词守恒复审') ? review : {rewrites:[{shot_id:'S1',prompt}]}}
+  const result=await rewriteStoryboardPrompts({bridge,store:mockProject(shot),projectId:'demo',...h3})
+  assert.equal(result.succeeded,1,JSON.stringify(result.results[0].errors))
+  const text=result.results[0].prompt
+  assert.equal(text.split('\n').length,6)
+  assert.equal(text.split('影调风格：').length,2)
+  assert.match(text,/^summary: .*影调风格：自然光纪实。$/mu)
+})
+const candidate='Fixed eye-level medium shot. Lin stands beside the desk in soft overhead light, raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
 
 test('Prompt text protects dialogue, hides rig fields and honors explicit dubbing',()=>{
   const shot=spoken()

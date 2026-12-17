@@ -1,13 +1,21 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import {profileFixture} from './story-profiles.test.js'
 import { STORY_BIBLE_JSON_SCHEMA, developStory, dialogueRoom, estimateStorySeconds, narrativeLengthBand, validateStoryBible } from "../src/story-development.mjs"
 
+const asset_bible=profileFixture()
+asset_bible.scenes[0].name='地铁站'
+asset_bible.scenes[0].en.name='Subway station'
+Object.assign(asset_bible.props[0],{name:'钥匙',material:'黄铜',color:'金色',shape:'圆头',size:'6×2cm'})
+Object.assign(asset_bible.props[0].en,{name:'Key',material:'brass',color:'gold',shape:'round'})
+asset_bible.timeline=[{id:'T1',date:'1998-09-01',scene:'地铁站',characters:['林夏'],props:['钥匙'],changes:[]}]
 const bible = {
+  asset_bible,
   project_setup: { logline: "林夏必须在雨停前找到钥匙。", budget_lock: { max_a_tier_characters: 3, max_core_scenes: 2, max_core_props: 2 } },
   world_and_assets: {
-    characters: [{ char_id: "CHAR_01", name: "林夏", tier: "A", voice_profile: { education_and_vocab: "中学", sentence_habit: "短句", tone_to_others: {}, forbidden_words: [] } }],
-    core_scenes: [{ scene_id: "LOC_01", name: "地铁站" }],
-    core_props: [{ prop_id: "PROP_01", name: "钥匙", physical_material: "黄铜" }],
+    characters: [{ char_id: "CHAR_01", name: "林夏", visual_lock:'【人物锁】林夏｜26岁｜165cm｜瘦削直背｜圆脸细眉｜黑短发｜蓝衣｜Lin Xia, 26, 165cm, slim upright, round face, thin brows, short black hair, blue shirt', tier: "A", voice_profile: { education_and_vocab: "中学", sentence_habit: "短句", tone_to_others: {}, forbidden_words: [] } }],
+    core_scenes: [{ scene_id: "LOC_01", name: "地铁站",visual_lock:'【场景锁】地铁站｜60×12×4m｜东门｜铁闸｜Station 60×12×4m, east door, iron gate' }],
+    core_props: [{ prop_id: "PROP_01", name: "钥匙", physical_material: "黄铜",visual_lock:'【道具锁】钥匙｜6×2cm｜金色｜黄铜｜圆头｜Gold brass round key 6×2cm' }],
   },
   era_env_lock: {
     exact_era: "1998年秋",

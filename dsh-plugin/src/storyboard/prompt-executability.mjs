@@ -31,7 +31,7 @@ function hasExplicitSpatialState(state, shot) {
   if (isSimplifiedStateShot(shot)) {
     return Object.keys(state).length > 0
   }
-  const subjects = list(shot.subjects).filter(dict)
+  const subjects = list(shot.subjects).filter(s=>dict(s) && !['environment','object','prop','vehicle','voice'].includes(s.kind))
   if (subjects.length) {
     for (const [index, subject] of subjects.entries()) {
       const id = String(subject.asset_id || subject.character_id || subject.id || subject.name || "")

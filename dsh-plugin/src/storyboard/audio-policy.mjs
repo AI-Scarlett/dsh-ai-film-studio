@@ -1,6 +1,7 @@
 // native_audio is a derived per-clip flag, not the user's choice. Older plans
 // also cached automatic silence in audio_mode; never carry that to another model.
 export function resolveAudioMode(shot = {}, vendorId, requestedMode) {
+  if (['mute','post'].includes(requestedMode) || (!requestedMode && ['mute','post'].includes(shot.audio_mode))) return 'silent_for_dubbing'
   if (requestedMode === 'silent_for_dubbing' || requestedMode === 'native_sync') return requestedMode
   const previous = shot.selected_vendor_profile || shot.vendor_id
   if (vendorId && ((previous && previous !== vendorId) ||

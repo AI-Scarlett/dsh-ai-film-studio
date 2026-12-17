@@ -28,6 +28,7 @@ const TEMPLATE_RULES = Object.freeze({
   ],
   h3_six_section: [
     "六段式输出：subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music，逐段标题换行保留。",
+    "summary 末尾必须逐字保留一次「影调风格：」及 tone_style，不得另起第七段。音色、语气、语速和画外音归 overall_soundscape，配乐只写入 non_diegetic_music。",
     "参考图用 <Subject N> / <Picture N> / <Video N> / <Audio N> 语法。",
   ],
   reference_list: [
@@ -87,6 +88,8 @@ export function promptDialectFor(capability = {}, modality = '') {
     `语言：${lang === "en" ? "English" : "简体中文"}。`,
     `提示词模板：${TEMPLATE_LABELS[template] || template}。`,
     ...(TEMPLATE_RULES[template] || TEMPLATE_RULES.standard),
+    ...(multiline ? [] : [template==='directing' ? '原样保留【世界观】【人物】【风格】【场景】【完整脚本】【负面清单】顺序，影调只写在【风格】，不加末句标签。' : `正文以唯一的 ${lang==='en'?'Tone & Style:':'影调风格：'} 及锁定影调收尾。`]),
+    capability.supports_audio ? '原生声音按分镜保留对白、音色、语气、语速、音效和音乐；本镜 silent 优先。' : '静音模型：不加入对白、口型、音效或音乐，声音另行制作。',
     ...(timelineStyle === "bracket" ? ["时间提示写方括号，如 [0s-2s]、[2s-4s]，时间区间连续。"] : []),
     ...(capability.order ? [`厂商说明：${capability.order}`] : []),
     ...(durationSummary(capability) ? [`${durationSummary(capability)}；工作室建议每镜不超过 ${capability.max_actions ?? "?"} 个主动作，不代表平台硬限制。`] : []),

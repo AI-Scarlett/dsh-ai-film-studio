@@ -1,12 +1,13 @@
 import { currentRoles, digest, shotId, coverageIssues, scopedProject } from "./workflow.mjs"
 import { ROLES } from "./roles.mjs"
+import { spatialFindings } from './spatial.mjs'
 
 import { isDeepStrictEqual as equal } from "node:util"
 const describe = value => typeof value === "object" ? JSON.stringify(value) : value
 const clean = id => String(id || "").replace(/^@/,"")
 const directorFields = ["event_id","event_ids","scene_id","beat_id","scene_block_id","narrative_purpose","blocking_summary","duration_sec","character_ids",
-  "prop_ids","subjects","action","actions","action_phases","handoff","start_state","end_state","dialogue","audio_mood","editing_transition"]
-const cameraFields = ["composition","focal_length","depth_of_field","lighting"]
+  "prop_ids","subjects","action","actions","action_phases","handoff","start_state","end_state","dialogue","audio_mood","editing_transition","spatial_lock"]
+const cameraFields = ["composition","focal_length","aperture","camera_height","camera_angle","framing_must_include","depth_of_field","lighting","camera_motion"]
 export function inheritProject(project, records = {}, source = project) {
   const ready = currentRoles(source,records)
   const issues = []
@@ -19,6 +20,7 @@ export function inheritProject(project, records = {}, source = project) {
   for (const role of ROLES) {
     if (!ready.has(role.id)) { issues.push("岗位 "+role.id+" 未经人工批准或依赖已过期"); continue }
     crew_audits[role.id] = data(role.id).production_constraint_audit
+    for (const item of spatialFindings(role.id,data(role.id),project.shots || [],valid)) conflict(role.id+' '+item.message)
     issues.push(...coverageIssues(role.id,data(role.id),role.id === "06" ? data("04").shots || [] : project.shots || []).map(msg => role.id+" "+msg))
   }
   const shots = []
@@ -59,7 +61,6 @@ export function inheritProject(project, records = {}, source = project) {
     }
     if (camera.shot_size && director.shot_size_intent && camera.shot_size !== director.shot_size_intent) conflict(id+" 05 景别与 04 冲突")
     for (const field of cameraFields) assign(field,camera[field],"05")
-    assign("camera_motion",camera.camera_motion,"05")
     assign("camera",camera.camera_motion?.primary,"05","camera_motion.primary")
     assign("angle",camera.camera_angle,"05","camera_angle")
     if (performances.length) {
@@ -95,11 +96,14 @@ export function inheritProject(project, records = {}, source = project) {
     assign("visual_dna",visuals.map(row => ({character_id:row.character_id,anchors:row.visual_dna_locked})),"07")
     assign("identity_anchors",visuals.map(row => [row.character_id,describe(row.visual_dna_locked)].join(" ")).join("；"),"07")
     assign("global_env_lock",scene,"08","scenes")
+    assign('spatial_topology_locked',scene?.spatial_topology_locked,'08','scenes.spatial_topology_locked')
+    assign('image_reference_slots',rows('10','image_tasks').flatMap(row=>row.reference_slots || []),'10','image_tasks.reference_slots')
+    assign('asset_refs',script.asset_refs,'11')
     assign("costume_anchors",costumes.map(row => [row.character_id,row.description,row.condition].join(" ")).join("；"),"09")
     const states = items.map(row => ({id:row.prop_id,name:row.name,...row.state_timeline?.find(s => shotId(s) === id)}))
     assign("prop_states",states,"09")
     if (states.length) assign("prop_anchors",states.map(s=>[s.name,s.holder,s.position,s.condition,s.state].filter(Boolean).join(" ")).join("；"),"09","state_timeline")
-    for (const field of [...directorFields,...cameraFields,"shot_size","camera","angle","performance","global_env_lock"]) {
+    for (const field of [...directorFields,...cameraFields,"shot_size","camera","angle","performance","global_env_lock","spatial_topology_locked"]) {
       if (!Object.hasOwn(script,field) || script[field] == null) continue
       const expected = field === "dialogue" ? shot.dialogue : shot[field]
       if (!equal(script[field],expected)) conflict(id+" 11 试图改写 "+field)

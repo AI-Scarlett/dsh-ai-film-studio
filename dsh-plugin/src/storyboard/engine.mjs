@@ -88,7 +88,7 @@ export const DURATION_BUDGETS = {
     max: 8,
     maxActions: 3,
     maxChars: 18,
-    rule: '2~3 个有因果关系的连续动作，强制前后两段切分 0-4s / 4-8s',
+    rule: '按本镜实际秒数与动作落点划分连续阶段，不延用其他时长的固定分段，不超过模型的动作上限',
   },
   '8-10s+': {
     zh: '8-10s+ 长镜头',
@@ -146,11 +146,11 @@ export const ASPECTS = {
 export const AUDIO_MODES = {
   native_sync: {
     zh: '原生音频（音画同步）',
-    rule: '对白、配音、独白、旁白和画外音均由视频模型原生发声，逐字保留原文，禁止自行静音或转后配。画内对白用 on_screen，同步口型；内心独白、旁白、画外音用 voice_over，人物闭口，不驱动口型。两者均写明说话人、音色和语速；时长不足建议延长或拆镜，不删改台词',
+    rule: '对白、配音、独白、旁白和画外音均由视频模型原生发声，逐字保留原文，禁止自行静音或转后配。画内对白用 on_screen，同步口型；内心独白、旁白、画外音用 voice_over，不驱动画内人物对白口型，保留呼吸、进食等自然动作。两者均写明说话人、音色和语速；时长不足建议延长或拆镜，不删改台词',
   },
   silent_for_dubbing: {
     zh: '纯画面静音（后期配音）',
-    rule: '视频静音，人物全程闭口微表情表演，不生成对白、音效、音乐或字幕；分镜 dialogue 保留全部原句供后期配音',
+    rule: '视频静音，不生成对白、音效、音乐或字幕；不驱动对白口型，保留呼吸、微笑、进食等自然动作。分镜 dialogue 保留全部原句供后期配音',
   },
 }
 
@@ -509,11 +509,16 @@ export function ensureKnownAssets(assets, known, worldDefaults = null) {
   return { assets: result, notices }
 }
 
+function environmentSheetRules(aspect) {
+  return `2. 场景：纯白底场景三视图，正面、左侧、右侧，同图水平排列，白色留边，${aspect} 画幅，画面无人物；写清空间结构、陈设材质、光源方向与色温。
+3. 道具：纯白底单件道具三视图，正面、侧面、背面，同图等比例水平排列，禁止人物、手和人体模型；写清材质、尺寸感与磨损。`
+}
+
 /** The visual-asset designer persona: static setting sheets only. */
 export function buildAssetSystem(rules, meta, learned) {
   const axes = resolveAxes(rules, meta)
   const worldBrief = formatWorldDefaultsBrief(axes.worldDefaults)
-  return `你是视觉资产设定师。你只做静态设定图提示词：人物三视图白底、纯白底场景四视图空镜、纯白底单件道具四视图，中英文正文必须明确白底与视角。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。
+  return `你是视觉资产设定师。你只做静态设定图提示词：人物三视图白底、纯白底场景三视图空镜、纯白底单件道具三视图，中英文正文必须明确白底与视角。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。
 
 ━━━━ 视觉风格（只控服化道、环境陈设、光影质感）━━━━
 【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
@@ -529,8 +534,7 @@ ${learnedBlock(learned)}
 
 ━━━━ 资产设定铁律 ━━━━
 1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，固定服装和发型、明确年龄体型，不带剧情道具，views 只写 ["front","side","back"]，至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
-2. 场景：纯白底四视图，正面、左侧、右侧、俯视，2×2 白色留边，${axes.aspect.id} 画幅，画面无人物；写清空间结构、陈设材质、光源方向与色温。
-3. 道具：纯白底单件道具四视图，正面、侧面、背面、俯视，禁止人物、手和人体模型；写清材质、尺寸感与磨损，同图等比例2×2排列。
+${environmentSheetRules(axes.aspect.id)}
 4. 每个角色/场景/道具的关键特征词必须固定，供跨镜头复用；同一实体在不同批次里锚点不能漂移。
 5. 已锁定资产不要重复生成；拆解已识别的实体必须逐一输出，名称一致。
 6. 中英文语义对齐，按可见特征完整性验收，不按字数凑篇。白色服装用轮廓光与白底分离。人物固定发型服饰和年龄体型，禁止剧情背景和手持剧情道具。场景空镜写空间陈设与时段光照。文字内容后期添加或放入已批准首帧。
@@ -572,8 +576,7 @@ ${scene.text}
 
 【抽取与写法要求】
 1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，views 只写 ["front","side","back"]，不带剧情道具，必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中只基于档案描述个人特征（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
-2. 场景：纯白底四视图，正面、左侧、右侧、俯视，2×2 白色留边，${axes.aspect.id} 画幅，画面中不许出现人物；写清空间结构、陈设材质、光源方向与色温。
-3. 道具：纯白底单件道具四视图，正面、侧面、背面、俯视，禁止人物、手和人体模型，写清材质、尺寸感与磨损；同图等比例2×2排列。文字内容须后期添加或放入经批准的首帧。
+${environmentSheetRules(axes.aspect.id)}文字内容须后期添加或放入经批准的首帧。
 4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
 5. 完整覆盖本批次涉及的所有实体，不得按数量上限删减；同名角色换装或场景变体应区分状态。
 6. 角色、场景、道具分别使用角色外观、空场景、单件道具的提示模板，英文版须语义对齐并使用英文锚点。上述设定提示词属于"静态资产"，可以使用轴 B 的服化道/环境/光影词，但绝不能写运镜与剧情动作。
@@ -584,10 +587,10 @@ ${scene.text}
     { "id": "char_01", "name": "角色名", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "anchors": ["骨相/肤色/发质锚点", "服饰材质/配饰锚点", "第三锚点"], "views": ["front","side","back"], "prompt": "人物三视图白底，全身展示", "prompt_en": "Full-body three-view turnaround on pure white background", "background_mode": "white" }
   ],
   "scenes": [
-    { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "views": ["front","left","right","top"], "background_mode": "white", "prompt": "${axes.aspect.id} 画幅，纯白底四视图，无人物，…", "prompt_en": "Four-view empty scene sheet on pure white background" }
+    { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "views": ["front","left","right"], "background_mode": "white", "prompt": "${axes.aspect.id} 画幅，纯白底场景三视图，无人物，…", "prompt_en": "Three-view empty scene sheet on pure white background" }
   ],
   "props": [
-    { "id": "prop_01", "name": "道具名", "state": "pristine", "views": ["front","side","back","top"], "background_mode": "white", "prompt": "纯白底单件道具四视图", "prompt_en": "Four-view isolated prop on pure white background", "master_image_id": "prop_01_master", "state_delta": "基于母图的局部修改" }
+    { "id": "prop_01", "name": "道具名", "state": "pristine", "views": ["front","side","back"], "background_mode": "white", "prompt": "纯白底单件道具三视图", "prompt_en": "Three-view isolated prop on pure white background", "master_image_id": "prop_01_master", "state_delta": "基于母图的局部修改" }
   ]
 }`,
   }
@@ -608,6 +611,21 @@ function assetBlock(assets, worldDefaults = null) {
   }
   return rows.length > 0 ? rows.join('\n') : '（无可引用资产）'
 }
+
+// The two frames are complete snapshots for continuity checks. Only the prose
+// describing an entity's additional visible facts should be incremental.
+const shotEvidenceRules = `【起止状态、拍摄主体与声音】
+start_state、end_state 都是完整定格，不得只交差量。根层只写本镜公共空间与主体基准，人物动作过程归 actions 和 action_phases，不得把整段画面或动作复制到场景、人物、道具。
+characters 只放画内人物，禁止场景、物品、纯画外音进入 characters。按真实资产 ID 逐人填写 position_facing、posture、held_props（空手为 []），即使姿态相同也不得省略任何人。可选 state 只写该人物可见的增量变化，未变留空。props 逐件填 position、state、holder（持有人 ID 与 held_props 对应，无人持有为 null）。无对应实体时用 {}。模板人名、方位和动作仅示例，不照抄；禁用“既定位置、叙事方向、本镜既定状态、动作落点位置、画面位置及朝向、位置和朝向”等占位语。
+在 shot_size 和 image_description 明确特写拍摄主体（脸、手、脚、物品或环境）和可见范围，移动镜头写起止焦点。camera、camera_motion、画面描述和动作阶段的运镜一致，连续上摇不能同时写成切镜；transition 只写镜间衔接。保留动作接触对象与最终落点。
+tone_style 只写视觉影调。voice_profile 分开写音色 timbre、语气 tone、语速 speaking_rate，与顶层 tone、speech_rate 一致。画外音用 voice_over，标明真实说话人，不驱动口型同步，保留进食、呼吸、微笑等自然动作，不把无对白当作静音。环境与动作音归 sfx，配乐风格及变化归 music，未指定配乐留空，静音不添加声音。`
+
+const frameTemplate = JSON.stringify({
+  position_facing:'门外，朝向门板', posture:'standing', held_props:[],
+  characters:{char_01:{position_facing:'画面左侧朝右',posture:'standing',held_props:[],state:''}}, props:{},
+})
+const soundTemplate = `"voice_profile":{"timbre":"具体音色；无对白留空","tone":"说话语气；无对白留空","speaking_rate":"normal"},
+      "music":""`
 
 /** Shot stage prompt: one scene to a vendor-neutral Shot IR. */
 export function buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots, crewBrief = '', languageBrief = '' }) {
@@ -637,6 +655,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 9. 每镜写全 15 字段：scene_id 场景ID、duration_sec、shot_size 景别、angle 拍摄角度、camera 运镜方式、composition 构图、image_description 画面描述、action 人物动作、expression 人物表情、dialogue 台词、sfx 音效、lighting 光影、transition 转场、ai_mode AI 生成方式。
 10. 每镜写 emotion 和 language_reason。
 11. 第 1 镜承接本段原始节拍，并补 source_text。${narrativePolicy(meta)}
+${shotEvidenceRules}
 
 【输出 JSON 模板：Shot IR（只输出这个对象，不得出现prompts或vendor级成品文本）】
 {
@@ -659,7 +678,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "dialogue": "台词原文，无台词填空字符串",
       "dialogue_mode": "on_screen|voice_over|none",
       "facial_orientation": "正面|3/4前侧|正侧|侧背|背面",
-      "voice_profile":{"timbre":"具体音色；无对白留空","speaking_rate":"normal"},
+      ${soundTemplate},
       "dialogue_speaker": "对白说话人的主体 asset_id；无对白填空字符串",
       "sfx": "环境音/动作音/特殊音效，没有填空字符串",
       "lighting": "光源方向+明暗+色调",
@@ -672,13 +691,11 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "emotion": "本镜主导情绪（愤怒/悲伤/恐惧/震惊/暧昧/威严/孤独/紧张/神秘/爽感爆发）",
       "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
       "script_anchor": "本镜对应的剧本原文/动作节拍",
-      "event_id": "源事件ID",
-      "beat_id": "节拍ID",
       "beat_type": "剧本节拍/视觉补镜",
       "action_sequence": {"起势":"","physical_process":"","变化":"","落点":""},
-      "start_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
-      "end_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
-      "character_ids": [],
+      "start_state": ${frameTemplate},
+      "end_state": ${frameTemplate},
+      "character_ids": ["char_01"],
       "prop_ids": [],
       "tone": "平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白",
       "speech_rate": "slow/normal/fast/very_fast",
@@ -710,6 +727,7 @@ function planBlock(plan) {
     .map((item, index) => {
       const director = [
         item?.shot_id && `镜头ID：${item.shot_id}`,
+        item?.timeline_id && `本时点状态优先于资产初态，不得改变身份、日期、季节和周岁：${item.visual_specs?.map(x=>x.zh).join('；')}`,
         item?.event_id && `事件ID：${item.event_id}`,
         item?.beat_id && `节拍ID：${item.beat_id}`,
         item?.start_state && `起幅：${JSON.stringify(item.start_state)}`,
@@ -733,6 +751,9 @@ function planBlock(plan) {
         item?.beat_type && `节拍类型：${item.beat_type}`,
         item?.source_text && `剧本原文：${item.source_text}`,
         item?.sfx && `音效：${item.sfx}`,
+        item?.music && `配乐：${item.music}`,
+        item?.voice_profile && `人声：${JSON.stringify(item.voice_profile)}`,
+        item?.tone_style && `影调：${item.tone_style}`,
         item?.lighting && `光影：${item.lighting}`,
         item?.transition && `转场：${typeof item.transition === 'string' ? item.transition : JSON.stringify(item.transition)}`,
         item?.ai_mode && `AI方式：${item.ai_mode}`,
@@ -780,6 +801,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 8. 台词时长按语速核算；不够时保留台词原文，并在intent标注建议延长或拆镜；输出tone与speech_rate。
 9. 清单已固定camera/action/dialogue/duration_sec；补齐场景、景别、角度、构图、表情、音效、光照、剪辑转场、ai_mode、action_phases与subjects字段。
 10. 每镜补emotion与language_reason，不得改清单固定字段。
+${shotEvidenceRules}
 
 【输出 JSON 模板（只输出这个对象）】
 {
@@ -806,12 +828,12 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
       "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
       "tone": "平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白",
       "speech_rate": "slow/normal/fast/very_fast",
-      "refs": [], "character_ids": [], "prop_ids": [],
-      "start_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
-      "end_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
+      "refs": ["char_01"], "character_ids": ["char_01"], "prop_ids": [],
+      "start_state": ${frameTemplate},
+      "end_state": ${frameTemplate},
       "dialogue_mode": "on_screen|voice_over|none",
       "facial_orientation": "正面|3/4前侧|正侧|侧背|背面",
-      "voice_profile":{"timbre":"具体音色；无对白留空","speaking_rate":"normal"},
+      ${soundTemplate},
       "dialogue_speaker": "本镜说话人的主体 asset_id；无对白填空字符串",
     "actions":[{"action_id":"A1","actor_id":"@char_01","body_part":"右手","verb":"指向","target_id":"门把","source_position":"身侧","target_position":"胸前","state_before":"手下垂","state_after":"手举起"}],
       "camera_motion":{"primary":"static","relation":"simultaneous"},
@@ -848,6 +870,7 @@ ${neighbour('下一镜', next)}
 
 【当前这一镜（需要重绘）】
 第${shot.shot_id}镜｜意图：${shot.intent ?? ''}｜运镜：${shot.camera ?? ''}｜动作：${shot.action ?? ''}｜台词：${shot.dialogue ?? ''}｜时长：${clampDuration(shot.duration_sec, axes.budget)}秒
+原镜景别、影调与声音（未要求修改时沿用）：${JSON.stringify({shot_size:shot.shot_size,image_description:shot.image_description,tone_style:shot.tone_style,dialogue_mode:resolveDialogueMode(shot),dialogue_speaker:shot.dialogue_speaker,voice_profile:shot.voice_profile,sfx:shot.sfx,music:shot.music})}
 编译器成品提示词只读；本次仅重写Shot IR。
 
 ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
@@ -858,6 +881,7 @@ ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
 3. 只输出Shot IR与refs，不输出prompts、prompt或negative_prompt。
 4. 必须承接上一镜 end_state 作为本镜 start_state，并把本镜 end_state交给下一镜。
 5. 重绘后必须能通过同一套质检与生产约束审计；缺起止状态或动作阶段不得当作完成。
+${shotEvidenceRules}
 
 【输出 JSON 模板（只输出这个对象）】
 {
@@ -871,9 +895,14 @@ ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
     "dialogue": "台词或空字符串",
     "emotion": "本镜主导情绪",
     "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
-    "start_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
-    "end_state": {"position_facing":"画面位置及朝向","posture":"standing","held_props":[],"characters":{"char_01":{"position_facing":"位置和朝向","posture":"standing","held_props":[]}},"props":{}},
-      "voice_profile":{"timbre":"具体音色；无对白留空","speaking_rate":"normal"},
+    "start_state": ${frameTemplate},
+    "end_state": ${frameTemplate},
+    "shot_size":"景别及特写主体",
+    "image_description":"本镜可见画面",
+    "tone_style":"沿用锁定视觉影调",
+    "dialogue_mode":"on_screen|voice_over|none",
+    "sfx":"",
+    ${soundTemplate},
       "dialogue_speaker": "本镜说话人的主体 asset_id；无对白填空字符串",
       "actions":[{"action_id":"A1","actor_id":"@char_01","body_part":"右手","verb":"指向","target_id":"门把","source_position":"身侧","target_position":"胸前","state_before":"手下垂","state_after":"手举起"}],
       "camera_motion":{"primary":"static","relation":"simultaneous"},
@@ -1088,8 +1117,10 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
  * @param {object[]} rawShots the model's shots.
  * @param {object} context `{ axes, assets, startAt, shotOffset }`.
  */
+import {shotSpecs} from '../visual-lock.mjs'
 function pickSourceFields(row = {}) {
   const keys = ['prop_states','prop_counts','quantity_errors','source_shot_ids','source_shot_id','source_time_range','source_artifact_ids','source_version_id','clip_id','clip_index','clip_count','event_ids','beat_ids','scene_block_id','scene_title','scene_name','shot_title','title','name','episode','narrative_purpose','blocking_summary','action_sequence','audio_mood','editing_transition','independent_start','frame_continuity','pipeline_mode','planning_instruction','dialogue_lines','dialogue_voice_id','source_segments','duration_estimated']
+  keys.push('visual_specs','timeline_id','story_date','season','world_defaults','spatial_lock','spatial_topology_locked','camera_height','aperture','framing_must_include','focal_length')
   return Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]))
 }
 
@@ -1115,14 +1146,18 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const rawRefs = [...new Set((Array.isArray(raw?.refs) ? raw.refs : []).map(id => catalog.has(String(id)) ? String(id) : String(id).replace(/^@/, '')))]
     const unknownRefs = rawRefs.filter((id) => !catalog.has(id))
     const refs = rawRefs.filter((id) => catalog.has(id))
+    if(!raw.visual_specs?.length) {
+      const specs=shotSpecs({...raw,refs},assets)
+      if(specs.length) raw.visual_specs=specs
+    }
     const dialogue = dialogueText(raw).trim()
     const dialogueMode = resolveDialogueMode(raw)
     const timingInput = {
       dialogue,
       action,
       duration_sec: rawDuration,
-      tone: raw?.tone || (dialogueMode === 'voice_over' ? '独白' : undefined),
-      rate: raw?.speech_rate,
+      tone: raw?.tone || raw?.voice_profile?.tone || (dialogueMode === 'voice_over' ? '独白' : undefined),
+      rate: raw?.speech_rate ?? raw?.voice_profile?.speaking_rate,
       budget: axes.budget,
     }
     let timing = auditShotTiming(timingInput)
@@ -1216,7 +1251,8 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const compiledByModality = {}
     const compilationReports = []
     const stableShotId = String(raw?.shot_id ?? raw?.id ?? '').trim() || `SHOT_${String(shotOffset + index + 1).padStart(4, '0')}`
-    const frameOptions = { world_defaults:axes.worldDefaults, assets, imageModel: axes.image_model, aspect: axes.aspect.id, toneStyle: axes.tone_style }
+    const shotWorld=raw.story_date && raw.world_defaults?raw.world_defaults:axes.worldDefaults
+    const frameOptions = { world_defaults:shotWorld, assets, imageModel: axes.image_model, aspect: axes.aspect.id, toneStyle: axes.tone_style }
     const frameSource = { ...raw, shot_id: stableShotId, duration_sec: duration, action, action_phases: actionPhases, dialogue, refs }
     const boundaryFrames = {
       start: compileBoundaryFrame(frameSource, 'start', frameOptions),
@@ -1227,7 +1263,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const audioByVendor = Object.fromEntries(slots.map(({vendor}) => [vendor.id, clipAudioMode(raw,vendor,requestedMode,Boolean(dialogue))]))
     for (const slot of slots) {
       const compiled = compileShotPrompt({
-        ...raw,world_defaults:axes.worldDefaults,first_frame_image:undefined,last_frame_image:undefined,source_video:undefined,input_video:undefined,
+        ...raw,world_defaults:shotWorld,first_frame_image:undefined,last_frame_image:undefined,source_video:undefined,input_video:undefined,
         start_frame_prompt: boundaryFrames.start, end_frame_prompt: boundaryFrames.end,
         action_phases: actionPhases, dialogue_speaker: speaker, dialogue_mode: dialogueMode,
         reference_videos:media("reference_videos"),reference_audios:media("reference_audios"),reference_assets:[],
@@ -1271,7 +1307,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
         : ''
 
     const shot = {
-      ...pickSourceFields(raw), world_defaults:axes.worldDefaults, aspect_ratio: axes.aspect.id,
+      ...pickSourceFields(raw), world_defaults:shotWorld, aspect_ratio: axes.aspect.id,
       shot_id: stableShotId,
       character_ids: raw?.character_ids || refs.filter(id => catalog.get(id)?.kind === "char"),
       prop_ids: raw?.prop_ids || refs.filter(id => catalog.get(id)?.kind === "prop"),
@@ -1444,6 +1480,7 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       facial_orientation: item?.facial_orientation ?? modelShot?.facial_orientation ?? '',
       dialogue_speaker: item?.dialogue_speaker || item?.dialogue?.speaker || modelShot?.dialogue_speaker || modelShot?.speaker || '',
       sfx: item?.sfx || modelShot?.sfx,
+      music: item?.music ?? modelShot?.music,
       lighting: item?.lighting || modelShot?.lighting,
       tone_style: item?.tone_style || modelShot?.tone_style || '',
       prev_shot_id: item?.prev_shot_id ?? modelShot?.prev_shot_id ?? '',
@@ -1451,17 +1488,19 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       end_frame_ref: item?.end_frame_ref ?? modelShot?.end_frame_ref ?? '',
       transition: modelShot?.transition ?? item?.transition ?? item?.editing_transition,
       ai_mode: item?.ai_mode || modelShot?.ai_mode,
-      tone: modelShot?.tone ?? item?.tone,
-      speech_rate: modelShot?.speech_rate ?? item?.speech_rate,
+      tone: item?.tone ?? item?.voice_profile?.tone ?? modelShot?.tone,
+      speech_rate: item?.speech_rate ?? item?.voice_profile?.speaking_rate ?? (item?.story_date ? undefined : modelShot?.speech_rate),
       refs: [...new Set([...(item?.refs || []), ...(modelShot?.refs || [])])],
       prompts: {},
       negative_prompt: '',
       intent: modelShot?.intent ?? '',
-      start_state: item?.start_state ?? modelShot?.start_state ?? planItems[position - 1]?.end_state,
+      start_state: item?.start_state ?? modelShot?.start_state ?? (item?.independent_start?undefined:planItems[position - 1]?.end_state),
       end_state: item?.end_state ?? modelShot?.end_state,
       actions: item?.actions?.length ? item.actions : modelShot?.actions,
       camera_motion:item?.camera_motion || modelShot?.camera_motion,
-      native_audio:item?.native_audio ?? modelShot?.native_audio, voice_profile:item?.voice_profile || modelShot?.voice_profile,
+      native_audio:item?.native_audio ?? modelShot?.native_audio,
+      voice_profile:item?.voice_profile && modelShot?.voice_profile
+        ? {...modelShot.voice_profile,...item.voice_profile} : item?.voice_profile || modelShot?.voice_profile,
       voice_over:item?.voice_over || modelShot?.voice_over,
       reference_images:item?.reference_images || modelShot?.reference_images,
       reference_audios:item?.reference_audios || modelShot?.reference_audios,

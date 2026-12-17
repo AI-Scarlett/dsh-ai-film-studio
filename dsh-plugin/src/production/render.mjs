@@ -1,0 +1,210 @@
+import { capabilityFor, normalizeModality } from '../storyboard/vendor-capabilities.mjs'
+import { promptDialectFor, checkPromptLimit } from '../storyboard/prompt-dialect.mjs'
+import { resolveDuration } from '../storyboard/prompt-measure.mjs'
+import { resolveToneStyle, localizeSpeakingRate } from '../storyboard/prompt-linter.mjs'
+import { supportsNativeAudio } from '../storyboard/audio-policy.mjs'
+import { lintPromptPackSegment, PROMPT_PACK_SLOT, PROMPT_PACK_SLOT_EN } from '../exporters/final-prompt.mjs'
+
+const list = value => Array.isArray(value) ? value : []
+const clean = value => typeof value==='string' || typeof value==='number' ? String(value).replace(/\s+/gu,' ').trim() : ''
+const prose = value => clean(value).replace(/[，,；;。.]+$/u,'')
+const unique = values => [...new Set(values.map(prose).filter(Boolean))]
+const han = /\p{Script=Han}/u
+const quote = /“([^”]*)”|「([^」]*)」|"([^"\n]*)"/gu
+
+// Action belongs to this clip, not to the entire director shot. In particular,
+// never replay the source's full dialogue when a sentence spans several clips.
+function visibleAction(raw, line) {
+  let text=String(raw || '').replace(/(?:字幕|场记|剪辑备注|制作备注|旁注)[：:]\s*(?:“[^”]*”|「[^」]*」|"[^"]*"|[^。；\n）]*)[。；]?/gu,'')
+    .replace(/(?:^|\n)\s*(?:对白|台词|参考资产|景别与运镜)[：:][^\n]*/gu,'')
+    .replace(/^(?:⚬|[-*•])?\s*(?:画面动作|画面与动作|画面|动作|视频提示词|全景收尾|后景家人反应|一家四口反应|父母反应)[：:]\s*/u,'')
+    .replace(/(?:[：:]\s*)?(?:“([^”]*)”|「([^」]*)」|"([^"\n]*)")/gu,(all,a,b,c)=>{
+      const value=a??b??c
+      return /[：:]/u.test(all) || value===line ? '' : value
+    })
+    .replace(/(?:镜头)?(?:切至|切到|反切至|硬切至|正反打)/gu,'')
+    .replace(/(?:中全景|中景|近景|特写)切(?=近景|特写|中景|面部)/gu,'')
+    .replace(/（\s*）/gu,'').replace(/（([^）]*)）/gu,'，$1').replace(/^[（(]|[）)]$/gu,'').replace(/^(?:镜头|画面动作)[：:]/u,'')
+    .replace(/，(?:制造二次紧张反转|反差感拉满)(?=[。；，]|$)/gu,'')
+    .replace(/一双温柔的手蹲下帮/u,'有人蹲下，双手轻轻帮')
+  if (line && clean(line).length>2) text=text.replaceAll(line,'')
+  return prose(text).replace(/^[，。；：\s]+/u,'')
+}
+
+function chooseMode(profile,clip,options,bindings,issue) {
+  const frames=bindings.filter(b=>b.kind==='keyframe')
+  const requested=options.modality || clip.modality
+  const modes=profile.modes
+  let mode=normalizeModality(requested)
+  if (requested && !mode) issue('unknown_modality','无法识别生成模态')
+  if (frames.length) {
+    if (bindings.length!==1) issue('frame_conflict','首帧必须独立使用，不与其他参考素材混传')
+    mode='i2v'
+  }
+  if (!mode) mode=(bindings.length && ['ref_video','multi_ref'].find(m=>modes.includes(m))) || (modes.includes('t2v')?'t2v':modes[0])
+  if (!modes.includes(mode)) issue('unsupported_modality',`${profile.id} 不支持 ${mode}`)
+  if (mode==='i2v' && !frames.length) issue('missing_keyframe','图生视频缺少首帧，不能将角色设定图当成首帧')
+  if (mode==='start_end') issue('missing_frames','首尾帧模式需单独提供起止帧，本片段未提供帧对')
+  if (mode==='t2v' && bindings.length) issue('text_only','文生视频仅保留可见描述，不发送参考图片','warning')
+  if (['ref_video','multi_ref','multi_shot'].includes(mode) && !bindings.length) issue('missing_reference','未绑定该模式所需的参考素材')
+  return mode
+}
+
+function prepareRefs(bindings,profile,mode,dialect,issue) {
+  if (['t2v','i2v','start_end'].includes(mode)) return []
+  const en=dialect.lang==='en',slots=en?PROMPT_PACK_SLOT_EN:PROMPT_PACK_SLOT
+  const seen=new Set(), subjects=new Set()
+  if (bindings.length>profile.max_reference_images) issue('reference_limit',`挂图数量超出模型上限 ${profile.max_reference_images}`)
+  return bindings.map((b,i)=>{
+    const n=i+1
+    const character=b.kind==='character'
+    const name=clean(b.name).replace(/^CLIP_\d+\s*/iu,'').replace(quote,(_,a,c,d)=>a??c??d)
+    if (!b.id || !name || seen.has(b.id) || (b.picture!=null && Number(b.picture)!==n)) issue('invalid_binding',`第 ${n} 张参考图身份缺失、重复或顺序错误`)
+    seen.add(b.id)
+    const subject=character ? Number(b.subject ?? subjects.size+1) : null
+    if (character) {
+      if (!Number.isSafeInteger(subject) || subject<1 || subjects.has(subject)) issue('invalid_subject',`${name} 的主体编号无效或重复`)
+      subjects.add(subject)
+    }
+    const template=profile.reference_label_template || (dialect.multiline?'<Picture {n}>':'@Image{n}')
+    const slot=dialect.named_references ? `@image${n}` : dialect.numbered_references ? template.replaceAll('{n}',String(n)) : character ? slots.character : slots.asset
+    const prompt_name=en && han.test(name) ? `Reference ${n}` : name
+    return {id:b.id,name,kind:character?'characters':b.kind==='scene'?'scenes':'props',slot,label:slot,prompt_name,subject,picture:n}
+  })
+}
+
+function cameraFor(action,shot,person,en) {
+  if (person) return en ? `Eye-level medium close-up on ${person}, keep the face and lips visible` : `平视中近景，以${person}为焦点，保持正面或前侧脸清晰入画`
+  const hint=shot?.text?.match(/景别与运镜[：:]\s*([^。\n]+)/u)?.[1] || ''
+  if (en) return /close[- ]?up|wide shot|medium shot|tracking/i.test(action) ? '' : 'A continuous shot following the visible action'
+  if (/脚趾|脚背|赤脚特写|鞋带|套进.*鞋/u.test(action)) return '贴近地面取景，焦点落在脚部接触细节'
+  if (/双手|手指|解开|绳结|牵住/u.test(action) && /特写/u.test(hint)) return '手部近景，焦点跟随接触位置'
+  if (/站起|起身|走向|推着|上前|跑出/u.test(action)) return '中景跟随人物移动，保留前进方向的空间'
+  if (hint && !/切|正反打|转|蒙太奇/u.test(hint)) return hint
+  return /围坐|远山|群山/u.test(action) ? '中全景交代空间关系，稳定构图' : '中景平视，机位稳定'
+}
+
+// Some source directions mix physical beats with vocal delivery. A later
+// continuation of the same line must not replay a turn, step, or gesture.
+function splitDelivery(action,track) {
+  const tones=[]
+  for (const part of clean(track.tone).split(/[；;]/u).filter(Boolean)) {
+    const speech=part.match(/(?:语气.+|声音.+|[大高低轻]声喊道?|大喊一声|喝道|嘀咕|结巴道|哽咽笑道|笑着喊|带着哭腔连连推辞|抽噎着仰头回答)$/u)?.[0] || part
+    const visual=speech==='抽噎着仰头回答'?'仰头':speech==='笑着喊'?'微笑':''
+    const delivery=speech.replace('仰头','')
+    if (speech!==part || /^(?:声音|语气|大喊|哽咽|带着哭腔|抽噎)/u.test(part)) {
+      const kept=part.slice(0,part.length-speech.length).replace(/冲着屋里$/u,'望向屋内').replace(/扭头朝妻子$/u,'转头望向妻子')+visual
+      if (action.replace(part,kept).replace(/[，。；\s]/gu,'')) action=action.replace(part,kept)
+    }
+    tones.push(delivery)
+  }
+  return {action:prose(action.replace(/，{2,}/gu,'，')),tone:tones.join('，')}
+}
+
+function audioFor(track,profile,en,issue) {
+  const muted=track.mode==='mute' || !supportsNativeAudio(profile,false)
+  const native=!muted && track.speechRoute==='native' && !['post','ambience'].includes(track.mode) && supportsNativeAudio(profile,true)
+  const line=String(track.dialogue || '').trim(), speaker=clean(track.speaker)
+  if (track.speechRoute==='native' && !native && line) issue('speech_route','本镜不能原生发声，请核对配音策略')
+  if (native && (!line || !speaker)) issue('speech_missing','原生对白需明确说话人及逐字台词')
+  const vo=track.mode==='voice_over'
+  const rate=Number(track.rate)>0 ? (en?`${track.rate} characters per second`:`每秒约${track.rate}字`) : localizeSpeakingRate(track.rate,en?'en':'zh')
+  const direction=unique([track.timbre,track.accent,track.tone,rate]).join(en?', ':'，')
+  const speech=native && line ? (en
+    ? `${vo?'Off-screen voice of ':'On-screen dialogue with synchronized lips by '}${speaker}${direction?`, ${direction}`:''}: "${line}"`
+    : `${speaker}${vo?'画外音，画内人物不驱动对白口型':'画内发声，口型与对白同步'}${direction?'，'+direction:''}：“${line}”`) : ''
+  const sfx=!muted && track.sfxRoute==='native' ? prose(track.sfx).replace(/^(?:环境音|音效|Ambient sound)[:：]\s*/iu,'') : ''
+  const music=!muted && track.musicRoute==='native' ? prose(track.music).replace(/^(?:配乐|Music)[:：]\s*/iu,'') : ''
+  const sound=[speech,sfx && (en?'Ambient sound: ':'环境音：')+sfx].filter(Boolean).join(en?'. ':'。')
+  return {sound,music,person:native && !vo ? speaker : ''}
+}
+
+function actorsFor(source,bindings,action,person) {
+  const visible=new Set(bindings.flatMap(b=>[b.id,...list(b.componentIds)]))
+  return list(source.characters).filter(c=>{
+    if (visible.size && !visible.has(c.id)) return false
+    const binding=bindings.find(b=>b.id===c.id)
+    return [c.name,...list(c.aliases),...list(binding?.aliases)].some(n=>n && (n===person || action.includes(n)))
+  })
+}
+
+// Carry immutable features, not the entire costume sheet (which may describe
+// an earlier state such as muddy feet before putting on shoes).
+function identity(actor,hasRef) {
+  const parts=clean(actor.text).split(/[，。；,;]/u).map(s=>s.replace(quote,(_,a,b,c)=>a??b??c))
+  const anchors=parts.filter(s=>/纹身|胎记|伤疤|发型|马尾|寸头|板寸|卷发|短发|长发|tattoo|hair|scar/iu.test(s) && s.length<52 && !/背景|参考图|视图|禁止|衣服/u.test(s))
+  const permanent=anchors.find(s=>/纹身|胎记|伤疤|花臂|tattoo|scar/iu.test(s))
+  return (hasRef && permanent ? [permanent] : anchors.slice(0,hasRef?1:2)).join(han.test(actor.name)?'，':', ')
+}
+
+export function renderClip(source={},clip={},options={}) {
+  const issues=[]
+  const issue=(code,message,severity='error')=>issues.push({code,severity,message,clipId:clip.id})
+  const vendor=options.vendor || clip.vendor || 'seedance25@vercel-gateway'
+  const profile=capabilityFor(vendor)
+  if (!profile) {
+    issue('unknown_vendor',`未知模型档案：${vendor}`)
+    return {prompt:'',modality:'',dialect:null,referenceList:[],issues,toneStyle:''}
+  }
+  const bindings=list(clip.bindings).filter(Boolean)
+  const modality=chooseMode(profile,clip,options,bindings,issue)
+  const dialect=promptDialectFor(profile,modality)
+  if(options.referenceStyle==='manual' && profile.id==='seedance25@vercel-gateway') {
+    dialect.numbered_references=false
+    dialect.reference_syntax='@（人物参考图） / @（资产参考图）'
+    dialect.rules=dialect.rules.filter(s=>!/参考图语法|\[Image|\[Video/u.test(s)).concat('手动选择图片，保持原文每个 @（人物参考图）或 @（资产参考图）和对应名称。')
+    dialect.summary=`手动挂图 · ${dialect.reference_syntax} · 连续时间轴`
+  }
+  const en=dialect.lang==='en'
+  const referenceList=prepareRefs(bindings,profile,modality,dialect,issue)
+  const duration=resolveDuration(profile,modality,clip.durationSec)
+  if (!duration.ok || !duration.seconds) issue('duration',`请为 ${vendor} 指定合法的整数秒数：${clip.durationSec}`)
+  const track={dialogue:clip.dialogue,speaker:clip.speaker,mode:clip.mode,...clip.audio}
+  if (track.dialogue && !track.speechRoute) issue('speech_route','对白尚未分配原生或后期音轨')
+  const shot=list(source.shots).find(s=>s.id===(clip.sourceShotId || clip.masterId))
+  const event=list(source.events).find(e=>list(clip.eventIds).includes(e.id))
+  const {action,tone}=splitDelivery(visibleAction(clip.action || event?.text || shot?.text,track.dialogue || clip.dialogue),track)
+  const {sound,music,person}=audioFor({...track,tone},profile,en,issue)
+  if (!action) issue('action_missing','本片段缺少可见动作，不能仅用对白代替画面')
+  const spatial=clip.spatial
+  const camera=spatial?.lock && !spatial.blocked ? [spatial.slate.split('\n').filter(line=>!/^机位：|^主体动作|^接点/u.test(line)).join('，'),spatial.lock.optics.camera_height,spatial.lock.optics.camera_angle,spatial.lock.optics.shot_size,spatial.continuity].filter(Boolean).join('；') : spatial?.camera || cameraFor(action,shot,person,en)
+  const toneStyle=resolveToneStyle({tone_style:prose(source.toneStyle || clip.toneStyle || options.toneStyle).replace(/^Tone & Style:\s*/iu,'')},{lang:dialect.lang})
+  const actors=actorsFor(source,bindings,action,person)
+  const refs=referenceList.map(r=>{
+    const actor=list(source.characters).find(a=>a.id===r.id)
+    const anchor=actor && identity(actor,true)
+    const label=[r.slot,dialect.multiline && r.subject ? `<Subject ${r.subject}>`:'',r.prompt_name].filter(Boolean).join(dialect.multiline || dialect.numbered_references || dialect.named_references?' ':'')
+    return anchor && !action.includes(anchor) ? label+(en?': ':'：')+anchor : label
+  }).join(en?'; ':'；')
+  const cast=modality==='t2v' ? actors.map(a=>[a.name,identity(a,false)].filter(Boolean).join(en?': ':'：')).join(en?'; ':'；') : ''
+  const subjects=referenceList.filter(r=>r.subject).map(r=>r.name)
+  const location=referenceList.find(r=>r.kind==='scenes')?.name
+  const continuity=bindings.some(b=>b.kind==='layout')?'按合成图保持人物站位与身份对应':modality==='i2v'?'承接首帧的构图与接触关系':'保持人物朝向、物体位置与光线连续'
+  const time=dialect.timeline_required ? (dialect.timeline_style==='bracket'?`[0s-${clip.durationSec}s] `:`0-${clip.durationSec}s `) : ''
+  const stop=en?'. ':'。'
+  const visual=unique([camera,action]).join(stop)
+  const audio=unique([sound,music && (en?'Music: ':'配乐：')+music]).join(stop)
+  let prompt
+  if (dialect.multiline) {
+    const focus=person || (subjects.length===1 ? subjects[0] : '')
+    const overview=unique([location,!person && focus ? `聚焦${focus}` : '',camera]).join('，')
+    prompt=[`subject_definitions: ${refs || cast || (modality==='i2v'?'沿用首帧中的主体':focus || action.split(/[，。]/u)[0])}`,
+      `summary: ${overview}。影调风格：${toneStyle}。`,
+      `retention_analysis: ${continuity}，单一连续镜头，无字幕、水印和新增画面文字。`,
+      `detailed_description: ${action}。`,
+      `overall_soundscape: ${sound || 'none'}`,
+      `non_diegetic_music: ${music || 'none'}`].join('\n')
+  } else if (dialect.template==='directing') {
+    prompt=`【世界观】${location || '遵循参考空间的时代与环境'}。【人物】${refs || person || '延续本镜主体'}。【风格】${toneStyle}。【场景】${camera}。【完整脚本】${[action,audio].filter(Boolean).join('。')}。【负面清单】不新增人物、字幕或水印。`
+  } else {
+    const style=(en?'Tone & Style: ':'影调风格：')+toneStyle
+    const start=modality==='i2v'?(en?'Continue from the supplied first frame':'承接首帧构图'):''
+    prompt=unique([refs,cast,start,time+visual,audio,style]).join(stop)+(en?'.':'。')
+  }
+  const translate=en && han.test(prompt.replace(quote,''))
+  if (translate) issue('translation_required','英文档案的中文画面或声音指令需翻译并复审，原声台词保持原文')
+  const check=lintPromptPackSegment({mode:modality,duration_sec:clip.durationSec,compiled_prompt:prompt,reference_list:referenceList,prompt_dialect:dialect,prompt_measure:checkPromptLimit(prompt,profile,modality),tone_style:toneStyle})
+  for (const message of check.errors) if (!(translate && /英文厂商指令中仍有中文/u.test(message))) issue('format',message)
+  for (const message of check.warnings) issue('format',message,'warning')
+  return {prompt,modality,dialect,referenceList,issues,toneStyle}
+}

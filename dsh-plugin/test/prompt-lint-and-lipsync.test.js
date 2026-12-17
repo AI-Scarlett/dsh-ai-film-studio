@@ -526,7 +526,7 @@ test("Layer 4: rewriteStoryboardPrompts stores an accepted LLM rewrite and keeps
   }
   let saved = null
   const store = { getProject: (id) => (id === "board_rw" ? saved || project : null), saveProject: async (next) => { saved = next; return next } }
-  const polished = `0-4s 小禾站在柜台前抬起右手指向门外，镜头固定。4-8s 小禾维持手势，眼眶微红，开口说道：“${shot.dialogue}”影调风格：冷色胶片。`
+  const polished = `0-4s 小禾站在柜台前抬起右手指向门外，镜头固定。4-8s 小禾维持手势，眼眶微红，以清脆童声、正常语速开口说道：“${shot.dialogue}”影调风格：冷色胶片。`
   const bridge = { completeJson: async ({label}) => label.startsWith('提示词守恒复审') ? {reviews:[{shot_id:'S_RW',passed:true,issues:[]}]} : { rewrites: [{ shot_id: "S_RW", prompt: polished }] } }
   const result = await rewriteStoryboardPrompts({ bridge, store, projectId: "board_rw", vendor: "happywan@replicate", modality: "t2v", selection: { provider: "p", model: "m" }, shotIds: ["S_RW"] })
   assert.equal(result.succeeded, 1, JSON.stringify(result.results.map((r) => r.errors)))

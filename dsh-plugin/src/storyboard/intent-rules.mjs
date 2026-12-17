@@ -3,6 +3,9 @@ import {
   DIALOGUE_MODES,
   resolveDialogueMode,
   isCloseFraming,
+  isDetailCloseFraming,
+  isFaceCloseFraming,
+  visualText,
   isBelowWaistText,
   WIDE_FRAMING_PATTERN,
   BACK_ORIENTATION_PATTERN,
@@ -22,7 +25,7 @@ export const slotRules = () => [
   "只填镜头数据，禁止写最终提示词。actions 非空，每条逐项填写 "+ACTION_KEYS.join("、")+"，标识须引用已登记人物或物体。2–3秒最多1个主动作，4–5秒最多2个，6–8秒最多3个。静景用环境动态作为主体。",
   "subjects 每项填 asset_id、name、count、posture、support 和 contact_points。人体姿态限 "+Object.keys(POSTURES).join("/")+"。环境主体标明 kind=environment。",
   "camera_motion 必填 primary、relation（simultaneous/sequential），可选 secondary、stabilizer，主次运镜限 "+Object.keys(MOVES).join("/")+"，固定与移动互斥。起落状态写明位置、朝向、姿态、持物，禁止写不变或如前。",
-  "有台词提供 dialogue_mode（on_screen/voice_over/none）、dialogue_speaker、voice_profile.timbre、voice_profile.speaking_rate；on_screen 口型镜头限特写/近景/中近景且正面/3/4前侧、禁止切镜与手脚空镜；近景/特写严禁写腰部以下；仰头禁用仰视、低头禁用俯视；台词最低时长=1.5s+ceil(字数/语速)。无台词 native_audio=false。"
+  "有台词提供 dialogue_mode（on_screen/voice_over/none）、dialogue_speaker、voice_profile.timbre、voice_profile.speaking_rate；on_screen 口型镜头限特写/近景/中近景且正面/3/4前侧、禁止切镜与手脚空镜；面部近景/特写不得描写腰部以下，手脚或道具特写须明确主体，局部上摇须写清起点和落点；仰头禁用仰视、低头禁用俯视；台词最低时长=1.5s+ceil(字数/语速)。无台词 native_audio=false。"
 ].join("\n")
 const text = value => typeof value === "object" && value ? Object.values(value).map(text).join(" ") : String(value ?? "").trim()
 const norm = value => String(value || "").replace(/^@/,"")
@@ -89,7 +92,9 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
     if (/远景|long shot|extreme wide/i.test(shot.shot_size)) errors.push("精细手部动作禁止使用远景")
     if (!/手|hand/i.test(text([shot.framing_must_include,shot.composition])) || !/手|hand/i.test(text(subjects.map(s=>s.contact_points)))) warnings.push("精细动作须确认手部构图与目标物接触")
   }
-  if (/(特写|近景|远景|全景).{0,8}(转|切|变|到).{0,5}(特写|近景|远景|全景)|溶解|分屏|蒙太奇/.test(text([shot.shot_size,shot.camera,shot.action,shot.image_description,phases]))) errors.push("单镜不得变景别或出现转场")
+  const shotPlan = visualText([shot.shot_size,shot.camera,shot.action,shot.image_description,phases])
+    .replace(/(?:上摇|上移|向上摇|向上移)到/gu,'上摇至')
+  if (/(特写|近景|远景|全景).{0,8}(转|切|变|到).{0,5}(特写|近景|远景|全景)|溶解|分屏|蒙太奇/.test(shotPlan)) errors.push("单镜不得变景别或出现转场")
   const dialogue=text(shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue)
   const native = audioMode!=="silent_for_dubbing" && (shot.native_audio===true || Boolean(dialogue) && shot.native_audio!==false)
   const rawDialogueMode = String(shot.dialogue_mode ?? shot.dialogue?.mode ?? "").trim().toLowerCase()
@@ -114,7 +119,7 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
         errors.push("on_screen 口型对白镜头人物面部须为正面或3/4前侧，禁止背对/侧背说话；请切换为 voice_over 或拆镜")
       }
       const shotPurityText = text([shot.image_description, shot.action, shot.camera, shot.transition, phases])
-      if (CUTAWAY_PATTERN.test(shotPurityText)) {
+      if (CUTAWAY_PATTERN.test(visualText(shotPurityText)) || isDetailCloseFraming(shot)) {
         errors.push("on_screen 口型对白镜头禁止切镜或夹带手部/脚部/裤腿/道具空镜，请拆为独立空镜 Beat")
       }
     } else if (WIDE_FRAMING_PATTERN.test(String(shot.shot_size || ""))) {
@@ -123,8 +128,9 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
   }
 
   // 分镜层硬约束 2：景别–部位–机位三角互斥校验
-  const visibleFramingText = text([shot.image_description, shot.action, shot.composition])
-  if (isCloseFraming(shot.shot_size) && isBelowWaistText(visibleFramingText)) {
+  const visibleFramingText = visualText([shot.image_description, shot.action, shot.composition])
+  const lipSyncClose = native && dialogueMode === 'on_screen' && isCloseFraming(shot.shot_size)
+  if ((isFaceCloseFraming(shot) || lipSyncClose) && isBelowWaistText(visibleFramingText)) {
     errors.push(`景别裁切越界：${shot.shot_size}仅允许描写胸部/肩部以上，严禁出现腰部以下（双脚、膝盖、裤腿、鞋子等）；如需站姿/蹲姿请升级为中景或全景`)
   }
   const angleText = text([shot.angle, shot.camera_angle])

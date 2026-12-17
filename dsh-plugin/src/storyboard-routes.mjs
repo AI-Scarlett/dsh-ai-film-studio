@@ -17,6 +17,7 @@ import { compileCachedShot } from "./storyboard/video-prompt-compiler.mjs"
 import { rewriteStoryboardPrompts } from "./storyboard/prompt-rewrite.mjs"
 import { previewMigration, migrateProject } from "./project-migration.mjs"
 import { prepareMaterials, boardSource } from "./preparation.mjs"
+import { planProduction } from './production/plan.mjs'
 import { buildLocalizedBoardPack } from "./exporters/prompt-pack-markdown.mjs"
 import {
   buildAssetPrompt,
@@ -110,6 +111,8 @@ function reindexAssets(assets) {
 }
 
 /** The breakdown's fixed shot list, keeping malformed entries as bare actions. */
+import {lockLines,inspectLocks,lockAssets} from './visual-lock.mjs'
+import {requireBible,applyTimeline,assertScript} from './asset-bible.mjs'
 function planItems(planShots) {
   if (!Array.isArray(planShots)) return []
   return planShots
@@ -164,7 +167,14 @@ export async function generateStoryboard({
   meta = {...meta,aspect_ratio:meta.aspect_ratio || '16:9'}
   const filmId=meta.filmProjectId || meta.projectId || meta.project_id
   const saved=filmId && typeof readProject==='function' ? await readProject(filmId) : null
-  meta.world_defaults=resolveWorldLock(meta.world_defaults,saved?.world_defaults,saved?.story_development?.bible?.era_env_lock,meta.era_env_lock)
+  const bible=saved?.story_development?.bible?.asset_bible || saved?.screenplays?.at(-1)?.asset_bible || meta.asset_bible
+  const timeline=bible?requireBible(bible):null
+  if(text.includes('【档案版本】')) assertScript(text,timeline)
+  if(timeline && !meta.assets_only) {
+    if(!plan.length) throw httpError('有时间线的剧本请先拆解，使用带时间点的分镜生成提示词','TIMELINE_REQUIRED')
+    applyTimeline(plan,timeline)
+  }
+  meta.world_defaults=resolveWorldLock(timeline?.world,meta.world_defaults,saved?.world_defaults,saved?.story_development?.bible?.era_env_lock,meta.era_env_lock)
   meta.tone_style=meta.world_defaults.tone_style || meta.tone_style
   if(!meta.vendors?.length) meta.vendors=[meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway']
   const axes = resolveAxes(rules, meta)
@@ -201,7 +211,16 @@ export async function generateStoryboard({
   const scenes = splitScenes(text)
   if (scenes.length === 0) throw httpError("剧本切分后没有场次")
   const planMode = plan.length > 0
-  const known = knownAssets ? normalizeKnownAssets(knownAssets) : null
+  const lines=lockLines(text)
+  const specs=inspectLocks(lines)
+  if(lines.length && specs.errors.length) throw httpError(specs.errors.join('；'),'VISUAL_LOCK_INVALID')
+  const rows=timeline?.rows || (lines.length?specs.rows:plan.flatMap(s=>Array.isArray(s.visual_specs)?s.visual_specs:[]).filter(r=>r?.name && ['characters','scenes','props'].includes(r.kind)))
+  const known = knownAssets || rows.length ? normalizeKnownAssets(knownAssets) : null
+  for(const row of rows) {
+    const list=known?.[row?.kind]
+    if(Array.isArray(list) && !list.some(a=>a.name===row.name)) list.push({name:row.name})
+  }
+  lockAssets(known,rows)
   const preflightFindings = detectDeterministicFindings({
     stage: "storyboard_assets",
     text,
@@ -390,6 +409,7 @@ export async function generateStoryboard({
       notices.push(`待补资产：${item.name}（${issues.join("；")}）`)
     }
   }
+  lockAssets(assets,rows)
   if (meta.assets_only === true) {
     const count = assets.characters.length + assets.scenes.length + assets.props.length
     return {assets, notices, asset_quality_failures:assetQualityFailures, generation_status: !count ? "failed" : assetQualityFailures.length ? "blocked" : "draft"}
@@ -691,7 +711,7 @@ export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, s
 }
 
 /** HTTP route `/film-studio/storyboard/*`. */
-export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null, readProject = null }) {
+export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null, readProject = null, crewStore=null, crewReady=null }) {
   const maxScriptChars = Number(config.maxScriptChars ?? 24_000)
   const maxShotsPerScene = Number(config.maxShotsPerScene ?? 24)
   return async function handle(req, res, peer) {
@@ -705,7 +725,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
       return
     }
   const requestedPath = String(req.url || "").slice(PREFIX.length).split("?")[0]
-  const localOnly = ["/prompt-pack", "/prepare", "/recommend", "/choose-vendor", "/project/migration", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision", "/keyframes/reference"].includes(requestedPath)
+  const localOnly = ["/production/plan", "/prompt-pack", "/prepare", "/recommend", "/choose-vendor", "/project/migration", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision", "/keyframes/reference"].includes(requestedPath)
   if (!bridge && !String(req.url || "").startsWith(`${PREFIX}/audit`) && !localOnly) {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
@@ -841,6 +861,11 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return
       }
       const body = await readJsonBody(req, path==="/keyframes/reference" ? 12*1024*1024 : MAX_BODY_BYTES)
+      if (path === '/production/plan') {
+        const run = () => planProduction(body,{bridge,readProject,crewStore,crewReady,selection:normalizeSelection(body?.selection),signal:controller.signal})
+        const result = (body?.polishIds?.length || body?.spatialIds?.length) && bridge?.withContext ? await bridge.withContext({stage:'preproduction'},run) : await run()
+        return sendJson(res,200,{ok:true,result})
+      }
       if (path === "/prompt-pack") {
         if (!Array.isArray(body?.shots) || !body.shots.length) throw httpError("没有可导出的镜头")
         return sendJson(res, 200, {ok:true, result:await buildLocalizedBoardPack(body,{bridge,selection:body.selection || bridge?.current?.(),signal:controller.signal})})

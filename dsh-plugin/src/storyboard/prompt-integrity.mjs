@@ -1,6 +1,8 @@
 import { contentHash, PROMPT_COMPILER_VERSION, PRODUCTION_RULES_VERSION } from '../production-spec.mjs'
-import { dialogueContent, forbiddenBody, resolver } from './prompt-body.mjs'
-import { lintCompiledPrompt, resolveDialogueMode } from './prompt-linter.mjs'
+import { dialogueContent, forbiddenBody, resolver, voiceTone } from './prompt-body.mjs'
+import { lintCompiledPrompt, resolveDialogueMode, localizeSpeakingRate } from './prompt-linter.mjs'
+import {readStyle} from './style-lock.mjs'
+import {describeLock} from '../production/spatial-fields.mjs'
 import { promptDialectFor, checkPromptLimit } from './prompt-dialect.mjs'
 import { lintPromptPackSegment } from '../exporters/final-prompt.mjs'
 
@@ -9,7 +11,8 @@ import { lintPromptPackSegment } from '../exporters/final-prompt.mjs'
 export function shotFacts(shot = {}) {
   const keys = ['shot_id','event_id','beat_id','scene_id','duration_sec','shot_size','angle','camera','camera_motion',
     'composition','image_description','action','actions','action_phases','handoff','subjects','start_state','end_state',
-    'dialogue','dialogue_mode','dialogue_speaker','speaker','voice_over','voice_profile','native_audio','expression',
+    'spatial_lock','spatial_topology_locked','camera_height','aperture','framing_must_include','focal_length',
+    'dialogue','dialogue_mode','dialogue_speaker','speaker','voice_over','voice_profile','tone','vocal_direction','native_audio','expression',
     'performance','lighting','global_env_lock','sfx','music','tone_style','global_style','script_anchor','character_ids',
     'prop_ids','refs','prev_shot_id','start_frame_ref','end_frame_ref','first_frame_sha256','last_frame_sha256',
     'text_in_frame','text_delivery','negative_prompt','facial_orientation','speech_rate','source_version']
@@ -22,10 +25,11 @@ export function rewriteFingerprint(shot, draft, context) {
 
 const quoted = /“([^”\n]*)”|「([^」\n]*)」|"([^"\n]*)"/gu
 const compact = value => String(value ?? '').normalize('NFKC').replace(/[\s。.,，；;、]+/gu,'').toLowerCase()
-function lockedContent(text, shot, segment, lang, assets) {
+function lockedContent(text, shot, segment, dialect, assets) {
+  const {lang}=dialect
   const errors = []
   const line = dialogueContent(shot)
-  const silent = (segment.audio_mode || shot.audio_mode) === 'silent_for_dubbing'
+  const silent = silentMode(shot,segment,dialect)
   const lines = [...text.matchAll(quoted)].map(m=>m[1] ?? m[2] ?? m[3])
   const visual = text.replace(quoted, '')
   const render = resolver(shot,assets,lang)
@@ -36,14 +40,59 @@ function lockedContent(text, shot, segment, lang, assets) {
     if (speaker && !translated(speaker) && !text.slice(0,text.indexOf(line)).includes(speaker)) errors.push('对白缺失原说话人')
     if (resolveDialogueMode(shot)==='voice_over' || shot.voice_over) {
       if (!/画外音|旁白|voice[- ]?over|off[- ]?screen/iu.test(visual)) errors.push('画外音标记丢失')
+      if (/嘴唇微动|嘴唇翕动|嘴唇张合|张嘴说话/u.test(visual)) errors.push('画外音与画面人物口型动作冲突')
     } else if (!/口型|唇|开口|说|问|喊|lip|speak|says?|asks?|whispers?/iu.test(visual)) errors.push('画内对白缺失说话动作')
   } else if (lines.length || (line && text.includes(line)) || /开口说|张嘴说|说道|\bsays?\b/iu.test(visual)) errors.push('无对白或后期配音镜头不得添加对白')
   const tone = segment.tone_style || shot.tone_style
-  if (tone && !(lang==='en' && /\p{Script=Han}/u.test(tone))) {
-    const actual = visual.match(/(?:影调风格|Tone & Style)[：:]\s*([^\n]+)/iu)?.[1] || ''
-    if (compact(actual)!==compact(tone)) errors.push('改写改变了锁定影调风格')
+  if(shot.spatial_lock) for(const value of [describeLock(shot.spatial_lock,render),shot.focal_length,shot.aperture,shot.camera_height,shot.framing_must_include].map(render)) {
+    if(value && !translated(value) && !compact(visual).includes(compact(value))) errors.push('改写丢失已锁定的摄影参数或空间接点')
   }
+  errors.push(...audioLockErrors(text,shot,segment,dialect,assets))
+  if (tone && !translated(tone) && compact(readStyle(text))!==compact(tone)) errors.push('改写改变了锁定影调风格')
   const body = compact(visual.replace(/(?:影调风格|Tone & Style)[：:].*/giu,''))
+  return errors.concat(actionErrors(shot,segment,body,visual,render,translated))
+}
+
+const silentMode = (shot,segment,dialect) => ['mute','post','silent_for_dubbing'].includes(segment.audio_mode || shot.audio_mode) || (dialect.vendor_id && dialect.supports_audio===false)
+export function audioLockErrors(text,shot,segment,dialect,assets={}) {
+  const {lang}=dialect
+  const errors=[]
+  const render=resolver(shot,assets,lang)
+  const translated = word => lang === 'en' && /\p{Script=Han}/u.test(word)
+  const silent=silentMode(shot,segment,dialect)
+  const line=dialogueContent(shot)
+  const script = dialect.template==='directing' ? text.match(/【完整脚本】([\s\S]*)【负面清单】/u)?.[1] || '' : text
+  const sound = dialect.multiline ? text.match(/^overall_soundscape:(.*)$/mu)?.[1] || '' : script
+  const score = dialect.multiline ? text.match(/^non_diegetic_music:(.*)$/mu)?.[1]?.trim() || '' : script
+  const scene = [shot.action,shot.image_description,script.replace(quoted,'')].join(' ')
+  if ((silent || !line || resolveDialogueMode(shot)==='voice_over') && /张嘴|张开嘴|咬下|大口吃|喝水|开怀大笑|\b(?:bites?|drinks?|laughs?|opens? (?:her|his|their) mouth)\b/iu.test(scene)
+    && /(?:人物|全程|始终|保持)闭口|mouths? (?:remain |stay )?closed/iu.test(script.replace(quoted,''))) errors.push('闭口指令与自然嘴部动作冲突，无对白不等于闭口')
+  const requireSound = (field, value, section=sound)=>{
+    const target=render(value)
+    if (!target || translated(target)) return
+    const actual=section.replace(quoted,'').replace(/(?:影调风格|Tone & Style)[：:].*/giu,'')
+    const present = lang==='en' ? new RegExp('(?<![a-z])'+target.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?![a-z])','iu').test(actual) : compact(actual).includes(compact(target))
+    if (!present) errors.push(`改写遗漏指定${field}：${target}`)
+  }
+  if (!silent) {
+    if (line) {
+      if (!sound.includes(line)) errors.push('对白未放入模板规定的声音或脚本段')
+      requireSound('音色',(lang==='en' && shot.voice_profile?.timbre_en) || shot.voice_profile?.timbre)
+      requireSound('语气',voiceTone(shot))
+      requireSound('发声指导',shot.vocal_direction)
+      requireSound('语速',localizeSpeakingRate(shot.voice_profile?.speaking_rate || shot.speech_rate,lang))
+    }
+    requireSound('环境音',shot.sfx)
+    requireSound('配乐',shot.music,score)
+  } else {
+    const soundText=sound.replace(quoted,'').replace(/(?:影调风格|Tone & Style)[：:].*/giu,'').replace(/无配乐|无音乐|无音效|no (?:music|sound effects)/giu,'')
+    if (/(?:配乐|背景音乐|音效|响起|钢琴声|\b(?:soundtrack|music|sfx|sound effects?)\b)/iu.test(soundText) || (dialect.multiline && !/^(?:none|无|无配乐|无音乐)[。.]?$/iu.test(score))) errors.push('静音镜头不得加入音效或配乐')
+  }
+  return errors
+}
+
+function actionErrors(shot,segment,body,visual,render,translated) {
+  const errors=[]
   // Keep checking English anchors even if a different field needs translation.
   // Cross-language facts are compared in the separate semantic review.
   {
@@ -73,6 +122,7 @@ function lockedContent(text, shot, segment, lang, assets) {
 
 import {countErrors} from '../prop-counts.mjs'
 import {checkWorldRewrite} from './visual-world.mjs'
+import {shotTerms} from '../visual-lock.mjs'
 export function validateRewrittenPrompt({text,segment={},capability={},dialect,modality,shot=segment,assets={}}={}) {
   const value = String(text ?? '').trim()
   if (!value) return {ok:false,errors:['改写结果为空']}
@@ -81,8 +131,9 @@ export function validateRewrittenPrompt({text,segment={},capability={},dialect,m
   const measure = checkPromptLimit(value,capability,mode)
   const format = lintPromptPackSegment({...segment,mode,duration_sec:segment.duration_sec ?? shot.duration_sec,compiled_prompt:value,prompt_measure:measure,prompt_dialect:d})
   const lint = lintCompiledPrompt(value,shot,{lang:d.lang})
-  const errors = [...new Set([...format.errors,...lint.errors,...forbiddenBody(value.replace(quoted,'')),...lockedContent(value,shot,segment,d.lang,assets)])]
+  const errors = [...new Set([...format.errors,...lint.errors,...forbiddenBody(value.replace(quoted,'')),...lockedContent(value,shot,segment,d,assets)])]
   errors.push(...countErrors(value,segment.prop_counts || shot.prop_counts,d.lang))
   errors.push(...checkWorldRewrite(value,segment.world_defaults || shot.world_defaults,d.lang))
+  for(const term of shotTerms(shot,d.lang==='en')) if(!value.includes(term)) errors.push(`改写丢失视觉设定：${term}`)
   return {ok:!errors.length,errors,format_check:format,prompt_lint:lint,prompt_measure:measure}
 }

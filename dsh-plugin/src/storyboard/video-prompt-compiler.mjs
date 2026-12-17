@@ -18,7 +18,9 @@ import {lockShots,countText,countErrors} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
 import {projectWorld,visualContext,visualIssues} from './visual-world.mjs'
 import {resolveWorldLock} from '../world-lock.mjs'
-import { rewriteFingerprint,validateRewrittenPrompt } from './prompt-integrity.mjs'
+import {shotTerms} from '../visual-lock.mjs'
+import { audioLockErrors,rewriteFingerprint,validateRewrittenPrompt } from './prompt-integrity.mjs'
+import {readStyle} from './style-lock.mjs'
 import { arbitrateGlobalStyle, lintCompiledPrompt } from "./prompt-linter.mjs"
 import { deriveReferenceRole } from "./reference-policy.mjs"
 import { auditPromptExecutability } from "./prompt-executability.mjs"
@@ -121,7 +123,7 @@ export function compileShotPrompt(shot, {
   const warnings = []
   const errors = []
   shot = {...shot}
-  const lock=resolveWorldLock(world_defaults,shot.world_defaults,shot.era_env_lock)
+  const lock=resolveWorldLock(shot.story_date && shot.world_defaults,world_defaults,shot.world_defaults,shot.era_env_lock)
   if(Object.values(lock).some(Boolean)) shot.world_defaults=lock
   if (deliveryKind==='prompt_text' && !shot.ai_mode) shot.ai_mode=normalizeModality(modality)
   for (const key of ["subjects","actions","action_phases","prop_ids","character_ids","reference_images","reference_assets","reference_videos","reference_audios","refs","cast","prop_states"]) {
@@ -152,6 +154,7 @@ export function compileShotPrompt(shot, {
   audioMode = clipAudioMode(shot, capability, audioMode, Boolean(line))
   if (Array.isArray(shot.dialogue)) errors.push('多句结构化对白须先按说话人拆分为独立镜头')
   else if (line) shot={...shot, dialogue:line, dialogue_mode:resolveDialogueMode(shot), native_audio:audioMode==='native_sync',
+    vocal_direction:shot.vocal_direction || shot.dialogue?.tone,
     dialogue_speaker:shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker || voiceOverPrefix(dialogueText(shot))}
   if (promptTextOnly && ['t2v','start_end','i2v'].includes(mode) && !shot.reference_images && !shot.reference_assets) shot={...shot,reference_images:[]}
   const actionCount = countActions(shot)
@@ -306,6 +309,7 @@ export function compileShotPrompt(shot, {
   if(shot.prop_counts.length) tail.unshift(countText(shot,lang))
   const worldLine=visualContext('video',lock,shot,lang==='en',body)
   if(worldLine) tail.unshift(worldLine)
+  tail.unshift(...shotTerms(shot,lang==='en').filter(t=>!body.includes(t)))
   const h3 = capability.prompt_template==='h3_six_section'
   const sourceText = h3 ? body.replace(/^summary: /mu,()=>`summary: ${stylePrefix ? stylePrefix+'。' : ''}`).replace(/^retention_analysis: (.*)$/mu,(_,locks)=>`retention_analysis: ${[locks,...tail].join('。')}`) : [stylePrefix,body,...tail].filter(Boolean).join(language?.separator || "。")
   let compiledPrompt = sourceText.trim()
@@ -319,7 +323,10 @@ export function compileShotPrompt(shot, {
   const missingIntents = Object.entries(requiredIntents).filter(([,value])=>!compiledPrompt.includes(value)).map(([key])=>key)
   if (missingIntents.length) errors.push("关键意图丢失："+missingIntents.join("、"))
   const finalized = promptTextOnly ? finalizePromptText({compiledPrompt,shot,promptItem:{asset_manifest:referenceRecords},assets,toneStyle:resolvedToneStyle,frameContinuity,capability,modality:mode,prevShot}) : null
-  if (finalized) compiledPrompt=finalized.compiled_prompt
+  if (finalized) {
+    compiledPrompt=finalized.compiled_prompt
+    errors.push(...audioLockErrors(compiledPrompt,shot,{audio_mode:audioMode},finalized.prompt_dialect,assets))
+  }
   let promptMeasure = measurePrompt(compiledPrompt, capability.prompt_counting || "characters")
   if (!promptTextOnly && !promptMeasure.unknown && limitKnown && promptMeasure.value > Number(limit)) {
     const deduped = [...new Set(compiledPrompt.split(lang === "zh" ? /(?<=[。；\n])/u : /(?<=[.;\n])/u).map(s => s.trim()).filter(Boolean))].join(lang === "zh" ? "" : " ").replace(/\s{2,}/g, " ").trim()
@@ -339,6 +346,7 @@ export function compileShotPrompt(shot, {
   if (/(认真写字|伤心地走开|激烈打斗|优雅地|迅速地)/u.test(String(shot?.action || ""))) errors.push("action is expressed as emotion or degree; provide body part, direction, contact and landing state")
   if (/字幕浮现|片尾字幕|根据真实事件改编/u.test(sourceText) && !String(shot?.text_in_frame || "").trim()) errors.push("on-screen text requires a registered text_in_frame field")
   const lintResult = lintCompiledPrompt(compiledPrompt,shot,{lang})
+  if(shot.timeline_id) for(const term of shotTerms(shot,lang==='en')) if(!compiledPrompt.includes(term)) errors.push(`最终正文遗漏时间点 ${shot.timeline_id} 的锁定设定`)
   errors.push(...countErrors(compiledPrompt,shot.prop_counts,lang))
   errors.push(...visualIssues(lock,shot.action,shot.image_description,compiledPrompt))
   errors.push(...forbiddenBody(compiledPrompt),...lintResult.errors)
@@ -631,7 +639,7 @@ export function applyPromptRewrite(compiled,shot,record,assets,capability) {
   const prompt=record.prompt
   return withExecutability({...base,compiled_prompt:prompt,prompt,cache_hit:false,requires_translation:false,
     compilation_id:`CMP_${contentHash([record.source_hash,prompt]).slice(0,16)}`,
-    tone_style:prompt.match(/(?:影调风格|Tone & Style)[：:]\s*([^\n]+)/iu)?.[1].replace(/[。.\s]+$/u,'') || compiled.tone_style,
+    tone_style:readStyle(prompt) || compiled.tone_style,
     format_check:review.format_check,prompt_lint:review.prompt_lint,prompt_measure:{...review.prompt_measure,...promptStats(prompt,{final:prompt})},
     status:'success',errors:[],remedies:[],compile_success:true,preflight_success:true,
     structured_review:{passed:true,missing:[]},preflight:{...base.preflight,ok:true,errors:[],checked_at:new Date().toISOString()},

@@ -43,7 +43,7 @@ export function resolveToneStyle(shot = {}, { lang = "zh", toneStyle = "" } = {}
   if (explicit) {
     return explicit.replace(/^影调风格[：:]\s*/u, "").replace(/[。.\s]+$/u, "")
   }
-  const light=shot?.world_defaults?.lighting || shot?.lighting
+  const light=shot?.lighting
   if(typeof light==='string' && light.trim() && light.length<=80 && !/[。.!?！?\n]/u.test(light) && (lang==='zh' || !/\p{Script=Han}/u.test(light))) {
     return lang==='zh' ? `沿用${light}，保持色彩与材质连续` : `Consistent color and materials under ${light}`
   }
@@ -174,7 +174,7 @@ export function resolveFrameContinuity(shot = {}, { prevShot = null, lang = "zh"
   }
 }
 
-const BELOW_WAIST_PATTERN = /(双脚接触地面|双脚支撑地面|双脚踩|双脚站|双脚|左脚|右脚|脚部|脚掌|脚底|脚跟|脚尖|脚踝|膝盖|裤腿|鞋面|鞋子|鞋底|全身站姿|蹲姿全身|both feet|shoes? on the floor|left shoe|right shoe|knees?|trouser legs?)/iu
+const BELOW_WAIST_PATTERN = /双脚|左脚|右脚|赤脚|光脚|泥脚|脚[部掌底跟尖踝趾背]|膝盖|裤腿|鞋[面子底]|全身站姿|蹲姿全身|\b(?:feet|foot|ankles?|toes?|shoes?|knees?|trouser legs?)\b/iu
 const CLOSE_FRAMING_PATTERN = /(特写|近景|中近景|close[- ]?up|medium close[- ]?up)/iu
 const WIDE_FRAMING_PATTERN = /(大远景|远景|全景|extreme wide|wide shot|long shot|full shot|establishing)/iu
 const BACK_ORIENTATION_PATTERN = /(背影|背对镜头|背面朝向|侧背|背身|面朝内侧|背对观众|from behind|back view|facing away)/iu
@@ -234,8 +234,39 @@ export function isCloseFraming(shotSize = "") {
   return CLOSE_FRAMING_PATTERN.test(s) && !/中景|全景|远景|medium shot|wide|long/iu.test(s)
 }
 
+// Dialogue is not evidence that the corresponding object is visible in frame.
+export function visualText(value) {
+  return textOf(value).replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"/gu,' ')
+    .replace(/^(?:overall_soundscape|non_diegetic_music):.*$/gmu,'')
+}
+
+const detailSubject = /手部|双手|手指|指尖|手掌|手背|道具|物件|局部|地面特写|鞋|\b(?:hands?|fingers?|prop|object|detail)\b/iu
+const faceSubject = /脸部|面部|脸庞|人脸|小脸|眼部|嘴唇|上半身|胸像|\b(?:face|facial|portrait|lips?)\b/iu
+const tiltUp = /上摇|上移|向上摇|向上移|摇升|抬升|tilt(?:s|ing)? up/iu
+const detail = value => detailSubject.test(value) || BELOW_WAIST_PATTERN.test(value)
+
+// Use framing instructions, not support points/wardrobe in continuity metadata.
+// An unspecified portrait close-up keeps the original conservative crop.
+export function isDetailCloseFraming(shot = {}) {
+  const size = visualText(shot?.shot_size)
+  const framing = [shot?.composition,shot?.framing_must_include,shot?.camera,shot?.image_description,shot?.action].map(visualText).join('。')
+  if (!isCloseFraming(size || framing)) return false
+  const visual = `${size}。${framing}`
+  if (tiltUp.test(visual) && detail(visual)) return true
+  if (faceSubject.test(size)) return false
+  if (detail(size) || detail(visualText(shot?.framing_must_include))) return true
+  if (/(面部|脸部|人脸|眼部|嘴唇)(?:大)?(?:特写|近景)|(?:特写|近景)(?:人物)?(?:面部|脸部)|close[- ]?up of (?:the )?face/iu.test(framing)) return false
+  if (/特写|close[- ]?up/iu.test(size) && /脚踝|脚趾|光脚|赤脚|泥脚|脚背|脚底|鞋底|手部|\b(?:ankles?|toes?|bare feet)\b/iu.test(framing)) return true
+  return framing.split(/[，,；;。\n]/u).some(clause =>
+    detail(clause) && /特写|近景|聚焦|对准|焦点|画面中心|占满画面|只拍|close[- ]?up|focus on/iu.test(clause))
+}
+
+export function isFaceCloseFraming(shot = {}) {
+  return isCloseFraming(shot?.shot_size || visualText([shot?.image_description,shot?.camera,shot?.composition])) && !isDetailCloseFraming(shot)
+}
+
 export function isBelowWaistText(value = "") {
-  return BELOW_WAIST_PATTERN.test(String(value || ""))
+  return BELOW_WAIST_PATTERN.test(visualText(value))
 }
 
 export function normalizeDialogueQuotes(line = "", lang = "zh") {
@@ -395,14 +426,15 @@ export function lintCompiledPrompt(promptText = "", shot = {}, { lang = "zh" } =
   }
 
   // 3. Cross-layer conflicts
-  const framingIsClose = isCloseFraming(shot?.shot_size) || (/(近景|特写)/u.test(text) && !/(中景|全景|远景)/u.test(text))
-  if (framingIsClose && BELOW_WAIST_PATTERN.test(text)) {
+  const visual = visualText(text)
+  const framing = {...shot, image_description:[shot?.image_description,visual]}
+  if (isFaceCloseFraming(framing) && BELOW_WAIST_PATTERN.test(visual)) {
     errors.push("景别与身体描写冲突：近景/特写提示词中出现腰部以下描写（双脚/膝盖/鞋/裤腿等）")
   }
-  if (LOW_ANGLE_PATTERN.test(text) && LOOK_UP_PATTERN.test(text)) {
+  if (LOW_ANGLE_PATTERN.test(visual) && LOOK_UP_PATTERN.test(visual)) {
     errors.push("机位与视线冲突：提示词同时出现仰视/仰拍与角色仰头向上看")
   }
-  if (HIGH_ANGLE_PATTERN.test(text) && LOOK_DOWN_PATTERN.test(text)) {
+  if (HIGH_ANGLE_PATTERN.test(visual) && LOOK_DOWN_PATTERN.test(visual)) {
     errors.push("机位与视线冲突：提示词同时出现俯视/俯拍与角色低头看下方")
   }
   if (LIP_SYNC_ACTIVE_PATTERN.test(text.replace(/不驱动口型/gu,''))) {

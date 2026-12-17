@@ -1,5 +1,6 @@
 import { resolveFrameContinuity, resolveToneStyle } from "../storyboard/prompt-linter.mjs"
 import { checkPromptLimit, promptDialectFor } from "../storyboard/prompt-dialect.mjs"
+import {readStyle} from '../storyboard/style-lock.mjs'
 
 /** 描述性槽位供手动插帧；有原生编号或命名语法时使用模型的标记。 */
 export const PROMPT_PACK_SLOT = Object.freeze({
@@ -310,7 +311,7 @@ export function formatDeliveryPrompt({
       .replace(/。{2,}/gu, "。")
       .trim()
     if (cleanTone && !/(?:影调风格|Tone & Style)/u.test(body)) {
-      body = body.replace(/^summary:/mu, `summary: ${toneLabel}: ${cleanTone}。`)
+      body = body.replace(/^summary:[^\n]*/mu, summary => `${trimEndPunct(summary)}${lang==='en'?'. Tone & Style: ':'。影调风格：'}${cleanTone}${lang==='en'?'.':'。'}`)
     }
     return restore(body)
   }
@@ -327,7 +328,7 @@ export function formatDeliveryPrompt({
   if (dialect?.template === 'directing') {
     const names = refs.filter(r=>r.kind==='characters').map(r=>r.name).filter(Boolean)
     const world = cleanStr(shot.scene_name || shot.scene_title || shot.narrative_purpose || shot.image_description)
-    const scene = [shot.composition,shot.lighting,shot.sfx].map(cleanStr).filter(Boolean).join('；')
+    const scene = [shot.composition,shot.lighting].map(cleanStr).filter(Boolean).join('；')
     return restore(`【世界观】${world || '承接当前场景'}。【人物】${names.length ? names.join('、')+'按参考图保持外观和各自音色' : '保持已绑定主体，不新增人物'}。【风格】${cleanTone}。【场景】${scene || '保持参考空间与环境声'}。【完整脚本】${trimEndPunct(normalized)}。【负面清单】不加画外解说，不让配乐盖过现场声。`)
   }
   if (lang === "en") {
@@ -374,6 +375,7 @@ export function lintPromptPackSegment(segment = {}) {
   if (!multiline && /[\r\n]/u.test(text)) errors.push("投喂正文必须为单段，不得换行")
   if (dialect.template === 'directing') {
     if (!/^【世界观】.+【人物】.+【风格】.+【场景】.+【完整脚本】.+【负面清单】.+$/u.test(text)) errors.push('实时导演稿须包含完整的六段设定和脚本')
+    if (!readStyle(text) || (text.match(/【风格】|(?:影调风格|Tone & Style)[：:]/giu) || []).length!==1) errors.push('实时导演稿须且仅须包含一个有效【风格】段')
   } else if (multiline) {
     const rows = text.split(/\r?\n/u)
     if (rows.length !== sections.length || sections.some((key, i) => !rows[i]?.startsWith(`${key}:`) || !rows[i].slice(key.length + 1).trim())) errors.push("六段式须按顺序提供六个非空章节")
@@ -382,6 +384,10 @@ export function lintPromptPackSegment(segment = {}) {
     const toneCount = (text.match(new RegExp(`${escapeRegExp(toneLabel)}[：:]`, "gu")) || []).length
     const hasTail = new RegExp(`${escapeRegExp(toneLabel)}[：:]\\s*[^。\\s.](?:[^。.]|\\.(?=\\d))*[。.]$`, "u").test(text)
     if (toneCount !== 1 || !hasTail) errors.push(`投喂正文必须以且仅以“${toneLabel}：……。”收尾`)
+  }
+  if (segment.tone_style && !dialect.slot_lang && !(lang==='en' && /\p{Script=Han}/u.test(segment.tone_style))) {
+    const canon = s=>String(s).normalize('NFKC').replace(/[\s。.,，；;、]+/gu,'').toLowerCase()
+    if (canon(readStyle(text))!==canon(segment.tone_style)) errors.push('投喂正文与锁定影调风格不一致')
   }
   if (/首尾帧起始[：:]/u.test(text)) errors.push("投喂正文不得使用“首尾帧起始：”文字代号，改用 @（上一镜尾帧）")
   const refs = segment.reference_list || []

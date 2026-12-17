@@ -359,8 +359,8 @@ export function buildLanguageBrief({ genreIds = [], genreNames = [], styleId = "
 }
 
 export const LANGUAGE_REGISTRY = Object.freeze({
-  zh: Object.freeze({ code: "zh", label: "简体中文", separator: "。", listSeparator: "，", noDialogue: "人物闭口，无对白", purity: "无字幕，无画面文字，无水印", referenceLabel: (index) => `图${index}` }),
-  en: Object.freeze({ code: "en", label: "English", separator: ". ", listSeparator: ", ", noDialogue: "mouth closed, no dialogue", purity: "no subtitles, no on-screen text, no watermark", referenceLabel: (index) => `Picture ${index}` }),
+  zh: Object.freeze({ code: "zh", label: "简体中文", separator: "。", listSeparator: "，", noDialogue: "无对白", purity: "无字幕，无画面文字，无水印", referenceLabel: (index) => `图${index}` }),
+  en: Object.freeze({ code: "en", label: "English", separator: ". ", listSeparator: ", ", noDialogue: "no dialogue", purity: "no subtitles, no on-screen text, no watermark", referenceLabel: (index) => `Picture ${index}` }),
 })
 
 export function languageProfile(code) {

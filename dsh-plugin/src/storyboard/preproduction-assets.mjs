@@ -62,9 +62,21 @@ function imageTasks(shots,assets,meta,issue) {
       const key = assetId(asset) || `${kind}_${index+1}`
       const name = str(asset.name || asset.display_name) || key
       const details = kind === 'character' ? [asset.appearance,asset.hair,asset.wardrobe] : kind === 'scene' ? [asset.layout,asset.fixed_objects,asset.lighting_tag] : [asset.physical_material,asset.material,asset.dimensions,asset.state_delta]
-      const anchors = [...parts(asset.visual_anchors || asset.anchors),...details.flatMap(parts)]
+      const anchors = asset.visual_specs?.[0]?.profile?[]:[...parts(asset.visual_anchors || asset.anchors),...details.flatMap(parts)]
       const base = compileImagePrompt({...asset,kind,asset_id:key,anchors,visual_anchors:anchors,style:asset.style || options.toneStyle},options)
       add({...base,asset_id:key,name})
+      const variants=new Map()
+      for(const shot of shots) {
+        const current=shot.visual_specs?.find(r=>r.profile && r.kind===group && r.name===name)
+        if(!current || current.zh===asset.visual_specs?.[0]?.zh) continue
+        if(!variants.has(current.zh)) variants.set(current.zh,{current,shot,ids:[]})
+        variants.get(current.zh).ids.push(shot.shot_id)
+      }
+      for(const {current,shot,ids} of variants.values()) {
+        const variantId=`${key}_${shot.timeline_id}`
+        const change=compileImagePrompt({kind,asset_id:variantId,prompt:current.zh,prompt_en:current.en,reference_asset_ids:[key],status:base.status==='blocked'?'rejected':'draft'},{...options,world_defaults:shot.world_defaults})
+        add({...change,asset_id:key,variant_id:variantId,shot_ids:ids,name:`${name} · ${shot.story_date} ${shot.season}`})
+      }
       for (const [n,variant] of variantsFor(asset,kind,shots).entries()) {
         const variantId = `${key}_variant_${n+1}`
         const description = `以${name}主参考图为基准，仅改变以下可见状态：${variant.delta}；保持其余${kind === 'character' ? '面部身份与身体比例' : kind === 'scene' ? '空间拓扑与固定陈设' : '造型、尺寸和材质'}一致`
@@ -76,7 +88,7 @@ function imageTasks(shots,assets,meta,issue) {
   for (const [i,shot] of shots.entries()) {
     const key = shotId(shot,i)
     const frame = (kind,boundary,state,at) => {
-      const item = compileBoundaryFrame({...shot,shot_id:key},boundary,{...options,state})
+      const item = compileBoundaryFrame({...shot,shot_id:key},boundary,{...options,world_defaults:shot.story_date?shot.world_defaults:options.world_defaults,state})
       add({...item,kind,name:key,at_sec:at})
     }
     frame('start','start',shot.start_state,0)
@@ -122,16 +134,17 @@ function voiceDirection(model) {
 function soundtrack(shots,assets,meta,issue) {
   const audio = { voices:[],dialogues:[],ambience:[],foley:[],music:[] }
   const editing = []
-  const modeFor = shot => resolveAudioMode(shot,meta.vendors?.[0],meta.audio_mode)
+  const requestedMode = meta.audio_mode || meta.audioMode
+  const modeFor = shot => resolveAudioMode(shot,meta.vendors?.[0],requestedMode)
   const voiceModel = shots.length && shots.every(shot=>modeFor(shot)==='silent_for_dubbing') ? str(meta.audio_model || meta.voice_model) || '通用' : '视频模型原生音频'
   const musicModel = str(meta.music_model) || '通用'
   const voices = new Map()
   const cast = array(assets.characters)
-  function voiceFor(name,profile,shotKey) {
+  function voiceFor(name,profile,shotKey,resolvedVoice) {
     const person = cast.find(row=>assetId(row)===id(name) || row.name===name)
     const speaker = str(person?.name) || name
-    const key = assetId(person || {}) || speaker || `${shotKey}_未标注`
-    const source = person?.voice_profile || {}
+    const key = (assetId(person || {}) || speaker || `${shotKey}_未标注`) + (resolvedVoice && resolvedVoice!==person?.voice_profile?.timbre?`:${resolvedVoice}`:'')
+    const source = resolvedVoice?{timbre:resolvedVoice}:person?.voice_profile || {}
     const timbre = join([str(source) || source.timbre || str(profile) || profile?.timbre, source.pitch || profile?.pitch,source.accent || profile?.accent])
     const previous = voices.get(key)
     if (previous) {
@@ -152,7 +165,14 @@ function soundtrack(shots,assets,meta,issue) {
     const end = valid && cursor !== null ? sec(cursor+duration) : null
     const location = resolve(shot.scene_name || shot.scene || shot.scene_id)
     const segment = {shot_id:key,start_sec:cursor,end_sec:end,duration_sec:valid ? duration : null}
+    const mute = (requestedMode || shot.audio_mode)==='mute'
     const rows = dialogueRows(shot)
+    if (mute) {
+      if (rows.length) issue('MUTED_DIALOGUE','完全静音与原稿对白冲突，请保留后期配音或审核删减',key,undefined,'blocker')
+      editing.push({...segment,scene:location,previous_shot_id:i ? shotId(shots[i-1],i-1) : '',next_shot_id:shots[i+1] ? shotId(shots[i+1],i+1) : '',prompt:join([shot.camera,shot.transition,'完全静音，不添加人声、环境音或配乐'])})
+      cursor=end
+      continue
+    }
     const audioMode = modeFor(shot)
     const native = audioMode === 'native_sync'
     const target = native ? '视频模型原生音频' : str(meta.audio_model || meta.voice_model) || '后期配音'
@@ -161,9 +181,10 @@ function soundtrack(shots,assets,meta,issue) {
       const speaker = resolve(row.speaker)
       if (!speaker) issue('UNKNOWN_SPEAKER','需确认台词说话人；不自动指定演员',key,undefined,'blocker')
       const profile = row.profile || (rows.length === 1 || resolve(shot.dialogue_speaker) === speaker ? shot.voice_profile : null)
-      const voice = voiceFor(speaker,profile,key)
-      const rate = row.rate || shot.speech_rate || voice.rate || 'normal'
-      const tone = row.tone || shot.speech_tone || shot.tone || shot.emotion
+      const resolved=shot.visual_specs?.find(r=>r.kind==='characters' && r.name===speaker)?.voice
+      const voice = voiceFor(speaker,profile,key,resolved)
+      const rate = row.rate || shot.speech_rate || profile?.speaking_rate || voice.rate || 'normal'
+      const tone = row.tone || shot.speech_tone || profile?.tone || shot.tone || shot.emotion
       const timing = estimateDialogueTiming(row.line,{tone,rate,speaker,isOS:row.mode === 'voice_over'})
       const start = elapsed
       elapsed = sec(start+timing.total_seconds)
@@ -176,7 +197,7 @@ function soundtrack(shots,assets,meta,issue) {
     for (const fx of parts(shot.foley || shot.sfx).map(cue).filter(Boolean)) {
       if (fx !== ambient) audio.foley.push({...segment,target_model:str(meta.sfx_model)||'通用',prompt:join([resolve(fx), '对齐可见动作接触点，保留瞬态和自然衰减，仅输出音效'])})
     }
-    const bgm = cue(shot.audio_mood?.bgm_cue ?? shot.bgm_cue ?? shot.music ?? meta.music_brief)
+    const bgm = (meta.music_mode || meta.musicMode)==='none' ? '' : cue(shot.audio_mood?.bgm_cue ?? shot.bgm_cue ?? shot.music ?? meta.music_brief)
     if (bgm) audio.music.push({...segment,target_model:musicModel,prompt:join([/suno|udio/iu.test(musicModel) ? 'Instrumental, no vocals' : '纯器乐',bgm,shot.emotion,rows.length ? '给对白留出频段和动态空间' : '', '自然收尾，不含对白及拟音'])})
     const continuity = resolveFrameContinuity(shot,{prevShot:shots[i-1],modality:shot.ai_mode})
     editing.push({...segment,scene:location,previous_shot_id:i ? shotId(shots[i-1],i-1) : '',next_shot_id:shots[i+1] ? shotId(shots[i+1],i+1) : '',

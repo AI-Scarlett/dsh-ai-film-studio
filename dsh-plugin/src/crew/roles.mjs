@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs"
 import { formatWorldDefaultsBrief } from "../character-profile.mjs"
 import { resolveDialogueBudget, resolveDurationPolicy } from "../rules-config.mjs"
 import { buildStageContext } from "../context-manager.mjs"
+import { spatialContract } from './spatial.mjs'
 
 export const GLOBAL_RULES = `你属于 DSH AI Film Studio 虚拟剧组，是拥有明确专业职责与权限边界的影视工业制作人员。你不是普通聊天助手；必须基于项目数据库中已有的上游交付物工作，并输出下游能直接解析的数据。
 
@@ -38,7 +39,7 @@ export const REQUIRED_ROLE_IDS = Object.freeze(ROLES.map(role => role.id))
 
 /** Public role directory for the browser (system prompts stay on the Host). */
 export function publicRoles() {
-  return ROLES.map(({ system, ...role }) => role)
+  return ROLES.map(({ system, ...role }) => ({...role,spatial_contract:spatialContract(role.id)}))
 }
 
 /**
@@ -82,17 +83,20 @@ export function buildCrewPrompt(role, { project, outputs = {}, input = "", conte
   const dialogue = resolveDialogueBudget(genre)
   const exchange = dialogue.maxExchange
   const duration = resolveDurationPolicy(project?.storyboard_settings?.duration_budget || "auto")
+  const contract=spatialContract(role.id)
   return `【项目】${project?.name || "未命名"}（${project?.project_id || "PROJECT_UNKNOWN"}）
 【统一规则】
 对白预算：常用 ≤ ${dialogue.targetTurn} 字，一轮 ≤ ${exchange} 字，硬上限 ${dialogue.hardTurn} 字。
 时长策略：${duration.id}，${duration.min}–${duration.max} 秒。${duration.promptRule}
+总时长建议仅用于预算；超出按事件或台词自然断点提拆分/延长申请，未经批准不删剧情或原始台词。
+${contract?'【本岗位空间交付契约】'+JSON.stringify(contract):''}
 【项目简介】${project?.brief || "无"}
 【项目默认族裔与文化服饰基调】${worldDefaults || "（未指定，角色档案可各自覆盖或按剧本判断）"}
 
 【上下文完整性】${JSON.stringify(integrity)}
 
 【前镜衔接，只读】
-${JSON.stringify(project.previous_shot || null)}
+${JSON.stringify(project.previous_shot || null,omitLocalData)}
 【本阶段白名单上下文】${["10","11"].includes(role.id) ? "不读取完整剧本" : ""}
 ${JSON.stringify(scopedProject, omitLocalData)}
 【上游岗位交付】

@@ -1,0 +1,231 @@
+import {computeDialogueMinDuration} from '../storyboard/prompt-linter.mjs'
+import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
+import {readStyle} from '../storyboard/style-lock.mjs'
+
+const list = v => Array.isArray(v) ? v : []
+const clean = s => String(s ?? '').trim()
+const words = s => clean(s).replace(/\s+/gu,'')
+const quotes = /“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|"([^"\n]+)"/gu
+const spoken = s => [...s.matchAll(quotes)].map(m=>m.slice(1).find(Boolean))
+const soundOf = s => /^overall_soundscape:/mu.test(s) ? s.match(/^overall_soundscape:[ \t]*(.*)$/mu)[1] : /^subject_definitions:/mu.test(s) ? '' : s
+const seconds = s => s.split(':').reduce((n,x)=>60*n+Number(x),0)
+const fields = ['subject_definitions','summary','retention_analysis','detailed_description','overall_soundscape','non_diegetic_music']
+
+function refs(header) {
+  const manifest = header.match(/挂图清单[：:](.*)/u)?.[1]
+  if (manifest) return manifest.split('；').flatMap(row=>{
+    const m=row.match(/`([^`]+)`\s*([^→]+)→/u)
+    if (!m) return []
+    const subject=Number(row.match(/<Subject (\d+)>/u)?.[1]) || undefined
+    const picture=Number(row.match(/<Picture (\d+)>/u)?.[1]) || undefined
+    return [{id:m[1],name:m[2].trim(),subject,picture,kind:subject?'character':'asset'}]
+  })
+  return [...header.matchAll(/`<Picture (\d+)>`\s*([^\s。；`]+)/gu)].map(([,n,id])=>({id,picture:Number(n),name:id,kind:/^CHAR_/iu.test(id)?'character':'asset'}))
+}
+
+// Read the first original fenced payload, never appendix, translated copy, or review comments.
+export function parsePack(markdown) {
+  const text=String(markdown ?? '').replace(/\r\n?/gu,'\n')
+  const vendor=text.match(/(?:厂商档案|视频厂商档案)[：:]\s*`?([\w.-]+@[\w.-]+)/u)?.[1]
+  let cursor=0
+  return text.split(/^###\s+镜头\s*/mu).slice(1).map((block,i)=>{
+    const part=block.split(/^##\s+/mu)[0]
+    const header=part.split('```')[0]
+    const prompt=clean(part.match(/^```(?:text|txt)?[ \t]*\n([\s\S]*?)^```/mu)?.[1])
+    const id=header.match(/镜号[：:]\s*([^\s｜]+)/u)?.[1] || header.match(/^([A-Za-z][\w.-]*)/u)?.[1] || `S${String(i+1).padStart(2,'0')}`
+    const durationSec=Number(header.match(/(?:时长[：:]|｜)\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/iu)?.[1] || 0)
+    const range=header.match(/时间范围[：:]\s*([\d:]+)\s*[-–~至]\s*([\d:]+)/u)
+    const startSec=range ? seconds(range[1]) : cursor
+    const endSec=range ? seconds(range[2]) : startSec+durationSec
+    cursor=endSec
+    const sound=soundOf(prompt), dialogue=spoken(sound).join('')
+    const job=header.match(/^- 后期对白任务：(.*)$/mu)?.[1]
+    let audio
+    if(job) {
+      try {
+        const pair=JSON.parse(job)
+        if(Array.isArray(pair) && pair.length===2 && pair.every(v=>typeof v==='string' && v.trim())) audio={speechRoute:'post',speaker:pair[0],dialogue:pair[1]}
+      } catch { /* Incomplete jobs cannot substitute for actual dialogue. */ }
+    }
+    const mode=!dialogue?'none':/画外音|旁白|voice.over/iu.test(sound.split(/[“「"]/u)[0])?'voice_over':'on_screen'
+    const modality=header.match(/(?:模态[：:]|｜)\s*(ref_video|i2v|t2v|multi_ref|multi_shot|start_end|v2v)/u)?.[1]
+    return {id,imported:true,audio,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
+  })
+}
+
+function auditBindings(clip,prompt,add) {
+  if(['i2v','start_end','t2v'].includes(clip.modality)) return
+  const definitions=prompt.match(/^subject_definitions:(.*)$/mu)?.[1] || prompt.replace(quotes,'')
+  const rows=list(clip.bindings)
+  const names=rows.filter(r=>r.subject).map(r=>{
+    const terms=[r.name,...list(r.aliases)].map(x=>clean(x).split(/[（(]/u)[0]).filter(Boolean)
+    if(clip.imported && /^\p{Script=Han}{3,}$/u.test(terms[0] || '')) {
+      terms.push(terms[0].slice(-2))
+      if(terms[0][0]===terms[0][1]) terms.push(terms[0].slice(0,2))
+    }
+    return {id:r.id,terms}
+  })
+  for (const [type,key] of [['Subject','subject'],['Picture','picture']]) {
+    const slots=new Map()
+    for(const row of rows.filter(r=>r[key])) {
+      const num=Number(row[key])
+      if (slots.has(num) && slots.get(num)!==row.id) add('binding_mismatch',`${type} ${num} 同时分配给多个资产`)
+      slots.set(num,row.id)
+      if (!/^subject_definitions:/u.test(prompt) && !definitions.includes(`<${type} `)) continue
+      const marker=`<${type} ${num}>`
+      const index=definitions.indexOf(marker)
+      if (index<0) {add('binding_missing',`${marker} 未绑定 ${row.name}`);continue}
+      if(definitions.lastIndexOf(marker)!==index) add('binding_duplicate',`${marker} 被重复定义`)
+      const tail=definitions.slice(index+marker.length).trimStart()
+      if(key==='picture' && row.subject && /^<Subject /u.test(tail) && !tail.startsWith(`<Subject ${row.subject}>`)) add('binding_mismatch',`${marker} 与人物编号不一致`)
+      if(key!=='subject') continue
+      const label=tail.split(/[<：:。；;，,]/u)[0].trim()
+      const own=names.find(n=>n.id===row.id)?.terms || []
+      const wrong=names.find(n=>n.id!==row.id && n.terms.some(term=>label.includes(term) && !own.some(x=>x.includes(term))))
+      if(wrong) add('binding_mismatch',`${marker} 应为 ${row.name}，正文标为 ${label}`)
+    }
+    if(slots.size) for(const match of definitions.matchAll(new RegExp(`<${type} (\\d+)>`,'gu'))) if(!slots.has(Number(match[1]))) add('binding_unknown',`${match[0]} 不在挂图清单`)
+  }
+}
+
+function checkText(clip,profile,style,add) {
+  const prompt=clean(clip.prompt)
+  if(!prompt) {add('prompt_missing','缺少最终投喂正文');return}
+  if(clip.draft) add('draft_prompt','原包标记为待修复草稿')
+  const h3=profile?.prompt_template==='h3_six_section' || /^subject_definitions:/mu.test(prompt)
+  const visual=prompt.replace(quotes,'')
+  if(h3) {
+    const rows=prompt.split('\n')
+    if(rows.length!==6 || fields.some((k,i)=>!rows[i]?.startsWith(k+':') || !rows[i].slice(k.length+1).trim())) add('invalid_sections','六段式标题、顺序或内容不完整')
+  }
+  const tone=readStyle(prompt)
+  if(!tone || (h3 && !/^summary:.*(?:影调风格|Tone & Style)[：:]/mu.test(visual))) add('style_missing','正文缺少独立影调风格或位置错误')
+  else if(style && words(style).replace(/[。.]+$/u,'')!==words(tone)) add('style_changed','影调与原始锁定内容不一致')
+  if((visual.match(/(?:影调风格|Tone & Style)[：:]|【风格】/giu)||[]).length>1) add('style_duplicate','重复影调风格')
+  const sound=soundOf(visual)
+  if(/(不驱动口型|嘴唇清晰张合)[。，,；\s]*\1/u.test(sound) || /嘴唇清晰张合.*人物真实同步张嘴说话/u.test(sound)) add('repeated_lipsync','口型指令重复','warning')
+  if(/静音/u.test(sound) && /环境音[：为]|轻叹|笑声/u.test(sound)) add('audio_conflict','同时要求静音和环境声')
+  if(/闭口/u.test(sound) && /嘴唇微动|嘴唇轻动|咬下|张嘴吃/u.test(visual)) add('mouth_conflict','闭口指令与口部表演冲突')
+  if((h3 || profile?.supports_multi_shot===false) && /正反打|(?<!不|无)切(?:至|到|正反打|[^，。；\n]{0,6}(?:特写|近景|中景|半身|全景|远景))/u.test(visual)) add('in_shot_cut','单镜含切镜指令，请核对是否应拆镜')
+  if(/（\s*[/／]/u.test(soundOf(prompt))) add('unresolved_text','对白含未确认的备选词')
+  auditBindings(clip,prompt,add)
+}
+
+export function auditDelivery(source={},clips=[],options={}) {
+  const issues=[], dialogues=list(source.dialogues), events=list(source.events)
+  const queue=list(clips), planOnly=options.planOnly===true
+  const track=new Map(dialogues.map(d=>[d.id,[]])), eventIndex=new Map(), seen=new Set()
+  const byId=new Map(dialogues.map(d=>[d.id,d]))
+  const speakers=[...new Set(dialogues.map(d=>d.speaker).filter(Boolean))].sort((a,b)=>b.length-a.length)
+  const external=queue.some(c=>c.imported), unmatched=[]
+  let totalSec=0, lastEnd=0, previous=-1
+  function report(code,message,clipId='',dialogueId='',severity='error') {issues.push({severity,code,message,clipId,dialogueId})}
+  if(!queue.length) report('empty_delivery','未找到可审计镜头')
+  for(const [index,c] of queue.entries()) {
+    const add=(code,msg,severity='error',dialogueId='')=>report(code,msg,c.id,dialogueId,severity)
+    if(!c.id || seen.has(c.id)) add('clip_id','镜号重复或为空')
+    seen.add(c.id)
+    const vendor=options.vendor || c.vendor
+    const profile=vendor ? capabilityFor(vendor) : null
+    if(vendor && !profile) add('unknown_vendor','未知厂商档案')
+    const dur=Number(c.durationSec)
+    if(!Number.isFinite(dur) || dur<=0 || (profile?.duration?.enum?.length && !profile.duration.enum.includes(dur))) add('invalid_duration','时长无效或不在厂商允许范围')
+    if(Number.isFinite(dur) && dur>0) totalSec+=dur
+    if(c.startSec!=null && c.endSec!=null) {
+      if(!Number.isFinite(Number(c.startSec)) || !Number.isFinite(Number(c.endSec)) || Math.abs(c.endSec-c.startSec-dur)>0.01 || Math.abs(c.startSec-lastEnd)>0.01) add('timeline_gap','时间码不连续或与片长不符')
+      lastEnd=c.endSec
+    }
+    if(!planOnly) checkText(c,profile,profile?.lang==='en' && /\p{Script=Han}/u.test(source.toneStyle) ? c.toneStyle : source.toneStyle,add)
+    const audio=c.audio || {}, post=audio.speechRoute==='post' || audio.mode==='post'
+    const payload=clean(c.prompt), sound=soundOf(payload)
+    const actual=spoken(sound)
+    const pieces=post ? [clean(audio.dialogue)].filter(Boolean) : planOnly ? [clean(c.dialogue)].filter(Boolean) : actual
+    if(post && actual.length && !planOnly) add('duplicate_audio','后期对白重复写入原生声音')
+    if((audio.speechRoute==='none' || ['mute','ambience'].includes(audio.mode)) && (pieces.length || list(c.dialogueIds).length)) add('audio_route','无对白通道中存在对白')
+    if(!planOnly && !c.imported) {
+      if(audio.speechRoute==='native' && profile?.supports_audio===false) add('audio_route','模型不支持原生对白')
+      for(const [key,label] of [['music','配乐'],['sfx','环境音']]) {
+        const value=clean(audio[key]), route=audio[key+'Route']
+        if(!value || !route) continue
+        const section=key==='music' && /^non_diegetic_music:/mu.test(payload) ? payload.match(/^non_diegetic_music:(.*)$/mu)[1] : sound
+        const found=words(section.replace(quotes,'')).includes(words(value))
+        if(route==='native' && !found && !(profile?.lang==='en' && /\p{Script=Han}/u.test(value))) add('audio_missing',`原生${label}未出现在最终正文`)
+        if(route!=='native' && found) add('audio_route',`非原生${label}重复出现在正文`)
+      }
+    }
+    if(!planOnly && !post && pieces.length && !c.imported && (audio.sourceMode || c.mode)==='voice_over' && !/画外音|旁白|voice[- ]?over|off.screen/iu.test(sound)) add('voice_mode','画外音标记丢失')
+    const primary=pieces[0] || ''
+    const estimate=computeDialogueMinDuration({dialogue:primary,voice_profile:{speaking_rate:/放慢语速|慢速/u.test(sound)?'slow':audio.rate}}).min_duration_sec
+    const minSec=Number(c.minSec)>0 && (!primary || primary===clean(c.dialogue)) ? Number(c.minSec) : Math.max(Number(c.minSec)||0,estimate)
+    if(minSec>dur+0.01) add('dialogue_too_long',`当前 ${dur} 秒，按动作或对白预算至少需要 ${minSec} 秒`)
+    for(const id of list(c.eventIds)) if(!eventIndex.has(id)) eventIndex.set(id,index)
+    if(c.imported) {for(const text of pieces) unmatched.push({text,clipId:c.id});continue}
+    const ids=list(c.dialogueIds)
+    if(ids.length>1 && pieces.length!==ids.length) add('ambiguous_dialogue','多段对白与引用数量不匹配')
+    if(!ids.length && pieces.length) add('unmapped_dialogue','正文出现未分配的对白')
+    for(const [j,id] of ids.entries()) {
+      if(!track.has(id)) {add('unknown_dialogue','对白编号不存在','error',id);continue}
+      const d=byId.get(id)
+      const speaker=clean(audio.speaker || c.speaker)
+      if(speaker && d.speaker && speaker!==d.speaker) add('speaker_changed','对白说话人发生变化','error',id)
+      else if(!planOnly && !post && d.speaker && pieces[j]) {
+        const prefix=sound.slice(0,sound.indexOf(pieces[j])).split(/[。；;\n]/u).at(-1)
+        const other=speakers.find(name=>name!==d.speaker && !d.speaker.includes(name) && prefix.includes(name))
+        if(other && !prefix.includes(d.speaker)) add('speaker_changed',`原说话人 ${d.speaker}，正文疑为 ${other}`,'error',id)
+      }
+      const actualText=ids.length===1 ? pieces.join('') : pieces[j]
+      if(actualText) track.get(id).push({text:actualText,clipId:c.id,index})
+    }
+  }
+  // Legacy documents carry no immutable IDs. Match complete, consecutive spoken
+  // fragments once, never search notes or reuse one hit for two source turns.
+  if(external) for(const d of dialogues) {
+    const expected=words(d.text)
+    if(!expected) continue
+    for(let i=0;i<unmatched.length;i++) {
+      let joined=''
+      for(let j=i;j<unmatched.length && !unmatched[j].used;j++) {
+        joined+=words(unmatched[j].text)
+        if(!expected.startsWith(joined)) break
+        if(expected!==joined) continue
+        for(let k=i;k<=j;k++) {
+          unmatched[k].used=true
+          track.get(d.id).push({...unmatched[k],index:k})
+        }
+        break
+      }
+      if(track.get(d.id).length) break
+    }
+  }
+  const missing=[], duplicates=[],changed=[]
+  for(const d of dialogues) {
+    const rows=track.get(d.id), want=words(d.text), got=rows.map(r=>words(r.text)).join('')
+    if(!got) {missing.push(d.id);report('dialogue_missing',`未找到原文对白（第 ${d.line ?? '?'} 行，${d.speaker || '未署名'}）`,'',d.id);continue}
+    if(got!==want) {
+      const repeated=want && got.includes(want+want)
+      ;(repeated ? duplicates : changed).push(d.id)
+      report(repeated?'dialogue_duplicate':'dialogue_changed',repeated?'对白重复':'拼接后与原始台词不一致',rows[0].clipId,d.id)
+    }
+    if(rows[0].index<previous) report('dialogue_order','对白顺序与原稿不符',rows[0].clipId,d.id)
+    previous=rows.at(-1).index
+  }
+  for(const row of unmatched.filter(r=>!r.used)) {
+    const d=dialogues.find(x=>words(x.text)===words(row.text))
+    if(d) {duplicates.push(d.id);report('dialogue_duplicate','原文对白重复',row.clipId,d.id)}
+    else report('unmatched_dialogue','声音段引语无法对应原文，需核对是否改写或含制作说明',row.clipId,'','warning')
+  }
+  const absent=[]
+  if(external && events.length) report('event_unverified','外部文本无事件编号，事件依赖需人工核对','','','warning')
+  if(!external) for(const e of events) {
+    const i=eventIndex.get(e.id)
+    if(i==null) {absent.push(e.id);report('event_missing',`事件 ${e.id} 未分配`);continue}
+    for(const dep of list(e.dependsOn)) if(!eventIndex.has(dep) || eventIndex.get(dep)>i) report('event_dependency',`事件 ${e.id} 的前置事件 ${dep} 缺失或晚于本事件`,queue[i].id)
+    for(const id of list(e.dialogueIds)) if(track.get(id)?.some(row=>!list(queue[row.index]?.eventIds).includes(e.id))) report('event_dialogue','对白未分配给原始事件',queue[i].id,id)
+  }
+  const target=Number(options.targetSec ?? source.targetSec)
+  if(target>0 && totalSec!==target) report('target_duration',`累计 ${totalSec} 秒，目标 ${target} 秒；请调整预算或审核改编，未自动删改台词`,'','',options.strictDuration?'error':'warning')
+  const total=dialogues.length,covered=total-missing.length-changed.length
+  const result={total,covered,missing,duplicates,changed,percent:total?Math.round(10000*covered/total)/100:100}
+  const coverage={...result,dialogues:result,events:{total:events.length,covered:external?null:events.length-absent.length,missing:absent,verified:!external}}
+  return {ok:!issues.some(i=>i.severity==='error'),planOnly,issues,coverage,totalSec,clipCount:queue.length}
+}

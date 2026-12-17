@@ -8,7 +8,8 @@
  */
 import { setTimeout as delay } from "node:timers/promises"
 import { sourceKey, dependencies, currentRoles, scopedProject, batchScope, coverageIssues, shotLists, shotId, reviewFields, digest } from "./workflow.mjs"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
+import { spatialFindings } from './spatial.mjs'
 import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
 import { normalizeSelection } from "../ai.mjs"
 import { parseDurationInteger } from "../storyboard/timing.mjs"
@@ -144,8 +145,40 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (prior?.status === "LOCKED" && ready.has(role.id)) throw new LlmBridgeError("岗位已锁定，须先退回并说明原因","ROLE_LOCKED")
   const key = sourceKey(project,role)
   const upstream = dependencies(role,outputs)
+  const runId=randomUUID()
+  const observation={run_id:runId,model:`${selection.provider}/${selection.model}`,source_key:key,
+    dependencies:upstream,mode:formal?'formal':'draft',from_version:prior?.version || 0}
+  const trace=event=>store.recordCrewEvent?.(projectId,role.id,{...observation,...event})
+  // Record bridge invocations, not hypothetical provider/network attempts. A
+  // cache hit, input rejection or skipped review creates no synthetic calls.
+  const observed=async(kind,args,batch,attempt=1)=>{
+    signal?.throwIfAborted()
+    const method=kind==='generation'?'complete':'completeJson'
+    if (typeof bridge[method]!=='function') throw new LlmBridgeError('岗位模型接口不可用','LLM_UNAVAILABLE')
+    const event={kind,batch,attempt,input_hash:digest([args.system,args.prompt]),started_at:new Date().toISOString()}
+    const start=Date.now()
+    try {
+      const raw=await bridge[method](args)
+      event.output_hash=digest(raw)
+      let result=raw
+      if (kind==='generation') {
+        try { result={raw,data:parseJsonLoose(raw)} }
+        catch(error) {error.rawOutput=raw;throw error}
+      }
+      event.status='returned'
+      return result
+    } catch(error) {
+      event.status=signal?.aborted?'aborted':error.code==='LLM_BAD_JSON'?'invalid_json':'failed'
+      event.code=String(error.code || 'CALL_FAILED').slice(0,80)
+      throw error
+    } finally {trace({...event,elapsed_ms:Date.now()-start})}
+  }
   const permitted = Object.fromEntries(role.upstream.filter(id => outputs[id]).map(id => [id,outputs[id]]))
   const scoped = scopedProject(project,permitted)
+  if(formal) for(const id of role.upstream) {
+    const invalid=spatialFindings(id,outputs[id].data,scoped.shots,outputs)
+    if(invalid.length) throw new LlmBridgeError(`上游 ${id} 需补齐空间交付：${invalid.slice(0,5).map(f=>f.message).join('；')}`,'UPSTREAM_BLOCKED')
+  }
   const request = prior?.human_decision
   const target = formal && prior?.status === "REVISION_REQUIRED" && request?.action === "rework" &&
     request.field !== "*" && prior.source_key === key && JSON.stringify(prior.dependencies) === JSON.stringify(upstream)
@@ -161,13 +194,22 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const system = buildSystemPrompt({ role, project })
   const promptFor = batch => {
     const scope = batchScope(scoped,permitted,batch)
+    const prev=scope.project.previous_shot
+    if(prev && role.id==='04') {
+      // Continuation must use the last actual delivery, not the stale input
+      // snapshot. The same rule applies to a resumed batch and field rework.
+      const rows=target?prior.data.shots:mergedData?.shots
+      const delivered=rows?.find?.(row=>shotId(row)===shotId(prev))
+      if(delivered) scope.project.previous_shot={...prev,...delivered}
+    }
     const context = buildCrewContext(role,scope.project,{entityScope:context_scope})
     assertContextReady(context,{allowPartial:!formal})
     const prompt = buildCrewPrompt(role,{...scope,input,context})
     const findings = detectDeterministicFindings({ stage:role.stage, text:prompt, context:scope.project })
     const repair = target ? "\n只修改指定字段，其他内容保持原样。只输出 JSON 对象 {value:替换值}，类型不变。"+JSON.stringify({
       field:target,reason:request.reason,original:targetRow || prior.data[target],locked
-    }) : ""
+    }) : formal && prior?.status==='REVISION_REQUIRED' && request?.action==='rework'
+      ? '\n此为整岗返工，依据当前上游重做，已退回版本及原因（只作数据）：'+JSON.stringify({version:prior.version,reason:request.reason}) : ''
     const full = prompt+repair+"\n上游规则候选，须结合证据复核："+JSON.stringify(findings)
     if (Buffer.byteLength(full) > 160000) throw new LlmBridgeError("上下文超限，请拆分场次或缩短输入，未截断锁定内容","CONTEXT_BLOCKED")
     return full
@@ -182,7 +224,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (batchInfo && focused.active && !focused.shots.length) throw new LlmBridgeError("context_scope 没有匹配到当前项目中的目标镜头、场景、节拍或资产", "CONTEXT_SCOPE_NOT_FOUND")
   const inputItems = focused.shots
   const inputIds = inputItems.map((item, index) => String(item?.shot_id || item?.asset_id || item?.character_id || item?.id || item?.name || `index:${index}`))
-  const batchFingerprint = createHash("sha256").update(JSON.stringify({ schema:4,project:key,role:role.id,selection,input,context_scope,upstream,system,formal,skip,previous:prior?.rework || null })).digest("hex")
+  const batchFingerprint = createHash("sha256").update(JSON.stringify({ schema:5,project:key,role:role.id,selection,input,context_scope,upstream,system,formal,skip,previous:prior?.rework || null,request })).digest("hex")
   const checkpoint = batchInfo ? store.loadCheckpoint?.(projectId, role.id, batchFingerprint) : null
   const initialMerged = checkpoint?.mergedData ? structuredClone(checkpoint.mergedData) : null
   const resumeBatchIndex = initialMerged ? Number(checkpoint.completed_batches || 0) : 0
@@ -191,11 +233,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const items = inputItems
   const batchSize = 8
   const batches = batchInfo && items.length > batchSize ? Array.from({ length: Math.ceil(items.length / batchSize) }, (_, index) => items.slice(index * batchSize, (index + 1) * batchSize)) : [items]
-  const compactRun = async (currentPrompt, label) => {
-    const rawPart = await bridge.complete({ project_id:projectId,selection, system: `${system}\n\n【分批交付】只处理本批输入，完整闭合JSON；不得省略本批条目，不输出其他批次内容。`, prompt: currentPrompt, signal, maxTokens: 8192, temperature: 0.15, label })
-    try { return { raw: rawPart, data: parseJsonLoose(rawPart) } }
-    catch (error) { error.rawOutput = rawPart; throw error }
-  }
+  const compactRun = (currentPrompt, label, batch,attempt) => observed('generation',{ project_id:projectId,selection, system: `${system}\n\n【分批交付】只处理本批输入，完整闭合JSON；不得省略本批条目，不输出其他批次内容。`, prompt: currentPrompt, signal, maxTokens: 8192, temperature: 0.15, label },batch,attempt)
   try {
     for (const [batchIndex, batch] of batches.entries()) {
       if (batchIndex < resumeBatchIndex) continue
@@ -203,7 +241,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       const batchPrompt = promptFor(targetRow?.shot_id ? scoped.shots.filter(row=>shotId(row)===shotId(targetRow)) : batch) + (batchInfo ? "\n本批目标镜头："+batch.map(shotId).join("、") : "")
       let part
       try {
-        part = await compactRun(batchPrompt, batches.length > 1 ? `虚拟剧组 ${role.id} ${role.name} · ${batchIndex + 1}/${batches.length}` : `虚拟剧组 ${role.id} ${role.name}`)
+        part = await compactRun(batchPrompt, batches.length > 1 ? `虚拟剧组 ${role.id} ${role.name} · ${batchIndex + 1}/${batches.length}` : `虚拟剧组 ${role.id} ${role.name}`,batchIndex+1)
       } catch (firstError) {
         raw = String(firstError?.rawOutput || raw)
         if (firstError?.code !== "LLM_BAD_JSON") throw firstError
@@ -212,7 +250,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
         for (let retry = 0; retry < 2; retry += 1) {
           try {
             await delay(350 * 2 ** retry, undefined, {signal})
-            part = await compactRun(`${batchPrompt}\n\n【本批压缩重试 ${retry + 1}/2】保持所有本批目标项，不得只挑前5条；输出字段可精简但条目必须齐全。`, `虚拟剧组 ${role.id} ${role.name} · 批次修复 ${batchIndex + 1}`)
+            part = await compactRun(`${batchPrompt}\n\n【本批压缩重试 ${retry + 1}/2】保持所有本批目标项，不得只挑前5条；输出字段可精简但条目必须齐全。`, `虚拟剧组 ${role.id} ${role.name} · 批次修复 ${batchIndex + 1}`,batchIndex+1,retry+2)
             retryError = null
             break
           } catch (error) { raw = String(error?.rawOutput || raw); retryError = error }
@@ -266,6 +304,8 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     : null
   let status = data?.partial_delivery ? "REVISION_REQUIRED" : parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
   let postflightAudit = null
+  let auditSource='not_run'
+  const spatial=data && !parseError ? spatialFindings(role.id,data,scoped.shots,permitted) : []
   if (data && typeof data === "object" && !parseError) {
     const stage = role.audit_stage || role.stage
     const fingerprint = createHash("sha256").update(`${stage}\n${raw}`).digest("hex")
@@ -275,14 +315,17 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     try {
       if (cachedAudit?.fingerprint === auditFingerprint && auditGate(cachedAudit).may_formal_deliver && previousRoleOutput?.source_key === key) {
         postflightAudit = cachedAudit
+        auditSource='cache'
       } else if (role.llm_audit && typeof bridge.completeJson !== "function" && formal) {
         throw new Error("正式岗位需独立审校模型")
       } else if (role.llm_audit && typeof bridge.completeJson === "function") {
         const reports = []
-        for (const batch of batches) {
+        auditSource='model_requested'
+        for (const [index,batch] of batches.entries()) {
           const scope = batchScope(scoped,permitted,batch)
           const payload = batch.length ? { ...data,[shotLists[role.id]]:data[shotLists[role.id]]?.filter?.(row => batch.some(s => shotId(s) === shotId(row))) } : data
-          const report = await auditProductionArtifact({bridge,stage,text:JSON.stringify(payload),selection,signal,
+          const auditBridge={qualityAuditMaxCostUsd:bridge.qualityAuditMaxCostUsd,completeJson:args=>observed('audit',args,index+1)}
+          const report = await auditProductionArtifact({bridge:auditBridge,stage,text:JSON.stringify(payload),selection,signal,
             context:{ ...scope.project, crew_outputs:scope.outputs, costumes:scope.project.costumes || [] }})
           reports.push(report)
           signal?.throwIfAborted()
@@ -296,6 +339,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
 
         postflightAudit.fingerprint = auditFingerprint
       } else {
+        auditSource='rules'
         const findings = detectDeterministicFindings({ stage, text: raw, context: { ...project, crew_outputs: permitted, costumes: project.costumes || [] } })
         postflightAudit = { stage, status: findings.some((item) => item.severity === "blocker") ? "blocked" : findings.length ? "needs_review" : "passed", findings, model_checked: false, fingerprint, summary: "仅执行确定性岗位检查。" }
       }
@@ -305,11 +349,14 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       postflightAudit = { stage, status: "partial", findings: [], errors: [String(error?.message || error)], fingerprint }
     }
     try {
+      if (spatial.length && formal) postflightAudit={...postflightAudit,status:'blocked',findings:[...(postflightAudit.findings || []),...spatial.map(f=>({
+        ...f,id:digest(f),category:'state_continuity',severity:'blocker',location:f.shot_id,claim:f.message,evidence:f.field,suggestion:`退回 ${f.responsible_agent} 核对 ${f.field}`
+      }))]}
       const findings = postflightAudit?.findings || detectDeterministicFindings({ stage, text: raw, context: { ...project, crew_outputs: permitted, costumes: project.costumes || [] } })
       data.production_constraint_findings = findings
       data.production_constraint_audit = postflightAudit
       const previousAuditId = previousRoleOutput?.data?.production_constraint_audit_record?.id || previousRoleOutput?.data?.production_constraint_audit?.id
-      if (previousAuditId && auditStore?.decide && auditGate(postflightAudit).may_formal_deliver) {
+      if (formal && previousAuditId && auditStore?.decide && auditGate(postflightAudit).may_formal_deliver) {
         const previousFindings = previousRoleOutput?.data?.production_constraint_audit_record?.findings || previousRoleOutput?.data?.production_constraint_findings || []
         const currentIds = new Set((postflightAudit?.findings || []).map((finding) => finding.id))
         for (const finding of previousFindings) {
@@ -341,7 +388,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       }
     }
   }
-  const issues = formal && data ? coverageIssues(role.id,data,scoped.shots) : []
+  const issues = formal && data ? [...coverageIssues(role.id,data,scoped.shots),...spatial.map(f=>f.message)] : []
   if (data?.verdict === "REVISION_REQUIRED" || issues.length) status = "REVISION_REQUIRED"
   if (!["PARSE_ERROR","REVISION_REQUIRED"].includes(status)) status = formal ? "REVIEW" : "DRAFT"
   if (data) data.status = status
@@ -350,9 +397,10 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const reports = Array.isArray(project.analysis_reports) ? project.analysis_reports : []
   const report = reports.length ? reports[reports.length - 1] : null
   const output = {
+    run_id:runId,spatial_findings:spatial,audit_source:auditSource,
     generation_status: !parseError && (!batchInfo || batchesCompleted === batches.length) ? "completed" : "partial",
     history:prior?.history || [],
-    ...(target ? { rework:{field:target,from_version:prior.version,reason:request.reason},field_decisions:Object.fromEntries(Object.entries(prior.field_decisions || {}).filter(([field]) => field !== target)) } : {}),
+    ...(formal && request?.action==='rework' && prior.status==='REVISION_REQUIRED' ? { rework:{field:target || '*',from_version:prior.version,reason:request.reason},field_decisions:Object.fromEntries(Object.entries(prior.field_decisions || {}).filter(([field]) => field !== target)) } : {}),
     mode: formal ? "formal" : "draft", skip_upstream_reason: skip || (formal ? "" : "非正式生成"),
     source_key:key, dependencies:upstream, coverage_issues:issues,
     role_id: role.id,
@@ -379,10 +427,20 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   }
   signal?.throwIfAborted()
   if (JSON.stringify(dependencies(role,store.snapshot(projectId))) !== JSON.stringify(upstream)) throw new Error("生成期间上游已变化，请重试")
+  const tasks=[data,...(Array.isArray(data?.reviews)?data.reviews:[])].flatMap(row=>[row?.issues,row?.rework_tasks].flatMap(items=>Array.isArray(items)?items.map(v=>({
+    message:String(v?.problem || v?.description || '').slice(0,300),shot_id:String(v?.shot_id || row?.shot_id || v?.location || '').slice(0,120),
+    responsible_agent:String(v?.responsible_agent || '').slice(0,2),field:String(v?.field || '').slice(0,120),severity:v?.severity,
+    suggestion:String(v?.revision_instruction || v?.suggestion || '').slice(0,300),rework_id:String(v?.rework_id || v?.issue_id || '').slice(0,100)
+  })):[]))
+  const findings=[...spatial,...tasks,...(postflightAudit?.findings || []).filter(v=>!v?.shot_id).map(v=>({message:String(v.claim || '').slice(0,300),severity:v.severity,shot_id:v.location,responsible_agent:role.id}))]
+  const event={...observation,kind:'delivery',status,audit_source:auditSource,audit_status:output.audit_status,model_checked:postflightAudit?.model_checked===true,
+    generation_status:output.generation_status,output_hash:digest(data),field:output.rework?.field,reason:output.rework?.reason?.slice(0,500),
+    findings:findings.slice(0,50),finding_count:findings.length,resumed_batches:resumeBatchIndex}
   if (output.generation_status !== "completed") {
+    trace(event)
     return { output, state: store.snapshot(projectId), role: { id: role.id, name: role.name } }
   }
-  const saved = await store.save(projectId, role.id, output, prior?.version || 0)
+  const saved = await store.save(projectId, role.id, output, prior?.version || 0,event)
   if (batchInfo && batchesCompleted === batches.length && !parseError) store.clearCheckpoint?.(projectId, role.id, batchFingerprint)
   return { output: saved, state: store.snapshot(projectId), role: { id: role.id, name: role.name } }
 }

@@ -4,6 +4,7 @@ import { validateIntentSlots } from "../storyboard/intent-rules.mjs"
 import { validateCameraMotion } from "../storyboard/shot-contract.mjs"
 import { validateActionPhasesByDuration } from "../storyboard/validate-shot.mjs"
 import { ROLES } from "./roles.mjs"
+import { spatialFindings } from './spatial.mjs'
 
 export const digest = value => createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex")
 export const shotId = row => String(row?.shot_id || row?.id || "")
@@ -28,6 +29,18 @@ export function currentRoles(project, outputs) {
     if (role.upstream.every(id => ready.has(id) && record.dependencies?.[id] === outputs[id].version)) ready.add(role.id)
   }
   return ready
+}
+export function crewProgress(store,project,outputs=store.snapshot(project.project_id)) {
+  const ready=currentRoles(project,outputs)
+  const calls=store.crewCallCounts?.(project.project_id) || []
+  return ROLES.map(role=>{
+    const out=outputs[role.id], run=calls.find(r=>r.role_id===role.id)
+    const issues=out?[...new Set([...(out.coverage_issues || []),...spatialFindings(role.id,out.data,project.shots,outputs).map(f=>f.message)])]:[]
+    return {role_id:role.id,role_name:role.name,status:out?.status || (run?'NO_OUTPUT':'NOT_RUN'),
+      version:out?.version ?? null,current:ready.has(role.id),missing_upstream:role.upstream.filter(id=>!ready.has(id)),
+      coverage_issues:issues,call_count:run?.call_count || 0,audit_call_count:run?.audit_call_count || 0,
+      latest_run_id:run?.latest_run_id || null,logged:Boolean(run),output_run_id:out?.run_id || null}
+  })
 }
 export function scopedProject(project, outputs) {
   const assets = Array.isArray(project.assets) ? { uploads: project.assets } : { ...project.assets }
@@ -152,6 +165,8 @@ export async function decideRole(store, project, {role_id:id,version,action,fiel
   const fields = reviewFields(out.data)
   if (field && !fields.includes(field)) reject("字段不存在")
   if (!negative) {
+    const spatial=spatialFindings(id,out.data,project.shots,outputs)
+    if(spatial.length) reject(spatial.map(f=>f.message).slice(0,5).join('；'))
     const audit=out.data?.production_constraint_audit
     if (audit?.status==="needs_review" || audit?.status==="passed_with_warnings" && !audit.human_approval) {
       if (field || !String(reason || "").trim() || audit.errors?.length || audit.findings?.some(f=>f.severity==="blocker")) reject("请核实待确认项，填写依据后批准整个岗位")
@@ -174,5 +189,6 @@ export async function decideRole(store, project, {role_id:id,version,action,fiel
   const status = negative ? "REVISION_REQUIRED" : field ? out.status : action === "lock" ? "LOCKED" : "APPROVED"
   return store.save(project.project_id,id,{ ...out, status, field_decisions:decisions, updated_at: decision.at,
     data:{...out.data,status}, human_decision: field && !negative ? out.human_decision : decision,
-    history:[...(out.history || []),decision] },version)
+    history:[...(out.history || []),decision] },version,{kind:'decision',status:action,field:decision.field,
+      reason:decision.reason.slice(0,500),run_id:out.run_id || null,source_key:out.source_key,dependencies:out.dependencies})
 }

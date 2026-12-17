@@ -8,19 +8,30 @@ const sheets = {
     negEn: 'other people, extra limbs, deformed hands, identity drift, cropped feet, costume changes',
   },
   scene: {
-    views: ['front','left','right','top'],
-    zh: '纯白底（#FFFFFF）场景四视图，2×2 白色留边，依次为正面、左侧、右侧、俯视，同一空间四格均为无人空镜，保持布局、陈设、天气与光源方位一致',
-    en: 'Four-view location sheet on a pure white background (#FFFFFF), 2x2 white gutters, front, left, right and overhead views of the same unoccupied space, consistent layout, weather and light sources',
+    views: ['front','left','right'],
+    zh: '纯白底（#FFFFFF）场景三视图，同图水平三格，白色留边，从左到右为正面、左侧、右侧，同一空间均为无人空镜，保持布局、陈设、天气与光源方位一致',
+    en: 'Three-view location sheet on a pure white background (#FFFFFF), three panels in one row with white gutters, front, left and right views from left to right of the same unoccupied space, consistent layout, furnishings, weather and light sources',
     neg: '人物, 路人, 人群, 人形剪影, 人物倒影, 人像海报, 空间错位, 陈设漂移',
     negEn: 'people, pedestrians, crowds, human silhouettes, human reflections, portraits, inconsistent layout, displaced furniture',
   },
   prop: {
-    views: ['front','side','back','top'],
-    zh: '纯白底（#FFFFFF）单件道具四视图，2×2 依次为正面、侧面、背面、俯视，每格仅同一物件，完整等比例，结构、材质、磨损位置一致，无人物、无手持',
-    en: 'Four-view product sheet on a pure white background (#FFFFFF), 2x2 front, side, back and top views, one identical isolated object per cell at equal scale, matching structure, material and wear, no people or hands',
+    views: ['front','side','back'],
+    zh: '纯白底（#FFFFFF）单件道具三视图，同图水平三格，从左到右为正面、侧面、背面，每格仅同一物件，完整等比例，结构、材质、磨损位置一致，无人物、无手持',
+    en: 'Three-view product sheet on a pure white background (#FFFFFF), three panels in one row, front, side and back views from left to right, one identical isolated object per panel at equal scale, matching structure, material and wear, no people or hands',
     neg: '人物, 人脸, 手指, 手臂, 人体模型, 人物倒影, 展示支架, 额外物件, 结构变形',
     negEn: 'people, faces, hands, arms, mannequins, human reflections, display stands, extra objects, distorted structure',
   },
+}
+
+// Strip previous sheet instructions before re-compiling saved prompts. A bare
+// 2×2 can also be an actual dimension, so only remove layout expressions.
+function stripLegacyLayout(value) {
+  return value
+    .replace(/纯白底（#FFFFFF）(?:场景|单件道具)四视图，2×2 [^。]*?(?:光源方位一致|无人物、无手持)/gu, '')
+    .replace(/Four-view (?:location|product) sheet on a pure white background \(#FFFFFF\), 2x2 [^.]*?(?:weather and light sources|no people or hands)/gi, '')
+    .replace(/(?:纯白底)?(?:场景|单件道具)?[四4]视图|\b(?:four|4)[- ]views?\b/gi, '')
+    .replace(/2\s*[×x]\s*2\s*(?:排列|布局|白色留边|宫格|grid|layout)|(?:依次为)?正面、(?:左侧、右侧|侧面、背面)、俯视图?/gi, '')
+    .replace(/front, (?:left, right|side, back),? and (?:top|overhead) views?\b/gi, '')
 }
 
 export function assetSheet(kind, input = {}) {
@@ -36,7 +47,7 @@ export function assetSheet(kind, input = {}) {
   function apply(value, english = false) {
     if (!value) return ''
     const spec = english ? rule.en : rule.zh
-    const clean = String(value).replace(spec, '')
+    const clean = stripLegacyLayout(String(value).replace(spec, ''))
     const normalized = rule===sheets.character && !english ? clean.replace(/人物三视图白底|人物白底三视图|纯白底(?:（#FFFFFF）)?(?:人物)?(?:全身)?三视图/gu,'') : clean
     const body = normalized.replace(/单一?角度|单视图|单幅参考图|半身|胸上|(?:中性)?(?:白灰色?|浅灰色?|灰色|棋盘格|中性)(?:无缝)?(?:背景|底)|single[- ]view|one view only|chest-up|(?:on a )?(?:(?:light )?gr[ae]y|neutral|checkerboard)(?: seamless)? background/gi, '').replace(/^[，,。 .；;]+/, '')
     return enrichVisual(spec + (english ? '. ' : '。') + body,kind,input.world_defaults,input,english)

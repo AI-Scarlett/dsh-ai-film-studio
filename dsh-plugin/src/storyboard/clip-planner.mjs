@@ -40,7 +40,7 @@ function dialogueParts(row, max) {
 import {lockShots} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
 function canMerge(a, b, min, max) {
-  if(!isDeepStrictEqual(a?.prop_counts,b?.prop_counts)) return false
+  if(a?.timeline_id!==b?.timeline_id || !isDeepStrictEqual(a?.prop_counts,b?.prop_counts) || !isDeepStrictEqual(a?.visual_specs,b?.visual_specs)) return false
   if (!a || a.duration_sec >= min || a.duration_sec + b.duration_sec > max) return false
   if (!a.scene_id || a.scene_id !== b.scene_id || !b.connect_prev || b.independent_start || b.start_frame_ref || a.end_frame_ref) return false
   if (a.dialogue || b.dialogue || a.handoff || b.handoff || /切|转场|闪回|cut/iu.test([b.transition,b.editing_transition?.in_cut,a.editing_transition?.out_cut].join(' '))) return false

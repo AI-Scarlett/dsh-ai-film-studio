@@ -125,6 +125,29 @@
         error && h("p",{className:"fs-error"},error))
     }
 
+    function CrewActivity({ state, selectRole }) {
+      const events=Array.isArray(state.recent_events) ? state.recent_events.filter(Boolean).slice(0,50) : []
+      const progress=Array.isArray(state.role_progress) ? state.role_progress.filter(Boolean) : []
+      const kinds={generation:'生成',audit:'复审',delivery:'交付',decision:'人工决定'}
+      const statuses={NOT_RUN:'未运行',NO_OUTPUT:'未交付',DRAFT:'草稿',REVIEW:'待审核',APPROVED:'已批准',LOCKED:'已锁定',REVISION_REQUIRED:'需返工',PARSE_ERROR:'解析失败',returned:'模型已返回',failed:'调用失败',invalid_json:'格式错误',aborted:'已中止',approve:'人工批准',lock:'人工锁定',reject:'人工拒绝',rework:'退回返工'}
+      return h('details',{className:'fs-details'},
+        h('summary',null,`正式项目 · 岗位进度与近期记录（${events.length}）`),
+        h('p',{className:'fs-muted'},'记录来自此项目的真实调用与决定，按最近时间倒序，最多显示 50 条。模型已返回不等于交付或人工批准；旧交付可能没有历史日志。'),
+        ...progress.map(r=>h('div',{key:r.role_id,className:'fs-item'},
+          h('div',{className:'fs-row'},h(Btn,{className:'sm',onClick:()=>selectRole(r.role_id)},`${r.role_id} ${r.role_name}`),
+            h(Badge,{tone:r.current?'ok':'neutral'},statuses[r.status] || r.status || '未核实'),
+            r.version!=null && `v${r.version} · ${r.current?'当前有效':'非当前有效交付'}`,
+            r.logged ? `生成 ${r.call_count} 次 · 复审 ${r.audit_call_count} 次` : r.version!=null ? '历史交付未记调用' : '无调用记录'),
+          r.missing_upstream?.length>0 && h('small',null,'缺少有效上游：'+r.missing_upstream.join('、')),
+          r.coverage_issues?.length>0 && h('p',{className:'fs-warn'},r.coverage_issues.join('；')))),
+        !events.length && h('p',{className:'fs-muted'},'暂无近期记录。'),
+        ...events.map((event,index)=>h('details',{className:'fs-details',key:`event-${event.id ?? index}`},
+          h('summary',null,[event.at && formatTime(event.at),event.role_id,kinds[event.kind] || event.kind,statuses[event.status] || event.status,event.version!=null?`v${event.version}`:''].filter(Boolean).join(' · ')),
+          event.reason && h('p',null,`依据 / 返工原因：${event.reason}`),
+          ...(Array.isArray(event.findings)?event.findings:[]).filter(Boolean).map((issue,i)=>h('p',{className:'fs-warn',key:i},[issue.shot_id,issue.responsible_agent,issue.field,issue.message].filter(Boolean).join(' · '))),
+          h(Pre,{value:JSON.stringify({run_id:event.run_id,model:event.model,from_version:event.from_version,field:event.field,batch:event.batch,attempt:event.attempt,source_key:event.source_key,dependencies:event.dependencies,input_hash:event.input_hash,output_hash:event.output_hash,elapsed_ms:event.elapsed_ms,code:event.code},null,2)}))))
+    }
+
     function DeliveryCenter({ studio }) {
       const projectId = studio.project.project_id
       const [state,setState] = useState({roles:[],outputs:{}})
@@ -143,6 +166,9 @@
       const [busy,setBusy] = useState("")
       const [error,setError] = useState("")
       const out = state.outputs[role]
+      const progress=state.role_progress?.find(r=>r.role_id===role)
+      const maySubmit=out?.mode==='formal' && ['REVIEW','APPROVED'].includes(out.status) && !out.coverage_issues?.length && !progress?.missing_upstream?.length
+      const pickRole=id=>{setRole(id);setField('');setNote('')}
       const profile = catalog.vendors.find(p => p.id === vendor)
       const names = {identity:"人物身份",action:"动作准确性",physics:"动作物理",camera:"镜头语言",performance:"表演情绪",environment:"场景道具",timeline:"时间轴",sound:"声音对白",vendor:"厂商与素材"}
       const call = (action,body={}) => apiCrewRun({project_id:projectId,...body},action)
@@ -187,7 +213,8 @@
         return [r.id,r.id+" "+r.name+" · "+(record?.status || "未生成")+(record && !record.current && ["APPROVED","LOCKED"].includes(record.status) ? "（已失效）":"")]
       }
       return h(Card,{title:"生产审批与提示词交付",subtitle:"按岗位顺序审核，版本变化后重新确认下游。逐镜复审会调用当前模型，素材不会自动外传。"},
-        row(select("剧组岗位",role,state.roles.map(roleOption),id=>{setRole(id);setField("");setNote("")}),
+        h(CrewActivity,{state,selectRole:pickRole}),
+        row(select("剧组岗位",role,state.roles.map(roleOption),pickRole),
           button("刷新状态",()=>run("刷新",()=>refresh()))),
         h(CrewRoleInline,{key:role+"-"+(out?.version || 0),studio,roleId:role,onSaved:()=>run("刷新",()=>refresh())}),
         out && h("div",{className:"fs-col"},
@@ -197,8 +224,10 @@
           (out.coverage_issues || []).map((msg,i)=>h("p",{key:i,className:"fs-warn"},msg)),
           select("审批范围",field,[["","整个岗位产物"],...(out.review_fields || []).map(f=>[f,f+" "+(out.field_decisions?.[f]?.action || "")])],setField),
           field && h(Pre,{value:JSON.stringify(field.split(".").reduce((obj,key)=>obj?.[key],out.data),null,2)}),
-          h("textarea",{className:"fs-textarea",rows:2,placeholder:"退回原因或字段修订要求",value:note,onChange:e=>setNote(e.target.value)}),
-          row(button("批准",()=>decide("approve")),button("锁定",()=>decide("lock")),button("拒绝",()=>decide("reject"),!note.trim()),
+          h('p',{className:'fs-muted'},maySubmit?'请核对本版本及上游证据，填写依据并手动批准。字段批准不代表整个岗位通过，最终权限由服务端复核。':'草稿、缺少上游或非待审版本不可批准。请查看岗位进度，必要时退回返工。'),
+          out.human_decision && h('p',null,['上次决定',out.human_decision.action,out.human_decision.at && formatTime(out.human_decision.at),out.human_decision.reason].filter(Boolean).join(' · ')),
+          h("textarea",{className:"fs-textarea",rows:2,disabled:Boolean(busy),placeholder:"人工核对依据、退回原因或字段修订要求",value:note,onChange:e=>setNote(e.target.value)}),
+          row(button("批准",()=>decide("approve"),!maySubmit || !note.trim()),button("锁定",()=>decide("lock"),!maySubmit || !note.trim() || (!field && out.status!=='APPROVED')),button("拒绝",()=>decide("reject"),!note.trim()),
             button("退回返工",()=>decide("rework"),!note.trim()))),
         h("hr"),
         row(select("模型渠道",vendor,[["","按镜头能力推荐"],...catalog.vendors.map(p=>[p.id,`${p.zh || p.en || p.id} · ${p.id}`])],id=>{setVendor(id);setMode("");setResult(null)}),

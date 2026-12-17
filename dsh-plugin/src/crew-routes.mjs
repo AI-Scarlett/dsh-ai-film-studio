@@ -12,7 +12,7 @@ import { readJsonBody } from "./proxy.mjs"
 import { publicRoles } from "./crew/roles.mjs"
 import { DIMENSIONS } from "./exporters/quality.mjs"
 import { publicVendorCatalog } from "./storyboard/vendor-capabilities.mjs"
-import { currentRoles, decideRole, reviewFields } from "./crew/workflow.mjs"
+import { currentRoles, decideRole, reviewFields, crewProgress } from "./crew/workflow.mjs"
 import { runCrewRole } from "./crew/runner.mjs"
 import { authorizeOwnerRequest } from "./request-auth.mjs"
 
@@ -29,7 +29,7 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
       sendJson(res, admission.status, { ok: false, error: { code: admission.code, message: "Request is not an authenticated owner call." } })
       return
     }
-    if (!bridge) {
+    if (!bridge && req.method!=='GET') {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
     }
@@ -44,10 +44,20 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
       if (typeof readProject !== "function") {
         return sendJson(res, 503, { ok: false, error: { code: "PROJECT_READER_UNAVAILABLE", message: "剧组需要已保存项目，无法读取时禁止运行或审批。" } })
       }
+      if (req.method === 'GET' && path === '/history') {
+        const projectId=url.searchParams.get('project_id') || '', roleId=url.searchParams.get('role_id') || ''
+        if (!projectId || (roleId && !publicRoles().some(role=>role.id===roleId))) return sendJson(res,400,{ok:false,error:{code:'BAD_REQUEST',message:'请提供项目与有效岗位编号'}})
+        const project=await readProject(projectId)
+        if (String(project?.project_id)!==projectId) return sendJson(res,409,{ok:false,error:{code:'PROJECT_MISMATCH',message:'项目不存在或标识不匹配'}})
+        const limit=Math.min(100,Math.max(1,Number.parseInt(url.searchParams.get('limit'),10)||50))
+        const offset=Math.max(0,Number.parseInt(url.searchParams.get('offset'),10)||0)
+        return sendJson(res,200,{ok:true,result:{events:store.listCrewEvents(projectId,roleId,limit,offset),limit,offset,role_progress:crewProgress(store,project)}})
+      }
       if (req.method === "GET" && path === "/state") {
         const projectId = String(url.searchParams.get("project_id") || "")
         const outputs = projectId ? store.snapshot(projectId) : {}
-        const readyRoles = projectId ? currentRoles(await readProject(projectId),outputs) : new Set()
+        const project = projectId ? await readProject(projectId) : null
+        const readyRoles = projectId ? currentRoles(project,outputs) : new Set()
         for (const [id,out] of Object.entries(outputs)) {
           out.current = readyRoles.has(id)
           out.review_fields = reviewFields(out.data)
@@ -56,6 +66,8 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
           ok: true,
           result: {
             roles: publicRoles(),
+            recent_events:projectId ? store.listCrewEvents?.(projectId) || [] : [],
+            role_progress:projectId ? crewProgress(store,project,outputs) : [],
             storage: {migration:store.migration,lock_wait_ms:store.lockWaitMs || 0, contention:store.lockContention || 0},
             outputs,
           },

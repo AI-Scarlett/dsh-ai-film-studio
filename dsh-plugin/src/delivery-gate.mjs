@@ -2,6 +2,8 @@ import { isApproved } from "./artifact-contracts.mjs"
 import { auditGate, shotsFingerprint } from "./audit-status.mjs"
 import { validateShotForDelivery } from "./storyboard/validate-shot.mjs"
 import { validateStoryBible } from "./story-development.mjs"
+import {requireBible,assertScript,applyTimeline} from './asset-bible.mjs'
+import {shotTerms} from './visual-lock.mjs'
 import { buildEventCoverageMatrix } from "./event-coverage.mjs"
 import { productionIssue } from "./production-spec.mjs"
 import { checkContinuityStates } from "./continuity-state.mjs"
@@ -10,6 +12,8 @@ import { REQUIRED_ROLE_IDS } from "./crew/roles.mjs"
 import { FRAME_REQUIREMENTS, normalizeModality } from "./storyboard/modalities.mjs"
 import { isCurrentExecutabilityAudit } from "./storyboard/prompt-executability.mjs"
 import { migrationHints } from "./project-migration.mjs"
+import {parseSource} from './production/source.mjs'
+import {auditDelivery} from './production/audit.mjs'
 export { REQUIRED_ROLE_IDS, FRAME_REQUIREMENTS }
 
 export function deliveryIdentity(ready, kind) {
@@ -82,7 +86,24 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   if (!story?.bible) {
     missing.push("story_development.bible")
   } else {
-    const bibleCheck = validateStoryBible(story.bible)
+    const legacy=!story.bible.asset_bible && !screenplay?.asset_bible && !screenplay?.body?.includes('【档案版本】') && !shots.some(s=>s.timeline_id)
+    const bibleCheck = validateStoryBible(story.bible,{}, {legacy})
+    if(legacy) warnings.push('旧版故事未锁定身份和时间线，不能验证年龄与季节连续性')
+    else if(bibleCheck.ok) {
+      try {
+        const plan=requireBible(story.bible.asset_bible)
+        assertScript(screenplay?.body || '',plan)
+        const expected=shots.map(s=>({...s}))
+        applyTimeline(expected,plan,{coverage:true})
+        for(const [i,s] of expected.entries()) {
+          if(s.story_date!==shots[i].story_date || s.season!==shots[i].season || JSON.stringify(s.visual_specs)!==JSON.stringify(shots[i].visual_specs)) failures.push(`镜头 ${s.shot_id} 与故事时间线不一致`)
+          for(const c of compiled.filter(c=>c.shot_id===s.shot_id)) {
+            const text=String(c.compiled_prompt || c.prompt || '')
+            if(![false,true].some(en=>shotTerms(s,en).every(term=>text.includes(term)))) failures.push(`镜头 ${s.shot_id} 缺少本场资产与时间设定`)
+          }
+        }
+      } catch(error) {failures.push(error.message)}
+    }
     if (bibleCheck && bibleCheck.ok === false) {
       for (const err of bibleCheck.errors || []) {
         const msg = typeof err === "string" ? err : (err?.message || JSON.stringify(err))
@@ -136,6 +157,23 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
       if (issue.severity === "blocker") failures.push(`前置资料 ${issue.shot_id || issue.asset_id || ""}：${issue.message}`)
     }
     if (finalSegments.length !== compiled.length) failures.push("最终提示词包与编译镜头数不一致")
+    // A successful compiler record alone cannot prove source coverage. Read
+    // actual spoken lines, including separate dubbing jobs, in shot order.
+    if (screenplay?.body && finalSegments.length) {
+      const source=parseSource(screenplay.body)
+      if (source.dialogues.length) {
+        const jobs=promptPack.preproduction?.audio?.dialogues || []
+        const ordered=finalSegments.map(s=>{
+          const item=compiled.find(c=>c.shot_id===s.shot_id && c.vendor_id===s.vendor_id)
+          const post=item?.audio_mode==='silent_for_dubbing'
+          const line=post ? jobs.filter(j=>j.shot_id===s.shot_id && j.audio_mode==='silent_for_dubbing').map(j=>j.line).join('') : ''
+          return {imported:true,id:s.shot_id,prompt:s.compiled_prompt,durationSec:s.duration_sec,vendor:s.vendor_id,
+            audio:post?{speechRoute:'post',dialogue:line}:undefined}
+        })
+        const result=auditDelivery(source,ordered)
+        for(const issue of result.issues) if (['dialogue_missing','dialogue_duplicate','dialogue_order','unresolved_text','mouth_conflict','in_shot_cut','duplicate_audio'].includes(issue.code)) failures.push(`原稿核对 ${issue.dialogueId || issue.clipId}：${issue.message}`)
+      }
+    }
   }
   for (const key of ["blocked_shots", "retry_pending", "asset_quality_failures"]) {
     if (Array.isArray(meta[key]) && meta[key].length) failures.push(`${key} 有 ${meta[key].length} 项未解决`)
