@@ -36,14 +36,17 @@ test('world conflict checks honor negative scope, allowed exceptions and structu
 
 test('backend stores partial setting updates and passes world fields to saved screenplay',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'film-world-test-'))
+  const backend=createLocalBackend({localDataDir:dir})
   try {
-    const backend=createLocalBackend({localDataDir:dir})
     const project=await backend.callGateway({method:'POST',path:'/api/projects',body:{name:'旧城',world_defaults:{exact_era:'1998年',region:'成都',props:'搪瓷'}}})
     const args={project_id:project.project_id}
     await backend.callGateway({method:'PUT',path:'/api/projects/{project_id}',args,body:{world_defaults:{region:'重庆',costume:'棉布外套'}}})
     const saved=await backend.callGateway({method:'PUT',path:'/api/projects/{project_id}/screenplay',args,body:{body:'外套上有釉质扣子'}})
     assert.equal(saved.world_defaults.region,'重庆'); assert.equal(saved.world_defaults.exact_era,'1998年');assert.equal(saved.world_defaults.props,'搪瓷')
-  } finally {await rm(dir,{recursive:true,force:true})}
+  } finally {
+    backend.close()
+    await rm(dir,{recursive:true,force:true})
+  }
 })
 
 test('writer and breakdown retain registered time, flag visible forbidden props',async()=>{
