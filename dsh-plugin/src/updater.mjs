@@ -558,7 +558,7 @@ function currentPlan(currentVersion, installation) {
 
 function installationInfo(bundle, pluginManager) {
   const source = parseFilmStudioGitSource(bundle.source)
-  const kind = source?.kind || (/^(?:file:|link:|[a-z]:[\\/]|[\\/])/iu.test(bundle.source || '') ? 'local' : bundle.update === 'registry' ? 'registry' : 'unknown')
+  const kind = source?.kind || (/^(?:file:|link:|portal:|[a-z]:[\\/]|[\\/])/iu.test(bundle.source || '') ? 'local' : bundle.update === 'registry' ? 'registry' : 'unknown')
   const update = ['git','registry'].includes(bundle.update) ? bundle.update : 'none'
   const blocked = bundle.readOnlyReason || bundle.removable !== true ? 'readonly'
     : typeof pluginManager.updateBundle !== 'function' ? 'unavailable'
@@ -582,7 +582,7 @@ function compareStableVersions(left, right) {
 
 async function readManagedFilmStudioBundle(pluginManager) {
   if (!pluginManager || typeof pluginManager.listBundles !== "function") {
-    throw Object.assign(new Error("当前 DSH Host 未提供官方插件管理器更新接口。请在 DSH 插件管理器中安装固定版本后再试。"), { code: "DSH_PLUGIN_MANAGER_UNAVAILABLE" })
+    throw Object.assign(new Error("当前无法读取 DSH 插件管理器清单，请重新检查更新。"), { code: "DSH_PLUGIN_MANAGER_UNAVAILABLE" })
   }
   let bundles
   try { bundles = await pluginManager.listBundles({ names: [PACKAGE_NAME] }) } catch {
@@ -606,7 +606,7 @@ export async function createManagedPluginUpdatePlan({
   // substitute a CLI, inspect other profiles or mutate files from a browser route.
   const { bundle, installation } = typeof pluginManager?.listBundles === 'function'
     ? await readManagedFilmStudioBundle(pluginManager)
-    : {bundle:{version:readPluginVersion()},installation:{kind:'unknown',ref:'',update:'none',blocked:'unavailable',canUpdate:false}}
+    : {bundle:{version:readPluginVersion()},installation:{kind:'unknown',ref:'',update:'none',blocked:pluginManager?'noInventory':'managerMissing',canUpdate:false}}
   let target
   if (repoSpec) {
     const requested = parseGitHubRef(repoSpec)

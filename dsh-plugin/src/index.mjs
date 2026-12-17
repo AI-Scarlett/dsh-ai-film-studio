@@ -669,12 +669,21 @@ export function apply(ctx, config = {}) {
   // and the browser Connection that owns the Host/Origin fence; a headless
   // profile simply keeps the model-facing tools (including shot edits and
   // project revision restore).
+  // Register independently of the Web routes: a manager may mount later or
+  // be replaced while the authenticated connection is still alive.
+  let activeManager
+  ctx.inject(["pluginManager"], managerCtx => {
+    const service = managerCtx.pluginManager
+    activeManager = service
+    return () => { if (activeManager === service) activeManager = undefined }
+  })
+  const getPluginManager = () => activeManager ?? ctx.get?.("pluginManager")
   ctx.inject(["webServer", "connection"], (webCtx) => {
     const handler = createProxyHandler({
       config: localMode ? { ...config, gatewayBaseUrl: "local" } : config,
       resolveToken: (current) => resolveToken(current),
       connection: webCtx.connection,
-      pluginManager: webCtx.get?.("pluginManager"),
+      getPluginManager,
       gateway: localMode ? localBackend : undefined,
       localMode,
       logger: webCtx.logger ?? ctx.logger,
@@ -701,7 +710,7 @@ export function apply(ctx, config = {}) {
       requestBody: "buffered",
       fetch: createPluginUpdateFetchHandler({
         config,
-        pluginManager: updateCtx.get?.("pluginManager"),
+        getPluginManager,
         logger: updateCtx.logger ?? ctx.logger,
       }),
     })

@@ -463,3 +463,36 @@ test("failed rollback records recovery-required and blocks another update", asyn
     await assert.rejects(() => createPluginUpdatePlan({ dshHome: dir, currentVersion: "0.10.21", fetchImpl: updateFetch({ tag_name: "v0.10.22", draft: false, prerelease: false }) }), (error) => error.code === "UPDATE_RECOVERY_REQUIRED")
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+
+test('checks discover late manager, distinguish unavailable inventory and respect Git capabilities',async()=>{
+  let current
+  const handler=createPluginUpdateFetchHandler({getPluginManager:()=>current,fetchImpl:updateFetch({tag_name:'v9.0.0'})})
+  const check=async()=> (await (await handler(new Request('https://localhost/update'))).json()).result
+  assert.equal((await check()).installation.blocked,'managerMissing')
+  current={}
+  assert.equal((await check()).installation.blocked,'noInventory')
+  const state=managed({source:DEFAULT_UPDATE_REPO+'#'+priorSHA,update:undefined})
+  current={listBundles:state.pluginManager.listBundles}
+  assert.equal((await check()).installation.blocked,'unavailable')
+  current=state.pluginManager
+  const manual=await check()
+  assert.equal(manual.installation.kind,'commit')
+  assert.equal(manual.installation.blocked,'notGit')
+  assert.equal(manual.planId,undefined)
+  state.bundle.update='git'
+  assert.ok((await check()).planId)
+  assert.deepEqual(state.calls,[])
+})
+
+test('confirmation rechecks replacement manager and never dispatches to a stale manager',async()=>{
+  const state=managed(),replacement=managed({removable:false})
+  let current=state.pluginManager
+  const handler=createPluginUpdateFetchHandler({fetchImpl:state.fetchImpl,getPluginManager:()=>current})
+  const {result}=await (await handler(new Request('https://localhost/update'))).json()
+  current=replacement.pluginManager
+  const post=()=>handler(new Request('https://localhost/update',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({confirm:true,planId:result.planId})}))
+  assert.equal((await (await post()).json()).error.code,'UPDATE_PLAN_STALE')
+  assert.equal((await post()).status,409)
+  assert.deepEqual([...state.calls,...replacement.calls],[])
+})
