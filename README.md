@@ -26,11 +26,11 @@
 
 可用 `film_prepare_materials`，参数为 `stage`（`story` / `screenplay` / `breakdown` / `plan` / `assets` / `prompts`）、`input`（正文或上一步 JSON）、`meta`（如 `{"vendors":["seedance25@vercel-gateway"],"modalities":["ref_video"],"aspect_ratio":"16:9"}`），可选 `selection`、`polish`。见[案例依据](docs/vendor-data-sources.md)与[不同模型的原样输出](docs/vendor-prompt-examples.md)。运行 `npm run test:vendors` 做文本回归，不渲染视频。
 
-**最新版本：0.16.0** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.16.0) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.16.0/dsh-ai-film-studio-0.16.0.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.16.0/dsh-ai-film-studio-0.16.0.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.16.0/release/0.16.0/manifest.json) · MIT License
+**最新版本：0.16.1** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.16.1) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.16.1/dsh-ai-film-studio-0.16.1.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.16.1/dsh-ai-film-studio-0.16.1.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.16.1/release/0.16.1/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.16.0 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.16.0 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.16.1 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.16.1 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

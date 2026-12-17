@@ -127,6 +127,7 @@ export function createProxyHandler({
   readVersion = readPluginVersion,
   loadedVersion = LOADED_VERSION,
   pluginManager,
+  getPluginManager = () => pluginManager,
   updatePlugin,
   createUpdatePlan,
 } = {}) {
@@ -267,7 +268,7 @@ export function createProxyHandler({
       return
     }
     try {
-      const result = await applyUpdate({ plan, fetchImpl, pluginManager })
+      const result = await applyUpdate({ plan, fetchImpl, pluginManager: getPluginManager() })
       json(res, 200, { ok: true, result })
     } catch (error) {
       logger?.warn?.(`film-studio proxy: plugin update failed: ${error?.message || error}`)
@@ -291,7 +292,7 @@ export function createProxyHandler({
           try {
             const now = Date.now()
             for (const [id, plan] of pendingUpdatePlans) if (plan.expiresAt <= now) pendingUpdatePlans.delete(id)
-            const plan = await planUpdate({ repoSpec: config.updateRepo || "", fetchImpl, pluginManager })
+            const plan = await planUpdate({ repoSpec: config.updateRepo || "", fetchImpl, pluginManager: getPluginManager() })
             if (plan.id && !plan.summary?.upToDate && !plan.summary?.manual) pendingUpdatePlans.set(plan.id, plan)
             while (pendingUpdatePlans.size > 8) pendingUpdatePlans.delete(pendingUpdatePlans.keys().next().value)
             json(res, 200, { ok: true, result: plan.summary })
@@ -357,6 +358,7 @@ export function createProxyHandler({
 export function createPluginUpdateFetchHandler({
   config = {},
   pluginManager,
+  getPluginManager = () => pluginManager,
   fetchImpl = fetch,
   logger,
   createUpdatePlan,
@@ -382,7 +384,7 @@ export function createPluginUpdateFetchHandler({
         for (const [id, plan] of pendingUpdatePlans) {
           if (plan.expiresAt <= timestamp) pendingUpdatePlans.delete(id)
         }
-        const plan = await planUpdate({ repoSpec: config.updateRepo || "", fetchImpl, pluginManager })
+        const plan = await planUpdate({ repoSpec: config.updateRepo || "", fetchImpl, pluginManager: getPluginManager() })
         if (plan.id && !plan.summary?.upToDate && !plan.summary?.manual) pendingUpdatePlans.set(plan.id, plan)
         while (pendingUpdatePlans.size > 8) pendingUpdatePlans.delete(pendingUpdatePlans.keys().next().value)
         return respond(200, { ok: true, result: plan.summary })
@@ -421,7 +423,7 @@ export function createPluginUpdateFetchHandler({
       return respond(409, { ok: false, error: { code: "UPDATE_PLAN_NOT_FOUND", message: "该更新计划已用过或已过期，请重新检查版本并确认。" } })
     }
     try {
-      const result = await applyUpdate({ plan, fetchImpl, pluginManager })
+      const result = await applyUpdate({ plan, fetchImpl, pluginManager: getPluginManager() })
       return respond(200, { ok: true, result })
     } catch (error) {
       logger?.warn?.(`film-studio updater: install failed: ${error?.message || error}`)
