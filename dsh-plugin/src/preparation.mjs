@@ -1,4 +1,6 @@
 import {countText} from './prop-counts.mjs'
+import {inspectLocks,lockAssets} from './visual-lock.mjs'
+import {requireBible,applyTimeline} from './asset-bible.mjs'
 import {resolveWorldLock} from './world-lock.mjs'
 import {referenceMode} from './storyboard/modalities.mjs'
 /** Standalone text production. No project mutations, media paths, uploads or approval inheritance. */
@@ -115,8 +117,12 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
   if(!['story','screenplay','breakdown','plan','assets','prompts'].includes(stage)) throw bad('未知生产环节')
   const source=inputOf(input)
   if (!source || typeof source!=='object') throw bad('无效的上游数据')
+  if(source.visual_errors?.length && source.stage!==stage) throw bad(`请先修正上游视觉设定：${source.visual_errors.join('；')}`)
   const meta={...source.meta,...request.meta,delivery_kind:'prompt_text',useLockedAssets:false}
-  meta.world_defaults=resolveWorldLock(request.meta?.world_defaults,request.world_defaults,source.world_defaults,source.meta?.world_defaults,source.era_env_lock,source.story_development?.bible?.era_env_lock,source.bible?.era_env_lock)
+  const bible=source.asset_bible && stage!=='story'?requireBible(source.asset_bible):null
+  if(stage==='screenplay' && source.asset_bible && source.bible_confirmed!==true) throw bad('请先审核并确认故事资产圣经和时间线')
+  if(bible && stage!=='screenplay' && source.bible_version && source.bible_version!==bible.version) throw bad('档案已修改，请从剧本重新生成')
+  meta.world_defaults=resolveWorldLock(bible?.world,request.meta?.world_defaults,request.world_defaults,source.world_defaults,source.meta?.world_defaults,source.era_env_lock,source.story_development?.bible?.era_env_lock,source.bible?.era_env_lock)
   meta.tone_style=meta.world_defaults.tone_style || meta.tone_style
   meta.aspect_ratio ||= '16:9'
   if(!list(meta.vendors).length) meta.vendors=[meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway']
@@ -124,23 +130,32 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
   const body=String(source.body || source.screenplay?.body || source.script || source.synopsis || '').trim()
   const title=String(request.title || meta.title || source.title || source.name || '独立生产').trim()
   const base={stage,title,status:'draft',review_status:'needs_review',meta,issues:[]}
+  if(bible) Object.assign(base,{asset_bible:bible.bible,timeline_frames:bible.frames,bible_version:bible.version})
   if(stage==='story'||stage==='screenplay') {
     if(!body) throw bad('上游正文不能为空')
     const args={title,model:selection,signal,world_defaults:meta.world_defaults,genre:meta.genre,duration:meta.duration,requirement:meta.requirement}
-    const result=stage==='story'?await writeCompleteStory(bridge,{...args,synopsis:body}):await writeScreenplay(bridge,{...args,story:body,synopsis:body})
-    return {...base,...result,markdown:`# ${result.title || title}\n\n${result.body}`}
+    const result=stage==='story'?await writeCompleteStory(bridge,{...args,synopsis:body}):await writeScreenplay(bridge,{...args,story:source,story_body:body,synopsis:body})
+    const appendix=result.asset_bible?'\n\n## 全剧资产圣经与时间线\n\n```json\n'+JSON.stringify(result.asset_bible,null,2)+'\n```':''
+    return {...base,...result,status:result.visual_errors.length?'blocked':'draft',issues:result.visual_errors,markdown:`# ${result.title || title}\n\n${result.body}${appendix}`}
   }
   const choices=stage==='assets'?[]:vendorChoices(meta)
   if(choices.length===1) meta.modalities=[choices[0].modality]
   if(stage==='breakdown') {
+    if(source.stage==='screenplay' && !source.visual_locks?.length) throw bad('请先补齐剧本中的人物、场景和道具视觉锁')
     if(choices.length!==1) throw bad('拆解时先选一个模型与模态；再用片段规划进行多模型对比。')
-    const document=await decomposeScreenplay(bridge,{body,title,world_defaults:meta.world_defaults,model:selection,signal,external_draft:true,vendors:[choices[0].vendor],modalities:[choices[0].modality],duration_budget:meta.duration_budget || 'auto',duration_max:meta.duration_max,style:meta.style,genres:meta.genres,aspect_ratio:meta.aspect_ratio,audio_mode:meta.audio_mode})
+    const document=await decomposeScreenplay(bridge,{body,title,asset_bible:source.asset_bible,visual_locks:source.visual_locks,world_defaults:meta.world_defaults,model:selection,signal,external_draft:true,vendors:[choices[0].vendor],modalities:[choices[0].modality],duration_budget:meta.duration_budget || 'auto',duration_max:meta.duration_max,style:meta.style,genres:meta.genres,aspect_ratio:meta.aspect_ratio,audio_mode:meta.audio_mode})
     return {...base,...document,stage,meta,title,body:JSON.stringify(document.shots,null,2),markdown:`# ${title} · ${choices[0].vendor}\n\n${boardSource(document.shots).split('\n').join('\n\n')}`}
   }
   const rows=source.source_shots || source.shots || source.planShots
   const original=(Array.isArray(rows)?validateRows(rows):await parseBoard(bridge,selection,body,signal)).map(s=>({...s,world_defaults:resolveWorldLock(meta.world_defaults,s.world_defaults)}))
+  if(bible) applyTimeline(original,bible,{coverage:true})
   const plans=choices.map(choice=>({...choice,...planClips(original,{...choice,assets:source.assets,duration_max:meta.duration_max,audio_mode:meta.audio_mode})}))
   const shared={...base,source_shots:original,shots:original,assets:source.assets || {},known:source.known || inventory(source,original)}
+  if(source.visual_locks?.length) shared.visual_locks=source.visual_locks
+  const checked=source.visual_locks?.length?inspectLocks(source.visual_locks):null
+  if(checked?.errors.length) throw bad(checked.errors.join('；'))
+  const specs=bible?.rows || checked?.rows || original.flatMap(s=>list(s.visual_specs))
+  lockAssets(shared.known,specs)
   if(stage==='plan') return {...shared,shots:plans[0].shots,variants:plans.map(({profile,...v})=>v),body:JSON.stringify(plans[0].shots,null,2),markdown:plans.map(planText).join('\n\n')}
   const memory={lockedAssetLists:()=>({characters:[],props:[],scenes:[]}),enabledLearned:()=>[],saveProject:async p=>p}
   let assets=shared.assets
@@ -171,6 +186,7 @@ export async function prepareMaterials({bridge,rules,generateStoryboard,request,
       if(match?.quantity!=null) a.quantity=match.quantity
     }
   }
+  lockAssets(assets,specs)
   if(stage==='assets') {
     for (const kind of kinds) for (const asset of list(assets[kind])) if (!bilingual(asset)) issues.push(`${asset.name || asset.id}：资产需中英双语提示词`)
     const tasks=buildPreproductionAssets({shots:original,assets,meta})

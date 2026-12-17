@@ -2,6 +2,7 @@ import { assetSheet } from './asset-sheet.mjs'
 import {countText,lockShots} from '../prop-counts.mjs'
 import {resolveWorldLock} from '../world-lock.mjs'
 import {visualContext,visualIssues} from './visual-world.mjs'
+import {shotTerms} from '../visual-lock.mjs'
 const text = value => typeof value === 'string' ? value.trim() : ''
 const strings = value => (Array.isArray(value) ? value : [value]).map(text).filter(Boolean)
 const unique = values => [...new Set(values.filter(Boolean))]
@@ -81,7 +82,7 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
   const refs = unique([shot.scene_id, ...strings(shot.character_ids), ...strings(shot.prop_ids), ...strings(shot.refs), ...(Array.isArray(shot.subjects) ? shot.subjects.map(row => row?.asset_id) : [])].map(idOf))
   const task = compileImagePrompt({
     prompt_id: `${shot.shot_id || shot.id || 'shot'}_${boundary}_frame`, subject: context, scene,
-    world_defaults:shot.world_defaults, character_ids:shot.character_ids, prop_ids:shot.prop_ids, prop_counts:shot.prop_counts,
+    visual_specs:shot.visual_specs,world_defaults:shot.world_defaults, character_ids:shot.character_ids, prop_ids:shot.prop_ids, prop_counts:shot.prop_counts,
     action: detail, description:countText(shot,english?'en':'zh',boundary), composition: [shot.shot_size, shot.angle, shot.composition].map(resolve).filter(Boolean).join(english ? ', ' : '，'),
     lighting: resolve(shot.lighting || shot.global_env_lock?.lighting || shot.global_env_lock?.key_light_direction || shot.global_env_lock),
     style: resolve(shot.tone_style || options.toneStyle || shot.visual_style),
@@ -141,6 +142,7 @@ export function compileImagePrompt(input = {}, options = {}) {
   missing.push(...visualIssues(lock,...source,base,en))
   for(const [parts,isEnglish] of [[zhParts,false],[enParts,true]]) {
     if(!parts.length) continue
+    for(const term of shotTerms(input,isEnglish)) if(!parts.join(' ').includes(term)) parts.push(term)
     const context=visualContext(kind,lock,input,isEnglish,parts.join(' '))
     if(context) parts.push(context)
   }

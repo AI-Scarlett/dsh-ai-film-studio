@@ -18,6 +18,7 @@ import {lockShots,countText,countErrors} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
 import {projectWorld,visualContext,visualIssues} from './visual-world.mjs'
 import {resolveWorldLock} from '../world-lock.mjs'
+import {shotTerms} from '../visual-lock.mjs'
 import { rewriteFingerprint,validateRewrittenPrompt } from './prompt-integrity.mjs'
 import { arbitrateGlobalStyle, lintCompiledPrompt } from "./prompt-linter.mjs"
 import { deriveReferenceRole } from "./reference-policy.mjs"
@@ -121,7 +122,7 @@ export function compileShotPrompt(shot, {
   const warnings = []
   const errors = []
   shot = {...shot}
-  const lock=resolveWorldLock(world_defaults,shot.world_defaults,shot.era_env_lock)
+  const lock=resolveWorldLock(shot.story_date && shot.world_defaults,world_defaults,shot.world_defaults,shot.era_env_lock)
   if(Object.values(lock).some(Boolean)) shot.world_defaults=lock
   if (deliveryKind==='prompt_text' && !shot.ai_mode) shot.ai_mode=normalizeModality(modality)
   for (const key of ["subjects","actions","action_phases","prop_ids","character_ids","reference_images","reference_assets","reference_videos","reference_audios","refs","cast","prop_states"]) {
@@ -306,6 +307,7 @@ export function compileShotPrompt(shot, {
   if(shot.prop_counts.length) tail.unshift(countText(shot,lang))
   const worldLine=visualContext('video',lock,shot,lang==='en',body)
   if(worldLine) tail.unshift(worldLine)
+  tail.unshift(...shotTerms(shot,lang==='en').filter(t=>!body.includes(t)))
   const h3 = capability.prompt_template==='h3_six_section'
   const sourceText = h3 ? body.replace(/^summary: /mu,()=>`summary: ${stylePrefix ? stylePrefix+'。' : ''}`).replace(/^retention_analysis: (.*)$/mu,(_,locks)=>`retention_analysis: ${[locks,...tail].join('。')}`) : [stylePrefix,body,...tail].filter(Boolean).join(language?.separator || "。")
   let compiledPrompt = sourceText.trim()
@@ -339,6 +341,7 @@ export function compileShotPrompt(shot, {
   if (/(认真写字|伤心地走开|激烈打斗|优雅地|迅速地)/u.test(String(shot?.action || ""))) errors.push("action is expressed as emotion or degree; provide body part, direction, contact and landing state")
   if (/字幕浮现|片尾字幕|根据真实事件改编/u.test(sourceText) && !String(shot?.text_in_frame || "").trim()) errors.push("on-screen text requires a registered text_in_frame field")
   const lintResult = lintCompiledPrompt(compiledPrompt,shot,{lang})
+  if(shot.timeline_id) for(const term of shotTerms(shot,lang==='en')) if(!compiledPrompt.includes(term)) errors.push(`最终正文遗漏时间点 ${shot.timeline_id} 的锁定设定`)
   errors.push(...countErrors(compiledPrompt,shot.prop_counts,lang))
   errors.push(...visualIssues(lock,shot.action,shot.image_description,compiledPrompt))
   errors.push(...forbiddenBody(compiledPrompt),...lintResult.errors)

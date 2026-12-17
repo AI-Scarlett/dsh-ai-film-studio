@@ -421,7 +421,7 @@ export function apply(ctx, config = {}) {
   registerAiTool(
     "film_write_screenplay",
     "AI screenwriter: mode='create' expands a synopsis into a short-drama screenplay; mode='revise' rewrites the current body using review diagnostics and an optional doctor draft. Returns {title, body, provider, model}.",
-    (bridge, args) => writeScreenplay(bridge, { ...args, readProject: readProjectSnapshot }),
+    (bridge, args) => writeScreenplay(bridge, { ...args, require_asset_bible:true, readProject: readProjectSnapshot }),
   )
   registerAiTool(
     "film_list_crew_roles",

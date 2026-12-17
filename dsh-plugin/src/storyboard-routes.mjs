@@ -110,6 +110,8 @@ function reindexAssets(assets) {
 }
 
 /** The breakdown's fixed shot list, keeping malformed entries as bare actions. */
+import {lockLines,inspectLocks,lockAssets} from './visual-lock.mjs'
+import {requireBible,applyTimeline,assertScript} from './asset-bible.mjs'
 function planItems(planShots) {
   if (!Array.isArray(planShots)) return []
   return planShots
@@ -164,7 +166,14 @@ export async function generateStoryboard({
   meta = {...meta,aspect_ratio:meta.aspect_ratio || '16:9'}
   const filmId=meta.filmProjectId || meta.projectId || meta.project_id
   const saved=filmId && typeof readProject==='function' ? await readProject(filmId) : null
-  meta.world_defaults=resolveWorldLock(meta.world_defaults,saved?.world_defaults,saved?.story_development?.bible?.era_env_lock,meta.era_env_lock)
+  const bible=saved?.story_development?.bible?.asset_bible || saved?.screenplays?.at(-1)?.asset_bible || meta.asset_bible
+  const timeline=bible?requireBible(bible):null
+  if(text.includes('【档案版本】')) assertScript(text,timeline)
+  if(timeline && !meta.assets_only) {
+    if(!plan.length) throw httpError('有时间线的剧本请先拆解，使用带时间点的分镜生成提示词','TIMELINE_REQUIRED')
+    applyTimeline(plan,timeline)
+  }
+  meta.world_defaults=resolveWorldLock(timeline?.world,meta.world_defaults,saved?.world_defaults,saved?.story_development?.bible?.era_env_lock,meta.era_env_lock)
   meta.tone_style=meta.world_defaults.tone_style || meta.tone_style
   if(!meta.vendors?.length) meta.vendors=[meta.vendor || meta.vendor_id || 'seedance25@vercel-gateway']
   const axes = resolveAxes(rules, meta)
@@ -201,7 +210,16 @@ export async function generateStoryboard({
   const scenes = splitScenes(text)
   if (scenes.length === 0) throw httpError("剧本切分后没有场次")
   const planMode = plan.length > 0
-  const known = knownAssets ? normalizeKnownAssets(knownAssets) : null
+  const lines=lockLines(text)
+  const specs=inspectLocks(lines)
+  if(lines.length && specs.errors.length) throw httpError(specs.errors.join('；'),'VISUAL_LOCK_INVALID')
+  const rows=timeline?.rows || (lines.length?specs.rows:plan.flatMap(s=>Array.isArray(s.visual_specs)?s.visual_specs:[]).filter(r=>r?.name && ['characters','scenes','props'].includes(r.kind)))
+  const known = knownAssets || rows.length ? normalizeKnownAssets(knownAssets) : null
+  for(const row of rows) {
+    const list=known?.[row?.kind]
+    if(Array.isArray(list) && !list.some(a=>a.name===row.name)) list.push({name:row.name})
+  }
+  lockAssets(known,rows)
   const preflightFindings = detectDeterministicFindings({
     stage: "storyboard_assets",
     text,
@@ -390,6 +408,7 @@ export async function generateStoryboard({
       notices.push(`待补资产：${item.name}（${issues.join("；")}）`)
     }
   }
+  lockAssets(assets,rows)
   if (meta.assets_only === true) {
     const count = assets.characters.length + assets.scenes.length + assets.props.length
     return {assets, notices, asset_quality_failures:assetQualityFailures, generation_status: !count ? "failed" : assetQualityFailures.length ? "blocked" : "draft"}

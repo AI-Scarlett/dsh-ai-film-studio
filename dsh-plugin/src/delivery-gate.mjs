@@ -2,6 +2,8 @@ import { isApproved } from "./artifact-contracts.mjs"
 import { auditGate, shotsFingerprint } from "./audit-status.mjs"
 import { validateShotForDelivery } from "./storyboard/validate-shot.mjs"
 import { validateStoryBible } from "./story-development.mjs"
+import {requireBible,assertScript,applyTimeline} from './asset-bible.mjs'
+import {shotTerms} from './visual-lock.mjs'
 import { buildEventCoverageMatrix } from "./event-coverage.mjs"
 import { productionIssue } from "./production-spec.mjs"
 import { checkContinuityStates } from "./continuity-state.mjs"
@@ -82,7 +84,24 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   if (!story?.bible) {
     missing.push("story_development.bible")
   } else {
-    const bibleCheck = validateStoryBible(story.bible)
+    const legacy=!story.bible.asset_bible && !screenplay?.asset_bible && !screenplay?.body?.includes('【档案版本】') && !shots.some(s=>s.timeline_id)
+    const bibleCheck = validateStoryBible(story.bible,{}, {legacy})
+    if(legacy) warnings.push('旧版故事未锁定身份和时间线，不能验证年龄与季节连续性')
+    else if(bibleCheck.ok) {
+      try {
+        const plan=requireBible(story.bible.asset_bible)
+        assertScript(screenplay?.body || '',plan)
+        const expected=shots.map(s=>({...s}))
+        applyTimeline(expected,plan,{coverage:true})
+        for(const [i,s] of expected.entries()) {
+          if(s.story_date!==shots[i].story_date || s.season!==shots[i].season || JSON.stringify(s.visual_specs)!==JSON.stringify(shots[i].visual_specs)) failures.push(`镜头 ${s.shot_id} 与故事时间线不一致`)
+          for(const c of compiled.filter(c=>c.shot_id===s.shot_id)) {
+            const text=String(c.compiled_prompt || c.prompt || '')
+            if(![false,true].some(en=>shotTerms(s,en).every(term=>text.includes(term)))) failures.push(`镜头 ${s.shot_id} 缺少本场资产与时间设定`)
+          }
+        }
+      } catch(error) {failures.push(error.message)}
+    }
     if (bibleCheck && bibleCheck.ok === false) {
       for (const err of bibleCheck.errors || []) {
         const msg = typeof err === "string" ? err : (err?.message || JSON.stringify(err))

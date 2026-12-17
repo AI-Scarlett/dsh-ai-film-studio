@@ -17,6 +17,8 @@ import { estimateDialogueTiming, normalizeShotDuration } from "./storyboard/timi
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { formatWorldDefaultsBrief } from "./character-profile.mjs"
 import { resolveWorldLock, worldIssues } from './world-lock.mjs'
+import { visualRule, inspectLocks, bibleLines, lockLines, bindBreakdown } from './visual-lock.mjs'
+import {prepareBible,requireBible,scriptErrors,stampScript,assertScript,applyTimeline,timelineBrief,marker,frameSpecs,bindChunk} from './asset-bible.mjs'
 
 function worldResult(request, text) {
   const world_defaults=resolveWorldLock(request,request.project,request.screenplay)
@@ -562,7 +564,7 @@ function screenplaySceneBlocks(body) {
   const lines = String(body || "").split(/\r?\n/)
   const scenes = []
   let current = null
-  const headingPattern = /^\s*(?:(第\s*[0-9一二三四五六七八九十]+\s*场)|(?:场景\s*[0-9一二三四五六七八九十]+)|(?:【场景[^】]*】))/u
+  const headingPattern = /^\s*(?:(第\s*[0-9一二三四五六七八九十]+\s*场)|(?:场景\s*[0-9一二三四五六七八九十]+)|(?:【场景(?!锁)[^】]*】))/u
   for (const line of lines) {
     const heading = line.match(headingPattern)
     const stateLockWithoutHeading = /【状态锁】/u.test(line) && !current
@@ -643,11 +645,13 @@ export async function optimizeScreenplay(bridge, request = {}) {
     if (!fallback) throw new LlmBridgeError("没有选择优化模型，也没有可用的默认模型", "LLM_NO_MODEL")
     request = { ...request, model: fallback }
   }
+  const pinned=text=>text.split(/\r?\n/).filter(l=>/^\s*【(?:档案版本|时间点)】/.test(l)).join('\n')
   const opinions = Array.isArray(request.opinions)
     ? request.opinions.map((item) => typeof item === "string" ? item : JSON.stringify(item)).join("\n")
     : String(request.opinions ?? "")
   const worldBrief = formatWorldDefaultsBrief(resolveWorldLock(request,request.project,request.screenplay))
   const prompt = `请根据以下故事概要、修改要求与评审意见，只改被点名的场次。不要输出完整剧本。
+档案版本、时间点、视觉锁必须逐字保留，不得挪动场次、改动年龄与季节。
 
 【故事概要（全剧事实基线，不能改）】
 ${request.synopsis || request.story || "（未提供，按当前剧本理解）"}
@@ -694,6 +698,7 @@ ${body}`
     try {
       patches = await requestPatch(attempt === 0 ? 0.2 : 0.1, attempt === 0 ? "" : `上一次 Patch 失败：${String(patchError?.message || patchError).slice(0, 300)}。只输出修正后的 JSON Patch 数组，不要解释。`)
       const patchedBody = ensureNarrativeProjectInfo(applyScreenplayPatches(body, patches), request.narrative)
+      if(pinned(body)!==pinned(patchedBody) || lockLines(body).join('\n')!==lockLines(patchedBody).join('\n')) throw new Error('局部修改不得更改视觉设定与时间线')
       const allowedDialogueChanges = patches
         .filter((patch) => String(patch?.field || "") === "dialogue" && patch?.op === "replace")
         .flatMap((patch) => [patch.field_value, patch.value])
@@ -709,6 +714,7 @@ ${body}`
   try { payload = parseJsonLoose(fallback.text) } catch { payload = null }
   const nextBody = ensureNarrativeProjectInfo(typeof payload?.body === "string" && payload.body.trim() ? payload.body.trim() : fallback.text, request.narrative)
   const finalAudit = nextBody === fallback.text ? fallback.audit : auditRewritePreservation(body, nextBody)
+  if(pinned(body)!==pinned(nextBody) || lockLines(body).join('\n')!==lockLines(nextBody).join('\n')) throw new LlmBridgeError('全文重写丢失或改动视觉设定与时间线','VISUAL_LOCK_INVALID')
   return { ...worldResult(request,nextBody), provider: request.model.provider, model: request.model.model, title: typeof payload?.title === "string" && payload.title.trim() ? payload.title.trim() : (request.title || "未命名"), body: nextBody, changes: asList(payload?.changes), preservation: finalAudit, edit_mode: "full_rewrite_fallback", patch_error: String(patchError?.message || patchError) }
 }
 
@@ -871,7 +877,12 @@ export async function writeCompleteStory(bridge, request = {}) {
   if (!body || body === seed || /(?:未完待续|下回分解|待补充)[。…]*$/u.test(body) || (ending && !body.endsWith(ending))) {
     throw new LlmBridgeError('未生成独立完整的故事正文或结尾不一致，请重新生成', 'STORY_BODY_INCOMPLETE')
   }
-  return { ...worldResult(request,body), title: String(request.title || result.title || '未命名故事').trim(), body, synopsis: seed,
+  const plan=prepareBible(result.asset_bible)
+  const visual_locks=plan.lines
+  const {errors}=inspectLocks(visual_locks,lockLines(seed))
+  if(plan.errors.length) errors.splice(0,errors.length,...plan.errors)
+  const world=worldResult({...request,world_defaults:resolveWorldLock(plan.world,request)},body)
+  return { ...world, asset_bible:result.asset_bible || {},timeline_frames:plan.frames,visual_locks, visual_errors:errors, delivery_blocked:errors.length>0 || !!world.delivery_blocked, title: String(request.title || result.title || '未命名故事').trim(), body, synopsis: seed,
     status: 'draft', review_status: 'needs_review', ending_checked: Boolean(ending), provider: selection.provider, model: selection.model }
 }
 
@@ -890,6 +901,7 @@ export async function writeScreenplay(bridge, request = {}) {
     const savedProject = await request.readProject(projectId)
     request.world_defaults = resolveWorldLock(savedProject,request)
     const savedStory = savedProject?.story_development || null
+    request.asset_bible=savedStory?.bible?.asset_bible || savedProject?.screenplays?.at(-1)?.asset_bible || request.asset_bible
     if ((suppliedHandoff || savedStory) && String(savedStory?.status || "").toUpperCase() !== "COMPLETED") {
       throw new LlmBridgeError("项目中保存的故事开发状态尚未 COMPLETED，不能进入编剧", "STORY_DEVELOPMENT_INCOMPLETE")
     }
@@ -907,6 +919,18 @@ export async function writeScreenplay(bridge, request = {}) {
     throw new LlmBridgeError("故事开发缺少编剧交接包", "STORY_HANDOFF_MISSING")
   }
   const storyTitle = request.story?.title
+  let bible=request.story_handoff?.bible?.asset_bible || request.asset_bible || request.story?.asset_bible
+  if(!bible && request.require_asset_bible && mode==='create') {
+    const draft=await writeCompleteStory(bridge,{...request,model:selection,synopsis:request.story?.body || request.story_body || request.story || request.synopsis})
+    bible=draft.asset_bible
+    request.story=draft
+  }
+  const plan=bible?requireBible(bible):null
+  if(!plan && /【档案版本】/.test(request.body || '')) throw new LlmBridgeError('改写必须附上原资产圣经','ASSET_BIBLE_INVALID')
+  if(plan) request.world_defaults=resolveWorldLock(plan.world,request)
+  const upstream=request.story_handoff?.bible?.world_and_assets
+  const prior=upstream?bibleLines(upstream):request.story?.visual_locks || request.visual_locks || lockLines(request.story?.body || request.story_body || request.story || request.synopsis)
+  const locked=plan?.lines || [...new Set([...(Array.isArray(prior)?prior:[]),...lockLines(request.body)])]
   const story = [request.story, request.story?.body, request.story_body].find(v => typeof v === 'string' && v.trim())?.trim()
   if (story) {
     request.story = story
@@ -1033,6 +1057,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
 4. 场次正文按原剧本内容完整展开，不设固定字数；${narrativePolicy(request)}；独白/OS 标注清楚。
 5. 只输出剧本正文，不要解释、不要 JSON。`
   }
+  prompt+=plan?`\n以下资产圣经是唯一基准。身份不可推断；按每场状态替换初值，禁止把未来变化带回过去。不要输出档案版本、人物锁、场景锁或道具锁，由系统自动附加。每个时间点对应一场，逐场以“第N场”起行，紧接独立一行逐字复制【时间点】编号｜日期｜季节｜场景（不复制后方说明），然后按要求写【状态锁】。跨时段用“承接上一场状态：时间跳转”注明跳转，按实际日期而非前镜延续。\n${JSON.stringify(bible)}\n${timelineBrief(plan)}`:`\n【美术设定硬约束】在第三部分人物设定中另起行写视觉设定，禁止列表前缀。${visualRule}\n上游锁逐行原样复制，不得增删改已有值，场次只记有剧情依据的状态变化：\n${locked.join('\n')}`
   const raw = await bridge.complete({
     selection,
     system: (mode === "create" ? WRITER_CREATE_SYSTEM : WRITER_REVISE_SYSTEM) + '\n' + COUNT_RULE + '\n在项目信息中保留已确认的年代、地域、技术条件与视觉基准，场景陈设和道具遵守时代条件；未提供且不能确定的标待确认，不要编造年份、族裔或刻板外貌。',
@@ -1084,6 +1109,10 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
       structureCheck = auditScreenplayStructure(text)
     }
   }
+  if(plan) text=stampScript(text,plan)
+  const visual_locks=lockLines(text)
+  const {errors:visual_errors}=inspectLocks(visual_locks,locked)
+  if(plan) visual_errors.push(...scriptErrors(text,plan),...sceneTimeErrors(text,plan))
   let constraintPostflight
   if (typeof bridge.completeJson === "function") {
     constraintPostflight = await auditProductionArtifact({
@@ -1108,7 +1137,9 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
     structure_check: structureCheck,
     missing_modules: missingRequired(),
     quantity_errors: scriptCounts(text).errors,
-    delivery_blocked: missingRequired().length > 0 || Boolean(preservation?.damage) || scriptCounts(text).errors.length > 0,
+    visual_locks, visual_errors,
+    ...(plan?{asset_bible:bible,timeline_frames:plan.frames}:{}),
+    delivery_blocked: visual_errors.length>0 || missingRequired().length > 0 || Boolean(preservation?.damage) || scriptCounts(text).errors.length > 0,
     ...worldResult(request,text),
     preservation,
     constraint_preflight: { stage: "screenplay", findings: constraintPrefindings },
@@ -1181,6 +1212,15 @@ export function sceneStateLockStatus(body, scene, index = 0) {
   return { scene_id: lock?.scene_id || scene?.id || scene?.scene_id || `scene_${String(index + 1).padStart(3,"0")}`, status: lockLine && validation.ok && !handoffMissing ? "valid" : "blocked", lock_line: lockLine, fields: validation.fields || {}, missing, issue: validation.reason || (handoffMissing ? "承接上一场状态缺失" : ""), handoff_missing: handoffMissing }
 }
 
+function sceneTimeErrors(body,plan) {
+  const blocks=screenplaySceneBlocks(body)
+  if(blocks.length!==plan.frames.length) return ['场次数与故事时间点数量不符']
+  return blocks.flatMap((block,i)=>{
+    const frame=plan.frames[i]
+    if(!block.lines.some(l=>l.trim()===marker(frame))) return [`第${i+1}场时间点错误，应为${marker(frame)}`]
+    return []
+  })
+}
 export function extractSceneStateLocks(body) {
   const scenes = screenplaySceneBlocks(body)
   return scenes.map((scene, index) => {
@@ -1329,6 +1369,7 @@ export function normalizeDecomposition(payload, { title, body, model, target } =
     seenIds.add(id)
     return {
       id, shot_id: id,
+      ...(item?.timeline_id?{timeline_id:String(item.timeline_id)}:{}),
       ...(sourceId && id !== sourceId ? { source_shot_id: sourceId } : {}),
       name: String(item?.name || `镜头 ${index + 1}`),
       time_range: timeRange,
@@ -1545,8 +1586,8 @@ ${visualEvents.length ? `【输入故事视觉事件（逐条保留 event_id，�
 ${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` : ""}${index === 1 ? "【开场硬约束】承接剧本第一个叙事节拍，不得提前跳到后面的场景。\n" : ""}只输出 JSON：
 {
   "dialogues": [{"speaker": "人物1", "at": "00:00", "text": "台词"}],
-  "characters": [{"name": "人物1", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "description": "外貌/性格/服装"}],
-  "items": [{"name": "物品名", "description": "外观与用途"}],
+  "characters": [{"id":"CHAR_001", "name": "人物1", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "description": "外貌/性格/服装"}],
+  "items": [{"id":"PROP_001", "name": "物品名", "description": "外观与用途"}],
   "scenes": [{"scene_id":"SCENE_001", "name": "场景名", "description": "时间/地点/光线", "opening_anchor": {"time": "傍晚", "location": "老旧小区楼下", "core_state": "母亲提着旧保温桶在路灯下等女儿"}}],
   "beats": [{"beat_id":"B01","scene_id":"SCENE_001","summary":"节拍内容"}],
   "shots": [{"scene_id": "SCENE_001", "beat_id":"B01", "duration_sec": ${target.allowed_durations.find(n => n >= 5) || target.allowed_durations.at(-1)}, "shot_size": "中景", "angle": "平视", "camera": "固定", "composition": "三分法", "image_description": "画面主体、环境、人物位置", "action": "这一镜的连贯动作", "expression": "人物表情", "dialogue": "这一镜的台词", "dialogue_speaker":"说话人", "sfx": "环境音/动作音", "lighting": "光源方向+明暗+色调", "transition": "硬切", "ai_mode": "${target.modalities[0] || 'i2v'}", "emotion": "本镜主导情绪", "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场", "script_anchor": "本镜对应的剧本原文/动作节拍", "beat_type": "剧本节拍", "scene": "场景名", "connect_prev": false, "narrative_purpose": "这一镜的叙事目的", "blocking_summary": "站位/调度", "shot_size_intent": "近景", "editing_transition": {"in_cut": "硬切", "out_cut": "动作顺接"}, "audio_mood": {"ambient": "环境声", "bgm_cue": "BGM 提示"}}]
@@ -1797,6 +1838,8 @@ export function assertScreenplayApprovedForBreakdown(project, request = {}) {
     screenplay_version: Number(latest.version),
     current_screenplay_version: Number(latest.version),
     screenplay_skip_reason: skipped?.reason || "",
+    asset_bible:project.story_development?.bible?.asset_bible || latest.asset_bible,
+    visual_locks: project.story_development?.bible?.world_and_assets?.characters?.some(a=>a.visual_lock) ? bibleLines(project.story_development.bible.world_and_assets) : latest.visual_locks,
     world_defaults: resolveWorldLock(project,latest,request),
     breakdown_gate: true,
   }
@@ -1872,7 +1915,19 @@ export async function decomposeScreenplay(bridge, request = {}) {
     genreNames: Array.isArray(request.genreNames) ? request.genreNames : [],
     styleId: request.style || request.visual_style || "",
   })
-  const chunks = splitDecompositionChunks(body)
+  const bible=request.asset_bible || request.screenplay?.asset_bible
+  const plan=bible?requireBible(bible):null
+  assertScript(body,plan)
+  if(plan) {
+    const failures=sceneTimeErrors(body,plan)
+    if(failures.length) throw new LlmBridgeError(failures.join('；'),'ASSET_BIBLE_INVALID')
+  }
+  const lines=lockLines(body)
+  const prior=request.visual_locks || request.screenplay?.visual_locks || []
+  const visual=inspectLocks(lines,prior)
+  if((lines.length || prior.length) && visual.errors.length) throw new LlmBridgeError(visual.errors.join('；'),'VISUAL_LOCK_INVALID')
+  const parts=plan?screenplaySceneBlocks(body).flatMap((block,i)=>splitDecompositionChunks(block.lines.join('\n')).map(chunk=>({chunk,frame:plan.frames[i]}))):[]
+  const chunks = plan?parts.map(x=>x.chunk):splitDecompositionChunks(body)
   const report = (progress) => {
     if (typeof request.onProgress === "function") request.onProgress(progress)
   }
@@ -1881,7 +1936,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
     text: body,
     context: { characters: request.characters || [], costumes: request.costumes || [], world_defaults: request.world_defaults || {}, synopsis: request.synopsis || request.story || "" },
   })
-  const productionPromptContext = upstreamFindings.length ? `【预检候选】${JSON.stringify(upstreamFindings).slice(0, 4000)}\n` : ""
+  const productionPromptContext = (lines.length?`以下为全片视觉基准，不是剧情。沿用原名、尺寸与外观，每镜明确scene_id、character_ids、prop_ids并与资产表对应，不得自行改设定。\n${lines.join('\n')}\n`:'') + (upstreamFindings.length ? `【预检候选】${JSON.stringify(upstreamFindings).slice(0, 4000)}\n` : "")
   if (upstreamFindings.length) report({
     stage: "constraintPreflight",
     findings: upstreamFindings,
@@ -1955,18 +2010,19 @@ export async function decomposeScreenplay(bridge, request = {}) {
       scenes: merged.scenes.length,
       message: `拆解第 ${index + 1}/${chunks.length} 段（已拆 ${merged.shots.length} 镜 / ${merged.dialogues.length} 句台词）`,
     })
-    const relayInfo = index > 0 ? chunkRelayHeader(merged, 6000) : { header: "", relay_tier: "none", relay_chars: 0, over_budget: false }
+    const relayInfo = index > 0 && !plan ? chunkRelayHeader(merged, 6000) : { header: "", relay_tier: "none", relay_chars: 0, over_budget: false }
     if (index > 0) {
       merged.relay_metadata ||= []
       merged.relay_metadata.push({ chunk_index: index + 1, relay_tier: relayInfo.relay_tier, relay_chars: relayInfo.relay_chars })
       report({ stage: "relay", index: index + 1, total: chunks.length, ...relayInfo })
     }
     if (relayInfo.over_budget) throw new LlmBridgeError(`拆解接力上下文超出 ${6000} 字符，须先拆分或精简前序场景`, "RELAY_CONTEXT_OVER_BUDGET")
-    const relay = relayInfo.header
+    const frame=parts[index]?.frame
+    const relay = frame?`本段只拍摄${marker(frame)}，只用本场快照，严禁复用其他时段年龄、气候与状态。每镜给出character_ids和prop_ids，引用资产表稳定id。场景名用${frame.scene}。\n${frameSpecs(plan,frame).map(r=>r.zh).join('\n')}\n`:relayInfo.header
     const call = (compact) => bridge.completeJson({
       selection,
       system: DECOMPOSE_SYSTEM,
-      prompt: `${relay}${productionPromptContext}${buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, target, worldBrief, prefindings: upstreamFindings, visualEvents })}`,
+      prompt: `${relay}${frame?'':productionPromptContext}${buildDecomposeChunkPrompt({ title, chunk, index: index + 1, total: chunks.length, compact, languageBrief, durationBudget, target, worldBrief:frame?formatWorldDefaultsBrief({...plan.world,exact_era:frame.date.slice(0,4)+'年'}):worldBrief, prefindings: upstreamFindings, visualEvents })}`,
       signal: request.signal,
       maxTokens: compact ? 8192 : 16384,
       label,
@@ -2006,6 +2062,7 @@ export async function decomposeScreenplay(bridge, request = {}) {
         )
       }
     }
+    if(frame && Array.isArray(payload?.shots)) payload=bindChunk(payload,frame,merged)
     collect(payload)
   }
   for (const [index, chunk] of chunks.entries()) {
@@ -2143,6 +2200,16 @@ export async function decomposeScreenplay(bridge, request = {}) {
     document.analysis.status = external ? 'draft' : 'blocked'
   }
   document.constraint_preflight = { stage: "breakdown", findings: upstreamFindings }
+  if(lines.length) {
+    document.visual_locks=lines
+    const failures=bindBreakdown(document,plan?.rows || visual.rows)
+    if(failures.length) throw new LlmBridgeError(failures.join('；'),'VISUAL_LOCK_INVALID')
+    if(plan) {
+      applyTimeline(document.shots,plan,{coverage:true})
+      document.asset_bible=bible
+      document.timeline_frames=plan.frames
+    }
+  }
   document.constraint_audit = typeof bridge.completeJson === "function"
     ? await auditProductionArtifact({
       bridge,

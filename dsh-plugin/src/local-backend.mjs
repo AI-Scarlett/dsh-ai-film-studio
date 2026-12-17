@@ -20,6 +20,7 @@ import { join, resolve, relative, isAbsolute } from "node:path"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { normalizeWorldDefaults } from "./character-profile.mjs"
 import { resolveWorldLock, worldIssues, WORLD_FIELDS } from './world-lock.mjs'
+import {requireBible,assertScript,applyTimeline} from './asset-bible.mjs'
 import { openProjectDb, saveProjectRecord, listArtifacts, normalizeProjectAssets, listGenerationFeedback } from "./project-db.mjs"
 import { writeProductionPack } from "./exporters/production-pack.mjs"
 import { SHOT_REVIEW_ISSUES, repairHintForReviewIssue } from "./storyboard/shot-contract.mjs"
@@ -459,7 +460,15 @@ export function createLocalBackend(config = {}) {
       if (skippedReview) project.events.push({ event: "screenplay_review_skipped", at: now(), details: { reason: skippedReview.reason, screenplay_version: latest.version } })
       if (!body || typeof body !== "object") throw localError("invalid_payload", "analysis document is required", 400)
       const document = clone(body)
-      document.world_defaults = resolveWorldLock(project,latest,document)
+      const bible=project.story_development?.bible?.asset_bible || latest.asset_bible
+      const plan=bible?requireBible(bible):null
+      if(plan) {
+        assertScript(latest.body,plan)
+        applyTimeline(document.shots || [],plan,{coverage:true})
+        document.asset_bible=clone(bible)
+        document.timeline_frames=plan.frames
+      }
+      document.world_defaults = resolveWorldLock(plan?.world,project,latest,document)
       const worldErrors=worldIssues([document.shots,document.scenes,document.items],document.world_defaults)
       if(worldErrors.length) throw localError('world_lock_conflict',worldErrors.join('；'),409)
       const eventFailures = Array.isArray(document.coverage_failures)
@@ -486,7 +495,7 @@ export function createLocalBackend(config = {}) {
           normalizeImportedShotDurations(item)
           item.shot_id = item.shot_id || newId("decomp")
           item.source = "decomposition"
-          item.world_defaults = clone(document.world_defaults)
+          item.world_defaults = clone(plan?shot.world_defaults:document.world_defaults)
           item.screenplay_version = latest.version
           item.status = item.status || "draft"
           project.shots.push(item)
@@ -515,6 +524,14 @@ export function createLocalBackend(config = {}) {
         created_at: now(),
       }
       if (!item.body.trim()) throw localError("invalid_payload", "screenplay body is required", 400)
+      const bible=project.story_development?.bible?.asset_bible || current?.asset_bible || body?.asset_bible
+      const plan=bible?requireBible(bible):null
+      assertScript(item.body,plan)
+      if(plan) {
+        item.asset_bible=clone(bible)
+        item.world_defaults=resolveWorldLock(plan.world,item.world_defaults)
+        item.visual_locks=plan.lines
+      }
       project.screenplays.push(item)
       project.stage = "screenplay"
       return item

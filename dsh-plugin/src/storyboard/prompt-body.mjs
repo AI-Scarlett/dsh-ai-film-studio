@@ -143,7 +143,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     const posture=zh ? POSTURES[subject.posture] : subject.posture
     const hasApprovedIdentityReference=subjectReferences.some(reference => /^identity_/.test(String(reference.role || "")) && reference.status === "approved")
     const asset = assets.characters?.find(row=>cleanId(row?.id || row?.asset_id || row?.character_id)===cleanId(id))
-    const appearance=hasApprovedIdentityReference ? "" : shot.visual_dna?.find?.(r=>r && cleanId(r.character_id)===cleanId(id))?.anchors || subject.identity || subject.appearance || (zh ? asset?.anchors : asset?.anchors_en || asset?.anchors)
+    const appearance=hasApprovedIdentityReference || shot.story_date ? "" : shot.visual_dna?.find?.(r=>r && cleanId(r.character_id)===cleanId(id))?.anchors || subject.identity || subject.appearance || (zh ? asset?.anchors : asset?.anchors_en || asset?.anchors)
     const index=capability.prompt_template==="h3_six_section" ? "<Subject "+(i+1)+">" : ""
     const visibleAppearance = (Array.isArray(appearance) ? appearance : [appearance]).filter(value=>!closeFraming || !isBelowWaistText(render(value)))
     const description = phrase([...visibleAppearance,closeFraming || (!subject.relative_position && !appearance) ? '' : posture,subject.relative_position])
@@ -205,7 +205,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     const quotedLine = zh ? `“${line}”` : `"${line}"`
     const speaker = render(shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker || "")
     const speakerName = !zh && /^(旁白|画外音)$/u.test(speaker) ? 'the narrator' : speaker
-    const timbre = render(shot.voice_profile?.timbre || "")
+    const timbre = render((!zh && shot.voice_profile?.timbre_en) || shot.voice_profile?.timbre || "")
     const localizedRate = localizeSpeakingRate(shot.voice_profile?.speaking_rate, capability.lang)
     const isVoiceOver = shot.voice_over === true || dialogueMode === "voice_over"
     if (zh) {

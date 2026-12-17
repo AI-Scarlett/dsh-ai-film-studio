@@ -1005,6 +1005,8 @@ window.__ModuleLoader__.load({
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
           const started = await startAiJob("writer", {
             mode: "create",
+            project_id: id,
+            require_asset_bible: true,
             title: (title.trim() || name.trim() || (project && project.name) || "未命名剧本"),
             synopsis: synopsis.trim(),
             genre: genreLabel,
@@ -1085,6 +1087,7 @@ window.__ModuleLoader__.load({
           {
             title: result.title || title.trim() || "未命名剧本",
             body: result.body,
+            asset_bible: result.asset_bible,
             author: `AI编剧 (${result.provider}/${result.model})`,
             revision_request: approved,
           },
@@ -2574,6 +2577,49 @@ window.__ModuleLoader__.load({
       music: ["通用", "Suno", "Udio"],
     }
 
+    function BibleReview({ t, result, state, patch, submit, save }) {
+      const text = state.bibleText ?? JSON.stringify(result.asset_bible, null, 2)
+      let bible, issue
+      try {
+        bible = JSON.parse(text)
+        if (!bible?.world || typeof bible.world !== "object" || Array.isArray(bible.world) ||
+            !["characters", "scenes", "props", "timeline"].every(key => Array.isArray(bible[key]))) issue = t("bible.shape")
+      } catch { issue = t("bible.invalid") }
+      const disabled = Boolean(issue || state.busy)
+      const confirmed = !disabled && state.bibleConfirmed === true
+      const draft = () => {
+        const next = { ...result, asset_bible: bible, bible_confirmed: confirmed }
+        delete next.visual_locks
+        delete next.visual_errors
+        delete next.timeline_frames
+        return next
+      }
+      const frames = Array.isArray(result.timeline_frames) ? result.timeline_frames : []
+      const display = value => typeof value === "number" || (typeof value === "string" && value.trim()) ? value : t("bible.unknown")
+      return h(Card, { title: t("bible.title") }, h("div", { className: "fs-col" },
+        h("p", null, t("bible.guide")),
+        h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
+          h("caption", null, t("bible.timeline")),
+          h("thead", null, h("tr", null, ["ID", ...["date", "scene", "season", "age"].map(key => t(`bible.${key}`))].map(label => h("th", { key: label, scope: "col" }, label)))),
+          h("tbody", null, frames.length ? frames.map((frame, i) => h("tr", { key: i },
+            ...["id", "date", "scene", "season"].map(key => h("td", { key }, display(frame?.[key]))),
+            h("td", null, Array.isArray(frame?.characters) ? frame.characters.map(c => `${display(c?.name)}: ${display(c?.age)}`).join(" · ") || "—" : t("bible.unknown"))))
+            : h("tr", null, h("td", { colSpan: 5 }, t("bible.unknown")))))),
+        result.issues?.length ? h(Pre, { value: result.issues }) : null,
+        state.bibleText !== undefined && h("p", { className: "fs-warn" }, t("bible.changed")),
+        h(Field, { label: t("bible.editor"), hint: t("bible.hint") }, h("textarea", {
+          className: "fs-textarea fs-code", rows: 16, value: text, disabled: state.busy, spellCheck: false,
+          "aria-label": t("bible.editor"), "aria-invalid": Boolean(issue),
+          onChange: e => patch({ bibleText: e.target.value, bibleConfirmed: false }),
+        })),
+        issue && h("p", { role: "alert", className: "fs-error" }, issue),
+        h("label", { className: "fs-check" }, h("input", { type: "checkbox", checked: confirmed, disabled,
+          onChange: e => patch({ bibleConfirmed: e.target.checked }) }), t("bible.confirm")),
+        h("div", { className: "fs-row" },
+          h(Btn, { variant: "primary", disabled: !confirmed, onClick: () => confirmed && submit(draft()) }, `${t("prepare.next")} · ${t("prepare.screenplay")}`),
+          h(Btn, { disabled, onClick: () => !disabled && save("json", JSON.stringify(draft(), null, 2), "_bible") }, t("bible.export")))))
+    }
+
     // State lives on StudioPage, not in localStorage: changing tabs preserves
     // draft and in-flight work, without persisting pasted material to disk.
     function PreparationDesk({ studio, state, setState }) {
@@ -2589,7 +2635,7 @@ window.__ModuleLoader__.load({
         return () => { stopped = true }
       }, [])
       const patch = values => setState(prev => ({ ...prev, ...values }))
-      const edit = values => patch({ ...values, result: null, error: "" })
+      const edit = values => patch({ ...values, result: null, error: "", bibleText: undefined, bibleConfirmed: false })
       const importedWorld = useMemo(() => {
         if (!/^\s*(?:\{|```json)/i.test(input)) return null
         try {
@@ -2651,11 +2697,12 @@ window.__ModuleLoader__.load({
           const next = await postStoryboard("/prepare", { stage, input: source, meta,
             selection: writer?.selection || defaultWriter, polish: stage === "prompts" && state.polish })
           if (!next?.body && !next?.markdown && !next?.shots?.length && !next?.assets && !next?.variants?.length && !next?.issues?.length) throw new Error(t("prepare.badResult"))
-          patch({ result: next })
+          patch({ result: next, bibleText: undefined, bibleConfirmed: false })
         } catch (err) { patch({ error: err.message }) } finally { patch({ busy: false }) }
       }
       const nextStage = PREP_STAGES[PREP_STAGES.indexOf(stage) + 1]
-      const handoff = stage => edit({ stage, input: JSON.stringify(result, null, 2) })
+      const handoff = (stage, data = result) => edit({ stage, input: JSON.stringify(data, null, 2) })
+      const reviewBible = stage === "story" && result?.asset_bible != null && !["partial", "failed", "aborted", "error"].includes(String(result.status).toLowerCase())
       const save = (format, text, suffix = "") => {
         const name = `${result.title || stage}${suffix}`.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 90)
         if (!downloadText(`${name}.${format}`, text, format === "md" ? "text/markdown;charset=utf-8" : "application/json")) patch({ error: t("prepare.downloadError") })
@@ -2697,18 +2744,19 @@ window.__ModuleLoader__.load({
               onChange: e => edit({ polish: e.target.checked }) }), t("prepare.polish")),
             h("div", { className: "fs-row" }, h(Btn, { variant: "primary", onClick: run, disabled: busy || !input.trim() || (video && !modality) }, busy ? t("prepare.waiting") : t("prepare.run"))),
             error && h("p", { role: "alert", className: "fs-error" }, error))),
-        result && h(Card, { title: result.title || t("prepare.result") },
+        reviewBible && h(BibleReview, { t, result, state, patch, save, submit: data => handoff("screenplay", data) }),
+        result && h(Card, { title: reviewBible ? t("bible.original") : result.title || t("prepare.result") },
           h("div", { className: "fs-row" },
             h(Badge, { tone: blocked ? "error" : toneForStatus(result.status) }, result.status || "draft"),
             video && h(Badge, null, `${result.meta?.vendors?.join(" / ") || profile?.id} · ${result.meta?.modalities?.join(" / ") || modality}`),
             markdown && h(Btn, { onClick: () => save("md", markdown) }, t("workbench.exportMd")),
             h(Btn, { onClick: () => save("json", JSON.stringify(result, null, 2)) }, t("workbench.exportJson")),
-            !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
+            !reviewBible && !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
             !blocked && stage === "prompts" && h(Btn, { onClick: () => handoff("plan") }, t("prepare.replan"))),
           blocked && h("p", { className: "fs-warn" }, t("prepare.review")),
           ...(Array.isArray(result.variants) ? result.variants : []).filter(v => v.markdown).map(v => h(Btn, { key: `${v.vendor}-${v.modality}`,
             onClick: () => save("md", v.markdown, `_${v.vendor}_${v.modality}`) }, `${t("prepare.exportVariant")} · ${v.vendor} · ${v.modality}`)),
-          result.issues?.length ? h(Pre, { value: result.issues }) : null,
+          !reviewBible && result.issues?.length ? h(Pre, { value: result.issues }) : null,
           h(Pre, { value: markdown || result }),
           markdown && h("details", { className: "fs-details" }, h("summary", null, t("viewRaw")), h(Pre, { value: result }))))
     }
@@ -4334,6 +4382,8 @@ window.__ModuleLoader__.load({
         try {
           const started = await startAiJob("writer", {
             mode: "revise",
+            project_id: project.project_id,
+            asset_bible: latest.asset_bible,
             title: latest.title,
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
@@ -4391,6 +4441,7 @@ window.__ModuleLoader__.load({
         const payload = {
           title: optimized.title || latest.title,
           body: optimized.body,
+          asset_bible: optimized.asset_bible || latest.asset_bible,
           author: `AI优化 (${optimized.provider}/${optimized.model})`,
           revision_request: approved,
         }
@@ -4416,6 +4467,7 @@ window.__ModuleLoader__.load({
         const payload = {
           title: writerResult.title || latest.title,
           body: writerResult.body,
+          asset_bible: writerResult.asset_bible || latest.asset_bible,
           author: `AI编剧 (${writerResult.provider}/${writerResult.model})`,
           revision_request: approved,
         }

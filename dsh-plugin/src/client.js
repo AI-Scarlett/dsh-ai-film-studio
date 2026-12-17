@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "0.15.0"
+    const CLIENT_BUILD_VERSION = "0.16.0"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔",
@@ -119,6 +119,22 @@ window.__ModuleLoader__.load({
       "prepare.badResult": "未得到可用的产物，请检查输入或更换编写模型。",
       "prepare.downloadError": "无法下载，请复制下方正文或结构化结果。",
       "prepare.review": "结果待修复，请查看问题后再交接。",
+      "bible.title": "全剧资产设定圣经 · 编剧前审核",
+      "bible.guide": "可直接修改下方 JSON。world 世界观、characters 人物、scenes 场景、props 道具、timeline 时间线。请分别核对 nationality 国籍、nation 民族、ethnicity 族裔、race 种族、culture 文化和 species 物种，不要根据姓名或外貌推断身份。",
+      "bible.timeline": "时间线快照（生成时）",
+      "bible.date": "日期",
+      "bible.scene": "场景",
+      "bible.season": "季节",
+      "bible.age": "人物周岁",
+      "bible.unknown": "待核实",
+      "bible.editor": "资产圣经 JSON",
+      "bible.hint": "时间线按事件填写 date 日期、scene 场景、season 季节、characters 出场人物、props 道具、changes 状态变化。修改后请重新确认。转交的新版由服务端在生成剧本前重新校验并计算周岁。",
+      "bible.changed": "下方为编辑稿；生成时的快照、问题及原始导出未随编辑更新。",
+      "bible.invalid": "JSON 格式有误：请检查引号、逗号和括号。",
+      "bible.shape": "需要一个 JSON 对象，其中 world 为对象，characters、scenes、props 和 timeline 为数组。",
+      "bible.confirm": "我已核对当前资产圣经和时间线，确认交给编剧。",
+      "bible.original": "原始故事输出",
+      "bible.export": "导出编辑稿 JSON",
       "prepare.replan": "用此版重新规划",
       "prepare.exportVariant": "导出此模型的提示词包",
       "tab.screenplay": "剧本",
@@ -1024,6 +1040,22 @@ window.__ModuleLoader__.load({
       "prepare.badResult": "No usable artifact returned. Check the input or choose another writing model.",
       "prepare.downloadError": "Could not download. Copy the text or structured result below.",
       "prepare.review": "Resolve the reported issues before continuing.",
+      "bible.title": "Asset bible · Review before screenplay",
+      "bible.guide": "Edit world, characters, scenes, props and timeline in the JSON below. Check nationality, nation, ethnicity, race, culture and species separately. Do not infer identity from names or appearance.",
+      "bible.timeline": "Timeline snapshot at generation",
+      "bible.date": "Date",
+      "bible.scene": "Scene",
+      "bible.season": "Season",
+      "bible.age": "Age in years",
+      "bible.unknown": "Check required",
+      "bible.editor": "Asset bible JSON",
+      "bible.hint": "For each event check date, scene, season, characters, props and changes. Edits require fresh confirmation. The server validates the new draft and recalculates ages before generating the screenplay.",
+      "bible.changed": "Editing a new draft. The original snapshot, issues and original exports do not include these edits.",
+      "bible.invalid": "Invalid JSON. Check quotes, commas and brackets.",
+      "bible.shape": "Expected an object with a world object and characters, scenes, props and timeline arrays.",
+      "bible.confirm": "I have reviewed the current asset bible and timeline and confirm handoff to the screenwriter.",
+      "bible.original": "Original story output",
+      "bible.export": "Export edited JSON",
       "prepare.replan": "Replan from this version",
       "prepare.exportVariant": "Export prompts for this model",
       "tab.screenplay": "Screenplay",
@@ -3440,6 +3472,8 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
           const started = await startAiJob("writer", {
             mode: "create",
+            project_id: id,
+            require_asset_bible: true,
             title: (title.trim() || name.trim() || (project && project.name) || "未命名剧本"),
             synopsis: synopsis.trim(),
             genre: genreLabel,
@@ -3520,6 +3554,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           {
             title: result.title || title.trim() || "未命名剧本",
             body: result.body,
+            asset_bible: result.asset_bible,
             author: `AI编剧 (${result.provider}/${result.model})`,
             revision_request: approved,
           },
@@ -5254,6 +5289,49 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       music: ["通用", "Suno", "Udio"],
     }
 
+    function BibleReview({ t, result, state, patch, submit, save }) {
+      const text = state.bibleText ?? JSON.stringify(result.asset_bible, null, 2)
+      let bible, issue
+      try {
+        bible = JSON.parse(text)
+        if (!bible?.world || typeof bible.world !== "object" || Array.isArray(bible.world) ||
+            !["characters", "scenes", "props", "timeline"].every(key => Array.isArray(bible[key]))) issue = t("bible.shape")
+      } catch { issue = t("bible.invalid") }
+      const disabled = Boolean(issue || state.busy)
+      const confirmed = !disabled && state.bibleConfirmed === true
+      const draft = () => {
+        const next = { ...result, asset_bible: bible, bible_confirmed: confirmed }
+        delete next.visual_locks
+        delete next.visual_errors
+        delete next.timeline_frames
+        return next
+      }
+      const frames = Array.isArray(result.timeline_frames) ? result.timeline_frames : []
+      const display = value => typeof value === "number" || (typeof value === "string" && value.trim()) ? value : t("bible.unknown")
+      return h(Card, { title: t("bible.title") }, h("div", { className: "fs-col" },
+        h("p", null, t("bible.guide")),
+        h("div", { className: "fs-scroll" }, h("table", { className: "fs-table" },
+          h("caption", null, t("bible.timeline")),
+          h("thead", null, h("tr", null, ["ID", ...["date", "scene", "season", "age"].map(key => t(`bible.${key}`))].map(label => h("th", { key: label, scope: "col" }, label)))),
+          h("tbody", null, frames.length ? frames.map((frame, i) => h("tr", { key: i },
+            ...["id", "date", "scene", "season"].map(key => h("td", { key }, display(frame?.[key]))),
+            h("td", null, Array.isArray(frame?.characters) ? frame.characters.map(c => `${display(c?.name)}: ${display(c?.age)}`).join(" · ") || "—" : t("bible.unknown"))))
+            : h("tr", null, h("td", { colSpan: 5 }, t("bible.unknown")))))),
+        result.issues?.length ? h(Pre, { value: result.issues }) : null,
+        state.bibleText !== undefined && h("p", { className: "fs-warn" }, t("bible.changed")),
+        h(Field, { label: t("bible.editor"), hint: t("bible.hint") }, h("textarea", {
+          className: "fs-textarea fs-code", rows: 16, value: text, disabled: state.busy, spellCheck: false,
+          "aria-label": t("bible.editor"), "aria-invalid": Boolean(issue),
+          onChange: e => patch({ bibleText: e.target.value, bibleConfirmed: false }),
+        })),
+        issue && h("p", { role: "alert", className: "fs-error" }, issue),
+        h("label", { className: "fs-check" }, h("input", { type: "checkbox", checked: confirmed, disabled,
+          onChange: e => patch({ bibleConfirmed: e.target.checked }) }), t("bible.confirm")),
+        h("div", { className: "fs-row" },
+          h(Btn, { variant: "primary", disabled: !confirmed, onClick: () => confirmed && submit(draft()) }, `${t("prepare.next")} · ${t("prepare.screenplay")}`),
+          h(Btn, { disabled, onClick: () => !disabled && save("json", JSON.stringify(draft(), null, 2), "_bible") }, t("bible.export")))))
+    }
+
     // State lives on StudioPage, not in localStorage: changing tabs preserves
     // draft and in-flight work, without persisting pasted material to disk.
     function PreparationDesk({ studio, state, setState }) {
@@ -5269,7 +5347,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         return () => { stopped = true }
       }, [])
       const patch = values => setState(prev => ({ ...prev, ...values }))
-      const edit = values => patch({ ...values, result: null, error: "" })
+      const edit = values => patch({ ...values, result: null, error: "", bibleText: undefined, bibleConfirmed: false })
       const importedWorld = useMemo(() => {
         if (!/^\s*(?:\{|```json)/i.test(input)) return null
         try {
@@ -5331,11 +5409,12 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           const next = await postStoryboard("/prepare", { stage, input: source, meta,
             selection: writer?.selection || defaultWriter, polish: stage === "prompts" && state.polish })
           if (!next?.body && !next?.markdown && !next?.shots?.length && !next?.assets && !next?.variants?.length && !next?.issues?.length) throw new Error(t("prepare.badResult"))
-          patch({ result: next })
+          patch({ result: next, bibleText: undefined, bibleConfirmed: false })
         } catch (err) { patch({ error: err.message }) } finally { patch({ busy: false }) }
       }
       const nextStage = PREP_STAGES[PREP_STAGES.indexOf(stage) + 1]
-      const handoff = stage => edit({ stage, input: JSON.stringify(result, null, 2) })
+      const handoff = (stage, data = result) => edit({ stage, input: JSON.stringify(data, null, 2) })
+      const reviewBible = stage === "story" && result?.asset_bible != null && !["partial", "failed", "aborted", "error"].includes(String(result.status).toLowerCase())
       const save = (format, text, suffix = "") => {
         const name = `${result.title || stage}${suffix}`.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").slice(0, 90)
         if (!downloadText(`${name}.${format}`, text, format === "md" ? "text/markdown;charset=utf-8" : "application/json")) patch({ error: t("prepare.downloadError") })
@@ -5377,18 +5456,19 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
               onChange: e => edit({ polish: e.target.checked }) }), t("prepare.polish")),
             h("div", { className: "fs-row" }, h(Btn, { variant: "primary", onClick: run, disabled: busy || !input.trim() || (video && !modality) }, busy ? t("prepare.waiting") : t("prepare.run"))),
             error && h("p", { role: "alert", className: "fs-error" }, error))),
-        result && h(Card, { title: result.title || t("prepare.result") },
+        reviewBible && h(BibleReview, { t, result, state, patch, save, submit: data => handoff("screenplay", data) }),
+        result && h(Card, { title: reviewBible ? t("bible.original") : result.title || t("prepare.result") },
           h("div", { className: "fs-row" },
             h(Badge, { tone: blocked ? "error" : toneForStatus(result.status) }, result.status || "draft"),
             video && h(Badge, null, `${result.meta?.vendors?.join(" / ") || profile?.id} · ${result.meta?.modalities?.join(" / ") || modality}`),
             markdown && h(Btn, { onClick: () => save("md", markdown) }, t("workbench.exportMd")),
             h(Btn, { onClick: () => save("json", JSON.stringify(result, null, 2)) }, t("workbench.exportJson")),
-            !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
+            !reviewBible && !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
             !blocked && stage === "prompts" && h(Btn, { onClick: () => handoff("plan") }, t("prepare.replan"))),
           blocked && h("p", { className: "fs-warn" }, t("prepare.review")),
           ...(Array.isArray(result.variants) ? result.variants : []).filter(v => v.markdown).map(v => h(Btn, { key: `${v.vendor}-${v.modality}`,
             onClick: () => save("md", v.markdown, `_${v.vendor}_${v.modality}`) }, `${t("prepare.exportVariant")} · ${v.vendor} · ${v.modality}`)),
-          result.issues?.length ? h(Pre, { value: result.issues }) : null,
+          !reviewBible && result.issues?.length ? h(Pre, { value: result.issues }) : null,
           h(Pre, { value: markdown || result }),
           markdown && h("details", { className: "fs-details" }, h("summary", null, t("viewRaw")), h(Pre, { value: result }))))
     }
@@ -7014,6 +7094,8 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         try {
           const started = await startAiJob("writer", {
             mode: "revise",
+            project_id: project.project_id,
+            asset_bible: latest.asset_bible,
             title: latest.title,
             body: latest.body,
             synopsis: projectStory(project) || latest.synopsis || "",
@@ -7071,6 +7153,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         const payload = {
           title: optimized.title || latest.title,
           body: optimized.body,
+          asset_bible: optimized.asset_bible || latest.asset_bible,
           author: `AI优化 (${optimized.provider}/${optimized.model})`,
           revision_request: approved,
         }
@@ -7096,6 +7179,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         const payload = {
           title: writerResult.title || latest.title,
           body: writerResult.body,
+          asset_bible: writerResult.asset_bible || latest.asset_bible,
           author: `AI编剧 (${writerResult.provider}/${writerResult.model})`,
           revision_request: approved,
         }

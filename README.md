@@ -14,6 +14,10 @@
 
 在项目中填写年代、国家、地域、文化、科技、建筑、交通、道具、服装、光源、影调和禁用项。角色个人设定优先于默认族裔与服饰；不从国籍推断外貌。未指定的内容可留空。故事年代不决定摄影年代，架空题材可自定技术规则。穿帮检查只覆盖已登记的禁用词和部分有明确年份的技术，不替代人工审校。
 
+### 故事资产圣经与时间线
+
+新故事会附带双语资产档案。在独立生产中核对人物身份、声音、服饰、场景尺寸和道具，检查日期、周岁、季节后确认。跨季换装或天气变化写入 changes，不变时说明 season_reason。闪回按实际事件时间读取状态。修改档案后重新生成剧本和分镜；请使用完整 JSON 交接，旧项目不会自动补写档案。缺乏依据的国籍、民族、族裔和种族分别标为待确认，不按外貌猜测。
+
 ### 独立生产
 
 从「独立生产」选择完整故事、文学剧本、拆解、片段规划、资产或提示词。粘贴正文或导入 TXT、Markdown、JSON，无须把外部资料冒充已审批项目。用 JSON 保留镜号、来源、道具状态与模型变体，用 Markdown 复制正文。独立任务不自动写入项目，请在离开前下载结果。切换模型后由原分镜重新计算片段，不覆盖原稿。正式制作包仍需在项目中完成审批。远程 Python Gateway 的项目导出只保存快照；提示词包由工作台的 Host 文本编译器导出。
@@ -22,11 +26,11 @@
 
 可用 `film_prepare_materials`，参数为 `stage`（`story` / `screenplay` / `breakdown` / `plan` / `assets` / `prompts`）、`input`（正文或上一步 JSON）、`meta`（如 `{"vendors":["seedance25@vercel-gateway"],"modalities":["ref_video"],"aspect_ratio":"16:9"}`），可选 `selection`、`polish`。见[案例依据](docs/vendor-data-sources.md)与[不同模型的原样输出](docs/vendor-prompt-examples.md)。运行 `npm run test:vendors` 做文本回归，不渲染视频。
 
-**最新版本：0.15.0** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.15.0) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.15.0/dsh-ai-film-studio-0.15.0.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.15.0/dsh-ai-film-studio-0.15.0.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.15.0/release/0.15.0/manifest.json) · MIT License
+**最新版本：0.16.0** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.16.0) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.16.0/dsh-ai-film-studio-0.16.0.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.16.0/dsh-ai-film-studio-0.16.0.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.16.0/release/0.16.0/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.15.0 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.15.0 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.16.0 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.16.0 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

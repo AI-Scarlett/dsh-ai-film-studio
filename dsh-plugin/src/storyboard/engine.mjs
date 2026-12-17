@@ -710,6 +710,7 @@ function planBlock(plan) {
     .map((item, index) => {
       const director = [
         item?.shot_id && `镜头ID：${item.shot_id}`,
+        item?.timeline_id && `本时点状态优先于资产初态，不得改变身份、日期、季节和周岁：${item.visual_specs?.map(x=>x.zh).join('；')}`,
         item?.event_id && `事件ID：${item.event_id}`,
         item?.beat_id && `节拍ID：${item.beat_id}`,
         item?.start_state && `起幅：${JSON.stringify(item.start_state)}`,
@@ -1088,8 +1089,10 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
  * @param {object[]} rawShots the model's shots.
  * @param {object} context `{ axes, assets, startAt, shotOffset }`.
  */
+import {shotSpecs} from '../visual-lock.mjs'
 function pickSourceFields(row = {}) {
   const keys = ['prop_states','prop_counts','quantity_errors','source_shot_ids','source_shot_id','source_time_range','source_artifact_ids','source_version_id','clip_id','clip_index','clip_count','event_ids','beat_ids','scene_block_id','scene_title','scene_name','shot_title','title','name','episode','narrative_purpose','blocking_summary','action_sequence','audio_mood','editing_transition','independent_start','frame_continuity','pipeline_mode','planning_instruction','dialogue_lines','dialogue_voice_id','source_segments','duration_estimated']
+  keys.push('visual_specs','timeline_id','story_date','season','world_defaults')
   return Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]))
 }
 
@@ -1115,6 +1118,10 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const rawRefs = [...new Set((Array.isArray(raw?.refs) ? raw.refs : []).map(id => catalog.has(String(id)) ? String(id) : String(id).replace(/^@/, '')))]
     const unknownRefs = rawRefs.filter((id) => !catalog.has(id))
     const refs = rawRefs.filter((id) => catalog.has(id))
+    if(!raw.visual_specs?.length) {
+      const specs=shotSpecs({...raw,refs},assets)
+      if(specs.length) raw.visual_specs=specs
+    }
     const dialogue = dialogueText(raw).trim()
     const dialogueMode = resolveDialogueMode(raw)
     const timingInput = {
@@ -1216,7 +1223,8 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const compiledByModality = {}
     const compilationReports = []
     const stableShotId = String(raw?.shot_id ?? raw?.id ?? '').trim() || `SHOT_${String(shotOffset + index + 1).padStart(4, '0')}`
-    const frameOptions = { world_defaults:axes.worldDefaults, assets, imageModel: axes.image_model, aspect: axes.aspect.id, toneStyle: axes.tone_style }
+    const shotWorld=raw.story_date && raw.world_defaults?raw.world_defaults:axes.worldDefaults
+    const frameOptions = { world_defaults:shotWorld, assets, imageModel: axes.image_model, aspect: axes.aspect.id, toneStyle: axes.tone_style }
     const frameSource = { ...raw, shot_id: stableShotId, duration_sec: duration, action, action_phases: actionPhases, dialogue, refs }
     const boundaryFrames = {
       start: compileBoundaryFrame(frameSource, 'start', frameOptions),
@@ -1227,7 +1235,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const audioByVendor = Object.fromEntries(slots.map(({vendor}) => [vendor.id, clipAudioMode(raw,vendor,requestedMode,Boolean(dialogue))]))
     for (const slot of slots) {
       const compiled = compileShotPrompt({
-        ...raw,world_defaults:axes.worldDefaults,first_frame_image:undefined,last_frame_image:undefined,source_video:undefined,input_video:undefined,
+        ...raw,world_defaults:shotWorld,first_frame_image:undefined,last_frame_image:undefined,source_video:undefined,input_video:undefined,
         start_frame_prompt: boundaryFrames.start, end_frame_prompt: boundaryFrames.end,
         action_phases: actionPhases, dialogue_speaker: speaker, dialogue_mode: dialogueMode,
         reference_videos:media("reference_videos"),reference_audios:media("reference_audios"),reference_assets:[],
@@ -1271,7 +1279,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
         : ''
 
     const shot = {
-      ...pickSourceFields(raw), world_defaults:axes.worldDefaults, aspect_ratio: axes.aspect.id,
+      ...pickSourceFields(raw), world_defaults:shotWorld, aspect_ratio: axes.aspect.id,
       shot_id: stableShotId,
       character_ids: raw?.character_ids || refs.filter(id => catalog.get(id)?.kind === "char"),
       prop_ids: raw?.prop_ids || refs.filter(id => catalog.get(id)?.kind === "prop"),
@@ -1452,12 +1460,12 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       transition: modelShot?.transition ?? item?.transition ?? item?.editing_transition,
       ai_mode: item?.ai_mode || modelShot?.ai_mode,
       tone: modelShot?.tone ?? item?.tone,
-      speech_rate: modelShot?.speech_rate ?? item?.speech_rate,
+      speech_rate: item?.story_date ? item.speech_rate : modelShot?.speech_rate ?? item?.speech_rate,
       refs: [...new Set([...(item?.refs || []), ...(modelShot?.refs || [])])],
       prompts: {},
       negative_prompt: '',
       intent: modelShot?.intent ?? '',
-      start_state: item?.start_state ?? modelShot?.start_state ?? planItems[position - 1]?.end_state,
+      start_state: item?.start_state ?? modelShot?.start_state ?? (item?.independent_start?undefined:planItems[position - 1]?.end_state),
       end_state: item?.end_state ?? modelShot?.end_state,
       actions: item?.actions?.length ? item.actions : modelShot?.actions,
       camera_motion:item?.camera_motion || modelShot?.camera_motion,

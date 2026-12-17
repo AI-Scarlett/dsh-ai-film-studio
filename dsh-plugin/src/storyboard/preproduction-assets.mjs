@@ -62,9 +62,21 @@ function imageTasks(shots,assets,meta,issue) {
       const key = assetId(asset) || `${kind}_${index+1}`
       const name = str(asset.name || asset.display_name) || key
       const details = kind === 'character' ? [asset.appearance,asset.hair,asset.wardrobe] : kind === 'scene' ? [asset.layout,asset.fixed_objects,asset.lighting_tag] : [asset.physical_material,asset.material,asset.dimensions,asset.state_delta]
-      const anchors = [...parts(asset.visual_anchors || asset.anchors),...details.flatMap(parts)]
+      const anchors = asset.visual_specs?.[0]?.profile?[]:[...parts(asset.visual_anchors || asset.anchors),...details.flatMap(parts)]
       const base = compileImagePrompt({...asset,kind,asset_id:key,anchors,visual_anchors:anchors,style:asset.style || options.toneStyle},options)
       add({...base,asset_id:key,name})
+      const variants=new Map()
+      for(const shot of shots) {
+        const current=shot.visual_specs?.find(r=>r.profile && r.kind===group && r.name===name)
+        if(!current || current.zh===asset.visual_specs?.[0]?.zh) continue
+        if(!variants.has(current.zh)) variants.set(current.zh,{current,shot,ids:[]})
+        variants.get(current.zh).ids.push(shot.shot_id)
+      }
+      for(const {current,shot,ids} of variants.values()) {
+        const variantId=`${key}_${shot.timeline_id}`
+        const change=compileImagePrompt({kind,asset_id:variantId,prompt:current.zh,prompt_en:current.en,reference_asset_ids:[key],status:base.status==='blocked'?'rejected':'draft'},{...options,world_defaults:shot.world_defaults})
+        add({...change,asset_id:key,variant_id:variantId,shot_ids:ids,name:`${name} · ${shot.story_date} ${shot.season}`})
+      }
       for (const [n,variant] of variantsFor(asset,kind,shots).entries()) {
         const variantId = `${key}_variant_${n+1}`
         const description = `以${name}主参考图为基准，仅改变以下可见状态：${variant.delta}；保持其余${kind === 'character' ? '面部身份与身体比例' : kind === 'scene' ? '空间拓扑与固定陈设' : '造型、尺寸和材质'}一致`
@@ -76,7 +88,7 @@ function imageTasks(shots,assets,meta,issue) {
   for (const [i,shot] of shots.entries()) {
     const key = shotId(shot,i)
     const frame = (kind,boundary,state,at) => {
-      const item = compileBoundaryFrame({...shot,shot_id:key},boundary,{...options,state})
+      const item = compileBoundaryFrame({...shot,shot_id:key},boundary,{...options,world_defaults:shot.story_date?shot.world_defaults:options.world_defaults,state})
       add({...item,kind,name:key,at_sec:at})
     }
     frame('start','start',shot.start_state,0)
@@ -127,11 +139,11 @@ function soundtrack(shots,assets,meta,issue) {
   const musicModel = str(meta.music_model) || '通用'
   const voices = new Map()
   const cast = array(assets.characters)
-  function voiceFor(name,profile,shotKey) {
+  function voiceFor(name,profile,shotKey,resolvedVoice) {
     const person = cast.find(row=>assetId(row)===id(name) || row.name===name)
     const speaker = str(person?.name) || name
-    const key = assetId(person || {}) || speaker || `${shotKey}_未标注`
-    const source = person?.voice_profile || {}
+    const key = (assetId(person || {}) || speaker || `${shotKey}_未标注`) + (resolvedVoice && resolvedVoice!==person?.voice_profile?.timbre?`:${resolvedVoice}`:'')
+    const source = resolvedVoice?{timbre:resolvedVoice}:person?.voice_profile || {}
     const timbre = join([str(source) || source.timbre || str(profile) || profile?.timbre, source.pitch || profile?.pitch,source.accent || profile?.accent])
     const previous = voices.get(key)
     if (previous) {
@@ -161,7 +173,8 @@ function soundtrack(shots,assets,meta,issue) {
       const speaker = resolve(row.speaker)
       if (!speaker) issue('UNKNOWN_SPEAKER','需确认台词说话人；不自动指定演员',key,undefined,'blocker')
       const profile = row.profile || (rows.length === 1 || resolve(shot.dialogue_speaker) === speaker ? shot.voice_profile : null)
-      const voice = voiceFor(speaker,profile,key)
+      const resolved=shot.visual_specs?.find(r=>r.kind==='characters' && r.name===speaker)?.voice
+      const voice = voiceFor(speaker,profile,key,resolved)
       const rate = row.rate || shot.speech_rate || voice.rate || 'normal'
       const tone = row.tone || shot.speech_tone || shot.tone || shot.emotion
       const timing = estimateDialogueTiming(row.line,{tone,rate,speaker,isOS:row.mode === 'voice_over'})

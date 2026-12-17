@@ -15,12 +15,12 @@ export function validBible() {
         { id: "CHAR_001", name: "林晚", voice_profile: { timbre: "冷静" } },
         { id: "CHAR_002", name: "周沉", voice_profile: { timbre: "低沉" } },
         { id: "CHAR_003", name: "老陈", voice_profile: { timbre: "沙哑" } },
-      ],
+      ].map((a,i)=>({...a,visual_lock:`【人物锁】${a.name}｜${30+i}岁｜170cm｜挺直瘦削｜长脸浓眉｜黑短发｜灰衣｜Actor ${30+i}, 170cm, thin upright, long face thick brows, short black hair, grey shirt`})),
       core_scenes: [
-        { id: "SCENE_01", name: "老茶馆室内" },
-        { id: "SCENE_02", name: "雨夜巷口" },
+        { id: "SCENE_01", name: "老茶馆室内",visual_lock:'【场景锁】老茶馆室内｜8×5×3m｜朝南｜木桌｜Tea room 8×5×3m, south facing, wood table' },
+        { id: "SCENE_02", name: "雨夜巷口",visual_lock:'【场景锁】雨夜巷口｜20×3m｜东西向｜石阶｜Rainy alley 20×3m, east-west, stone steps' },
       ],
-      core_props: [{ id: "PROP_001", name: "铜壶", physical_material: "黄铜" }],
+      core_props: [{ id: "PROP_001", name: "铜壶", physical_material: "黄铜",visual_lock:'【道具锁】铜壶｜20×15cm｜暗金色｜黄铜｜圆腹｜Dark gold brass kettle, round, 20×15cm' }],
     },
     five_act_narrative: {
       act_1_setup: `${pad}暴雨敲打老茶馆木窗，林晚推开木门，将湿透的黑伞靠在门框边，鞋底在青石板留下水痕。她抖落袖口雨水，穿过两排空木桌停在柜台前，目光扫过墙上泛黄的旧钟与半掩的后厨门，随后稳稳停在擦拭茶杯的老陈脸上。室内只有水壶咕嘟轻响与门外急促雨声交织，空气紧绷得几乎凝固。「账本呢？」`,
