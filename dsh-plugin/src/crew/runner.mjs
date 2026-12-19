@@ -6,10 +6,11 @@
  * status PARSE_ERROR so the UI can show what the model actually said instead of
  * losing the work.
  */
-import { setTimeout as delay } from "node:timers/promises"
-import { sourceKey, dependencies, currentRoles, scopedProject, batchScope, coverageIssues, shotLists, shotId, reviewFields, digest } from "./workflow.mjs"
+import { sourceKey, dependencies, currentRoles, autoDraftReadiness, scopedProject, batchScope, coverageIssues, shotLists, shotId, reviewFields, digest, performanceTargets } from "./workflow.mjs"
 import { createHash, randomUUID } from "node:crypto"
 import { spatialFindings } from './spatial.mjs'
+import {runSceneBatches} from '../production/schedule.mjs'
+import { unwrapDelivery,mergeSceneDraft } from './judgement.mjs'
 import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
 import { normalizeSelection } from "../ai.mjs"
 import { parseDurationInteger } from "../storyboard/timing.mjs"
@@ -78,19 +79,71 @@ function hasEntityScope(scope = {}) {
   })
 }
 
+// Hash the projected model input using sorted object keys, retaining array order
+// (picture and dialogue order is significant). Remove only delivery-wide version
+// counters. A referenced physical asset's own identity/version stays in the key.
+function ordered(value){
+  if(Array.isArray(value))return value.map(ordered)
+  if(!value || typeof value!=='object')return value
+  return Object.fromEntries(Object.keys(value).sort().map(k=>[k,ordered(value[k])]))
+}
+function assetStamps(assets,context){
+  const stamps=[]
+  const key=a=>a?.asset_id || a?.character_id || a?.scene_id || a?.prop_id || a?.id
+  for(const k of ['characters','props','scenes','uploads']){
+    const refs=new Set((context.assets?.[k] || []).map(key).filter(Boolean))
+    for(const a of assets?.[k] || [])if(refs.has(key(a))){
+      const v=[a.asset_version,a.reference_version,a.version,a.sha256,a.fingerprint]
+      if(v.some(x=>x!=null))stamps.push([k,key(a),...v])
+    }
+  }
+  return stamps.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)))
+}
+
+// Keep this computation identical to the single-shot projection in roles.mjs.
+// In particular a final prompt is an input only to 12, never to 05/06/10/11.
+export function projectedInputs(scoped,permitted,role,system,selection,inputBase){
+  const hashes=Object.create(null), sizes=new Map()
+  const global=digest([system,ordered(selection),inputBase])
+  const finalText=new Map((role.id==='12'?scoped.final_segments||[]:[]).map(s=>[shotId(s)||s.clip_id,s.compiled_prompt]))
+  for(const shot of scoped.shots){
+    const id=shotId(shot)
+    const slice=batchScope(scoped,permitted,[shot])
+    const local={...slice.project,crew_batch:{role_id:role.id,shot_ids:[id]}}
+    const context=buildCrewContext(role,local,{outputs:slice.outputs})
+    const neutral=Object.fromEntries(Object.entries(slice.outputs).map(([k,v])=>[k,{...v,version:0}]))
+    const prompt=buildCrewPrompt(role,{project:local,outputs:neutral,input:'',context:{...context,context:ordered(context.context)}})
+    sizes.set(id,Buffer.byteLength(prompt))
+    const evidence=assetStamps(local.assets,context.context)
+    // 12 explicitly compares this clip to its predecessor. A change of
+    // predecessor text invalidates that comparison only, not the whole film.
+    hashes[id]=digest([global,prompt,evidence,ordered(shot.performance_targets),finalText.get(shotId(local.previous_shot))])
+  }
+  return {hashes,sizes}
+}
+
+function reviewReusable(review,segment,prevId){
+  const compared=review?.context_compared || [],text=segment?.compiled_prompt
+  if(!text || review?.verdict!=='APPROVED' || !Array.isArray(compared) || !compared.includes(shotId(review)) || prevId && !compared.includes(prevId))return false
+  if(review.issues?.some(t=>['A','B','blocker','error'].includes(t?.severity)) || review.rework_tasks?.some(t=>t?.status!=='RESOLVED'))return false
+  if(review.prompt_fingerprint)return review.prompt_fingerprint===segment.prompt_fingerprint
+  return review.final_prompt===text || review.compiled_prompt===text || typeof review.prompt_quote==='string' && review.prompt_quote.trim().length>=8 && text.includes(review.prompt_quote.trim())
+}
+
 function mergeBatchData(merged, part, key, targetIds = null) {
   const result = merged || {}
   const identity = (item, index) => item?.shot_id ? JSON.stringify([item.shot_id,item.character_id,item.asset_id,item.issue_id]) : String( item?.scene_block_id || item?.character_id || item?.asset_id || item?.relation_id || item?.id || item?.name || index)
   for (const [field, value] of Object.entries(part || {})) {
+    if (['__proto__','prototype','constructor','human_decision','field_decisions','partial_delivery','gate_reason','audit_status'].includes(field) || field.startsWith('production_constraint_')) continue
     if (field === "status" && value === "REVISION_REQUIRED") result.status = value
     if (!Array.isArray(value)) {
       if (result[field] === undefined || (field === "summary" && !result[field])) result[field] = structuredClone(value)
       continue
     }
     const target = Array.isArray(result[field]) ? result[field] : (result[field] = [])
-    const seen = new Set(target.map(identity))
+    const seen = new Set(target.map((item,index)=>field===key ? identity(item,index) : digest(item)))
     for (const [index, item] of value.entries()) {
-      const keyId = identity(item, index)
+      const keyId = field===key ? identity(item,index) : digest(item)
       if (targetIds && field === key && !targetIds.has(shotId(item))) continue
       if (!seen.has(keyId)) { target.push(structuredClone(item)); seen.add(keyId) }
     }
@@ -98,13 +151,145 @@ function mergeBatchData(merged, part, key, targetIds = null) {
   return result
 }
 
+// Budget per delivered unit, not per reference card. The configured limits can
+// only narrow our local ceilings. Model tokens and UTF-8 bytes are not equivalent.
+const outputCost={'04':1050,'05':640,'06':550,'10':550,'11':740,'12':620}
+function limits(project){
+  const opts=project.storyboard_settings || {}
+  const clamp=(v,max)=>Number.isSafeInteger(v)&&v>0 ? Math.min(v,max):max
+  return {bytes:clamp(opts.crewBatchBytes,92000),tokens:clamp(opts.crewOutputTokens,8192)}
+}
+function targetTokens(row,roleId,characters){
+  const units=roleId==='06'?Math.max(1,(row.performance_targets || performanceTargets(row,null,characters)).required.length):1
+  const interaction=Boolean(row.handoff || row.spatial_lock?.door || /递给|接过|开门|关门|门缝|拥抱|牵手|搀扶|穿鞋|亲吻|交接|hand.over|embrace/iu.test(row.action || row.image_description || ''))
+  return (outputCost[roleId] || 768)*units+(interaction?320:0)+(row.dialogue?110:0)
+}
+
+// A cap, not a fixed size. Preserve legacy manual batches and formal checks.
+export function crewBatches(shots, roleId, project={}) {
+  const segments=new Map((Array.isArray(project.final_segments)?project.final_segments:[]).map(s=>[shotId(s)||s.clip_id,s]))
+  const auto=project.auto_draft===true
+  const cap=auto ? ({'04':7,'05':10,'06':9,'10':10,'11':9,'12':10})[roleId] || 8 : 8
+  const budget=limits(project), order=new Map((project.shot_order || []).map((id,i)=>[id,i]))
+  const result=[]
+  let batch=[],weight=0,totalBytes=0,output=640
+  for (const row of shots) {
+    const bytes=project.crew_input_sizes?.get(shotId(row)) ?? Buffer.byteLength(JSON.stringify([row,roleId==='12'?segments.get(shotId(row)):null]))
+    const people=Math.max(row.character_ids?.length||0,row.subjects?.length||0)
+    const action=String(row.action || row.image_description || '')
+    const physical=Boolean(row.handoff || row.spatial_lock?.door || /递给|接过|开门|关门|门缝|拥抱|牵手|搀扶|穿鞋|亲吻|交接|hand.over|embrace/iu.test(action))
+    const cost=Math.max(1,Math.ceil(bytes/2600),physical?4:0,people>2?3:people>1?2:0,row.dialogue?2:0)
+    const prev=batch.at(-1),tokens=auto?targetTokens(row,roleId,project.characters):0
+    const split=auto ? totalBytes+bytes>budget.bytes || output+tokens>budget.tokens ||
+        (prev?.scene_id && row.scene_id && prev.scene_id!==row.scene_id) ||
+        (prev && order.size && order.get(shotId(row))!==order.get(shotId(prev))+1) : weight+cost>8
+    if(batch.length && (batch.length>=cap || split)) {result.push(batch);batch=[];weight=0;totalBytes=0;output=640}
+    batch.push(row);weight+=cost;totalBytes+=bytes;output+=tokens
+  }
+  if(batch.length)result.push(batch)
+  return result
+}
+
+// Retry only a failed subtree; never retry a financial, authorization or
+// accounting failure. Manual network failures retain resumable partial output.
+const doNotRetry=error=>error?.recoveryStop===true || /BUDGET|TOKENIZER|TOKEN_USAGE|COST|PRICING|QUOTA|AUTH|PERMISSION|FORBIDDEN|USAGE_STORE|INSUFFICIENT|BILLING|RATE_LIMIT|API_KEY|UNAVAILABLE|NO_MODEL|SCHEMA_UNSUPPORTED/iu.test(error?.code || '') || [401,402,403,429].includes(error?.status)
+const shrinks=error=>['LLM_BAD_JSON','LLM_EMPTY','LLM_TIMEOUT','LLM_ABORTED','CONTEXT_INCOMPLETE','CONTEXT_BLOCKED','CONTEXT_LENGTH_EXCEEDED','LLM_CONTEXT_LENGTH','MISSING_BATCH_ROWS','ETIMEDOUT','LLM_TRUNCATED'].includes(error?.code) || error?.name==='TimeoutError' || [408,413,504].includes(error?.status)
+function upstreamError(missing,issues) {
+  const details={missing,issues,responsible_agent:issues[0]?.responsible_agent || missing[0]}
+  return Object.assign(new LlmBridgeError('自动草稿缺少有效上游：'+missing.join('、'), 'UPSTREAM_BLOCKED',details),details)
+}
+
+// Loose parsing of an incomplete envelope may silently salvage one child
+// object. For automatic jobs reject the entire damaged payload before coverage
+// checks; legacy manual paths keep the original tolerant parser.
+export function parseAutoDelivery(raw,role) {
+  const text=String(raw ?? '').trim()
+  const candidate=text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu)?.[1] || text
+  if(!/[\[{]/u.test(candidate))parseJsonLoose(candidate) // preserve provider errors
+  let data
+  try {data=JSON.parse(candidate)}catch{throw new LlmBridgeError('自动交付 JSON 外层损坏，未采用内部片段','LLM_BAD_JSON')}
+  if(!data || Array.isArray(data) || typeof data!=='object')throw new LlmBridgeError('自动交付须为唯一 JSON 对象','LLM_BAD_JSON')
+  const field=shotLists[role.id]
+  if(field && !Array.isArray(data[field]) && !Array.isArray(data[role.output]?.[field]))throw new LlmBridgeError(`自动交付缺少顶层数组 ${field}`,'LLM_BAD_JSON')
+  return data
+}
+
+function pendingCast(shot,merged){
+  const saved=new Set((merged?.shot_performances || []).filter(r=>shotId(r)===shotId(shot)).map(r=>r.character_id))
+  return shot.performance_targets.required.filter(id=>!saved.has(id))
+}
+
+// Validate each requested person independently. A retry cannot replace a row
+// already accepted for this shot, nor insert a performer not in the manifest.
+function collectCast(shot,delivered,merged){
+  const requested=pendingCast(shot,merged),accepted=[],errors=[]
+  if(!shot.performance_targets.required.length){
+    if(delivered.length!==1 || delivered[0].character_id)return {accepted,errors:['空镜须交一条无人物的动作记录']}
+    const problems=draftShotIssues('06',delivered,{character_ids:[]})
+    return {accepted:problems.length?[]:delivered,errors:problems}
+  }
+  for(const id of requested){
+    const rows=delivered.filter(r=>r.character_id===id)
+    if(rows.length!==1){errors.push(`${rows.length?'重复':'缺'}表演 ${id}`);continue}
+    const problems=draftShotIssues('06',rows,{character_ids:[id]})
+    if(problems.length)errors.push(`${id} ${problems.join('、')}`)
+    else accepted.push(rows[0])
+  }
+  return {accepted,errors}
+}
+
+function draftShotIssues(id,rows,shot) {
+  const required={
+    '04':['action','duration_sec','narrative_purpose','shot_size_intent','spatial_lock'],
+    '05':['focal_length','aperture','camera_height','camera_angle','composition','camera_motion','framing_must_include'],
+    '06':['start_pose','end_pose','micro_timeline'],
+    '10':['task_type','prompt','target_model','aspect_ratio'],
+    '11':['action_sequence','camera_intent','duration_sec'],
+    '12':['verdict','context_compared'],
+  }
+  const errors=[]
+  const nonempty=v=>typeof v==='string'?v.trim().length>0:v && typeof v==='object'?Object.keys(v).length>0:Boolean(v)
+  for(const row of rows){
+    for(const k of required[id] || [])if(!nonempty(row[k]))errors.push(`缺 ${k}`)
+    if(id==='05' && !nonempty(row.camera_motion?.primary))errors.push('缺主运镜')
+    if(id==='06' && /[/、，,]/u.test(row.character_id || ''))errors.push('人物须单独交付')
+    if(id==='10' && !Array.isArray(row.reference_slots))errors.push('缺参考清单')
+    if(id==='11' && !Array.isArray(row.asset_refs))errors.push('缺资产清单')
+    if(['04','11'].includes(id)) {
+      const before=shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue ?? ''
+      const after=row.dialogue?.line ?? row.dialogue?.text ?? row.dialogue ?? ''
+      if(before!==after)errors.push('原句发生改变')
+      if(shot.scene_id && row.scene_id!==shot.scene_id)errors.push('场景不符')
+      if(shot.beat_id && row.beat_id!==shot.beat_id)errors.push('节拍不符')
+      const duration=shot.duration_sec ?? shot.duration_seconds
+      if(duration && Number(row.duration_sec)!==Number(duration))errors.push('时长与镜头计划不符')
+    }
+    if(id==='12' && (!['APPROVED','REVISION_REQUIRED'].includes(row.verdict) || !row.context_compared?.includes?.(shotId(shot))))errors.push('缺本镜审核结论')
+  }
+  if(id==='06')for(const name of Array.isArray(shot.character_ids)?shot.character_ids:[]) {
+    if(!rows.some(r=>r.character_id===name))errors.push(`缺表演 ${name}`)
+  }
+  return [...new Set(errors)]
+}
+
+// A scoped edit replaces complete rows by shot ID. A prior record may contain
+// a provider's wrapped output. Never carry prior audits or approvals forward.
+function composePatch(role,prior,newData,selected,ordered) {
+  const key=shotLists[role.id], previous=unwrapDelivery(role,prior.data)
+  const merged={...previous,...newData}
+  for(const k of Object.keys(merged))if(k.startsWith('production_constraint_') || ['audit_status','gate_reason','partial_delivery','human_decision','field_decisions'].includes(k))delete merged[k]
+  const keep=row=>!selected.has(shotId(row))
+  merged[key]=[...previous[key].filter(keep),...newData[key]].sort((a,b)=>ordered.get(shotId(a))-ordered.get(shotId(b)))
+  for (const name of ['issues','rework_tasks','open_questions','unresolved_issues','findings']) {
+    if(!Array.isArray(previous[name]))continue
+    merged[name]=[...new Map([...previous[name].filter(keep),...(Array.isArray(newData[name])?newData[name]:[])].map(row=>[digest(row),row])).values()]
+  }
+  return merged
+}
+
 function summaryOf(role, data, raw) {
   if (data && typeof data === "object") {
-    const issues = Array.isArray(data.issues)
-      ? data.issues
-      : Array.isArray(data.rework_tasks)
-        ? data.rework_tasks
-        : Array.isArray(data.findings) ? data.findings : []
+    const issues = [data.issues,data.rework_tasks,data.findings,data.unresolved_issues,data.production_constraint_findings].filter(Array.isArray).flat()
     if (data.status === "REVISION_REQUIRED") {
       return issues.length > 0
         ? `审核未通过：有 ${issues.length} 条具体问题需要修改，修改后再送审。`
@@ -123,7 +308,7 @@ function summaryOf(role, data, raw) {
 /**
  * @param {object} options `{ bridge, store, roleId, project, model, input, signal }`.
  */
-export async function runCrewRole({ bridge, store, roleId, project, model, input = "", signal, auditStore = null, enforceUpstream = true, skip_upstream_reason = "", context_scope = {} } = {}) {
+export async function runCrewRole({ bridge, store, roleId, project, model, input = "", inputBase=input, forceRegenerate=false, signal, auditStore = null, enforceUpstream = true, skip_upstream_reason = "", context_scope = {},autoDraft=false } = {}) {
   const role = findRole(roleId)
   if (!project || typeof project !== "object") {
     throw new LlmBridgeError("缺少项目快照；先选择项目再运行岗位", "BAD_REQUEST")
@@ -135,9 +320,17 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const outputs = store.snapshot(projectId)
   const prior = outputs[role.id]
   const skip = String(skip_upstream_reason || "").trim()
-  const formal = enforceUpstream && !skip
+  if(autoDraft && !skip)throw new LlmBridgeError('自动草稿须明确 skip_upstream_reason','BAD_REQUEST')
+  project={...project,auto_draft:autoDraft===true}
+  const formal = enforceUpstream && !skip && !autoDraft
   if (formal && hasEntityScope(context_scope)) throw new LlmBridgeError("指定实体范围只生成草稿，避免把局部上下文误标为全项目正式交付；请提供 skip_upstream_reason 明确按草稿运行", "CONTEXT_SCOPE_REVIEW_ONLY")
   const ready = currentRoles(project,outputs)
+  if(autoDraft) {
+    const state=autoDraftReadiness(project,outputs)
+    const invalid=role.upstream.filter(id=>!state.ready.has(id))
+    if(invalid.length)throw upstreamError(invalid,invalid.flatMap(id=>state.problems[id] || []))
+  }
+  if(!formal && prior?.mode==='formal' && ['APPROVED','LOCKED'].includes(prior.status)) throw new LlmBridgeError('草稿不可覆盖已批准或锁定的正式交付','ROLE_LOCKED')
   const missing = role.upstream.filter(id => !ready.has(id))
   const absent = missing.filter(id=>!outputs[id])
   if (formal && absent.length) throw new LlmBridgeError("上游岗位未运行："+absent.join("、"), "UPSTREAM_BLOCKED")
@@ -151,18 +344,18 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const trace=event=>store.recordCrewEvent?.(projectId,role.id,{...observation,...event})
   // Record bridge invocations, not hypothetical provider/network attempts. A
   // cache hit, input rejection or skipped review creates no synthetic calls.
-  const observed=async(kind,args,batch,attempt=1)=>{
+  const observed=async(kind,args,batch,attempt=1,shot_ids=[])=>{
     signal?.throwIfAborted()
     const method=kind==='generation'?'complete':'completeJson'
     if (typeof bridge[method]!=='function') throw new LlmBridgeError('岗位模型接口不可用','LLM_UNAVAILABLE')
-    const event={kind,batch,attempt,input_hash:digest([args.system,args.prompt]),started_at:new Date().toISOString()}
+    const event={kind,batch,attempt,shot_ids,input_hash:digest([args.system,args.prompt]),started_at:new Date().toISOString()}
     const start=Date.now()
     try {
-      const raw=await bridge[method](args)
+      const raw=await bridge[method]({...args,role_id:role.id,retries:attempt-1})
       event.output_hash=digest(raw)
       let result=raw
       if (kind==='generation') {
-        try { result={raw,data:parseJsonLoose(raw)} }
+        try { result={raw,data:autoDraft?parseAutoDelivery(raw,role):parseJsonLoose(raw)} }
         catch(error) {error.rawOutput=raw;throw error}
       }
       event.status='returned'
@@ -175,6 +368,10 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   }
   const permitted = Object.fromEntries(role.upstream.filter(id => outputs[id]).map(id => [id,outputs[id]]))
   const scoped = scopedProject(project,permitted)
+  if(autoDraft){
+    scoped.shot_order=scoped.shots.map(shotId)
+    if(role.id!=='12')delete scoped.final_segments
+  }
   if(formal) for(const id of role.upstream) {
     const invalid=spatialFindings(id,outputs[id].data,scoped.shots,outputs)
     if(invalid.length) throw new LlmBridgeError(`上游 ${id} 需补齐空间交付：${invalid.slice(0,5).map(f=>f.message).join('；')}`,'UPSTREAM_BLOCKED')
@@ -187,30 +384,59 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (!target && locked.length && prior.source_key === key) throw new LlmBridgeError("有锁定字段，请先退回指定字段或解除锁定","FIELD_LOCKED")
   if (target && (!reviewFields(prior.data).includes(target) || locked.includes(target))) throw new LlmBridgeError("修订目标不可写","FIELD_LOCKED")
   const targetRow = target ? prior.data[target.split(".")[0]]?.[target.split(".")[1]] : null
-  if (formal && shotLists[role.id] && !scoped.shots.length) throw new LlmBridgeError("须先完成镜头拆解","CONTEXT_BLOCKED")
+  const castRun=autoDraft && role.id==='06'
+  if ((formal || autoDraft) && shotLists[role.id] && !scoped.shots.length) throw new LlmBridgeError("须先完成镜头拆解","CONTEXT_BLOCKED",{missing:['shots'],responsible_agent:'00'})
   if (role.id !== "04" && shotLists[role.id] && outputs["04"]?.data?.shots?.length) {
-    scoped.shots = scoped.shots.map(s => ({...s,...outputs["04"].data.shots.find(row => shotId(row) === shotId(s))}))
+    const directors=new Map(outputs['04'].data.shots.map(row=>[shotId(row),row]))
+    scoped.shots = scoped.shots.map(s => {
+      const director=directors.get(shotId(s)),row={...s,...director}
+      if(autoDraft)for(const field of ['oii','reading_evidence','dialogue','dialogue_mode','dialogue_speaker','dialogue_character_id','dialogue_ids','script_anchor','source_location','source_shot_id']){
+        if(s[field]!==undefined)row[field]=s[field]
+      }
+      if(castRun){
+        const targets=performanceTargets(s,director,[...(project.characters || []),...(outputs['03']?.data?.characters || [])])
+        row.performance_targets=targets
+        row.character_ids=targets.required
+      }
+      return row
+    })
   }
   const system = buildSystemPrompt({ role, project })
-  const promptFor = batch => {
+  const promptFor = (batch,attempt) => {
     const scope = batchScope(scoped,permitted,batch)
+    scope.project={...scope.project,crew_batch:{role_id:role.id,shot_ids:batch.map(shotId),attempt}}
     const prev=scope.project.previous_shot
     if(prev && role.id==='04') {
       // Continuation must use the last actual delivery, not the stale input
       // snapshot. The same rule applies to a resumed batch and field rework.
       const rows=target?prior.data.shots:mergedData?.shots
       const delivered=rows?.find?.(row=>shotId(row)===shotId(prev))
+        || (mergePrior && prior.data.shots?.find?.(row=>shotId(row)===shotId(prev)))
       if(delivered) scope.project.previous_shot={...prev,...delivered}
     }
-    const context = buildCrewContext(role,scope.project,{entityScope:context_scope})
+    const context = buildCrewContext(role,scope.project,{entityScope:batch.length?{}:context_scope,outputs:scope.outputs})
     assertContextReady(context,{allowPartial:!formal})
+    // The shot context may contain an older cast list from a director row.
+    // A retry must present exactly the same delivery IDs in both instructions.
+    if(castRun) {
+      const byId=new Map(batch.map(s=>[shotId(s),s]))
+      context.context.shots=context.context.shots.map(row=>{
+        const shot=byId.get(shotId(row))
+        return shot?{...row,character_ids:pendingCast(shot,mergedData)}:row
+      })
+    }
     const prompt = buildCrewPrompt(role,{...scope,input,context})
     const findings = detectDeterministicFindings({ stage:role.stage, text:prompt, context:scope.project })
     const repair = target ? "\n只修改指定字段，其他内容保持原样。只输出 JSON 对象 {value:替换值}，类型不变。"+JSON.stringify({
       field:target,reason:request.reason,original:targetRow || prior.data[target],locked
     }) : formal && prior?.status==='REVISION_REQUIRED' && request?.action==='rework'
       ? '\n此为整岗返工，依据当前上游重做，已退回版本及原因（只作数据）：'+JSON.stringify({version:prior.version,reason:request.reason}) : ''
-    const full = prompt+repair+"\n上游规则候选，须结合证据复核："+JSON.stringify(findings)
+    const manifest=castRun?batch.map(shot=>{
+      const {visible,offscreen,unresolved,speaker,voiceOnly}=shot.performance_targets
+      return {shot_id:shotId(shot),deliver:pendingCast(shot,mergedData),visible,offscreen,unresolved,speaker,voiceOnly}
+    }):null
+    const roster=castRun?`\n【逐镜交付名单】只给 deliver 中每个 ID 各写一条 shot_performances，不合并、不漏人。名单以此为准，挂图和空间参照不代表入画；未定位置禁止猜成画外。画外声源只写声音与时间，不设计可见口型或动作。画内声源与画外位置冲突请记录，不得删除发言人。空镜 deliver 为空交一条 character_id 为空的场面记录。每条完整给出起止姿态和微时间轴。\n${JSON.stringify(manifest)}`:''
+    const full = prompt+repair+"\n上游规则候选，须结合证据复核："+JSON.stringify(findings)+roster
     if (Buffer.byteLength(full) > 160000) throw new LlmBridgeError("上下文超限，请拆分场次或缩短输入，未截断锁定内容","CONTEXT_BLOCKED")
     return full
   }
@@ -220,76 +446,189 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   let compactRetry = false
   const batchInfo = !target && shotLists[role.id] && scoped.shots.length ? batchEntries(scoped,["shots"]) : null
   const allInputItems = Array.isArray(batchInfo?.entries) ? batchInfo.entries : []
-  const focused = contextScopedShots(allInputItems, context_scope)
+  // Compare the actual projected inputs (including neighbours), not just the
+  // upstream version counter. Only automatic drafts may inherit unchanged rows.
+  const {hashes:inputHashes,sizes}=autoDraft && batchInfo?projectedInputs(scoped,permitted,role,system,selection,inputBase):{hashes:{}}
+  const rowKey=shotLists[role.id]
+  const finalDigest=role.id==='12'?digest(project.final_segments):null
+  const completeRows=new Set(Array.isArray(prior?.data?.[rowKey])?prior.data[rowKey].map(shotId):[])
+  const canCompare=!forceRegenerate && autoDraft && batchInfo && role.id!=='04' && prior?.auto_draft && prior.mode==='draft' && !prior.scope_partial && prior.source_key===key && prior.generation_status==='completed' &&
+    (!prior.project_id || prior.project_id===projectId) && !prior.human_decision && !prior.parse_error && !prior.data?.partial_delivery &&
+    !['ARCHIVED','PARSE_ERROR','REJECTED','LOCKED','APPROVED'].includes(prior.status) && prior.audit_status!=='blocked' &&
+    completeRows.size===allInputItems.length && allInputItems.every(s=>completeRows.has(shotId(s))) &&
+    allInputItems.every(s=>inputHashes[shotId(s)] && prior.shot_inputs?.[shotId(s)])
+  const changed=new Set(canCompare?allInputItems.filter(s=>inputHashes[shotId(s)]!==prior.shot_inputs[shotId(s)]).map(shotId):[])
+  if(canCompare && role.id==='12'){
+    const segments=new Map((project.final_segments||[]).map(s=>[shotId(s)||s.clip_id,s]))
+    const reviews=new Map(prior.data.reviews.map(r=>[shotId(r),r]))
+    for(const [i,s] of allInputItems.entries())if(!reviewReusable(reviews.get(shotId(s)),segments.get(shotId(s)),shotId(allInputItems[i-1])))changed.add(shotId(s))
+  }
+  const depsChanged=digest(prior?.dependencies)!==digest(upstream)
+  const incremental=canCompare && (depsChanged || hasEntityScope(context_scope) || role.id==='12')
+  const requestedScope=incremental && changed.size ? {...context_scope,shot_ids:[...new Set([context_scope.shot_ids || [],...changed].flat())]}:context_scope
+  const focused = contextScopedShots(allInputItems, requestedScope)
   if (batchInfo && focused.active && !focused.shots.length) throw new LlmBridgeError("context_scope 没有匹配到当前项目中的目标镜头、场景、节拍或资产", "CONTEXT_SCOPE_NOT_FOUND")
   const inputItems = focused.shots
-  const inputIds = inputItems.map((item, index) => String(item?.shot_id || item?.asset_id || item?.character_id || item?.id || item?.name || `index:${index}`))
-  const batchFingerprint = createHash("sha256").update(JSON.stringify({ schema:5,project:key,role:role.id,selection,input,context_scope,upstream,system,formal,skip,previous:prior?.rework || null,request })).digest("hex")
+  const inputIds = inputItems.map(shotId)
+  if(batchInfo && (new Set(allInputItems.map(shotId)).size!==allInputItems.length || allInputItems.some(s=>!shotId(s))))throw new LlmBridgeError('镜号重复或缺失，无法建立分批映射','CONTEXT_BLOCKED')
+  if(batchInfo && focused.active){
+    const requested=['shot_ids','shotIds','shots'].flatMap(k=>context_scope[k] || []).map(id=>String(id).replace(/^@/,''))
+    const missingIds=requested.filter(id=>!inputIds.includes(id))
+    if(missingIds.length)throw new LlmBridgeError('context_scope 包含不存在的镜头：'+missingIds.join('、'),'CONTEXT_SCOPE_NOT_FOUND',{missing:missingIds,responsible_agent:role.id})
+  }
+  const reuse=Boolean(incremental && !changed.size && !focused.active && depsChanged && prior.status==='DRAFT' && !prior.coverage_issues?.length && !prior.missing?.length && !prior.error_code && input===inputBase)
+  const items=reuse?[]:inputItems
+  const batches=batchInfo ? crewBatches(items,role.id,{...project,crew_input_sizes:sizes,shot_order:scoped.shot_order}) : [items]
+  const selectedIds=new Set(reuse?[]:inputIds)
+  const shotOrder=new Map(scoped.shots.map((s,i)=>[shotId(s),i]))
+  const partialScope=focused.active && selectedIds.size<shotOrder.size
+  const previousRows=partialScope && prior?.data ? unwrapDelivery(role,prior.data)?.[rowKey] : null
+  const mergePrior=partialScope && Array.isArray(previousRows) && prior?.mode==='draft' && prior.source_key===key &&
+    prior.generation_status==='completed' && (!depsChanged || canCompare) && previousRows.every(row=>shotOrder.has(shotId(row)))
+  if(partialScope && prior && !mergePrior)throw new LlmBridgeError('局部补跑无法与已有版本安全合并：请核对来源、依赖和版本后重排','SCOPED_SOURCE_MISMATCH',{responsible_agent:role.id,missing:inputIds})
+  if(!batchInfo && !formal && prior && hasEntityScope(context_scope))throw new LlmBridgeError('非镜头类岗位不能以局部结果覆盖已有交付','SCOPED_SOURCE_MISMATCH')
+  if(mergePrior && rowKey==='reviews' && prior.final_digest!==finalDigest && !canCompare)throw new LlmBridgeError('最终正文已变，不能沿用未重审镜头的旧复审结果','SCOPED_SOURCE_MISMATCH')
+  const batchFingerprint = digest({ schema:autoDraft?8:6,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
+    previous_version:prior?.version ?? 0,request,finalDigest,batches:batches.map(rows=>rows.map(shotId)),targets:digest(items),
+    upstream_data:digest(Object.entries(permitted).map(([id,out])=>[id,out.data])) })
   const checkpoint = batchInfo ? store.loadCheckpoint?.(projectId, role.id, batchFingerprint) : null
-  const initialMerged = checkpoint?.mergedData ? structuredClone(checkpoint.mergedData) : null
-  const resumeBatchIndex = initialMerged ? Number(checkpoint.completed_batches || 0) : 0
-  let batchesCompleted = resumeBatchIndex
-  let mergedData = initialMerged
-  const items = inputItems
-  const batchSize = 8
-  const batches = batchInfo && items.length > batchSize ? Array.from({ length: Math.ceil(items.length / batchSize) }, (_, index) => items.slice(index * batchSize, (index + 1) * batchSize)) : [items]
-  const compactRun = (currentPrompt, label, batch,attempt) => observed('generation',{ project_id:projectId,selection, system: `${system}\n\n【分批交付】只处理本批输入，完整闭合JSON；不得省略本批条目，不输出其他批次内容。`, prompt: currentPrompt, signal, maxTokens: 8192, temperature: 0.15, label },batch,attempt)
-  try {
-    for (const [batchIndex, batch] of batches.entries()) {
-      if (batchIndex < resumeBatchIndex) continue
+  // Checkpoints contain only this generation's new rows. Reconstruct progress
+  // by shot IDs (including successful halves), never by trusting a batch count.
+  const canResume=checkpoint?.fingerprint===batchFingerprint && checkpoint.output_hash===digest(checkpoint.mergedData) &&
+    digest(checkpoint.input_ids)===digest(inputIds) &&
+    Array.isArray(checkpoint.mergedData?.[rowKey]) && checkpoint.mergedData[rowKey].every(s=>selectedIds.has(shotId(s)))
+  let mergedData=canResume?structuredClone(checkpoint.mergedData):null
+  const completed=new Set((mergedData?.[rowKey] || []).map(shotId))
+  if(castRun)for(const item of items)if(pendingCast(item,mergedData).length)completed.delete(shotId(item))
+  const rawBatches=canResume && Array.isArray(checkpoint.raw_batches) ? [...checkpoint.raw_batches] : []
+  const countBatches=()=>batches.filter(rows=>rows.length && rows.every(s=>completed.has(shotId(s)))).length
+  const resumeBatchIndex=countBatches()
+  let batchesCompleted=resumeBatchIndex
+  let failedBatch=null, failureCode=null
+  const errorsByShot=canResume && checkpoint.error_hash===digest(checkpoint.batch_errors) && Array.isArray(checkpoint.batch_errors)?structuredClone(checkpoint.batch_errors):[]
+  function persist() {
+    if (!batchInfo || !mergedData) return
+    batchesCompleted=countBatches()
+    store.saveCheckpoint?.(projectId,role.id,batchFingerprint,{fingerprint:batchFingerprint,output_hash:digest(mergedData),
+      mergedData:structuredClone(mergedData),raw_batches:[...rawBatches],completed_batches:batchesCompleted,total_batches:batches.length,
+      input_ids:inputIds,completed_ids:[...completed],batch_errors:structuredClone(errorsByShot),error_hash:digest(errorsByShot),updated_at:new Date().toISOString()})
+  }
+  const maxAttempts=3
+  const submit=async(batch,number,attempt=1)=>{
+    signal?.throwIfAborted()
+    const ids=batch.map(shotId)
+    const feedback=errorsByShot.filter(x=>x.attempt===attempt-1 && ids.includes(x.shot_id)).slice(0,8)
+    const retry=attempt>1?`\n【本批修复 第${attempt-1}次】仅返回这些目标镜头；已完成的镜头禁止重复。不写额外解释，JSON必须闭合。${feedback.length ? '缺项：'+JSON.stringify(feedback).slice(0,1200) : ''}`:''
+    let part
+    try {
+      const prompt=promptFor(targetRow?.shot_id ? scoped.shots.filter(row=>shotId(row)===shotId(targetRow)) : batch,attempt)+retry+(batchInfo?'\n本批目标镜头：'+ids.join('、'):'')
+      const label=`虚拟剧组 ${role.id} ${role.name}`+(batches.length>1?` · ${number}/${batches.length}`:'')+(retry?` · 仅补 ${ids.join('、') || '当前岗位'}`:'')
+      const units=castRun?batch.reduce((sum,row)=>sum+Math.max(1,pendingCast(row,mergedData).length),0):batch.length
+      const outputBudget=limits(project).tokens
+      const maxTokens=batchInfo?Math.min(outputBudget,Math.max(2048,1024+units*(autoDraft ? (outputCost[role.id] || 768) : 1536))):outputBudget
+      part=await observed('generation',{project_id:projectId,selection,system: `${system}\n\n【分批交付】只处理本批输入，完整闭合JSON；不得省略本批条目，不输出其他批次内容。`,prompt,signal,maxTokens,temperature:0.15,label},number,attempt,ids)
+      raw=String(part.raw)
+      if(!part.data || Array.isArray(part.data) || typeof part.data!=='object')throw new LlmBridgeError('岗位须返回 JSON 对象','LLM_BAD_JSON')
+      if(!target){
+        try {part.data=unwrapDelivery(role,part.data)}
+        catch(error) {throw Object.assign(error,{code:'LLM_BAD_JSON',rawOutput:raw})}
+      }
+    } catch(error) {
       signal?.throwIfAborted()
-      const batchPrompt = promptFor(targetRow?.shot_id ? scoped.shots.filter(row=>shotId(row)===shotId(targetRow)) : batch) + (batchInfo ? "\n本批目标镜头："+batch.map(shotId).join("、") : "")
-      let part
-      try {
-        part = await compactRun(batchPrompt, batches.length > 1 ? `虚拟剧组 ${role.id} ${role.name} · ${batchIndex + 1}/${batches.length}` : `虚拟剧组 ${role.id} ${role.name}`,batchIndex+1)
-      } catch (firstError) {
-        raw = String(firstError?.rawOutput || raw)
-        if (firstError?.code !== "LLM_BAD_JSON") throw firstError
-        compactRetry = true
-        let retryError = firstError
-        for (let retry = 0; retry < 2; retry += 1) {
-          try {
-            await delay(350 * 2 ** retry, undefined, {signal})
-            part = await compactRun(`${batchPrompt}\n\n【本批压缩重试 ${retry + 1}/2】保持所有本批目标项，不得只挑前5条；输出字段可精简但条目必须齐全。`, `虚拟剧组 ${role.id} ${role.name} · 批次修复 ${batchIndex + 1}`,batchIndex+1,retry+2)
-            retryError = null
-            break
-          } catch (error) { raw = String(error?.rawOutput || raw); retryError = error }
-        }
-        if (retryError) throw retryError
+      raw=String(error?.rawOutput || raw)
+      if(error?.rawOutput)rawBatches.push({batch:number,attempt,shot_ids:ids,accepted_ids:[],error:error.code,raw})
+      if(doNotRetry(error))throw error
+      // At most 8→4→2→1 targeted calls per item. Small batches can always
+      // use up to three attempts; limit single-item retries by total depth.
+      const fit=/^CONTEXT_/u.test(error.code || '')
+      if(!shrinks(error) && !(autoDraft && ['LLM_FAILED','LLM_CALL_FAILED','ECONNRESET'].includes(error.code)))throw error
+      if(batch.length>1) {
+        compactRetry=true
+        const pivot=Math.ceil(batch.length/2)
+        for(const half of [batch.slice(0,pivot),batch.slice(pivot)]) await submit(half,number,attempt+1)
+        return
       }
-      raw = part.raw
-      if (!part.data || Array.isArray(part.data) || typeof part.data !== "object") throw new Error("岗位须返回 JSON 对象")
-      if (target) {
-        const value = part.data.value
-        const patched = structuredClone(prior.data)
-        const keys = target.split(".")
-        const field = keys.pop()
-        const parent = keys.reduce((row,key) => row[key],patched)
-        if (value == null || typeof value !== typeof parent[field] || Array.isArray(value) !== Array.isArray(parent[field]) || digest(value) === digest(parent[field])) throw new Error("修订值为空、未改变或类型不匹配")
-        parent[field] = value
-        for (const key of Object.keys(patched)) if (key.startsWith("production_constraint_") || ["gate_reason","audit_status","partial_delivery"].includes(key)) delete patched[key]
-        patched.status = "REVIEW"
-        part.data = patched
-      }
-      if (formal && batchInfo) {
-        const issues = coverageIssues(role.id,part.data,batch).filter(message => !message.endsWith("终审未通过"))
-        if (issues.length) throw new Error(issues.join("、"))
-      }
-      mergedData = batches.length === 1 ? part.data : mergeBatchData(mergedData, part.data, shotLists[role.id], new Set(batch.map(shotId)))
-      batchesCompleted = batchIndex + 1
-      if (batchInfo) store.saveCheckpoint?.(projectId, role.id, batchFingerprint, { mergedData, completed_batches: batchesCompleted, total_batches: batches.length, input_ids: inputIds, updated_at: new Date().toISOString() })
+      if(fit || attempt>=maxAttempts)throw error
+      compactRetry=true
+      return submit(batch,number,attempt+1)
     }
-    data = mergedData
+    if(!batchInfo){
+      rawBatches.push({batch:number,attempt,shot_ids:ids,raw})
+      mergedData=part.data
+      if(target){
+        const value=part.data.value,patched=structuredClone(prior.data)
+        const keys=target.split('.'), field=keys.pop(),parent=keys.reduce((row,k)=>row[k],patched)
+        if(value==null || typeof value!==typeof parent[field] || Array.isArray(value)!==Array.isArray(parent[field]) || digest(value)===digest(parent[field])) throw new Error('修订值为空、未改变或类型不匹配')
+        parent[field]=value
+        for(const k of Object.keys(patched)) if(k.startsWith('production_constraint_') || ['gate_reason','audit_status','partial_delivery'].includes(k))delete patched[k]
+        patched.status='REVIEW';mergedData=patched
+      }
+      batchesCompleted=1
+      return
+    }
+    // Compatibility for a single unscoped legacy draft returned as one row.
+    if(!formal && !autoDraft && !focused.active && items.length===1 && !Array.isArray(part.data[rowKey]) && shotId(part.data)){
+      mergedData=part.data;rawBatches.push({batch:number,attempt,shot_ids:ids,raw});completed.add(ids[0]);batchesCompleted=1;return
+    }
+    const rows=Array.isArray(part.data[rowKey])?part.data[rowKey]:[]
+    const valid=[], pending=[], castRows=[]
+    for(const item of batch) {
+      const sid=shotId(item), delivered=rows.filter(r=>shotId(r)===sid)
+      const unique=new Set(delivered.map(r=>role.id==='06'?r.character_id:role.id==='10'?r.asset_id || r.task_type:'single'))
+      const problems=[]
+      if(castRun){
+        const {accepted,errors}=collectCast(item,delivered,mergedData)
+        castRows.push(...accepted);problems.push(...errors)
+      }
+      else if(!delivered.length || unique.size!==delivered.length)problems.push('缺少或重复镜头 '+sid)
+      else if(formal)problems.push(...coverageIssues(role.id,{[rowKey]:delivered},[item]).filter(s=>!s.endsWith('终审未通过')))
+      else if(autoDraft) problems.push(...draftShotIssues(role.id,delivered,item))
+      if(problems.length){pending.push(item);errorsByShot.push({shot_id:sid,attempt,issues:problems,responsible_agent:role.id});continue}
+      valid.push(sid)
+    }
+    rawBatches.push({batch:number,attempt,shot_ids:ids,accepted_ids:valid,...(castRun?{accepted_people:castRows.map(r=>[shotId(r),r.character_id])}:{}),raw})
+    if(valid.length || castRows.length){
+      mergedData=mergeBatchData(mergedData,castRun?{...part.data,[rowKey]:castRows}:part.data,rowKey,new Set(castRun?ids:valid))
+      for(const sid of valid)completed.add(sid)
+      mergedData[rowKey].sort((a,b)=>shotOrder.get(shotId(a))-shotOrder.get(shotId(b)))
+      persist()
+    }
+    if(pending.length){
+      compactRetry=true
+      if(pending.length===1 && attempt>=maxAttempts)throw new LlmBridgeError('镜头交付仍不完整：'+errorsByShot.at(-1).issues.join('；'),'MISSING_BATCH_ROWS')
+      const pivot=Math.ceil(pending.length/2)
+      await submit(pending.slice(0,pivot),number,attempt+1)
+      if(pending.length>pivot)await submit(pending.slice(pivot),number,attempt+1)
+    }
+  }
+  try {
+    const processBatch=async(batch,batchIndex)=>{
+      const remaining=batch.filter(row=>!completed.has(shotId(row)))
+      if(batchInfo && !remaining.length)return
+      failedBatch=batchIndex+1
+      await submit(remaining,batchIndex+1)
+    }
+    if(autoDraft && !target && ['10','11','12'].includes(role.id) && project.storyboard_settings?.approvalMode==='automatic'){
+      await runSceneBatches(batches,processBatch,{signal,limit:project.storyboard_settings.concurrency})
+      rawBatches.sort((a,b)=>a.batch-b.batch)
+    }else for(const [i,batch] of batches.entries())await processBatch(batch,i)
+    data = reuse ? composePatch(role,prior,{[rowKey]:[]},selectedIds,shotOrder) : mergePrior ? composePatch(role,prior,mergedData,selectedIds,shotOrder) : mergedData
+    if(autoDraft && role.id==='01' && prior?.source_key===key)data=mergeSceneDraft(prior.data,data)
     raw = JSON.stringify(data)
   } catch (error) {
     signal?.throwIfAborted()
-    if (target) throw error
-    if (["CONTEXT_INCOMPLETE","CONTEXT_BLOCKED"].includes(error.code)) throw error
+    if (target || doNotRetry(error)) throw error
+    if (["CONTEXT_INCOMPLETE","CONTEXT_BLOCKED"].includes(error.code)) {
+      const missing=error.missing || []
+      const responsible_agent=({'camera_plan':'05','performance_plan':'06','beats':'00','shots':'00','assets':'10','final_segments':'11'})[String(missing[0] || '').split(':')[0]] || role.id
+      throw Object.assign(error,{missing,responsible_agent,details:{...error.details,missing,responsible_agent}})
+    }
+    failureCode=error.code || 'CALL_FAILED'
     parseError = String(error?.message ?? error)
     if (mergedData && batchInfo) {
-      data = mergedData
+      data = structuredClone(mergedData)
       data.partial_delivery = true
-      data.failed_batch = batchesCompleted + 1
+      data.failed_batch = error.sceneBatchIndex!=null?error.sceneBatchIndex+1:failedBatch
       data.completed_batches = batchesCompleted
       data.total_batches = batches.length
       data.status = "REVISION_REQUIRED"
@@ -309,7 +648,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (data && typeof data === "object" && !parseError) {
     const stage = role.audit_stage || role.stage
     const fingerprint = createHash("sha256").update(`${stage}\n${raw}`).digest("hex")
-    const auditFingerprint = createHash("sha256").update(`${fingerprint}\n${selection.provider}/${selection.model}\n${JSON.stringify(role.upstream.map((id) => outputs[id]?.version || null))}\n${createHash("sha256").update(JSON.stringify({ world_defaults: project.world_defaults, era_env_lock: project.story_development?.bible?.era_env_lock })).digest("hex")}`).digest("hex")
+    const auditFingerprint = createHash("sha256").update(`${fingerprint}\n${selection.provider}/${selection.model}\n${JSON.stringify(role.upstream.map((id) => outputs[id]?.version || null))}\n${digest({world_defaults:project.world_defaults,era_env_lock:project.story_development?.bible?.era_env_lock,finalDigest,autoDraft})}`).digest("hex")
     const previousRoleOutput = store.get?.(projectId, role.id)
     const cachedAudit = previousRoleOutput?.data?.production_constraint_audit
     try {
@@ -318,15 +657,20 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
         auditSource='cache'
       } else if (role.llm_audit && typeof bridge.completeJson !== "function" && formal) {
         throw new Error("正式岗位需独立审校模型")
-      } else if (role.llm_audit && typeof bridge.completeJson === "function") {
+      } else if (!autoDraft && role.llm_audit && typeof bridge.completeJson === "function") {
         const reports = []
         auditSource='model_requested'
         for (const [index,batch] of batches.entries()) {
           const scope = batchScope(scoped,permitted,batch)
           const payload = batch.length ? { ...data,[shotLists[role.id]]:data[shotLists[role.id]]?.filter?.(row => batch.some(s => shotId(s) === shotId(row))) } : data
-          const auditBridge={qualityAuditMaxCostUsd:bridge.qualityAuditMaxCostUsd,completeJson:args=>observed('audit',args,index+1)}
+          let hardFailure
+          const auditBridge={qualityAuditMaxCostUsd:bridge.qualityAuditMaxCostUsd,completeJson:async args=>{
+            try {return await observed('audit',{...args,retryOnBadJson:false},index+1,1,batch.map(shotId))}
+            catch(error){if(doNotRetry(error))hardFailure=error;throw error}
+          }}
           const report = await auditProductionArtifact({bridge:auditBridge,stage,text:JSON.stringify(payload),selection,signal,
-            context:{ ...scope.project, crew_outputs:scope.outputs, costumes:scope.project.costumes || [] }})
+            context:{ ...scope.project, role_id:role.id, crew_outputs:scope.outputs, costumes:scope.project.costumes || [] }})
+          if(hardFailure)throw hardFailure
           reports.push(report)
           signal?.throwIfAborted()
         }
@@ -346,6 +690,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       postflightAudit.screenplay_version = project.screenplays?.at(-1)?.version ?? null
       data.production_constraint_audit = postflightAudit
     } catch (error) {
+      if(doNotRetry(error))throw error
       postflightAudit = { stage, status: "partial", findings: [], errors: [String(error?.message || error)], fingerprint }
     }
     try {
@@ -397,7 +742,14 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const reports = Array.isArray(project.analysis_reports) ? project.analysis_reports : []
   const report = reports.length ? reports[reports.length - 1] : null
   const output = {
+    ...(castRun?{performance_targets:scoped.shots.filter(s=>mergePrior || reuse || selectedIds.has(shotId(s))).map(shot=>({shot_id:shotId(shot),...shot.performance_targets})),missing_performers:items.filter(shot=>!completed.has(shotId(shot))).map(shot=>({shot_id:shotId(shot),ids:pendingCast(shot,mergedData)}))}:{}),
     run_id:runId,spatial_findings:spatial,audit_source:auditSource,
+    auto_draft:Boolean(autoDraft),scope_partial:partialScope && !scoped.shots.every(s=>data?.[rowKey]?.some?.(row=>shotId(row)===shotId(s))),
+    ...(role.id==='12'?{final_digest:finalDigest}:{}),
+    ...(autoDraft && batchInfo?{shot_inputs:inputHashes}:{}),
+    raw_batches:rawBatches, batch_errors:errorsByShot, error_code:failureCode,
+    missing:batchInfo && !reuse ? inputIds.filter(id=>!completed.has(id)) : [], responsible_agent:role.id,
+    ...(reuse?{reused:true,inherited_from:prior.version,replaced_shots:[],inherited_shots:inputIds}:mergePrior?{inherited_from:prior.version,replaced_shots:inputIds,inherited_shots:scoped.shots.map(shotId).filter(id=>!selectedIds.has(id))}:{}),
     generation_status: !parseError && (!batchInfo || batchesCompleted === batches.length) ? "completed" : "partial",
     history:prior?.history || [],
     ...(formal && request?.action==='rework' && prior.status==='REVISION_REQUIRED' ? { rework:{field:target || '*',from_version:prior.version,reason:request.reason},field_decisions:Object.fromEntries(Object.entries(prior.field_decisions || {}).filter(([field]) => field !== target)) } : {}),
@@ -413,17 +765,17 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     model: `${selection.provider}/${selection.model}`,
     source_ids: {
       project_id: projectId,
-      screenplay_version: latest ? latest.version : null,
-      report_imported_at: report ? report.imported_at : null,
+      screenplay_version: latest?.version ?? null,
+      report_imported_at: report?.imported_at ?? null,
       upstream: role.upstream.filter((id) => outputs[id]).map((id) => id),
     },
     updated_at: new Date().toISOString(),
-    summary: summaryOf(role, data, raw),
+    summary: reuse?`本次镜头输入未变化，沿用 v${prior.version}，仅执行本地复核，未重新调用模型。`:summaryOf(role, data, raw),
     data,
     raw: String(raw).slice(0, 120_000),
     parse_error: parseError,
     compact_retry: compactRetry,
-    delivery_progress: batchInfo ? { completed_batches: batchesCompleted, total_batches: batches.length, completed_items: Math.min(items.length, batchesCompleted * batchSize), total_items: items.length, complete: batchesCompleted === batches.length && !parseError } : null,
+    delivery_progress: batchInfo ? { completed_batches: batchesCompleted, total_batches: batches.length, completed_items: completed.size, total_items: items.length, complete: batchesCompleted === batches.length && !parseError } : null,
   }
   signal?.throwIfAborted()
   if (JSON.stringify(dependencies(role,store.snapshot(projectId))) !== JSON.stringify(upstream)) throw new Error("生成期间上游已变化，请重试")
@@ -433,7 +785,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     suggestion:String(v?.revision_instruction || v?.suggestion || '').slice(0,300),rework_id:String(v?.rework_id || v?.issue_id || '').slice(0,100)
   })):[]))
   const findings=[...spatial,...tasks,...(postflightAudit?.findings || []).filter(v=>!v?.shot_id).map(v=>({message:String(v.claim || '').slice(0,300),severity:v.severity,shot_id:v.location,responsible_agent:role.id}))]
-  const event={...observation,kind:'delivery',status,audit_source:auditSource,audit_status:output.audit_status,model_checked:postflightAudit?.model_checked===true,
+  const event={...observation,kind:reuse?'reuse':'delivery',status,audit_source:auditSource,audit_status:output.audit_status,model_checked:postflightAudit?.model_checked===true,
     generation_status:output.generation_status,output_hash:digest(data),field:output.rework?.field,reason:output.rework?.reason?.slice(0,500),
     findings:findings.slice(0,50),finding_count:findings.length,resumed_batches:resumeBatchIndex}
   if (output.generation_status !== "completed") {

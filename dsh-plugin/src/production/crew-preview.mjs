@@ -1,0 +1,380 @@
+// Read-only recovery from archived crew outputs. Never promotes or saves a role.
+import {ROLES} from '../crew/roles.mjs'
+import {unwrapDelivery} from '../crew/judgement.mjs'
+import {renderClip,nonSpeech} from './render.mjs'
+import {actionFromCrew,soundForShot,masterBlocking} from './shot-master.mjs'
+import {planMarkdown} from './report.mjs'
+import {auditDelivery,parsePack} from './audit.mjs'
+import {contentHash} from '../production-spec.mjs'
+import {describeLock,safeLock} from './spatial-fields.mjs'
+import {opticsSlate,opticsErrors} from './optics.mjs'
+import {spatialFindings} from '../crew/spatial.mjs'
+import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
+import {checkPromptLimit} from '../storyboard/prompt-dialect.mjs'
+import {lintPromptPackSegment} from '../exporters/final-prompt.mjs'
+import {isDeepStrictEqual} from 'node:util'
+
+const list=v=>Array.isArray(v)?v:[]
+const clean=v=>typeof v==='string'?v.trim().replace(/^@/u,''):''
+const flatten=v=>typeof v==='string'?v:Array.isArray(v)?v.map(flatten).join('、'):v && typeof v==='object'?Object.values(v).map(flatten).filter(Boolean).join('，'):''
+const usable=v=>typeof v==='string' && !/待确认|待审|未提供|未知/u.test(v) ? v : ''
+export function previewCrewArchive(request={}) {
+  if(request.mode==='auto') return autoPreview(request)
+  const {records,source,order,options={},notes=[]}=request
+  if(!Array.isArray(records)||!Array.isArray(order)||!order.length||new Set(order).size!==order.length)throw new Error('须提供岗位快照和唯一的原始镜号顺序')
+  const issues=[{severity:'error',code:'archive_preview',message:'从岗位草稿补导，未经全片审批；不能作为正式成片指令。'},...notes]
+  const flag=(clipId,message,code='missing_delivery')=>issues.push({severity:'error',code,clipId,message})
+  const index=new Map(),versions=[]
+  for(const record of records){
+    const role=ROLES.find(r=>r.id===record.role_id)
+    if(!role || !record.data)continue
+    const data=unwrapDelivery(role,record.data)
+    const row={data,stamp:`${role.id}-v${record.version}`,record}
+    versions.push(row)
+    if(!index.has(role.id))index.set(role.id,[])
+    index.get(role.id).push(row)
+  }
+  function rows(id,key,sid){
+    const items=new Map()
+    for(const {data,stamp} of index.get(id)||[])for(const row of list(data[key])) {
+      const k=clean(row[sid]);if(!k)continue
+      if(items.has(k) && contentHash(items.get(k).value)!==contentHash(row)) {
+        const keep=items.get(k).stamp, useNew=options.versionById?.[id]?.[k]===stamp
+        flag(sid==='shot_id'?k:null,`${id} ${k} 版本差异：${keep} 与 ${stamp}；仅预览 ${useNew?stamp:keep}，未批准`,'version_conflict')
+        if(!useNew)continue
+      }
+      items.set(k,{value:row,stamp})
+    }
+    return items
+  }
+  const director=rows('04','shots','shot_id'),camera=rows('05','shot_camera_specs','shot_id'),acting=rows('06','shot_performances','shot_id'),images=rows('10','image_tasks','shot_id'),video=rows('11','shots','shot_id'),reviews=rows('12','reviews','shot_id')
+  const characters=rows('03','characters','character_id'),assets=[]
+  for(const [id,key,field,kind,spec] of [['07','character_visual_assets','character_id','character','base_reference_sheet_spec'],['08','scenes','scene_id','scene','image_prompts'],['09','props','prop_id','prop','reference_sheet_spec']]) {
+    for(const [assetId,{value:v}] of rows(id,key,field)) {
+      const specRow=v[spec] || {},name=characters.get(assetId)?.value?.name || v.scene_name || v.name || assetId
+      assets.push({id:assetId,kind,name,usage:'master',prompt:specRow.prompt_zh || specRow.prompt || '',prompt_en:specRow.prompt_en || '',anchors:[specRow.consistency_anchor_prompt].filter(Boolean),negative_prompt:flatten(v.negative_prompt)})
+      if(!specRow.prompt_en || !(specRow.prompt_zh || specRow.prompt))flag(null,`${assetId} 缺双语视觉资产`)
+    }
+  }
+  const opts={vendor:'seedance25@vercel-gateway',modality:'ref_video',aspect_ratio:'16:9',referenceStyle:'manual',...options}
+  const clips=[],tracks=[],master=[],profileByName=new Map([...characters.values()].map(({value:v})=>[v.name,v.voice_profile]))
+  const used=new Set();let totalSec=0
+  for(const id of order){
+    const get=(map,key)=>{if(!map.has(id))flag(id,`缺少${key}交付`);return map.get(id)?.value || {}}
+    const dir=get(director,'04'),cam=get(camera,'05'),act=get(acting,'06'),img=get(images,'10'),v=get(video,'11'),review=get(reviews,'12终审')
+    if(review.verdict && review.verdict!=='APPROVED')flag(id,`12退回：${list(review.rework_tasks).map(t=>t.rework_id+' '+t.revision_instruction).join('；')}`,'rework')
+    const durationSec=Number(v.duration_sec || dir.duration_sec || 0),dialogue=clean(v.dialogue?.line ?? v.dialogue)
+    if(!durationSec || durationSec!==Number(dir.duration_sec))flag(id,'镜头时长缺失或与导演不一致')
+    const match=dialogue && source.dialogues.find(d=>!used.has(d.id)&&d.text===dialogue)
+    if(match)used.add(match.id)
+    if(dialogue && !match)flag(id,'对白未匹配原文，不推断归属')
+    const speaker=match?.speaker || '',voice=profileByName.get(speaker),mode=match?.mode || 'none'
+    const ids=list(v.asset_refs).map(clean).filter(Boolean),slots=list(img.reference_slots).map(x=>clean(x.asset_id)).filter(Boolean)
+    if(!ids.length || !slots.length || ids.join('|')!==slots.join('|'))flag(id,'10/11挂图为空或不一致；未擅自增补','reference_gap')
+    const bindings=ids.map(k=>assets.find(a=>a.id===k)).filter(Boolean)
+    if(bindings.length!==ids.length)flag(id,'引用未登记视觉资产')
+    const seq=v.action_sequence || {},action=[seq['起势'],seq['物理过程'],seq['变化'],seq['落点']].map(flatten).filter(Boolean).map(s=>s.replace(/。$/u,'')).join('，').replace(/\b[CLP]\d{3}\b/gu,k=>assets.find(a=>a.id===k)?.name || k)
+    if(!action || /待确认|待审/u.test(action))flag(id,'动作状态未确定')
+    const move=({static:'固定',slow_push:'缓慢推进',track:'跟拍'})[cam.camera_motion?.primary] || cam.camera_motion?.primary
+    const cameraText=[cam.focal_length,cam.aperture,cam.camera_angle,move,cam.composition].map(flatten).filter(Boolean).join('，')
+    const audio={clipId:id,dialogue,speaker,mode,sourceMode:mode,speechRoute:dialogue?'native':'none',tone:dialogue?usable(act.vocal_direction):'',timbre:usable(voice?.timbre),rate:usable(voice?.speaking_rate),musicRoute:'post',sfxRoute:'none'}
+    const origin=[director,camera,acting,images,video,reviews].map(m=>m.get(id)?.stamp).filter(Boolean).join(' / ')
+    const clip={id,masterId:id,title:dir.action || id,action,dialogue,speaker,mode,dialogueIds:match?[match.id]:[],eventIds:[],durationSec,startSec:totalSec,endSec:totalSec+durationSec,bindings,audio,modality:opts.modality,spatial:{camera:cameraText,action,review:`${origin}；12号意见：${review.verdict || '未审'}，非人工审批`,continuity:flatten(v.camera_intent)}}
+    totalSec+=durationSec
+    const {issues:extra,...compiled}=renderClip(source,clip,opts)
+    issues.push(...extra.filter(e=>e.severity==='error'))
+    Object.assign(clip,compiled,{fingerprint:contentHash(compiled.prompt)})
+    tracks.push(audio);master.push({id,action,eventIds:[]});clips.push(clip)
+  }
+  const audit=auditDelivery({...source,events:[]},clips,opts);issues.push(...audit.issues)
+  audit.coverage.events={total:source.events.length,covered:null,verified:false,missing:[]}
+  const execution=versions.map(({record:r,stamp})=>({id:stamp,name:r.role_name,status:r.status,detail:`${r.model} · ${r.project_id || r.source_ids?.project_id} · 审计 ${r.audit_status}`}))
+  const result={source,master,clips,assets,issues,options:opts,execution,changes:[],musicTimeline:[],totalSec,tracks,voices:[...characters.values()].map(({value:v})=>({id:v.character_id,name:v.name,timbre:usable(v.voice_profile?.timbre)})),coverage:audit.coverage,revision:contentHash(versions),status:'blocked',approved:false}
+  result.markdown=planMarkdown(result)
+  const back=parsePack(result.markdown)
+  if(back.length!==clips.length || back.some((c,i)=>c.prompt!==clips[i].prompt))throw new Error('导出回读不一致，拒绝交付')
+  return result
+}
+
+// The archive path above intentionally retains its legacy source matching. In
+// auto mode the planning ledger, not a search for similar text, owns ordering,
+// split dialogue IDs, routing and event coverage. A failed clip keeps its slot.
+const object=v=>v && typeof v==='object' && !Array.isArray(v)
+const unique=xs=>[...new Set(xs.filter(Boolean))]
+const names=xs=>list(xs).map(x=>clean(x?.asset_id || x?.id || x))
+const line=v=>typeof v==='string'?v:typeof v?.line==='string'?v.line:typeof v?.text==='string'?v.text:''
+const safeText=v=>flatten(v).replace(/`{3,}/gu,'′′′').replace(/[\r\n]+/gu,' ').trim()
+const motion=v=>({static:'固定',slow_push:'缓慢推进',track:'跟拍',pan:'横摇',pull_back:'拉远'})[v] || clean(v)
+const bodyText=t=>t.replace(/“[^”]*”|「[^」]*」|"[^"\n]*"/gu,'')
+const slotKey=(id,k)=>`${id}:${k}`
+
+function indexAuto(records,add,options) {
+  const roleData=new Map(),execution=[],cache=new Map(),evidence=[]
+  for(const record of list(records)) {
+    const role=ROLES.find(r=>r.id===record?.role_id)
+    if(!role)continue
+    const {id}=role, stamp=`${id}-v${record.version ?? '?'}`
+    const summary={id:stamp,name:role.name,status:record.status || record.generation_status || '未确认',detail:[record.model,record.run_id,record.audit_status,record.generation_status].filter(Boolean).join(' · ') || '未提供调用凭据'}
+    execution.push(summary)
+    const recordData=object(record.data)?record.data:null
+    if(!recordData){add('',`${stamp} 无有效数据，未计作已完成`,'role_unavailable','warning',id);continue}
+    let data
+    try{data=unwrapDelivery(role,recordData)}catch(error){add('',error.message,'contract_conflict','error',id);continue}
+    if(!roleData.has(id))roleData.set(id,[])
+    roleData.get(id).push({data,stamp})
+    const problems=[...list(data.unresolved_issues),...list(data.issues),...list(data.rework_tasks),...list(record.coverage_issues),...list(data.production_constraint_findings)]
+    evidence.push({role:id,stamp,status:summary.status,summary:safeText(data.summary || data.logline || data.final_recommendation || record.summary).slice(0,600),sourceIds:list(data.source_ids),runId:record.run_id || '',hash:contentHash(data),problems,
+      ...(id==='01'?{sceneBlocks:list(data.scene_blocks)}:id==='02'?{overallScore:data.overall_score}:id==='03'?{relations:list(data.relations)}:id==='09'?{costumes:list(data.costumes)}:{})})
+    if(['REVISION_REQUIRED','REJECTED','FAILED','PARSE_ERROR'].includes(record.status) || ['failed','partial'].includes(record.generation_status))add('',`${stamp} ${summary.status}，保留可恢复镜头，待岗位复核`,'role_incomplete','warning',id)
+    for(const p of problems) {
+      const msg=safeText(p?.problem || p?.description || p?.issue || p?.message || p?.claim || p)
+      if(!msg)continue
+      const blocking=['A','B','blocker','error'].includes(p?.severity) || p?.status==='PENDING'
+      add(clean(p?.shot_id||p?.clipId),`${stamp}：${msg.slice(0,500)}`, 'role_issue',blocking?'error':'warning',p?.responsible_agent || id)
+    }
+  }
+  for(const {id,name} of ROLES)if(!roleData.has(id)) {
+    if(!execution.some(v=>v.id.startsWith(`${id}-`)))execution.push({id,name,status:'not_run',detail:'无可用交付，未推断是否调用模型'})
+    if(id!=='12')add('',`${id} ${name} 缺岗位交付`,'role_missing','warning',id)
+  }
+  function group(role,key,idKey='shot_id') {
+    const keyId=slotKey(role,key)
+    if(cache.has(keyId))return cache.get(keyId)
+    const byId=new Map()
+    for(const {data,stamp} of roleData.get(role)||[])for(const row of list(data[key])) {
+      const id=clean(row?.[idKey] || row?.id)
+      if(!id){add('',`${stamp} ${key} 缺少 ${idKey}`,'invalid_row','warning',role);continue}
+      if(!byId.has(id))byId.set(id,[])
+      const rows=byId.get(id),sub=role==='06'?clean(row.character_id):role==='10'?clean(row.asset_id || row.task_id):''
+      const at=rows.findIndex(v=>v.sub===sub)
+      if(at>=0){
+        const prior=rows[at]
+        if(isDeepStrictEqual(prior.value,row))continue
+        const chosen=options.versionById?.[role]?.[id]
+        if(chosen===stamp && stamp!==prior.stamp)rows[at]={value:row,stamp,sub}
+        add(idKey==='shot_id'?id:'',`${stamp} 与 ${prior.stamp} 的 ${id} 不一致，已保留 ${rows[at].stamp} 供复核`,'version_conflict','error',role)
+      }else rows.push({value:row,stamp,sub})
+    }
+    cache.set(keyId,byId);return byId
+  }
+  return {group,roleData,execution,evidence}
+}
+
+function autoAssets(index,source,add) {
+  const assets=new Map(),actors=index.group('03','characters','character_id')
+  for(const [role,key,field,kind,spec,collection] of [['07','character_visual_assets','character_id','character','base_reference_sheet_spec','characters'],['08','scenes','scene_id','scene','image_prompts','scenes'],['09','props','prop_id','prop','reference_sheet_spec','props']]) {
+    for(const [id,[{value:v,stamp}]] of index.group(role,key,field)) {
+      const pair=v[spec] || {},owner=actors.get(id)?.[0]?.value,original=list(source[collection]).find(x=>x.id===id)
+      const name=clean(owner?.name || v.scene_name || v.name || original?.name || id)
+      const zh=safeText(pair.prompt_zh || pair.prompt || v.prompt_zh || v.prompt || (typeof pair==='string'?pair:'')),en=safeText(pair.prompt_en || pair.english_prompt || v.prompt_en)
+      const instructions=kind==='prop'?en.replace(/[“"]([^”"\n]{1,32})[”"]/gu,(all,mark)=>zh.includes(mark) && /lettering|print|label|inscription|characters/iu.test(en)?'':all):en
+      if(!zh || !en || !/[a-z]/iu.test(instructions) || /\p{Script=Han}/u.test(instructions))add('',`${stamp} ${id} 双语资产不完整`,'asset_bilingual','error',role)
+      if(assets.has(id)){add('',`${id} 跨资产重复登记`,'asset_duplicate','error',role);continue}
+      const anchors=unique([safeText(pair.consistency_anchor_prompt),...list(v.anchors).map(safeText),safeText(v.visual_dna_locked?.hair),safeText(pair.base_attire)])
+      assets.set(id,{id,kind,name,usage:'master',prompt:zh,prompt_zh:zh,prompt_en:en,anchors,negative_prompt:safeText(v.negative_prompt),negative_prompt_en:safeText(v.negative_prompt_en),evidence:stamp,
+        ...(kind==='prop'?{quantity:v.quantity??null,state_timeline:list(v.state_timeline)}:{}),...(kind==='scene'?{spatial_topology_locked:v.spatial_topology_locked}:{}),...(kind==='character'?{visual_dna_locked:v.visual_dna_locked}:{})})
+    }
+  }
+  return {assets,actors}
+}
+
+function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue){
+  const lock=dir.spatial_lock || cam.spatial_lock || plan.spatial?.lock
+  const optics={...lock?.optics,...cam,shot_size:cam.shot_size || dir.shot_size_intent || lock?.optics?.shot_size}
+  const movement=motion(optics.camera_motion?.primary || cam.camera_motion || cam.camera)
+  const camera=unique([optics.focal_length,optics.aperture,optics.camera_anchor,optics.camera_height,optics.camera_angle,optics.shot_size,movement,cam.composition,cam.lighting].map(safeText)).join('，')
+  const spatial={sceneId:clean(dir.scene_id || v.scene_id || plan.spatial?.sceneId),camera,transition:safeText(dir.editing_transition || lock?.transition_reason),continuity:safeText(v.camera_intent)}
+  if(!safeLock(lock)) {
+    if(lock || plan.spatial?.required)issue('缺少有效空间锁，不能沿用计划稿的通过状态','spatial_missing','04')
+    return spatial
+  }
+  for(const [role,row] of [['05',cam],['11',v],...img.map(x=>['10',x]),...performances.map(x=>['06',x])]) {
+    if(row.spatial_lock && !isDeepStrictEqual(lock,row.spatial_lock))issue(`${role} 与导演空间锁冲突`,'spatial_conflict',role)
+  }
+  for(const msg of opticsErrors({...optics,spatial_lock:lock}))issue(msg,'optics','05')
+  const lens={...optics,camera_motion:{...optics.camera_motion,primary:movement}}
+  delete lens.spatial_lock
+  const continuity=describeLock(lock,resolve)
+  if(/undefined|\[object Object\]/u.test(continuity)){issue('机位或门扇参数无效','spatial_invalid','04');return spatial}
+  const frame=unique([continuity,safeText(cam.composition),safeText(cam.lighting)].map(s=>nonSpeech(s,plan.dialogue))).join('；')
+  return {...spatial,lock:{...lock,optics:lens},slate:opticsSlate(lens,lock),continuity:frame,layout:safeText(dir.blocking_summary)}
+}
+
+function validateFinal(c,text,source,options) {
+  if(typeof text!=='string' || !text.trim() || text.length>24000 || /```|\0/u.test(text))return ['成文为空、超长或含嵌套代码块']
+  const profile=capabilityFor(options.vendor)
+  if(!profile || !c.dialect)return ['目标模型不可用']
+  const check=lintPromptPackSegment({mode:c.modality,duration_sec:c.durationSec,compiled_prompt:text,reference_list:c.referenceList,prompt_dialect:c.dialect,prompt_measure:checkPromptLimit(text,profile,c.modality),tone_style:c.toneStyle})
+  const errors=[...check.errors],visual=bodyText(text)
+  if(c.audio.speechRoute==='native' && !text.includes(c.dialogue))errors.push('原声对白缺失或变更')
+  if(c.dialect.lang==='zh'){
+    const o=c.shotMaster?.camera || c.spatial?.lock?.optics || {}
+    for(const field of [o.focal_length,o.aperture,o.camera_height,o.camera_angle,o.shot_size,o.focus_target,o.depth_of_field,o.camera_motion?.primary,o.camera_motion?.path,...list(o.framing_must_include),o.camera_anchor,o.camera_facing,o.color_temperature,o.light_source,o.composition,safeText(o.lighting)])if(typeof field==='string' && field && !visual.replace(/35\s*mm\s*胶片/giu,'胶片').includes(nonSpeech(field,c.dialogue)))errors.push('摄影参数或空间接点丢失：'+field)
+    if(c.shotMaster)for(const phrase of masterBlocking(c.shotMaster,c).split('；'))if(phrase && !visual.includes(nonSpeech(phrase,c.dialogue)))errors.push('人物朝向或物理接点丢失：'+phrase)
+    if(c.audio.speechRoute==='native')for(const s of [c.speaker,c.audio.timbre,c.audio.accent,c.audio.tone])if(s && !visual.includes(nonSpeech(s,c.dialogue)))errors.push(`发声设定丢失：${s}`)
+  }
+  let offset=0
+  for(const r of c.referenceList || []){
+    const at=visual.indexOf(r.slot,offset)
+    if(at<0){errors.push('素材顺序不一致');break}
+    offset=at+r.slot.length
+    if(r.prompt_name && !visual.slice(offset).trimStart().replace(/^<Subject \d+>\s*/u,'').startsWith(r.prompt_name))errors.push(`素材身份与引用不符：${r.name}`)
+  }
+  const scoped={...source,events:[],targetSec:null,dialogues:c.dialogueIds.map(id=>({id,text:c.dialogue,speaker:c.speaker}))}
+  const review=auditDelivery(scoped,[{...c,prompt:text,eventIds:[],startSec:0,endSec:c.durationSec}],{vendor:options.vendor})
+  return unique([...errors,...review.issues.filter(i=>i.severity==='error').map(i=>i.message)])
+}
+
+function checkReview(c,review,previous,allowUnreviewed,add){
+  const id=c.id
+  if(!review){
+    add(id,'缺少12终审交付，待审，不代表人工批准','review_pending',allowUnreviewed?'warning':'error','12')
+    return 'pending'
+  }
+  const mark=clean(review.prompt_fingerprint || review.prompt_hash || review.fingerprint)
+  const quote=typeof review.prompt_quote==='string'?review.prompt_quote.trim():''
+  const actual=review.final_prompt || review.compiled_prompt
+  const linked=c.sourceKind==='crew' && Boolean(c.prompt) && (mark ? mark===c.fingerprint : actual ? actual===c.prompt : quote.length>=8 && c.prompt.includes(quote))
+  const compared=list(review.context_compared).map(s=>clean(s?.shot_id || s?.id || s))
+  const failed=review.verdict!=='APPROVED' || list(review.issues).some(i=>['A','B','blocker','error'].includes(i?.severity)) || list(review.rework_tasks).some(t=>t?.status!=='RESOLVED')
+  if(!linked)add(id,'12号核对依据不是本次最终正文或缺少正文指纹/原句','review_evidence','error','12')
+  if(!compared.includes(id) || previous && !compared.includes(previous.id))add(id,'12号缺本镜或前镜比较证据','review_scope','error','12')
+  if(failed)add(id,`12退回：${[...list(review.rework_tasks),...list(review.issues)].map(t=>[t?.rework_id,t?.problem,t?.revision_instruction || t?.suggestion].filter(Boolean).join(' ')).join('；') || '未返回通过结论'}`,'rework','error','12')
+  return failed?'rework':!linked || !compared.includes(id) || previous && !compared.includes(previous.id)?'unverified':'model_reviewed'
+}
+
+function autoPreview({records=[],source={},order,options={},notes=[],plannedClips=[],plannedAssets=[],musicTimeline=[],finalPrompts={}}) {
+  const opts={vendor:'seedance25@vercel-gateway',modality:'ref_video',aspect_ratio:'16:9',referenceStyle:'manual',...options}
+  const issues=list(notes).map(x=>object(x)?x:{severity:'warning',message:String(x)})
+  const add=(clipId,message,code='missing_delivery',severity='error',responsible_agent='')=>issues.push({severity,code,clipId,message,responsible_agent})
+  const index=indexAuto(records,add,opts), {assets,actors}=autoAssets(index,source,add)
+  const visualPlan=new Map(list(plannedAssets).filter(a=>a?.id).map(a=>[a.id,a]))
+  const planned=new Map(list(plannedClips).filter(c=>c?.id).map(c=>[c.id,c]))
+  const fields={'04':'shots','05':'shot_camera_specs','06':'shot_performances','10':'image_tasks','11':'shots','12':'reviews'}
+  const grouped=Object.fromEntries(Object.entries(fields).map(([id,key])=>[id,index.group(id,key)]))
+  const keys=unique([...list(order),...planned.keys()])
+  if(!keys.length)keys.push(...unique([...grouped['04'].keys(),...grouped['11'].keys()]))
+  if(list(order).length!==new Set(list(order)).size || planned.size!==list(plannedClips).length)add('','镜号缺失或重复，按唯一编号合并，需复核','duplicate_order')
+  const known=new Set(keys)
+  for(const [role,map] of Object.entries(grouped))for(const id of map.keys())if(!known.has(id))add(id,`${role} 返回计划外镜号，未进入本次编译`,'extra_shot','error',role)
+  for(const id of Object.keys(finalPrompts || {}))if(!known.has(id))add(id,'计划外成文未采用','extra_final')
+  const resolve=id=>assets.get(clean(id))?.name || actors.get(clean(id))?.[0]?.value?.name || clean(id)
+  const lines=new Map(list(source.dialogues).map(d=>[d.id,d]))
+  const clips=[],masters=new Map(),tracks=[]
+  let totalSec=0
+  const rowsFor=(role,id)=>(grouped[role].get(id)||[]).map(x=>x.value)
+  const directors=keys.map(id=>rowsFor('04',id)[0] || {shot_id:id})
+  try {
+    for(const f of spatialFindings('04',{shots:directors},directors))add(f.shot_id,f.message,f.code,'error','04')
+  }catch {add('','空间交付异常，未能验证所有接点','spatial_incomplete','warning','04')}
+  for(const id of keys) {
+    const plannedClip=planned.get(id) || {}
+    const err=(message,code,role)=>add(id,message,code,'error',role)
+    const evidence={}
+    for(const [role,map] of Object.entries(grouped)) {
+      const rows=map.get(id)||[]
+      evidence[role]=rows.map(r=>({version:r.stamp,hash:contentHash(r.value)}))
+      if(!rows.length && role!=='12')err(`缺少${role}交付，仅保留可恢复部分`,'missing_delivery',role)
+    }
+    const dir=rowsFor('04',id)[0]||{},cam=rowsFor('05',id)[0]||{},performances=rowsFor('06',id),images=rowsFor('10',id),v=rowsFor('11',id)[0]||{},review=rowsFor('12',id)[0]
+    const dur=Number(plannedClip.durationSec ?? dir.duration_sec ?? v.duration_sec)
+    const durationSec=Number.isSafeInteger(dur)&&dur>0?dur:0
+    if(!durationSec || Number(dir.duration_sec)!==durationSec || Number(v.duration_sec)!==durationSec)err('计划、04及11的时长缺失或不一致','duration_mismatch','04')
+    const dialogueIds=list(plannedClip.dialogueIds),eventIds=list(plannedClip.eventIds),original=lines.get(dialogueIds[0])
+    const dialogue=plannedClip.dialogue ?? line(v.dialogue), speaker=plannedClip.speaker || original?.speaker || resolve(v.dialogue_speaker || v.dialogue?.speaker)
+    const mode=plannedClip.mode || original?.mode || (dialogue?'on_screen':'none')
+    if(dialogue!==line(v.dialogue) || dialogue!==line(dir.dialogue))err('04或11号台词与本片分配不一致，预览使用计划片段，须重审','dialogue_changed','11')
+    for(const [role,row] of [['04',dir],['11',v]]) {
+      const actor=clean(row.dialogue_speaker || row.dialogue?.speaker)
+      if(actor && actor!==original?.characterId && resolve(actor)!==speaker)err(`${role}说话人与原文不符`,'speaker_changed',role)
+      if(row.dialogue_mode && row.dialogue_mode!==mode)err(`${role}声音模式与原文不符`,'voice_mode',role)
+    }
+    const slots=images.flatMap(t=>names(t.reference_slots)),proposedRefs=names(v.asset_refs)
+    const modality=options.modality || plannedClip.modality || opts.modality
+    if(modality!=='t2v' && (!slots.length || slots.includes('')))err('10号挂图为空或有空槽位','reference_gap','10')
+    if(modality!=='t2v' && slots.length && !isDeepStrictEqual(slots,proposedRefs))err('11号引用与10号槽位不一致，预览保留10号顺序','reference_gap','11')
+    const refIds=modality==='t2v'?[]:slots.filter(Boolean)
+    const bindings=[]
+    for(const assetId of refIds){
+      const registered=assets.get(assetId)
+      const variant=visualPlan.get(assetId) || list(plannedClip.bindings).find(x=>x.id===assetId)
+      if(!registered && variant && slots.includes(assetId) && (variant.parentId || ['variant','layout','detail','keyframe'].includes(variant.kind))) {
+        const task=images.find(t=>clean(t.asset_id)===assetId)
+        const prompt=safeText(task?.prompt || variant.prompt_zh || variant.prompt)
+        const prompt_en=safeText(task?.prompt_en || variant.prompt_en)
+        if(!prompt)err(`所需变体 ${assetId} 缺少制作说明`,'variant_incomplete','10')
+        if(!prompt_en)add(id,`变体 ${assetId} 无英文版本，未臆译`,'variant_incomplete','warning','10')
+        assets.set(assetId,{id:assetId,kind:variant.kind,name:clean(variant.name) || assetId,parentId:variant.parentId,componentIds:list(variant.componentIds),usage:'required',prompt,prompt_en,clipIds:[id],evidence:task?.prompt?'10':'plan'})
+      }
+      const asset=assets.get(assetId)
+      if(!asset){err(`未找到视觉资产 ${assetId || '空槽位'}`,'reference_missing','10');continue}
+      bindings.push({id:assetId,kind:asset.kind,name:asset.name,parentId:asset.parentId,componentIds:asset.componentIds})
+    }
+    const act=performances.find(p=>p.character_id===original?.characterId || (speaker && resolve(p.character_id)===speaker)) || (!original?.characterId && mode!=='voice_over' && performances.length===1?performances[0]:null)
+    const voice=actors.get(original?.characterId)?.[0]?.value?.voice_profile || {}
+    const track=plannedClip.audio || {}
+    const audio={...track,clipId:id,dialogue,speaker,mode:track.mode||mode,sourceMode:mode,speechRoute:track.speechRoute || (!dialogue?'none':['post','silent_for_dubbing'].includes(opts.audioMode)?'post':'native'),tone:usable(act?.vocal_direction) || track.tone || '',timbre:usable(voice.timbre) || track.timbre || '',rate:track.rate || usable(voice.speaking_rate),musicRoute:track.musicRoute||'post',sfxRoute:track.sfxRoute||'none',startSec:totalSec,endSec:totalSec+durationSec}
+    if(!audio.sfx && opts.audioMode==='native_sync' && usable(dir.sfx)){audio.sfx=dir.sfx;audio.sfxRoute='native'}
+    Object.assign(audio,soundForShot(audio))
+    const seq=v.action_sequence || {},{beats,action}=actionFromCrew(dir,v,performances,plannedClip,resolve)
+    if(!beats.length)err('11号缺动作过程，备稿只引用导演或计划资料','action_missing','11')
+    if(v.duration_sec && [seq['起势'] || seq.start,seq['物理过程'] || seq.process,seq['落点'] || seq.end].some(t=>!safeText(t)))err('11号缺起势、过程或落点','action_incomplete','11')
+    if(!action || /待确认|待核|待审/u.test(action))err('动作缺失或仍需确认','action_unresolved','11')
+    const masterId=plannedClip.masterId || id
+    const clip={id,masterId,sourceShotId:plannedClip.sourceShotId || '',eventIds,dialogueIds,dialogue,speaker,mode,action,audio,bindings,durationSec,startSec:totalSec,endSec:totalSec+durationSec,
+      title:plannedClip.title || safeText(dir.narrative_purpose || dir.action) || id,minSec:plannedClip.minSec,visualState:list(plannedClip.visualState),modality,vendor:opts.vendor,evidence,
+      review:review || null,performances,images,sourceKind:beats.length?'crew':'plan_fallback',startState:dir.start_state || null,endState:dir.end_state || null}
+    totalSec+=durationSec
+    if(!masters.has(masterId))masters.set(masterId,{id:masterId,eventIds:[],action:''})
+    const master=masters.get(masterId);master.eventIds=unique([...master.eventIds,...eventIds]);master.action=unique([master.action,safeText(dir.action || action)]).join('；')
+    try {
+      clip.spatial=makeSpatial(dir,cam,v,performances,images,plannedClip,resolve,err)
+      if(['ref_video','multi_ref'].includes(modality)) {
+        const bound=new Set(bindings.flatMap(b=>[b.id,b.parentId,...list(b.componentIds)]))
+        for(const ref of list(clip.spatial.lock?.reference_ids))if(!bound.has(clean(ref)))err(`缺导演指定参考 ${ref}`,'reference_missing','10')
+      }
+      clip.shotIR={director:dir,camera:cam,video:v}
+      const {issues:extra,...compiled}=renderClip(source,clip,{...opts,modality})
+      Object.assign(clip,compiled)
+      if(clip.prompt.includes('```'))throw new Error('正文含代码围栏，禁止伪造额外镜头')
+      if(clip.sourceKind==='crew' && finalPrompts && Object.hasOwn(finalPrompts,id)) {
+        const candidate=finalPrompts[id]
+        const problems=validateFinal(clip,candidate,source,opts)
+        if(problems.length)err(`成文未采用，保留本地草稿：${problems.join('；')}`,'final_rejected','11')
+        else {clip.originalPrompt=clip.prompt;clip.prompt=candidate.trim();clip.finalApplied=true}
+      }
+      for(const problem of extra)if(!clip.finalApplied || !['format','translation_required'].includes(problem.code))issues.push(problem)
+    }catch(error){
+      err(`该镜编译失败，未影响其余镜头：${String(error.message).slice(0,250)}`,'compile_failed','11')
+      clip.prompt='';clip.referenceList=[]
+    }
+    clip.fingerprint=contentHash(clip.prompt)
+    clip.reviewState=checkReview(clip,review,clips.at(-1),opts.allowUnreviewed===true,add)
+    clip.spatial={...clip.spatial,review:`${Object.values(evidence).flat().map(t=>t.version).join(' / ')}；12号：${clip.reviewState}，非人工审批`}
+    tracks.push(audio);clips.push(clip)
+  }
+  const audit=auditDelivery(source,clips,{...opts,planOnly:false});issues.push(...audit.issues)
+  for(const c of clips)c.draftState=issues.some(i=>i.clipId===c.id && i.severity==='error')?'blocked':c.reviewState==='model_reviewed'?'draft':'pending'
+  const voices=[...actors.values()].map(([{value:v}])=>({id:v.character_id,name:v.name,timbre:usable(v.voice_profile?.timbre),accent:usable(v.voice_profile?.accent),rate:usable(v.voice_profile?.speaking_rate)}))
+  const result={mode:'auto',source,master:[...masters.values()],clips,assets:[...assets.values()],issues,options:opts,execution:index.execution,roleEvidence:index.evidence,changes:[],musicTimeline:list(musicTimeline),totalSec,tracks,voices,coverage:audit.coverage,
+    revision:contentHash([index.evidence,clips.map(c=>[c.id,c.fingerprint])]),status:issues.some(i=>i.severity==='error')?'blocked':'draft',approved:false}
+  result.markdown=planMarkdown(result)
+  const back=parsePack(result.markdown)
+  for(const [i,c] of clips.entries())if(back[i]?.id!==c.id || back[i]?.prompt!==c.prompt){add(c.id,'正文与导出回读不一致，草稿保留待复核','roundtrip');c.draftState='blocked'}
+  if(issues.some(i=>i.code==='roundtrip')){result.status='blocked';result.markdown=planMarkdown(result)}
+  return result
+}
+
+// Narrow projection: model reviewers get only the selected clip and adjacent
+// cut points, not the entire archive, original scripts or saved approvals.
+export function crewReviewContext(result,clipId) {
+  const index=result.clips.findIndex(c=>c.id===clipId)
+  if(index<0)throw new Error('未知复审镜号')
+  const c=result.clips[index]
+  const edge=s=>s?{shot_id:s.id,action:s.action,match_in:s.spatial?.lock?.match_in,match_out:s.spatial?.lock?.match_out}:null
+  return {shot_id:c.id,final_prompt:c.prompt,compiled_prompt:c.prompt,prompt_fingerprint:c.fingerprint,duration_sec:c.durationSec,modality:c.modality,vendor:c.vendor,
+    previous:edge(result.clips[index-1]),next:edge(result.clips[index+1]),shot_master:c.shotMaster,action:c.action,spatial_lock:c.spatial?.lock,camera:c.spatial?.camera,
+    dialogue:c.dialogue,speaker:c.speaker,mode:c.mode,dialogue_ids:c.dialogueIds,event_ids:c.eventIds,reference_list:list(c.referenceList).map(r=>({id:r.id,slot:r.slot,name:r.name})),
+    issues:result.issues.filter(i=>i.clipId===c.id && i.code!=='review_pending').map(i=>({code:i.code,message:i.message}))}
+}
+export const reviewContext=crewReviewContext

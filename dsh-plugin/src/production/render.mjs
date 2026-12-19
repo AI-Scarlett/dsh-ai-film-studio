@@ -1,7 +1,9 @@
 import { capabilityFor, normalizeModality } from '../storyboard/vendor-capabilities.mjs'
+import {cameraInstructions} from './optics.mjs'
+import {buildShotMaster,masterCameraText} from './shot-master.mjs'
 import { promptDialectFor, checkPromptLimit } from '../storyboard/prompt-dialect.mjs'
 import { resolveDuration } from '../storyboard/prompt-measure.mjs'
-import { resolveToneStyle, localizeSpeakingRate } from '../storyboard/prompt-linter.mjs'
+import { localizeSpeakingRate } from '../storyboard/prompt-linter.mjs'
 import { supportsNativeAudio } from '../storyboard/audio-policy.mjs'
 import { lintPromptPackSegment, PROMPT_PACK_SLOT, PROMPT_PACK_SLOT_EN } from '../exporters/final-prompt.mjs'
 
@@ -11,6 +13,16 @@ const prose = value => clean(value).replace(/[，,；;。.]+$/u,'')
 const unique = values => [...new Set(values.map(prose).filter(Boolean))]
 const han = /\p{Script=Han}/u
 const quote = /“([^”]*)”|「([^」]*)」|"([^"\n]*)"/gu
+// Keep exactly one spoken channel. Performance notes, continuity slates and
+// printed labels can quote words, but must never create extra spoken cues.
+export function nonSpeech(value,dialogue='') {
+  const original=clean(value)
+  if(!original)return ''
+  let s=original.replace(/(?:完整)?(?:说出|说完|念出|复述)?(?:原台词|原对白|对白原文|原句|台词原文)\s*[：:]?\s*[“「『"][^”」』"\n]+[”」』"]/gu,'')
+  s=s.replace(/[“「『"]([^”」』"\n]+)[”」』"]/gu,(_,word)=>dialogue && dialogue.includes(word)?'':word)
+  if(dialogue && dialogue.length>1)s=s.replaceAll(dialogue,'')
+  return s.replace(/^[，。；：\s]+|[，。；：\s]+$/gu,'').replace(/。；|。，/gu,'；').replace(/朝朝/gu,'朝').replace(/身体朝(?=坐|站|蹲|跪|背对|面向)/gu,'身体').replace(/(?:保持|沿)?[LCPE]\d{3}(?:_[CLP]\d{3})?(?:-[CLP]\d{3})?[^。；，]{0,8}轴[AB]侧/gu,'保持同侧取景')
+}
 
 // Action belongs to this clip, not to the entire director shot. In particular,
 // never replay the source's full dialogue when a sentence spans several clips.
@@ -109,7 +121,7 @@ function audioFor(track,profile,en,issue) {
   if (native && (!line || !speaker)) issue('speech_missing','原生对白需明确说话人及逐字台词')
   const vo=track.mode==='voice_over'
   const rate=Number(track.rate)>0 ? (en?`${track.rate} characters per second`:`每秒约${track.rate}字`) : localizeSpeakingRate(track.rate,en?'en':'zh')
-  const direction=unique([track.timbre,track.accent,track.tone,rate]).join(en?', ':'，')
+  const direction=unique([track.timbre,track.accent,track.tone,rate].map(v=>nonSpeech(v,line))).join(en?', ':'，')
   const speech=native && line ? (en
     ? `${vo?'Off-screen voice of ':'On-screen dialogue with synchronized lips by '}${speaker}${direction?`, ${direction}`:''}: "${line}"`
     : `${speaker}${vo?'画外音，画内人物不驱动对白口型':'画内发声，口型与对白同步'}${direction?'，'+direction:''}：“${line}”`) : ''
@@ -159,16 +171,28 @@ export function renderClip(source={},clip={},options={}) {
   const referenceList=prepareRefs(bindings,profile,modality,dialect,issue)
   const duration=resolveDuration(profile,modality,clip.durationSec)
   if (!duration.ok || !duration.seconds) issue('duration',`请为 ${vendor} 指定合法的整数秒数：${clip.durationSec}`)
-  const track={dialogue:clip.dialogue,speaker:clip.speaker,mode:clip.mode,...clip.audio}
+  const shotMaster=buildShotMaster(source,clip,options,dialect.lang)
+  const track=shotMaster.sound
   if (track.dialogue && !track.speechRoute) issue('speech_route','对白尚未分配原生或后期音轨')
   const shot=list(source.shots).find(s=>s.id===(clip.sourceShotId || clip.masterId))
   const event=list(source.events).find(e=>list(clip.eventIds).includes(e.id))
-  const {action,tone}=splitDelivery(visibleAction(clip.action || event?.text || shot?.text,track.dialogue || clip.dialogue),track)
+  const delivery=splitDelivery(visibleAction(shotMaster.action || event?.text || shot?.text,track.dialogue || clip.dialogue),track)
+  const tone=delivery.tone
+  const action=clip.shotIR ? delivery.action.replace(/(?:(?:镜头焦距|焦段|焦距)[：:]?\s*)?(\d+(?:\.\d+)?)\s*(?:mm|毫米)\s*[、，,]\s*(?:光圈[：:]?)?f\s*\/\s*(\d+(?:\.\d+)?)\s*[、，,]?/giu,(raw,lens,iris)=>{
+    const lockedLens=String(shotMaster.camera.focal_length || '').match(/(\d+(?:\.\d+)?)\s*(?:mm|毫米)/iu)?.[1]
+    const lockedIris=String(shotMaster.camera.aperture || '').match(/f\s*\/\s*(\d+(?:\.\d+)?)/iu)?.[1]
+    if(!lockedLens || !lockedIris)return raw
+    if(+lockedLens!==+lens || +lockedIris!==+iris)issue('camera_conflict','动作描述与摄影岗焦距或光圈不同，保留05号决定并退回11核对')
+    return ''
+  }).replace(/(?:承接|延续)前镜[，,]/gu,''):delivery.action
+  shotMaster.action=action
   const {sound,music,person}=audioFor({...track,tone},profile,en,issue)
   if (!action) issue('action_missing','本片段缺少可见动作，不能仅用对白代替画面')
   const spatial=clip.spatial
-  const camera=spatial?.lock && !spatial.blocked ? [spatial.slate.split('\n').filter(line=>!/^机位：|^主体动作|^接点/u.test(line)).join('，'),spatial.lock.optics.camera_height,spatial.lock.optics.camera_angle,spatial.lock.optics.shot_size,spatial.continuity].filter(Boolean).join('；') : spatial?.camera || cameraFor(action,shot,person,en)
-  const toneStyle=resolveToneStyle({tone_style:prose(source.toneStyle || clip.toneStyle || options.toneStyle).replace(/^Tone & Style:\s*/iu,'')},{lang:dialect.lang})
+  const lock=spatial?.lock, optics=lock?.optics || clip.shotIR?.camera
+  const continuityText=spatial?.continuity || ''
+  const camera=clip.shotIR ? masterCameraText(shotMaster,clip,dialect.lang) : optics ? unique([cameraInstructions(optics,{...lock,camera_anchor:continuityText.includes(lock?.camera_anchor)?'':lock?.camera_anchor,camera_facing:continuityText.includes(lock?.camera_facing)?'':lock?.camera_facing},dialect.lang),continuityText || spatial?.camera]).join(en?'; ':'；') : spatial?.camera || cameraFor(action,shot,person,en)
+  const toneStyle=shotMaster.style
   const actors=actorsFor(source,bindings,action,person)
   const refs=referenceList.map(r=>{
     const actor=list(source.characters).find(a=>a.id===r.id)
@@ -182,8 +206,9 @@ export function renderClip(source={},clip={},options={}) {
   const continuity=bindings.some(b=>b.kind==='layout')?'按合成图保持人物站位与身份对应':modality==='i2v'?'承接首帧的构图与接触关系':'保持人物朝向、物体位置与光线连续'
   const time=dialect.timeline_required ? (dialect.timeline_style==='bracket'?`[0s-${clip.durationSec}s] `:`0-${clip.durationSec}s `) : ''
   const stop=en?'. ':'。'
-  const visual=unique([camera,action]).join(stop)
-  const audio=unique([sound,music && (en?'Music: ':'配乐：')+music]).join(stop)
+  const visual=unique([camera,action].map(v=>nonSpeech(v,track.dialogue))).join(stop)
+  const silence=!track.dialogue && track.mode!=='mute' && supportsNativeAudio(profile,false) && (en?'No dialogue':'无对白')
+  const audio=unique([sound,silence,music && (en?'Music: ':'配乐：')+music]).join(stop)
   let prompt
   if (dialect.multiline) {
     const focus=person || (subjects.length===1 ? subjects[0] : '')
@@ -206,5 +231,5 @@ export function renderClip(source={},clip={},options={}) {
   const check=lintPromptPackSegment({mode:modality,duration_sec:clip.durationSec,compiled_prompt:prompt,reference_list:referenceList,prompt_dialect:dialect,prompt_measure:checkPromptLimit(prompt,profile,modality),tone_style:toneStyle})
   for (const message of check.errors) if (!(translate && /英文厂商指令中仍有中文/u.test(message))) issue('format',message)
   for (const message of check.warnings) issue('format',message,'warning')
-  return {prompt,modality,dialect,referenceList,issues,toneStyle}
+  return {prompt,modality,dialect,referenceList,issues,toneStyle,shotMaster}
 }

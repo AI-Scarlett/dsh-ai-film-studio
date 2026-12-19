@@ -338,8 +338,8 @@ test("Layer 4: compiled video prompt includes 影调风格 and production pack e
     assert.doesNotMatch(md, /- 起幅方式：承接上一镜（S_ZH_01）尾帧作首帧/)
     assert.match(md, /- 尾帧输出：`@S_ZH_01_尾帧`（供下一镜挂图）/)
     assert.match(md, /- 时长：8 秒 ｜ 场景：面馆/)
-    assert.match(md, /- 对白：小禾：老板叔叔，你还没看见我给爸爸画的画呢！/)
-    assert.match(md, /- 对白：小禾：你看看嘛！/)
+    assert.doesNotMatch(md, /^- 对白：/mu)
+    for(const line of ['老板叔叔，你还没看见我给爸爸画的画呢！','你看看嘛！'])assert.equal(md.split(line).length-1,1,line)
     // No fragmented metadata blockquotes above video prompt code blocks
     const videoSection = md.slice(md.indexOf("## 二、视频生成提示词"), md.indexOf("## 三、通用负面提示词"))
     assert.doesNotMatch(videoSection, /^> (?:首尾帧衔接|音色|影调风格)：/m)

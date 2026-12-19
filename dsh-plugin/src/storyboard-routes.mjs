@@ -711,7 +711,7 @@ export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, s
 }
 
 /** HTTP route `/film-studio/storyboard/*`. */
-export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null, readProject = null, crewStore=null, crewReady=null }) {
+export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null, readProject = null, crewStore=null, crewReady=null, automatic=null }) {
   const maxScriptChars = Number(config.maxScriptChars ?? 24_000)
   const maxShotsPerScene = Number(config.maxShotsPerScene ?? 24)
   return async function handle(req, res, peer) {
@@ -726,7 +726,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
     }
   const requestedPath = String(req.url || "").slice(PREFIX.length).split("?")[0]
   const localOnly = ["/production/plan", "/prompt-pack", "/prepare", "/recommend", "/choose-vendor", "/project/migration", "/keyframes/image", "/keyframes/reference-image", "/keyframes/generate", "/keyframes/decision", "/keyframes/reference"].includes(requestedPath)
-  if (!bridge && !String(req.url || "").startsWith(`${PREFIX}/audit`) && !localOnly) {
+  if (!bridge && requestedPath!=='/production/auto' && !String(req.url || "").startsWith(`${PREFIX}/audit`) && !localOnly) {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
     }
@@ -861,6 +861,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return
       }
       const body = await readJsonBody(req, path==="/keyframes/reference" ? 12*1024*1024 : MAX_BODY_BYTES)
+      if(path==='/production/auto' && automatic) return sendJson(res,200,{ok:true,result:await automatic.dispatch(body,bridge)})
       if (path === '/production/plan') {
         const run = () => planProduction(body,{bridge,readProject,crewStore,crewReady,selection:normalizeSelection(body?.selection),signal:controller.signal})
         const result = (body?.polishIds?.length || body?.spatialIds?.length) && bridge?.withContext ? await bridge.withContext({stage:'preproduction'},run) : await run()

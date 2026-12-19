@@ -15,6 +15,8 @@ import {readStyle,restoreStyle} from '../storyboard/style-lock.mjs'
 import {planMarkdown} from './report.mjs'
 import {planSpatial,proposeSpatial,executionOf,safeLock} from './spatial.mjs'
 import {crewProgress} from '../crew/workflow.mjs'
+import {resolveProductionOptions} from './defaults.mjs'
+import {roleBrief,reverseReview} from '../crew/judgement.mjs'
 
 function requireInput(ok,message) {
   if (!ok) throw Object.assign(new Error(message),{status:400,code:'PRODUCTION_INPUT'})
@@ -28,16 +30,8 @@ function input({text,pack='',options={},edits={},polishIds=[]}) {
   requireInput(cap(text,150000) && text.trim(),'请提供原始文本（最多 150000 字符）')
   requireInput(cap(pack,400000) && record(options) && record(edits),'原包最多 400000 字符，选项与修订须为对象')
   requireInput(Array.isArray(polishIds) && polishIds.length<=4 && polishIds.every(id=>cap(id,80)),'每次最多选择四个片段成文')
-  const vendor=options.vendor || 'seedance25@vercel-gateway'
-  const profile=capabilityFor(vendor)
-  requireInput(profile && (!options.modality || profile.modes.includes(options.modality)),'未知模型或模型不支持此模态')
-  const opts={...options,vendor:profile.id,mode:options.mode || 'faithful',audioMode:options.audioMode || 'native_sync',musicMode:options.musicMode || 'post'}
-  opts.aspect_ratio ||= '16:9'
-  opts.referenceStyle ||= profile.id==='seedance25@vercel-gateway'?'manual':'native'
-  if(!opts.modality && profile.modes.includes('ref_video'))opts.modality='ref_video'
-  requireInput(['manual','native'].includes(opts.referenceStyle),'未知参考图交付方式')
-  requireInput(['faithful','timed','director','free','strict_time'].includes(opts.mode) && ['native_sync','post','mute','silent_for_dubbing'].includes(opts.audioMode) && ['post','native','none'].includes(opts.musicMode),'未知制作或声音模式')
-  for(const key of ['maxSec','targetSec']) if(opts[key]!=null) requireInput(Number.isSafeInteger(opts[key]) && opts[key]>0 && opts[key]<=86400,'时长须为正整数秒（不超过一天）')
+  const opts=resolveProductionOptions({options})
+  const profile=capabilityFor(opts.vendor)
   if(opts.title) requireInput(cap(opts.title,200),'标题过长')
   opts.strictDuration=opts.lockedDuration===true || ['timed','strict_time'].includes(opts.mode)
   return {text,pack,opts,profile,edits,polishIds:[...new Set(polishIds)]}
@@ -84,13 +78,15 @@ function checkFinal(c,profile) {
 // A candidate is optional and never replaces a draft on missing review.
 async function polish(c,{bridge,selection,signal},profile,source) {
   const facts={id:c.id,intent:source.intent,spatial_lock:c.spatial?.lock,locked_blocking:c.spatial?.continuity,action:c.action,seconds:c.durationSec,bindings:c.bindings.map(({name,kind,picture,subject})=>({name,kind,picture,subject})),
+    performance:source.dialogues.filter(d=>c.dialogueIds.includes(d.id)).map(d=>({speaker:d.speaker,direction:d.direction,mode:d.mode})),
     style:c.toneStyle,voice:c.audio.speechRoute==='native'?{speaker:c.speaker,line:c.dialogue,mode:c.mode,timbre:c.audio.timbre,tone:c.audio.tone,rate:c.audio.rate}:null,
     music:c.audio.musicRoute==='native'?c.audio.music:null,sfx:c.audio.sfxRoute==='native'?c.audio.sfx:null,draft:c.prompt}
   const call=async(label,system,data)=>{
     signal?.throwIfAborted()
     const prompt=JSON.stringify(data)
     requireInput(prompt.length<=45000,'单镜材料过长，请拆镜')
-    const r=await bridge.completeJson({system,prompt,label,selection,signal,maxTokens:6000})
+    const perspective=data.candidate ? reverseReview : roleBrief('11')
+    const r=await bridge.completeJson({system:perspective+'\n'+system,prompt,label,selection,signal,maxTokens:6000})
     signal?.throwIfAborted()
     return r
   }

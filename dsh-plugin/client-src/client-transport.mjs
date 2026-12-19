@@ -236,7 +236,7 @@ export function createClientTransport({ fetchImpl = globalThis.fetch, storage = 
     }
 
     async function apiCrewRun(payload, action = "run", signal) {
-      if (!["run","decide","cases","result","confirm"].includes(action)) throw new Error("未知剧组操作")
+      if (!["run","decide","cases","result","confirm","preview"].includes(action)) throw new Error("未知剧组操作")
       const response = await fetch("/film-studio/crew/"+action, {
         signal,
         method: "POST",

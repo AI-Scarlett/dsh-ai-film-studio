@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "0.17.0"
+    const CLIENT_BUILD_VERSION = "0.18.2"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔",
@@ -77,7 +77,25 @@ window.__ModuleLoader__.load({
       requiredAsset:['必选','Required'],optionalAsset:['备选','Optional'],boundAsset:['分片已引用','Referenced by clips'],
       assetSummary:['原稿中的角色、场景和道具','Characters, settings and props from source'],
       allowTrim:['允许精简对白','Allow trimming'],allowNewEvents:['允许新增事件','Allow new events'],allowDubbing:['允许后期配音','Allow post dubbing'],
-      intro: ['从原文开始，核对对白和事件，再按视频模型分片。默认离线试算，不改动当前项目或审批记录。','Start from source material, verify dialogue and events, then plan clips by model. Offline by default; existing projects and approvals are unchanged.'],
+      intro: ['默认一键运行文字草稿。也可仅离线预检，或在项目页逐岗审批。打开页面不会发起模型调用。','Generate a text draft in one run, check offline, or review formal roles in Projects. Opening this panel does not invoke a model.'],
+      autoTitle:['一键生产 · 文字草稿','One-click text production'],approvalMode:['生产方式','Workflow'],
+      automatic:['全自动草稿（默认）','Automatic draft (default)'],checkpoints:['关键节点暂停','Pause at checkpoints'],formal:['正式逐岗审批','Formal role review'],
+      automaticHint:['启动后自动分镜、执行与复核，不逐镜确认。草稿不等于批准或发布。','Run planning and review without confirming every shot. A draft is not approval or publication.'],
+      checkpointHint:['到关键节点会暂停。继续仅恢复草稿任务，不批准岗位或正式交付。','Pauses at key checkpoints. Continuing resumes drafting only, not role approval or formal delivery.'],
+      formalHint:['正式审批使用已保存的项目和原剧组入口；不会自动提交本页输入。','Use a saved project and the existing crew screen for formal approval. Nothing here is sent automatically.'],
+      autoBoundary:['启动或继续会通过 DSH 向所选文本模型发送原稿、制作设置及必要的中间资料，可能多次调用并按供应商计费。仅生成文字，不生成图片、音频或视频，不覆盖已审批内容。旧包仅用于下方离线预检。','Starting or resuming sends source, settings and required work products via DSH to the selected text model. Multiple calls may incur provider charges. Text only: no images, audio, video or replacement of approved work. Prior packs are only used by offline checks below.'],
+      autoModel:['文本模型','Text model'],autoCustom:['指定其他模型','Specify another model'],autoNoModel:['请选择可用模型或填写提供方和模型 ID。','Select a model or enter provider and model IDs.'],
+      autoProvider:['提供方 ID','Provider ID'],autoModelId:['模型 ID','Model ID'],autoSource:['使用上方原稿启动','Start from source above'],autoProject:['直接使用当前项目启动','Start from current project'],
+      autoRun:['运行编号','Run ID'],autoActive:['当前任务基于启动时的原稿与设置，编辑页面不会改动这个任务。','This run uses the original input and settings captured at start. Edits on this page do not change it.'],
+      autoHistory:['按运行编号恢复查看','Reopen by run ID'],autoCheck:['查询进度','Check progress'],autoResume:['从断点继续','Resume checkpoint'],autoCancel:['停止后续任务','Stop further work'],
+      autoNew:['新建另一份草稿','Start another draft'],autoKeepId:['本机只自动记录最近的运行编号，不保存原稿。刷新或重新打开只查询进度，不会自动续费运行。','Only recent run IDs are stored automatically in this browser, not source text. Reopening only checks status and never automatically resumes paid work.'],
+      autoStorage:['无法保存运行编号。请复制它以便恢复。','Unable to store this run ID. Copy it to recover later.'],autoInvalidId:['运行编号应为 16–80 位英文、数字、横线或下划线。','Use a run ID with 16–80 letters, digits, hyphens or underscores.'],
+      autoUncertain:['未能确认服务状态。请先查询原编号，不要重复发起任务。','Could not verify server status. Check the original run ID before submitting again.'],
+      autoProgress:['岗位进度','Role progress'],autoIssues:['需核对事项','Review items'],autoUsage:['用量（以供应商账单为准）','Usage (provider billing prevails)'],autoArtifacts:['岗位产物','Role outputs'],
+      autoScenes:['场景进度 · 已交镜数 / 计划镜数','Scene progress · delivered / planned'],autoCompare:['返工前后 · 修复 / 退步 / 净增','Revision · fixed / regressed / net'],autoProtected:['已保留返工前整版草稿，候选单独下载','Previous full draft retained; candidate available separately'],autoCooldown:['服务暂时不可用，正在退避，保留进度','Service cooldown; progress saved'],
+      autoGrade:['主下载：可核对 / 阻断（非审批）','Main download: ready for review / blocked (not approval)'],autoPartial:['仅列前','Showing first'],
+      autoMarkdown:['下载提示词草稿包','Download prompt draft'],autoAll:['下载本次全部记录 JSON','Download all run data (JSON)'],autoDownload:['下载岗位数据','Download role data'],autoMissing:['未返回提示词包。可下载已有记录，查看缺项。','No prompt pack returned. Download existing records to inspect gaps.'],
+      'run.running':['运行中','Running'],'run.blocked':['已阻断，需核对','Blocked — needs review'],'run.draft':['文字草稿已生成','Text draft available'],'run.paused':['已暂停','Paused'],'run.cancelled':['已停止','Cancelled'],'run.failed':['运行失败','Failed'],
       open: ['导入资料、规划镜头或审核旧包','Import source, plan clips or audit a pack'],
       source: ['原始资料','Source'], confirm: ['资料确认','Verify source'], permissions: ['改编与锁定','Adaptation'], ledger: ['对白与事件','Ledgers'], master: ['导演母版','Director master'], clips: ['模型分片','Clips'], assets: ['资产与声音','Assets & audio'], audit: ['审计与导出','Audit & export'], history: ['草稿历史','Drafts'],
       original: ['故事、剧本或综合资料 · 最多 15 万字符','Story, screenplay or mixed material · up to 150k characters'],
@@ -2190,7 +2208,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
     }
 
     async function apiCrewRun(payload, action = "run", signal) {
-      if (!["run","decide","cases","result","confirm"].includes(action)) throw new Error("未知剧组操作")
+      if (!["run","decide","cases","result","confirm","preview"].includes(action)) throw new Error("未知剧组操作")
       const response = await fetch("/film-studio/crew/"+action, {
         signal,
         method: "POST",
@@ -4083,7 +4101,12 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           select("生成模式",mode,[["","请选择模式或使用镜头已有模式"],...(profile?.modes || []).map(id=>[id,id])],setMode),
           h(Badge,null,"仅提示词文本")),
         profile && h("p",{className:"fs-muted"},[profile.evidence?.documentation,profile.evidence?.verified_at,"模板设计，未做真实生成验证"].filter(Boolean).join(" · ")),
-        row(button("导出草稿",()=>exportPack(false)),button("逐镜复审并导出",()=>exportPack(true))),
+        row(button("导出草稿",()=>exportPack(false)),button("逐镜复审并导出",()=>exportPack(true)),
+          button('从岗位记录补导核对包',()=>run('补导',async()=>{
+            const preview=await call('preview',{vendor,modality:mode})
+            if(!preview?.markdown || !downloadText('crew-review.DRAFT.md',preview.markdown,'text/markdown;charset=utf-8')) throw new Error('核对包下载失败')
+          }),!state.outputs['11'])),
+        h('p',{className:'fs-muted'},'补导仅取当前项目各岗最新保存记录，列明缺项，不调用模型、不改变审批；不合并其他项目。'),
         busy && h("p",null,busy+"中…"),
         error && h("p",{className:"fs-error"},error),
         result && h("div",{className:"fs-col"},
@@ -5388,7 +5411,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const vendor=Array.isArray(saved.vendors) && typeof saved.vendors[0]==='string' && saved.vendors[0] || 'seedance25@vercel-gateway'
       const modality=Array.isArray(saved.modalities) && typeof saved.modalities[0]==='string' && saved.modalities[0] || 'ref_video'
       return { text:'', pack:'', step:'source', edits:{}, selected:[], confirmed:false, options:{
-        mode:'faithful', vendor, modality, aspect_ratio:['16:9','9:16'].includes(saved.aspect_ratio)?saved.aspect_ratio:'16:9',
+        mode:'faithful', approvalMode:'automatic',vendor, modality, aspect_ratio:['16:9','9:16'].includes(saved.aspect_ratio)?saved.aspect_ratio:'16:9',
         audioMode:['native_sync','silent_for_dubbing'].includes(saved.audio_mode)?saved.audio_mode:'native_sync', musicMode:'post',
         referenceStyle:'manual',durationBudget:PLAN_BUDGETS.includes(saved.duration_budget)?saved.duration_budget:'auto',
         locks:Object.fromEntries(PLAN_LOCKS.map((key,i)=>[key,i<10])),
@@ -5407,6 +5430,170 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const rows = JSON.parse(localStorage.getItem(PLAN_DRAFT_KEY) || '[]')
       if (!Array.isArray(rows)) throw new Error('Invalid draft history')
       return rows.filter(r=>r && typeof r.text==='string' && typeof r.pack==='string' && r.options?.locks && r.edits && typeof r.stamp==='number')
+    }
+    const AUTO_IDS_KEY='dsh-film-studio:auto-runs:v1'
+    const validAutoId=id=>typeof id==='string' && /^[a-zA-Z0-9_-]{16,80}$/u.test(id)
+    function savedAutoIds(){
+      try {
+        const ids=JSON.parse(localStorage.getItem(AUTO_IDS_KEY)||'[]')
+        return Array.isArray(ids)?ids.filter(validAutoId).slice(0,12):[]
+      } catch {return []}
+    }
+    // Leave project-owned fields for the host's canonical preference resolver.
+    // Browser defaults are only sent for missing values or explicit user edits.
+    function autoProjectOptions(project,state) {
+      const send=planningPayload(state).options, display={...send}
+      const fields={vendor:['vendor','vendor_id','vendorId','videoModel','video_model','vendors'],modality:['modality','modalities','videoMode','video_mode','ai_mode'],aspect_ratio:['aspect_ratio','aspectRatio','aspect'],audioMode:['audioMode','audio_mode'],musicMode:['musicMode','music_mode'],referenceStyle:['referenceStyle','reference_style'],durationBudget:['durationBudget','duration_budget'],mode:['mode','adaptationMode','adaptation_mode']}
+      const layers=[project?.options,project,project?.production_options,project?.storyboard_settings,project?.storyboard_meta,project?.meta,project?.intent].filter(Boolean)
+      for(const [key,aliases] of Object.entries(fields)) {
+        if(state.explicit?.[key])continue
+        const stored=layers.flatMap(layer=>aliases.map(alias=>layer[alias])).flat().find(x=>typeof x==='string' && x.trim())
+        if(stored){display[key]=stored;delete send[key]}
+      }
+      if(!state.explicit?.locks && layers.some(layer=>layer.locks))delete send.locks
+      if(!send.vendor && !state.explicit?.modality && display.vendor!==state.options.vendor && send.modality){delete send.modality;display.modality='auto'}
+      return {send,display}
+    }
+    function AutoProduction({studio,state,patch,sourceText,linked,models,openCrew}) {
+      const {project,modelCatalog,modelSettings,t}=studio
+      const tr=k=>t('planning.'+k)
+      const list=v=>Array.isArray(v)?v:[]
+      const {options}=state
+      const mode=state.formalMode?'formal':options.approvalMode || 'automatic'
+      const projectOpts=autoProjectOptions(project,state)
+      const [ids,setIds]=useState(savedAutoIds)
+      const [job,setJob]=useState(()=>ids[0]?{runId:ids[0]}:null)
+      const [lookup,setLookup]=useState('')
+      const [error,setError]=useState('')
+      const [persistError,setPersistError]=useState(false)
+      const [pending,setPending]=useState('')
+      const lock=useRef(false),sequence=useRef(0)
+      const configured=modelCatalog?.default || modelSettings?.shots || modelSettings?.writer
+      const selected=state.autoWriter || state.writer || selectionKey(configured) || '__other__'
+      const custom=selected==='__other__'
+      const selection=custom?{provider:state.autoProvider?.trim(),model:state.autoModel?.trim()}:
+        models.find(m=>m.key===selected)?.selection || (selectionKey(configured)===selected ? configured : null)
+      const validModel=!!(selection?.model && selection?.provider)
+      const runId=job?.runId
+      const running=job?.status==='running'
+      const idle=!job && !pending
+      const remember=id=>{
+        const recent=[id,...savedAutoIds().filter(x=>x!==id)].slice(0,12)
+        setIds(recent)
+        try {localStorage.setItem(AUTO_IDS_KEY,JSON.stringify(recent));setPersistError(false)} catch {setPersistError(true)}
+      }
+      const check=(r,id)=>{
+        if(!r || r.runId!==id || !['running','blocked','draft','paused','cancelled','failed'].includes(r.status)) throw new Error(t('prepare.badResult'))
+        return r
+      }
+      const request=async (action,id,payload={})=>{
+        if(lock.current || (action==='start' && (!idle || !validModel)))return
+        if(!validAutoId(id))return setError(tr('autoInvalidId'))
+        lock.current=true
+        const stamp=++sequence.current
+        setPending(action);setError('')
+        if(action==='start') {
+          remember(id)
+          setJob({runId:id,selection:payload.selection,approvalMode:payload.options.approvalMode})
+        }
+        try {
+          let result=check(await postStoryboard('/production/auto',{...payload,action,runId:id}),id)
+          if(stamp!==sequence.current)return
+          setJob(result)
+          if(action==='status' && id!==runId) remember(id)
+          if(result.status!=='running') {
+            result=check(await postStoryboard('/production/auto',{action:'status',runId:id,includeDetails:true}),id)
+            if(stamp===sequence.current)setJob({...result,detailsLoaded:true})
+          }
+        } catch(err) {
+          if(stamp===sequence.current && action==='start' && ['PRODUCTION_INPUT','BAD_REQUEST','LLM_NO_MODEL'].includes(err.code)) {
+            setJob(null);setError(err.message)
+            const recent=savedAutoIds().filter(x=>x!==id);setIds(recent)
+            try{localStorage.setItem(AUTO_IDS_KEY,JSON.stringify(recent))}catch{setPersistError(true)}
+          }else if(stamp===sequence.current)setError([tr('autoUncertain'),err.message].join(' '))
+        } finally {
+          if(stamp===sequence.current){lock.current=false;setPending('')}
+        }
+      }
+      // Never retry a paid action implicitly. One status request at a time,
+      // and no timers after leaving this panel or reaching a checkpoint.
+      useEffect(()=>{
+        if(!runId || pending || error || (job.status && !running))return
+        const timer=setTimeout(()=>request('status',runId),running?2500:0)
+        return ()=>clearTimeout(timer)
+      },[runId,job,pending,error])
+      useEffect(()=>()=>{sequence.current++;lock.current=false},[])
+      const start=fromProject=>{
+        const text=fromProject?sourceText:state.text
+        if(!text?.trim() || text.length>150000 || !validModel || mode==='formal' || (!fromProject && state.projectId && !linked))return
+        const projectId=(fromProject || linked)?project?.project_id:undefined
+        const opts=fromProject && !linked ? {} : projectId ? {...projectOpts.send} : planningPayload(state).options
+        opts.approvalMode=mode
+        if(fromProject){
+          opts.title=project.name
+          if(!linked){delete opts.voiceProfiles; delete opts.dialogueChanges}
+        }
+        const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
+        const edits=fromProject && !linked?{}:Object.fromEntries(Object.entries(state.edits||{}).filter(([,e])=>e?.sourceHash))
+        return request('start',id,{text,options:opts,...(projectId && {projectId}),...(Object.keys(edits).length?{edits}:{}),selection:{provider:selection.provider,model:selection.model}})
+      }
+      const row=(...xs)=>h('div',{className:'fs-row'},...xs)
+      const note=x=>h('p',{className:'fs-muted'},x)
+      const button=(key,fn,disabled=false,primary=false)=>h(Btn,{disabled:!!(pending || state.busy || disabled),variant:primary?'primary':undefined,onClick:fn},tr(key))
+      const field=(key,value,onChange,items)=>h(Field,{label:tr(key)},h(items?'select':'input',{className:items?'fs-select':'fs-input','aria-label':tr(key),disabled:!!pending,value:value || '',onChange:e=>onChange(e.target.value)},
+        ...(items?items.map(([v,name])=>h('option',{key:v,value:v},name)):[])))
+      const exportData=(name,data,md=false)=>{
+        const file=String(name).replace(/[\\/:*?"<>|\u0000-\u001f]/gu,'_').slice(0,80)
+        if(!downloadText(`${runId}-${file}.DRAFT.${md?'md':'json'}`,md?data:JSON.stringify(data,null,2),md?'text/markdown;charset=utf-8':'application/json'))setError(t('prepare.downloadError'))
+      }
+      const summary=x=>typeof x==='string'?x:x?.message || (x?JSON.stringify(x):'')
+      const modelOptions=models.map(m=>[m.key,m.label || m.key])
+      if(selected && !custom && !models.some(m=>m.key===selected))modelOptions.unshift([selected,selected])
+      const resume=['blocked','paused','cancelled','failed'].includes(job?.status)
+      const buttonsDisabled=!validModel || !idle
+      const settings=o=>[o.vendor,o.modality,o.aspect_ratio,tr(o.audioMode),tr(o.mode)].filter(Boolean).join(' · ')
+      return h('section',{className:'fs-item fs-col','aria-label':tr('autoTitle')},
+        h('strong',null,tr('autoTitle')),
+        !job && field('approvalMode',mode,v=>patch({formalMode:v==='formal',...(v!=='formal' && {options:{...options,approvalMode:v}})}),['automatic','checkpoints','formal'].map(v=>[v,tr(v)])),
+        !job && mode==='formal' && row(note(tr('formalHint')),button('goCrew',openCrew,!openCrew)),
+        !job && mode!=='formal' && h('div',{className:'fs-col'},
+          note(tr(mode==='checkpoints'?'checkpointHint':'automaticHint')),
+          field('autoModel',selected,v=>patch({autoWriter:v}),[...modelOptions,['__other__',tr('autoCustom')]]),
+          (custom || !selected) && row(field('autoProvider',state.autoProvider,v=>patch({autoWriter:'__other__',autoProvider:v})),field('autoModelId',state.autoModel,v=>patch({autoWriter:'__other__',autoModel:v}))),
+          !validModel && note(tr('autoNoModel')),
+          note(settings(linked ? projectOpts.display : options)),
+          note(tr('autoBoundary')),
+          row(button('autoSource',()=>start(false),buttonsDisabled || !state.text.trim() || state.text.length>150000 || !!state.projectId && !linked,true),
+            project && sourceText && button('autoProject',()=>start(true),buttonsDisabled || sourceText.length>150000,!state.text.trim()),project && sourceText && note(`${project.name} · ${settings(projectOpts.display)}`))),
+        job && h('div',{className:'fs-col'},
+          row(h('strong',null,tr('autoRun')),h('code',null,runId),job.status && h(Badge,{tone:running?'neutral':job.status==='draft'?'ok':'warn'},tr('run.'+job.status))),
+          note([selectionKey(job.selection),job.approvalMode && tr(job.approvalMode)].filter(Boolean).join(' · ')),note(tr('autoActive')),
+          job.status==='paused' && note(tr('checkpointHint')),resume && note(tr('autoBoundary')),
+          row(button('autoCheck',()=>request('status',runId)),resume && button('autoResume',()=>request('resume',runId),!!error,true),
+            running && button('autoCancel',()=>request('cancel',runId)),
+            !running && (job.status || error) && button('autoNew',()=>{setJob(null);setError('');setLookup('')})),
+          list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
+            [item.id,item.name].filter(Boolean).join(' · '),h(Badge,null,item.status),item.detail && note(summary(item.detail))))),
+          running && job.recovery?.openUntil>Date.now() && note(tr('autoCooldown')),
+          list(job.scenes).length>0 && h('details',null,h('summary',null,tr('autoScenes')),list(job.scenes).map(scene=>h('p',{key:scene.scene},[scene.scene,...['04','05','06','10','11','12'].map(k=>`${k}: ${scene.done?.[k]||0}/${scene.total}`),!running && `${tr('autoGrade')} ${scene.readyForReview} / ${scene.needsWork}`].filter(Boolean).join(' · ')))),
+          job.quality && note(`${tr('autoCompare')}：${job.quality.fixed} / ${job.quality.regressed} / ${job.quality.net}`),
+          job.retainedPrevious && h('div',{className:'fs-warn'},tr('autoProtected')),
+          job.usage!=null && h('details',null,h('summary',null,tr('autoUsage')),h(Pre,{value:job.usage})),
+          job.error && h('div',{className:'fs-warn'},summary(job.error)),
+          list(job.issues).length>0 && h('details',null,h('summary',null,`${tr('autoIssues')} · ${job.issueCount??job.issues.length}${job.issueCount>job.issues.length?' · '+tr('autoPartial')+' '+job.issues.length:''}`),job.issues.map((item,i)=>h('p',{key:i},summary(item)))),
+          job.detailsLoaded && h('div',{className:'fs-col'},
+            row(job.markdown && button('autoMarkdown',()=>exportData('prompts',job.markdown,true),false,true),button('autoAll',()=>exportData('run',job))),
+            !job.markdown && note(tr('autoMissing')),
+            list(job.artifacts).length>0 && h('details',null,h('summary',null,`${tr('autoArtifacts')} · ${job.artifacts.length}`),job.artifacts.map((a,i)=>h('div',{key:i,className:'fs-row'},
+              [a.id,a.name].filter(Boolean).join(' · '),button('autoDownload',()=>exportData(`${a.id}-${a.name}`,a)))))),
+        ),
+        pending && pending!=='status' && h(Spinner),
+        persistError && note(tr('autoStorage')),
+        error && h('p',{role:'alert',className:'fs-warn'},error),
+        note(tr('autoKeepId')),
+        !running && h('details',null,h('summary',null,tr('autoHistory')),field('autoRun',lookup,setLookup),
+          button('autoCheck',()=>request('status',lookup.trim()),!validAutoId(lookup.trim())),
+          ids.filter(id=>id!==runId).map(id=>h('div',{key:id,className:'fs-row'},h('code',null,id),button('autoCheck',()=>request('status',id))))))
     }
     function PlanningDesk({studio, state, setState, standalone, close, openCrew}) {
       const {t,project,modelCatalog,modelSettings,notify}=studio
@@ -5458,7 +5645,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       },[step,state.locate])
       const go=(key,locate='')=>patch({step:key,locate,error:''})
       const resetInputs=fields=>patch({...fields,...(fields.text!==undefined && {projectId:fields.projectId,options:{...(fields.options || options),voiceProfiles:{},dialogueChanges:{}}}),result:null,edits:{},lockDrafts:{},confirmed:false,error:'',dirty:false,selected:[],locate:'',name:'',correction:undefined,created:null})
-      const configure=fields=>patch({options:{...options,...fields,...((fields.locks?.dialogue || fields.allowTrim===false || fields.mode) && {dialogueChanges:{}})},edits:{},lockDrafts:{},dirty:true,configDirty:true,selected:[],error:'',locate:''})
+      const configure=fields=>patch({explicit:{...state.explicit,...Object.fromEntries(Object.keys(fields).map(k=>[k,true]))},options:{...options,...fields,...((fields.locks?.dialogue || fields.allowTrim===false || fields.mode) && {dialogueChanges:{}})},edits:{},lockDrafts:{},dirty:true,configDirty:true,selected:[],error:'',locate:''})
       const validSource=state.text.trim() && state.text.length<=150000 && state.pack.length<=400000
       const run=async (next,polish=false,correction,spatial=false)=>{
         if(busy || !validSource || pendingLocks || (polish && (spatial || blockedSelection)) || ((polish || spatial) && (!writer?.selection || dirty || !confirmed || !selected.length || selected.length>4))) return
@@ -5608,7 +5795,9 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           button(tr('restore'),()=>setState({...newPlanningDraft(),text:d.text,pack:d.pack,projectId:d.projectId,options:{referenceStyle:'manual',durationBudget:'auto',aspect_ratio:'16:9',modality:planningMode(vendors.find(v=>v.id===d.options.vendor)),...d.options},edits:d.edits,name:d.name})),button(t('delete'),()=>save(d.stamp))))]
         if(step==='source') return [note(tr('affected')),row(sourceText && button(`${tr('script')} · ${project.name} · ${tr('checkProject')}`,()=>resetInputs({text:sourceText,projectId:project.project_id,options:{...options,title:project.name}})),standalone && button(tr('desk'),()=>resetInputs({text:standalone,options:{...options,title:''}}))),
           state.projectId && note(linked?tr('projectLinked'):tr('staleProject')),
-          input('text','original'),h(Field,{label:tr('projectName')},h('input',{className:'fs-input',disabled:busy,value:options.title || '',onChange:e=>resetInputs({options:{...options,title:e.target.value}})})),input('pack','pack'),row(button(tr('plan'),()=>run('confirm'),!validSource,true),button(tr('clear'),()=>setState(newPlanningDraft())))]
+          input('text','original'),h(Field,{label:tr('projectName')},h('input',{className:'fs-input',disabled:busy,value:options.title || '',onChange:e=>resetInputs({options:{...options,title:e.target.value}})})),
+          h(AutoProduction,{studio,state,patch,sourceText,linked,models,openCrew}),
+          input('pack','pack'),row(button(tr('plan'),()=>run('confirm'),!validSource),button(tr('clear'),()=>setState(newPlanningDraft())))]
         if(!output) return null
         if(step==='confirm') return [h('h3',null,`${output.title || ''} · ${output.type}`),
           row(...['dialogues','events','shots','characters','scenes','props'].map(key=>h(Badge,{key},`${tr(key)} · ${list(output[key]).length}`)),output.targetSec && `${output.targetSec}s`),

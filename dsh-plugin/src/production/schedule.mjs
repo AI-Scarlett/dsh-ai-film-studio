@@ -1,0 +1,69 @@
+// Shared dependency graph; launch a successor immediately when its own inputs
+// settle. Waiting on all running work before returning keeps the lease valid.
+export async function scheduleRoles(roles,execute,{limit=2,signal,onFatal}={}){
+  const waiting=new Set(roles),done=new Set(),active=new Map()
+  const bound=Math.max(1,Math.min(3,Math.floor(Number(limit)||2)))
+  let fatal=null,paused=false
+  while(waiting.size || active.size){
+    if(signal?.aborted)fatal ||= signal.reason || new Error('任务已取消')
+    if(!fatal && !paused)for(const role of waiting){
+      if(active.size>=bound)break
+      if(!role.upstream.every(key=>done.has(key)))continue
+      waiting.delete(role)
+      const action=Promise.resolve().then(()=>execute(role)).then(result=>{
+        if(result==='pause')paused=true
+        done.add(role.id)
+      },error=>{if(!fatal){fatal=error;onFatal?.(error)}}).finally(()=>active.delete(role.id))
+      active.set(role.id,action)
+    }
+    if(active.size)await Promise.race(active.values())
+    else if(fatal || paused)break
+    else if(waiting.size)throw new Error('岗位依赖无法排序，禁止启动重复任务')
+  }
+  if(fatal)throw fatal
+  return paused
+}
+const fields={'04':'shots','05':'shot_camera_specs','06':'shot_performances','10':'image_tasks','11':'shots','12':'reviews'}
+// Only used after the upstream roles have settled. Process batches from one
+// scene in order; a second scene can advance while the first awaits its model.
+export async function runSceneBatches(batches,execute,{limit,signal}={}){
+  const lanes=new Map()
+  for(const [index,rows] of batches.entries()){
+    const id=rows[0]?.scene_id || '_'
+    if(!lanes.has(id))lanes.set(id,[])
+    lanes.get(id).push({index,rows})
+  }
+  let failure
+  const queue=[...lanes.values()]
+  async function worker(){
+    while(queue.length && !failure){
+      const lane=queue.shift()
+      for(const entry of lane){
+        if(failure || signal?.aborted)return
+        try {await execute(entry.rows,entry.index)}catch(e){failure ||= {index:entry.index,error:e};return}
+      }
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(queue.length,Math.max(1,Math.min(3,Math.floor(Number(limit)||2))))},worker))
+  signal?.throwIfAborted()
+  if(failure)throw Object.assign(failure.error,{sceneBatchIndex:failure.index})
+}
+export function sceneProgress(s){
+  if(!s.preflight?.shots)return []
+  const scenes=new Map(), progress=new Map(s.progress.map(p=>[p.id,p.status]))
+  for(const c of s.preflight.shots){
+    const scene=c.spatial?.sceneId || c.bindings?.find(b=>b.kind==='scene')?.id || `scene_${c.act||1}`
+    if(!scenes.has(scene))scenes.set(scene,{scene,total:0,done:{},readyForReview:0,needsWork:0})
+    scenes.get(scene).total++
+  }
+  const sceneById=new Map(s.preflight.shots.map(c=>[c.id,c.spatial?.sceneId || c.bindings?.find(b=>b.kind==='scene')?.id || `scene_${c.act||1}`]))
+  for(const [id,key] of Object.entries(fields)){
+    const ids=new Set(progress.get(id)==='draft'?(s.outputs[id]?.data?.[key]||[]).map(x=>x.shot_id):s.checkpoints[id]?.completed_ids||[])
+    for(const sid of ids){const row=scenes.get(sceneById.get(sid));if(row)row.done[id]=(row.done[id]||0)+1}
+  }
+  for(const clip of s.clips||[]){const row=scenes.get(sceneById.get(clip.id));if(!row)continue
+    if(clip.draftState==='draft' && clip.reviewState==='model_reviewed')row.readyForReview++
+    else if(clip.draftState==='blocked')row.needsWork++
+  }
+  return [...scenes.values()]
+}

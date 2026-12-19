@@ -8,8 +8,9 @@
 import { readFileSync } from "node:fs"
 import { formatWorldDefaultsBrief } from "../character-profile.mjs"
 import { resolveDialogueBudget, resolveDurationPolicy } from "../rules-config.mjs"
-import { buildStageContext } from "../context-manager.mjs"
+import { buildStageContext, contextFields } from "../context-manager.mjs"
 import { spatialContract } from './spatial.mjs'
+import {judgementFor} from './judgement.mjs'
 
 export const GLOBAL_RULES = `你属于 DSH AI Film Studio 虚拟剧组，是拥有明确专业职责与权限边界的影视工业制作人员。你不是普通聊天助手；必须基于项目数据库中已有的上游交付物工作，并输出下游能直接解析的数据。
 
@@ -25,12 +26,12 @@ C. TEMPORARY：只服务当前单镜头的瞬时情绪、动作、临时道具�
 4. 越权禁止：不修改其他岗位产出；发现上游冲突或输入缺失，列出冲突/缺失并暂停假设。
 
 【交付格式】
-只输出一个 JSON。决策摘要、自检和遗留问题写进 summary 与 open_questions，不要在 JSON 外面写说明。所有 JSON 必须带 project_id、version、status（REVIEW 或 REVISION_REQUIRED，只有用户可批准或锁定）、source_ids、updated_at。
+只输出一个 JSON。决策摘要、自检和遗留问题写进 summary 与 open_questions，不要在 JSON 外面写说明。所有 JSON 必须带 project_id、version、status（REVIEW 或 REVISION_REQUIRED，正式批准或锁定须经人工审批）、source_ids、updated_at。
 
-【输出预算】单次交付必须完整闭合，绝不输出半截 JSON。长剧本或多镜头按集或每批 8 镜分批运行，并在 summary 中标明批次进度。`
+【输出预算】只交付调用方选定的本批对象，逐条完整闭合，绝不输出半截 JSON；不复述上游原件。`
 
 // Role contracts are plain data so new roles can be reviewed without changing runner logic.
-export const ROLES = Object.freeze(JSON.parse(readFileSync(new URL("./data/roles.json", import.meta.url), "utf8")))
+export const ROLES = Object.freeze(JSON.parse(readFileSync(new URL("./data/roles.json", import.meta.url), "utf8")).map(role=>({...role,summary:judgementFor(role.id)?.mission || role.summary})))
 
 export const ROLE_IDS = ROLES.map((role) => role.id)
 
@@ -51,31 +52,393 @@ function roleProjectContext(role, project = {}) {
   const report = project?.analysis_reports?.at?.(-1) || null
   return {
     ...project,
-    screenplay: latest ? { version: latest.version, title: latest.title, body: latest.body, status: latest.status } : null,
-    beats: report?.beats || report?.analysis?.beats || [],
+    screenplay: latest ? { version: latest.version, title: latest.title, body: latest.body, status: latest.status } : project.screenplay,
+    beats: report?.beats || report?.analysis?.beats || project.beats || [],
     era_env_lock: project?.story_development?.bible?.era_env_lock || project?.era_env_lock || null,
   }
 }
 
+const list=v=>Array.isArray(v)?v:[]
+const id=v=>String(v ?? '').replace(/^@/u,'')
+const sid=v=>id(v?.shot_id || v?.clip_id || v?.id)
+const entity=v=>id(typeof v==='string'?v:v?.asset_id || v?.character_id || v?.prop_id || v?.scene_id || v?.id)
+const fields=(row,names)=>Object.fromEntries(names.filter(k=>row?.[k]!=null).map(k=>[k,row[k]]))
+const autoInputs={
+  '01':['screenplay'],'02':['screenplay'],'03':['screenplay'],'04':['shots','beats'],'05':['shots'],'06':['shots'],
+  '07':[],'08':['shots'],'09':['shots','beats'],'10':['shots','assets','camera_plan','performance_plan'],
+  '11':['shots','assets','camera_plan','performance_plan'],'12':['shots','final_segments'],
+}
+const extraFields={
+  '01':['genre','world_defaults'],'02':['genre','world_defaults'],'03':['characters','world_defaults'],
+  '04':['characters','locations','assets','era_env_lock'],'05':['locations','assets','aspect_ratio'],
+  '06':['characters','beats'],'07':['characters','world_defaults'],'08':['locations','world_defaults'],
+  '09':['assets','characters','world_defaults'],'10':['aspect_ratio','world_defaults'],
+  '11':['aspect_ratio','image_tasks','characters','audio_tracks','world_defaults'],
+  '12':['assets','characters'],
+}
+const shotKeys=['shot_id','id','scene_id','scene_name','beat_id','beat_ids','event_id','event_ids','source_shot_id','scene_block_id','source_location','dialogue_ids',
+  'character_ids','prop_ids','asset_refs','refs','subjects','duration_sec','duration_seconds','action','dialogue','dialogue_speaker','dialogue_character_id',
+  'dialogue_mode','voice_profile','voice_over','speech_rate','sfx','music','audio_mode','tone_style','audio','script_anchor',
+  'narrative_purpose','trigger','goal','info_change','reaction','prop_handoff','edit_cue','blocking_summary','camera','angle','shot_size','shot_size_intent','composition','lighting','start_state','end_state',
+  'action_sequence','action_phases','actions','handoff','prop_states','prop_counts','spatial_lock','visual_specs','image_description',
+  'reference_images','reference_assets','camera_motion','global_env_lock','ai_mode','expression','emotion','transition','visual_state']
+const edgeKeys=['shot_id','id','scene_id','beat_id','character_ids','prop_ids','action','dialogue_speaker','dialogue_mode','start_state','end_state','spatial_lock','handoff','prop_states','camera','composition','shot_size']
+const assetKeys=['id','character_id','prop_id','scene_id','asset_id','name','scene_name','anchors','pose','age','identity','ethnicity','cultural_style','description','text','aliases','voice_profile','quantity','state','visual_details','visual_dna_locked','spatial_topology_locked','lighting_variants','materials_and_palette','state_timeline','parentId','componentIds','status','sha256']
+
+// This projection is shared with the draft dependency hash. Only the state at
+// the touching edge is relevant; neighbouring dialogue and prose stay private.
+export function edgeForPrompt(row,previous=true){
+  if(!row)return null
+  const lock=row.spatial_lock, key=previous?'match_out':'match_in'
+  const edge=fields(row,['shot_id','scene_id'])
+  if(!edge.shot_id)edge.shot_id=sid(row)
+  if(lock){
+    edge.spatial_lock=fields(lock,['axis_id','camera_side',key])
+    if(lock.positions?.length)edge.spatial_lock.positions=list(lock.positions).map(p=>fields(p,['character_id','screen_side']))
+    if(lock.door)edge.spatial_lock.door=fields(lock.door,['id',previous?'to':'from'])
+  }
+  if(!lock?.[key])Object.assign(edge,fields(row,[previous?'end_state':'start_state','action']))
+  return edge
+}
+
+const late=id=>['10','11','12'].includes(id)
+const baseShot=['shot_id','id','scene_id','character_ids','dialogue','dialogue_speaker','dialogue_character_id','dialogue_mode','duration_sec','action','prop_handoff']
+const recordKeys={
+  '10':[...baseShot,'ai_mode','refs','visual_specs','visual_state','prop_ids','shot_size_intent'],
+  '11':[...baseShot,'beat_id','event_ids','ai_mode','trigger','reaction','info_change','visual_state','sfx'],
+  '12':[...baseShot,'script_anchor','reaction','info_change','visual_state','source_shot_id','source_location'],
+}
+function deliveryShot(role,row,evidence){
+  const shot={...fields(row,recordKeys[role]),...evidence}
+  if(row.spatial_lock){
+    const lock=row.spatial_lock
+    shot.spatial_lock=fields(lock,['axis_id','camera_side','match_in','match_out','door','camera_anchor','camera_facing'])
+    if(lock.positions)shot.spatial_lock.positions=list(lock.positions).map(p=>fields(p,['character_id','screen_side','facing','gaze_target']))
+  }
+  return shot
+}
+
+// A change carries forward to later shots. Never forward a future condition,
+// even when the movie timeline is longer than the current batch.
+function relevantStates(rows,ids,order){
+  const sequence=new Map(order.map((k,i)=>[id(k),i]))
+  const at=k=>sequence.size ? sequence.get(k) : Number(k.match(/\d+$/u)?.[0])
+  const keep=new Set()
+  for(const shot of ids){
+    const index=at(shot)
+    let prior=-1
+    for(const row of rows){
+      const key=sid(row), rank=at(key)
+      if(key===shot)keep.add(row)
+      if(rank<index && rank>prior)prior=rank
+    }
+    if(prior>=0)for(const row of rows)if(at(sid(row))===prior)keep.add(row)
+  }
+  return rows.filter(r=>keep.has(r)).map(r=>fields(r,['shot_id','clip_id','id','holder','position','condition','quantity','state','visible','hand','owner']))
+}
+function identityCard(row,role,targets,order){
+  const item=fields(row,['id','asset_id','character_id','scene_id','prop_id','name','scene_name','kind','parentId','componentIds','state','quantity','anchors','initial_state','physical_material','locked'])
+  if(row.state_timeline)item.state_timeline=relevantStates(list(row.state_timeline),targets,order)
+  if(row.spatial_topology_locked)item.spatial_topology_locked=fields(row.spatial_topology_locked,['landmark','doors','entry','window','key_light_direction'])
+  if(role==='12')return item
+  const spec=row.base_reference_sheet_spec || row.image_prompts || row.reference_sheet_spec || row
+  const anchor=spec.consistency_anchor_prompt || spec.base_attire || row.visual_details || row.appearance
+  if(anchor)item.anchor=anchor
+  // Legacy records sometimes have no structured identity at all. Keep only a
+  // short label, never duplicate full multilingual generation prompts.
+  else if(!item.name && !item.scene_name && !item.anchors){
+    const text=spec.prompt_zh || spec.prompt
+    if(typeof text==='string' && text.length<=120)item.anchor=text
+  }
+  if(role==='10' && row.visual_dna_locked)item.visual_dna_locked=fields(row.visual_dna_locked,['age_appearance','hair','body_proportion'])
+  return item
+}
+
+function compactPlan(row,role,kind){
+  if(kind==='camera_plan'){
+    const cam=fields(row,['shot_id','shot_size','focus_target','framing_must_include','camera_angle','camera_height','focal_length','depth_of_field','composition'])
+    if(role==='10')Object.assign(cam,fields(row,['lighting','aperture']))
+    if(row.camera_motion)cam.camera_motion=fields(row.camera_motion,['primary','path'])
+    return cam
+  }
+  const actor=fields(row,['shot_id','character_id','start_pose','end_pose','listening_response'])
+  if(role==='11'){
+    actor.micro_timeline=list(row.micro_timeline).map(m=>fields(m,['time','action','motion']))
+    if(row.vocal_direction)actor.vocal_direction=row.vocal_direction
+  }
+  return actor
+}
+
+function reviewSegment(row){
+  const result=fields(row,['compiled_prompt','prompt_fingerprint','clip_id'])
+  for(const key of ['risks','issues'])if(Array.isArray(row[key]))result[key]=row[key].map(r=>typeof r==='string'?r:fields(r,['message','code','severity','responsible_agent']))
+  result.reference_list=list(row.reference_list).map(r=>typeof r==='string'?r:fields(r,['id','asset_id','slot','name','prompt_name']))
+  const master=row.shot_master
+  if(master){
+    // Only the actual final text is reviewed. The master is a comparison key,
+    // not a second candidate or a full replay of every production decision.
+    result.shot_master=fields(master,['id','scene_id','duration_sec','reference_ids'])
+    if(master.camera)result.shot_master.camera=fields(master.camera,['shot_size','focus_target','depth_of_field','framing_must_include'])
+    if(master.sound)result.shot_master.sound=fields(master.sound,['mode','speaker','sourceMode','speechRoute','musicRoute','sfxRoute'])
+    if(master.cut)result.shot_master.cut=fields(master.cut,['type','in','out'])
+    if(master.door)result.shot_master.door=fields(master.door,['id','active_leaf','hinge_side','swing','view_side','actor_id','actor_side','motion','from','to'])
+    if(master.actors)result.shot_master.actors=list(master.actors).map(a=>fields(a,['character_id','screen_side','facing','gaze_target']))
+  }
+  return result
+}
+
+// A joint reading is evidence, not a second script. Keep annotations separate
+// from actor IDs and audio, and never forward the model's unrestricted payload.
+const oiiFields={
+  '04':['scene','cast','size','composition','angle','movement','lens','editing','purpose','function','expression','sound'],
+  '05':['scene','cast','size','composition','angle','movement','lens','lighting'],
+  '06':['cast','expression','sound'],
+  '08':['scene','lighting'],
+  '09':['scene'],
+  '10':['scene','cast','angle'],
+  '11':['scene','cast','expression','purpose'],
+  '12':['scene','cast','lens','expression','purpose'],
+}
+function briefFor(role,brief) {
+  if(!brief || typeof brief!=='object')return undefined
+  const editorial=['01','02','03'].includes(role)
+  const result={}
+  if(editorial && typeof brief.summary==='string')result.summary=brief.summary
+  if(editorial || role==='07')result.cast=list(brief.cast).filter(x=>typeof x==='string')
+  for(const key of ['constraints','risks']) {
+    const facts=list(brief[key]).filter(x=>typeof x==='string' && x.trim())
+    if(facts.length)result[key]=facts
+  }
+  if(editorial)result.evidence=list(brief.evidence).filter(v=>Number.isSafeInteger(v) && v>0)
+  return Object.keys(result).length?result:undefined
+}
+function readingFor(role,source){
+  const keys=oiiFields[role]
+  if(!keys)return {}
+  const result={},oii={},evidence={},r=source.reading_evidence
+  for(const k of keys){
+    const v=source.oii?.[k]
+    if(typeof v==='string' && v.trim())oii[k]=v
+    else if(Array.isArray(v))oii[k]=v.filter(x=>typeof x==='string')
+  }
+  if(Object.keys(oii).length)result.oii=oii
+  if(r && typeof r==='object'){
+    if(Number.isSafeInteger(r.line) && r.line>0)evidence.line=r.line
+    if(typeof r.scene==='string')evidence.scene=r.scene
+    if(['04','06','11','12'].includes(role) && typeof r.intent==='string')evidence.intent=r.intent
+    for(const k of ['visible','depicted','voiceOnly']) {
+      if(k==='voiceOnly' && ['08','09'].includes(role))continue
+      if(Array.isArray(r[k]))evidence[k]=r[k].filter(v=>typeof v==='string')
+    }
+    if(Object.keys(evidence).length)result.reading_evidence=evidence
+  }
+  return result
+}
+
+// Snapshot data may contain multi-episode histories, media URLs, or unrelated
+// scenes. Select by explicit batch ID before accounting for the context limit.
+function roleSlice(role,source,outputs) {
+  const auto=source.auto_draft===true
+  const target=new Set(list(source.crew_batch?.shot_ids).map(id))
+  const inBatch=row=>!target.size || target.has(sid(row)) || target.has(id(row?.clip_id))
+  const result={...source}
+  const up=key=>outputs?.[key]?.data || {}
+  const director=new Map(list(up('04').shots).filter(inBatch).map(s=>[sid(s),s]))
+  const isBatch=['04','05','06','10','11','12'].includes(role.id)
+  const allShots=list(source.shots).filter(inBatch)
+  const actualIds=new Set(allShots.map(sid))
+  const keepShots=rows=>list(rows).filter(s=>inBatch(s) && (actualIds.has(sid(s)) || actualIds.has(id(s?.clip_id))))
+  const projectShot=row=>{
+    const s={...row,...director.get(sid(row))}
+    if(!auto) return s
+    const evidence=readingFor(role.id,row)
+    if(late(role.id))return deliveryShot(role.id,{...s,...fields(row,['dialogue','dialogue_speaker','dialogue_character_id','dialogue_mode','duration_sec','script_anchor','source_location','source_shot_id'])},evidence)
+    if(role.id==='08'){
+      const shot=fields(s,['shot_id','id','scene_id','scene_name','action','camera','lighting','global_env_lock'])
+      if(s.spatial_lock)shot.spatial_lock=fields(s.spatial_lock,['axis_id','camera_side','camera_anchor','camera_facing','door','reference_ids'])
+      return {...shot,...evidence}
+    }
+    if(role.id==='09'){
+      // A prop timeline needs every hand-off, not the entire camera setup per shot.
+      const row=fields(s,['shot_id','id','scene_id','beat_id','event_ids','scene_block_id','character_ids','prop_ids','action','handoff','prop_states','refs','asset_refs','prop_counts'])
+      if(!row.action)row.action=s.image_description
+      if(s.spatial_lock)row.spatial_lock=fields(s.spatial_lock,['match_in','match_out','door'])
+      return {...row,...evidence}
+    }
+    return {...fields(s,shotKeys),...evidence}
+  }
+  result.shots=allShots.map(projectShot)
+  result.final_segments=keepShots(source.final_segments).map(s=>({...(auto && role.id==='12'?reviewSegment(s):fields(s,['compiled_prompt','reference_list','prompt_fingerprint','vendor_id','modality','audio_mode','duration_sec','clip_id'])),shot_id:actualIds.has(s.clip_id)?s.clip_id:sid(s)}))
+  if(auto && role.id==='12'){
+    for(const shot of result.shots){
+      const master=result.final_segments.find(r=>r.shot_id===sid(shot))?.shot_master
+      if(!master)continue
+      const lock=shot.spatial_lock
+      if(lock && master.actors?.length)delete lock.positions
+      if(lock && master.cut?.in)delete lock.match_in
+      if(lock && master.cut?.out)delete lock.match_out
+      if(lock && master.door)delete lock.door
+      if(master.duration_sec===shot.duration_sec)delete master.duration_sec
+      if(master.scene_id===shot.scene_id)delete master.scene_id
+    }
+  }
+  result.image_tasks=keepShots(up('10').image_tasks || source.image_tasks).map(s=>fields(s,['shot_id','task_type','asset_id','reference_slots','state_source','source_asset_ids','consistency_checklist']))
+  result.audio_tracks=keepShots(source.audio_tracks || source.tracks || source.audio?.dialogues).map(t=>{
+    if(auto && late(role.id))return fields(t,['shot_id','id','clipId','clip_id','mode','speechRoute','speaker','tone','rate','accent','sfx'])
+    if(!auto || !Number.isFinite(t.startSec) || !Number.isFinite(t.endSec))return t
+    const {startSec,endSec,...rest}=t
+    return {...rest,clip_range_sec:[0,endSec-startSec],timebase:'单镜局部秒数；全片时码仅供剪辑，不用于判定口型超时'}
+  })
+  const refs=new Set()
+  // A reference may be a variant; resolve the underlying assets for selection
+  // without copying all visual_specs into the writing / review prompts.
+  if(auto && late(role.id))for(const row of allShots)for(const spec of list(row.visual_specs)){
+    for(const ref of [spec?.id,spec?.parentId,...list(spec?.componentIds)])if(ref)refs.add(id(ref))
+  }
+  for(const row of [...result.shots,...result.image_tasks,...result.final_segments]) {
+    for(const k of ['scene_id','beat_id','scene_block_id','dialogue_speaker','dialogue_character_id','character_ids','prop_ids','subjects','asset_id','asset_refs','refs','reference_slots','reference_list','reference_images','reference_assets','visual_state']) {
+      for(const ref of Array.isArray(row[k])?row[k]:[row[k]])if(entity(ref))refs.add(entity(ref))
+    }
+    for(const ref of list(row.spatial_lock?.reference_ids))refs.add(id(ref))
+    for(const p of list(row.spatial_lock?.positions || row.shot_master?.actors))if(entity(p))refs.add(entity(p))
+    for(const spec of list(row.visual_specs)) for(const ref of [spec?.id,spec?.parentId,...list(spec?.componentIds)]) if(ref)refs.add(id(ref))
+  }
+  const belongs=row=>!isBatch || !refs.size || !entity(row) || refs.has(entity(row)) || refs.has(row.name)
+  const byBeat=new Set(result.shots.flatMap(s=>[s.beat_id,...list(s.beat_ids)]).filter(Boolean))
+  if(isBatch && byBeat.size)result.beats=list(source.beats).filter(b=>byBeat.has(b.beat_id || b.id))
+  for(const [key,rowsKey,rid] of [['camera_plan','shot_camera_specs','05'],['performance_plan','shot_performances','06']]){
+    const plan=outputs?.[rid]?.data || source[key]
+    if(!plan)continue
+    result[key]=fields(plan,['scene_axis_lock'])
+    for(const k of [rowsKey,'shots'])if(Array.isArray(plan[k])){
+      const rows=keepShots(plan[k])
+      result[key][k]=auto && late(role.id)?rows.map(row=>compactPlan(row,role.id,key)):rows
+    }
+    if(!Object.keys(result[key]).length)result[key]=undefined
+  }
+  const characterRows=list(up('03').characters).length?up('03').characters:list(source.characters)
+  const originalPeople=new Map(list(source.characters).map(c=>[entity(c),c]))
+  result.characters=characterRows.filter(belongs).map(row=>{
+    const person={...originalPeople.get(entity(row)),...row}
+    if(!auto || !late(role.id))return fields(person,[...assetKeys,'psychology','role_tier'])
+    const identity=fields(person,['character_id','id','name','age','identity'])
+    if(role.id==='11' && person.voice_profile)identity.voice_profile=fields(person.voice_profile,['timbre','speaking_rate','accent'])
+    return identity
+  })
+  result.locations=list(source.locations || source.scenes).filter(belongs).map(row=>fields(row,assetKeys))
+  const inventory=source.assets || (auto ? {} : null)
+  if (inventory) {
+    result.assets={}
+    for(const [key,roleId,rowsKey] of [['characters','07','character_visual_assets'],['scenes','08','scenes'],['props','09','props'],['uploads','','uploads']]){
+      const rows=up(roleId)[rowsKey] || inventory[key] || (key==='uploads' && Array.isArray(inventory) ? inventory : [])
+      result.assets[key]=list(rows).filter(belongs).map(row=>{
+        if(!auto)return row
+        if(late(role.id)){
+          const card=identityCard(row,role.id,actualIds,list(source.shot_order))
+          if(key==='characters' && !card.name)card.name=originalPeople.get(entity(row))?.name
+          return card
+        }
+        const item=fields(row,assetKeys)
+        if (row.base_reference_sheet_spec) item.base_reference_sheet_spec=fields(row.base_reference_sheet_spec,['base_attire','consistency_anchor_prompt','cultural_style'])
+        return item
+      })
+    }
+  }
+  result.aspect_ratio=source.aspect_ratio || source.storyboard_meta?.aspect_ratio || source.storyboard_settings?.aspect_ratio
+  if(auto){
+    const facts=source.story_development?.bible || {}
+    result.reading_brief=briefFor(role.id,source.reading_brief)
+    result.brief=source.brief===source.screenplay?.body ? '' : source.brief
+    result.voice_brief=source.voiceBrief || facts.voice
+    result.music_brief=source.musicBrief || facts.music
+    if(['04','05','06','08','09'].includes(role.id))result.beats=list(result.beats).map(b=>fields(b,['beat_id','scene_id','event_id','trigger','goal','action','reaction','emotion_from','emotion_to','dialogue_ids','shot_ids','source_line','prop_interaction','result','summary']))
+  }
+  return result
+}
+
 export function buildCrewContext(role, project = {}, options = {}) {
-  return buildStageContext(role.stage || "screenplay", roleProjectContext(role, project), {
+  const auto=project.auto_draft===true
+  const selected=roleSlice(role,roleProjectContext(role,project),options.outputs)
+  const required=auto ? autoInputs[role.id] : role.context || ['screenplay']
+  const roleFields=auto?['project_id','reading_brief',...extraFields[role.id],...(['01','02','03'].includes(role.id)?['brief']:[]),...(['03','06'].includes(role.id)?['voice_brief','music_brief']:[])]:[...contextFields(role.stage),...(role.id==='09'?['shots']:[]),...(role.id==='12'?['final_segments']:[])]
+  if(!auto && role.id==='09')selected.shots=selected.shots.map(s=>fields(s,[...edgeKeys,'refs','asset_refs','prop_counts']))
+  const result=buildStageContext(role.stage || 'screenplay', selected, {
     maxBytes: options.maxBytes || 96000,
-    required: role.context || ["screenplay"],
+    required,
+    roleFields,
     entityScope: options.entityScope || options.context_scope || project.context_scope || {},
   })
+  const context=result.context
+  if(auto && role.id==='07' && !selected.characters.length && !context.characters)context.characters=[]
+  if(auto && result.integrity.truncated.length) result.status=result.integrity.status='blocked'
+  if(auto && role.id==='12')for(const shot of list(context.shots)){
+    const segments=list(context.final_segments).filter(s=>sid(s)===sid(shot) && typeof s.compiled_prompt==='string' && s.compiled_prompt.trim())
+    if(segments.length!==1){
+      result.integrity.missing.push(`final_segments:${sid(shot)}`)
+      result.status=result.integrity.status='blocked'
+    }
+  }
+  return result
 }
 
 function omitLocalData(key,value) {
-  return /^(?:file|url|path|base64|token|api_key|first_frame_image|last_frame_image|package_file)$/i.test(key) ? undefined : value
+  if (key==='path' && this?.primary && typeof value==='string' && !/^(?:[./\\~]|\w:[/\\]|\w+:\/\/)/u.test(value)) return value // camera_motion.path
+  return /^(?:file|url|path|base64|token|api_key|first_frame_image|last_frame_image|package_file|raw|history|raw_batches|logs|credentials|authorization|headers|data_url|file_path|local_path|preview_url|sha256_file)$/i.test(key) || /^production_constraint_/u.test(key) ? undefined : value
+}
+
+function autoPrompt(role,project,outputs,input,stageContext){
+  const id=role.id,ctx=stageContext.context
+  const scoped=[...list(ctx.shots).map(sid)]
+  const meta=project.storyboard_meta || project.storyboard_settings || project.meta || {}
+  const policies=fields(meta,['aspect_ratio','audio_mode','prompt_language','duration_budget','vendors','modalities','tone_style','image_model','audio_model'])
+  // Most upstream evidence is already present exactly once as scoped shots,
+  // image_tasks, camera/performance plans or assets. Pass only the remainder.
+  const upstream=role.upstream.flatMap(k=>{
+    const entry=outputs[k]
+    if(!entry)return []
+    const raw=entry.data || {}
+    const row={id:k,version:entry.version}
+    if(k==='01' && id==='02')Object.assign(row,fields(raw,['scene_blocks','logline']))
+    if(k==='02' && !scoped.length)Object.assign(row,fields(raw,['issues','final_recommendation']))
+    if(k==='03' && ['04','06','07','09'].includes(id)){
+      const cast=new Set(list(ctx.characters).flatMap(c=>[entity(c),c.name]))
+      row.relations=list(raw.relations).filter(r=>!ctx.characters || [r.source_character,r.target_character].every(c=>cast.has(c)))
+    }
+    if(k==='04' && id==='08')Object.assign(row,fields(raw,['scene_env_locks']))
+    if(k==='07' && id==='09')row.attire=list(raw.character_visual_assets).map(c=>({character_id:c.character_id,...fields(c.base_reference_sheet_spec,['base_attire','cultural_style'])}))
+    if(k==='09' && id==='10')row.costumes=list(raw.costumes).filter(v=>list(ctx.shots).some(s=>list(s.character_ids).includes(v.character_id) || list(s.refs).includes(v.character_id))).map(v=>fields(v,['costume_id','character_id','description','condition']))
+    if(late(id) && !row.costumes)return []
+    return [row]
+  })
+  const {status,missing,truncated}=stageContext.integrity
+  const batch=list(project.crew_batch?.shot_ids)
+  const targets=batch.length?batch:scoped
+  const notes=[...new Set(targets.map(k=>project.scene_notes?.[k]).filter(Boolean))]
+  const camera=spatialContract(id)
+  const lines=[`【自动草稿】${project.name || '未命名'}；上下文 ${JSON.stringify({status,missing,truncated})}`,
+    `【制作设置】${JSON.stringify(policies,omitLocalData)}`,
+    ctx.reading_brief || list(ctx.shots).some(s=>s.oii || s.reading_evidence)?'【联合读稿】reading_brief 是读稿索引，reading_evidence 是原镜证据，oii 是原始分镜设计。visible=实际画内，voiceOnly=仅声音，depicted=照片/画作等物件中的形象。均不是新增角色ID；只用本片分配的对白与声源，空白或承接尾音不再重说。说明、示例、字幕、歌词、音效与心理解释不作台词。若原镜分片，按本片时长和事件取舍，禁止整镜复演。':'',
+    id==='04' && notes.length?`【本场编剧动作】只继承对应节拍的接点，不跨场搬运或提前揭示：${JSON.stringify(notes)}`:'',
+    id==='04' && camera ? `【空间锁字段】${JSON.stringify(fields(camera,['spatial_lock','door','cut']))}`:'',
+    ['04','05','06','10','11','12'].includes(id) ? `【目标】严格使用 shot_id=${JSON.stringify(targets)}，逐镜保留，不用序号代替 ID。只交本批，不输出相邻镜。`:'',
+    ['04','05','06','10','11','12'].includes(id) && project.previous_shot ? `【前镜衔接，只读】${JSON.stringify(edgeForPrompt(project.previous_shot),omitLocalData)}`:'',
+    ['04','05','06','10','11','12'].includes(id) && project.next_shot ? `【后镜衔接，只读】${JSON.stringify(edgeForPrompt(project.next_shot,false),omitLocalData)}`:'',
+    `【本阶段白名单上下文】${['10','11','12'].includes(id)?'不读取完整剧本':''}\n${JSON.stringify(ctx,omitLocalData)}`,
+    upstream.length?`【上游版本及补充证据】${JSON.stringify(upstream,omitLocalData)}`:'',
+    input?`【本次任务】${input}`:'',
+    '即使资料不全也不得用中文标题包裹顶层键。常规创作采用可逆默认值，不要求用户逐项确认。只返回本岗位 JSON。',
+  ]
+  return lines.filter(Boolean).join('\n')
 }
 
 export function buildCrewPrompt(role, { project, outputs = {}, input = "", context } = {}) {
+  const stageContext = context || buildCrewContext(role, project,{outputs})
+  if(project.auto_draft===true)return autoPrompt(role,project,outputs,input,stageContext)
   const upstream = role.upstream.map(id => {
     const entry = outputs[id]
     const payload = Object.fromEntries(Object.entries(entry?.data || {}).filter(([key]) => !key.startsWith("production_constraint_")))
     return { id, label: id+" 交付", version: entry?.version, payload }
   })
-  const stageContext = context || buildCrewContext(role, project)
   const integrity = { ...stageContext.integrity, truncated: [...stageContext.integrity.truncated] }
   const scopedProject = stageContext.context
   const worldDefaults = formatWorldDefaultsBrief(project?.world_defaults)
@@ -96,7 +459,9 @@ ${contract?'【本岗位空间交付契约】'+JSON.stringify(contract):''}
 【上下文完整性】${JSON.stringify(integrity)}
 
 【前镜衔接，只读】
-${JSON.stringify(project.previous_shot || null,omitLocalData)}
+${JSON.stringify(project.previous_shot?fields(project.previous_shot,edgeKeys):null,omitLocalData)}
+【后镜衔接，只读】
+${JSON.stringify(project.next_shot?fields(project.next_shot,edgeKeys):null,omitLocalData)}
 【本阶段白名单上下文】${["10","11"].includes(role.id) ? "不读取完整剧本" : ""}
 ${JSON.stringify(scopedProject, omitLocalData)}
 【上游岗位交付】
@@ -105,5 +470,5 @@ ${JSON.stringify(upstream, omitLocalData)}
 【本次任务】
 ${input || `按 ${role.id} ${role.name} 的职责完成本阶段交付。`}
 
-只输出一个 JSON 代码块（不要 Markdown 围栏外的解释）。所有对象必须带 project_id、version、status、source_ids、updated_at。`
+只输出一个闭合 JSON 对象，不使用 Markdown 围栏。元数据仅放根层，业务字段必须直接处在顶层，不得用中文说明包裹。`
 }

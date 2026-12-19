@@ -248,6 +248,7 @@ function normalizeModelFindings(raw, stage, text, deterministic, { model = null,
   }
 }
 
+import {reverseReview,roleBrief,sceneEvidence} from './crew/judgement.mjs'
 function auditPrompt({ stage, text, context, deterministic }) {
   const compactContext = {
     world_defaults: resolveWorldLock(context),
@@ -256,6 +257,7 @@ function auditPrompt({ stage, text, context, deterministic }) {
     costumes: (context?.costumes || []),
     locations: (context?.locations || context?.scenes || []),
     shots: context?.shots || [], previous_shot:context?.previous_shot,
+    story_evidence:(Array.isArray(context.beats)?context.beats:[]).slice(0,16).map(b=>({beat_id:b?.beat_id,...sceneEvidence(b || {})})),
     assets: context?.assets ? {
       characters: (context.assets.characters || []),
       scenes: (context.assets.scenes || []),
@@ -287,7 +289,7 @@ export async function auditProductionArtifact({ bridge, stage, text, context = {
     raw = await bridge.completeJson({
       project_id:context.project_id,
       selection: chosen,
-      system: `你是影视制作流程的连续性与逻辑审校员。只审核，不改写。生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。所有 finding.evidence 必须是当前产物的逐字连续引用。没有证据的不输出。重点：服装状态、道具交接、环境锁、相邻镜起止状态。`,
+      system: `你是影视制作流程的连续性与逻辑审校员。只审核，不改写。生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。所有 finding.evidence 必须是当前产物的逐字连续引用。没有证据的不输出。重点：服装状态、道具交接、环境锁、相邻镜起止状态。\n${roleBrief(context.role_id)}\n${reverseReview}\n以上为核验视角；只按审核输出格式回答。未收到的材料不判已审；艺术偏好不得升级为阻断。`,
       prompt: `【世界观默认族裔与文化服饰基调】${formatWorldDefaultsBrief(context) || '待确认，勿臆测'}\n${auditPrompt({ stage: validStage, text: content, context, deterministic })}`,
       signal,
       maxTokens: 4096,

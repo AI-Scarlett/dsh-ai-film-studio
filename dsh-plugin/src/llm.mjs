@@ -19,7 +19,11 @@ estimateTokenUpperBound.id = "utf8-byte-upper-bound-v1"
 
 /** Turn provider-specific failures into an actionable, non-raw message. */
 function classifyProviderFailure(failure) {
-  const raw = `${failure?.message ?? ""} ${JSON.stringify(failure ?? {})}`
+  // Provider errors can include circular request objects and credentials. Keep
+  // only the classification, never surface raw HTTP headers or payloads.
+  let hints = ''
+  try { hints = JSON.stringify(failure ?? {}) } catch { /* classify from message/code */ }
+  const raw = `${failure?.message ?? ""} ${failure?.code ?? ''} ${hints}`
   // Some clients (Antigravity, for example) return an HTML/plain-text upgrade
   // notice instead of an API error. Do not mislabel that as "model returned
   // non-JSON"; the actionable problem is the provider client itself.
@@ -48,7 +52,10 @@ function classifyProviderFailure(failure) {
   if (/model.*(not found|not available|unavailable|does not exist)|no such model|模型不存在|模型不可用/i.test(raw)) {
     return { code: "LLM_MODEL_UNAVAILABLE", message: "所选模型不可用，请重新选择模型或更新提供商" }
   }
-  return { code: "LLM_CALL_FAILED", message: String(failure?.message ?? failure?.code ?? "模型调用失败") }
+  if (/response[_ -]?format|json[_ -]?schema|schema.{0,20}(unsupported|not supported|invalid)|unsupported.{0,20}schema/i.test(raw)) {
+    return { code: "SCHEMA_UNSUPPORTED", message:"当前模型不支持指定 JSON Schema response_format" }
+  }
+  return { code: "LLM_CALL_FAILED", message: "模型调用失败，请核对所选模型的可用性和请求状态" }
 }
 
 /**
@@ -65,6 +72,32 @@ function providerTextFailure(text) {
   return classifyProviderFailure({ message: value })
 }
 
+// Keep only service rejection evidence. Never propagate a raw endpoint, headers,
+// generated text or reasoning through the recovery state or an error card.
+function recoveryEvidence(failure) {
+  const result={}
+  const status=Number(failure?.status ?? failure?.statusCode ?? failure?.response?.status)
+  if(Number.isInteger(status) && status>=400 && status<=599)result.status=status
+  const code=String(failure?.code ?? failure?.cause?.code ?? '').toUpperCase()
+  if(/^(?:EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|SERVICE_UNAVAILABLE|TEMPORARILY_UNAVAILABLE|OVERLOADED_ERROR|PROVIDER_OVERLOADED)$/u.test(code))result.provider_code=code
+  const after=Number(failure?.retryAfterMs ?? failure?.retry_after_ms)
+  if(Number.isSafeInteger(after) && after>0)result.retry_after_ms=after
+  // Retry-After on an HTTP response is in seconds or an absolute HTTP date.
+  // Retain only the delay, not the response headers themselves.
+  try {
+    const headers=failure?.response?.headers ?? failure?.headers
+    const retry=headers?.get?.('retry-after') ?? headers?.['retry-after'] ?? headers?.['Retry-After']
+    if(retry!=null){
+      const ms=/^\d+$/u.test(String(retry))?Number(retry)*1000:Date.parse(String(retry))-Date.now()
+      if(Number.isSafeInteger(ms) && ms>0)result.retry_after_ms=Math.max(result.retry_after_ms||0,ms)
+    }
+  }catch { /* malformed transport metadata must not replace the provider error */ }
+  if(failure?.dispatched===false || failure?.not_dispatched===true)result.not_dispatched=true
+  const risk=failure?.details || {}
+  if([failure,risk].some(f=>f?.retryable===false || f?.accepted===true || f?.billed || f?.charged || f?.billing_uncertain || f?.partial || f?.partialOutput || f?.output_chars>0 || f?.usage?.total_tokens>0 || f?.usage?.totalTokens>0 || f?.usage?.cost_usd>0))result.retryable=false
+  return Object.keys(result).length ? result : undefined
+}
+
 /** Error raised for one failed model call, carrying a stable machine code. */
 export class LlmBridgeError extends Error {
   constructor(message, code = "LLM_CALL_FAILED", details = undefined) {
@@ -75,19 +108,65 @@ export class LlmBridgeError extends Error {
   }
 }
 
-/** One stage deadline, merged with the caller's own cancellation signal. */
-function deadline(signal, timeoutMs) {
-  const signals = []
-  if (signal) signals.push(signal)
-  if (typeof AbortSignal.timeout === "function" && timeoutMs > 0) {
-    signals.push(AbortSignal.timeout(timeoutMs))
+const validMs = value => Number.isSafeInteger(Number(value)) && Number(value)>0 && Number(value)<=2_147_483_647 ? Number(value) : 0
+
+// Only stage metadata, never the script itself, selects the time policy.
+export function completionTiming(request={}, context={}, config={}) {
+  const stage = `${request.stage || context.stage || ''} ${request.label || ''}`
+  const role = String(request.role_id || context.role_id || stage.match(/(?:虚拟剧组\s*|crew:|空间会审 · )(\d\d)/u)?.[1] || '')
+  let totalMs = 180_000
+  if (/审核|审计|复审|复核|评审|audit|review|score|continuity/iu.test(stage)) totalMs = 300_000
+  else if (/分类|参数判断|classif|metadata/iu.test(stage)) totalMs = 60_000
+  else if (['05','06'].includes(role) || /摄影|表演|camera|performance/iu.test(stage)) totalMs = 240_000
+  // Full crew deliveries may include every asset in both languages. Only
+  // lightweight extraction (not the whole art department) gets 120 seconds.
+  else if (/^(0[1-9]|1[0-2])$/u.test(role)) totalMs = 300_000
+  else if (/提取|extract|\bassets?\b/iu.test(stage)) totalMs = 120_000
+  else if (/剧本|导演|分镜|故事|提示词|screenplay|story|director|shots|prompt|decompose|preproduction/iu.test(stage)) totalMs = 300_000
+  totalMs = validMs(config.llmTimeoutMs ?? config.requestTimeoutMs) || totalMs
+  totalMs = Math.min(totalMs,validMs(request.timeoutMs) || totalMs)
+  const idleMs = Math.min(totalMs,validMs(config.llmIdleTimeoutMs ?? config.requestIdleTimeoutMs) || 90_000,validMs(request.idleTimeoutMs) || totalMs)
+  return {totalMs,idleMs,role}
+}
+
+// Providers may ignore abort while blocked in iterator.next(). Race once per
+// stream (not once per delta), cancel the provider and discard late output.
+async function readStream(llm, options, parent, timing, receive) {
+  const controller = new AbortController()
+  const {signal}=controller
+  let idle, total, stop
+  const interrupted = new Promise((_,reject)=>{stop=reject})
+  const abort = (message,code)=>{
+    if(signal.aborted) return
+    const error=new LlmBridgeError(message,code,{timeout_ms:timing.totalMs,idle_timeout_ms:timing.idleMs})
+    stop(error)
+    controller.abort(error)
   }
-  if (signals.length === 0) return undefined
-  if (signals.length === 1) return signals[0]
+  const cancel=()=>abort('模型调用已取消','LLM_ABORTED')
+  const touch=()=>{
+    if(timing.idleMs>=timing.totalMs)return
+    clearTimeout(idle)
+    idle=setTimeout(()=>abort('模型流长时间无有效输出，已中止本次请求','LLM_IDLE_TIMEOUT'),timing.idleMs)
+  }
+  const consume=async()=>{
+    const stream=await llm.stream({...options,signal})
+    for await (const chunk of stream) {
+      if(signal.aborted) break
+      if (!chunk || typeof chunk!=='object') continue
+      if ((chunk.type==='text-delta' && chunk.text) || (chunk.type==='reasoning-delta' && (chunk.text || chunk.delta))) touch()
+      receive(chunk)
+    }
+  }
+  parent?.addEventListener('abort',cancel,{once:true})
   try {
-    return AbortSignal.any(signals)
-  } catch {
-    return signals[0]
+    if(parent?.aborted) throw new LlmBridgeError('模型调用已取消','LLM_ABORTED')
+    total=setTimeout(()=>abort('模型调用超过本次任务总时限，建议仅拆分未完成批次','LLM_TIMEOUT'),timing.totalMs)
+    touch()
+    await Promise.race([interrupted,consume()])
+  } finally {
+    clearTimeout(total)
+    clearTimeout(idle)
+    parent?.removeEventListener('abort',cancel)
   }
 }
 
@@ -365,12 +444,14 @@ export class LlmBridge {
   constructor(deps, config = {}) {
     this.llm = deps.llm
     this.defaultSelection = deps.defaultSelection
-    this.timeoutMs = Number(config.requestTimeoutMs ?? 180_000)
+    this.timeoutMs = config.llmTimeoutMs ?? config.requestTimeoutMs
+    this.idleTimeoutMs = config.llmIdleTimeoutMs ?? config.requestIdleTimeoutMs
+    this.onUsage = deps.onUsage
+    this.usageWriteFailed = false
     this.temperature = Number(config.temperature ?? 0.6)
     this.usageStore = deps.usageStore || null
     this.usageReady = deps.usageReady || null
-    this.explicitBudgetChars = config.projectBudgetChars !== undefined && config.projectBudgetChars !== null
-    this.projectBudgetChars = Number(config.projectBudgetChars ?? 500_000)
+    this.projectBudgetChars = Number(config.projectBudgetChars ?? 0)
     this.projectBudgetTokens = Number(config.projectBudgetTokens ?? 0)
     this.dailyBudgetTokens = Number(config.dailyBudgetTokens ?? 0)
     this.projectBudgetUsd = Number(config.projectBudgetUsd ?? 0)
@@ -441,8 +522,8 @@ export class LlmBridge {
 
   /** One streamed completion, returned as text. */
   async complete(request) {
+    if(request.signal?.aborted) throw new LlmBridgeError('模型调用已取消','LLM_ABORTED')
     const route = this.resolve(request.selection)
-    const signal = deadline(request.signal, this.timeoutMs)
     const options = {
       provider: route.provider,
       model: route.model,
@@ -451,23 +532,16 @@ export class LlmBridge {
     }
     if (request.system) options.system = request.system
     if (request.responseFormat && typeof request.responseFormat === "object") options.response_format = request.responseFormat
-    if (request.maxTokens) options.maxTokens = request.maxTokens
-    if (signal) options.signal = signal
-
+    if (request.maxTokens) options.maxTokens = Number(request.maxTokens)
     const context = this.contextStorage.getStore() || {}
+    const timing = completionTiming(request,context,{llmTimeoutMs:this.timeoutMs,llmIdleTimeoutMs:this.idleTimeoutMs})
     const projectId = String(request.project_id || request.projectId || context.projectId || "")
     const stage = String(request.stage || context.stage || request.label || "")
     const inputChars = String(request.system || "").length + String(request.prompt || "").length
-    const requestedBudgetValue = request.budget_chars ?? context.budgetChars
-    const requestedBudget = Number(requestedBudgetValue)
-    const hasCallBudget = requestedBudgetValue !== undefined && requestedBudgetValue !== null
-      && Number.isFinite(requestedBudget) && requestedBudget >= 0
-    const configuredBudget = Number.isFinite(this.projectBudgetChars) && this.projectBudgetChars > 0
-      ? this.projectBudgetChars
-      : null
-    const budget = hasCallBudget
-      ? configuredBudget === null ? requestedBudget : Math.min(configuredBudget, requestedBudget)
-      : configuredBudget
+    const limits=[request.budget_chars,context.budgetChars,this.projectBudgetChars===0 ? null : this.projectBudgetChars]
+      .filter(v=>v!=null).map(Number)
+    if(limits.some(n=>!Number.isFinite(n) || n<0))throw new LlmBridgeError('字符预算无效','BUDGET_INVALID')
+    const budget=limits.length ? Math.min(...limits) : null
     let reservation = 0
     let tokenReservation = 0
     let costReservation = 0
@@ -476,16 +550,20 @@ export class LlmBridge {
     let dailyTokenReservation = 0
     let dailyCostReservation = 0
     const budgetKey = projectId || "__unattributed__"
-    const dailyKey = new Date().toISOString().slice(0, 10)
     let usageRows = null
     const callCostLimit = Number(request.maxCostUsd ?? 0)
+    if([this.projectBudgetTokens,this.dailyBudgetTokens,this.projectBudgetUsd,this.dailyBudgetUsd,callCostLimit].some(n=>!Number.isFinite(n)||n<0)) throw new LlmBridgeError('Token 或金额预算无效','BUDGET_INVALID')
     const hasCallCostLimit = Number.isFinite(callCostLimit) && callCostLimit > 0
-    const needsUsageLedger = Boolean(this.usageStore || this.usageReady || this.explicitBudgetChars || hasCallBudget
+    const needsUsageLedger = Boolean(budget!==null
       || this.projectBudgetTokens > 0 || this.dailyBudgetTokens > 0
       || this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit)
+    if(this.usageReady) {
+      try { await this.usageReady } catch { this.usageWriteFailed=true }
+    }
+    if(request.signal?.aborted) throw new LlmBridgeError('模型调用已取消','LLM_ABORTED')
+    const dailyKey = new Date().toISOString().slice(0, 10)
     if (needsUsageLedger) {
-      if (this.usageReady) await this.usageReady
-      if (!this.usageStore || typeof this.usageStore.summarizeMetrics !== "function") {
+      if (this.usageWriteFailed || !this.usageStore || typeof this.usageStore.summarizeMetrics !== "function" || typeof this.usageStore.recordMetric !== 'function') {
         throw Object.assign(new Error("模型用量账本不可用，已停止本次模型调用"), { code: "USAGE_STORE_UNAVAILABLE" })
       }
       const ledgerProjectId = projectId || "__unattributed__"
@@ -495,12 +573,16 @@ export class LlmBridge {
     }
     if (budget !== null) {
       const used = usageRows.reduce((sum, row) => sum + Number(row.count || 0) * (Number(row.avg_input_chars || 0) + Number(row.avg_output_chars || 0)), 0)
-      reservation = inputChars + Math.max(0, Number(request.maxTokens || 0)) * 4
       const reserved = this.reservedChars.get(budgetKey) || 0
+      // Requests without a token cap must not reserve zero output under a
+      // configured limit. Bound the real provider request to the same amount.
+      options.maxTokens ??= Math.max(1,Math.min(8192,Math.floor((budget-used-reserved-inputChars)/4)))
+      if(!Number.isSafeInteger(options.maxTokens) || options.maxTokens<=0) throw new LlmBridgeError('输出预算无效','BUDGET_INVALID')
+      reservation = inputChars + options.maxTokens * 4
       if (used + reserved + reservation > budget) {
-        throw Object.assign(new Error(`项目文本用量预算已触顶：已用约 ${Math.round(used)} 字符，本次至少需 ${Math.ceil(inputChars)} 字符，预算 ${budget} 字符。请提高 projectBudgetChars 或减少本次输入。`), {
+        throw Object.assign(new Error(`已达到显式文本预算：已用约 ${Math.round(used)} 字符，并发预留 ${reserved}，本次输入和输出预留 ${reservation}，预算 ${budget}。未发送请求。`), {
           code: "BUDGET_EXCEEDED",
-          details: { project_id: projectId || budgetKey, used_chars: Math.round(used), requested_chars: inputChars, reserved_chars: reserved, budget_chars: budget },
+          details: { project_id: projectId || budgetKey, used_chars: Math.round(used), requested_chars: inputChars, reserved_chars: reserved, output_reservation_chars:options.maxTokens*4, budget_chars: budget },
         })
       }
       charsReservedAfterChecks = reserved + reservation
@@ -508,19 +590,21 @@ export class LlmBridge {
 
     if (this.projectBudgetTokens > 0 || this.dailyBudgetTokens > 0 || this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit) {
       if (!this.tokenizer) throw Object.assign(new Error("已配置 Token 预算，但没有配置可验证的 tokenizer；本次模型调用已停止"), { code: "TOKENIZER_UNAVAILABLE" })
-      const ledgerProjectId = projectId || "__unattributed__"
-      const rows = usageRows || this.usageStore.summarizeMetrics({ projectId: ledgerProjectId })
+      const rows = usageRows
       const unknownRuns = rows.reduce((sum, row) => sum + Number(row.unknown_token_runs || 0), 0)
-      if (unknownRuns > 0) throw Object.assign(new Error("历史模型调用缺少可靠 Token 用量，无法保证预算；请先补齐账本"), { code: "TOKEN_USAGE_UNKNOWN" })
+      if (this.projectBudgetTokens > 0 && unknownRuns > 0) throw Object.assign(new Error("历史模型调用缺少可靠 Token 用量，无法保证预算；请先补齐账本"), { code: "TOKEN_USAGE_UNKNOWN" })
       const used = rows.reduce((sum, row) => sum + Number(row.total_tokens ?? (Number(row.observed_tokens || 0) + Number(row.estimated_tokens || 0)), 0), 0)
-      tokenReservation = Math.ceil(Number(this.tokenizer(String(request.system || "") + String(request.prompt || "")))) + Math.max(0, Number(request.maxTokens || 0))
-      if (!Number.isFinite(tokenReservation) || tokenReservation <= 0) throw Object.assign(new Error("Tokenizer 未能返回有效计数，已停止本次模型调用"), { code: "TOKENIZER_INVALID" })
+      options.maxTokens ??= 8192
+      if(!Number.isSafeInteger(options.maxTokens) || options.maxTokens<=0) throw new LlmBridgeError('输出预算无效','BUDGET_INVALID')
+      const tokenEstimate = Number(this.tokenizer(String(request.system || "") + String(request.prompt || "")))
+      if (!Number.isFinite(tokenEstimate) || tokenEstimate < 0 || (inputChars && tokenEstimate===0)) throw new LlmBridgeError("Tokenizer 未能返回有效计数，已停止本次模型调用", "TOKENIZER_INVALID")
+      tokenReservation = Math.ceil(tokenEstimate) + options.maxTokens
       const reserved = this.reservedTokens?.get(budgetKey) || 0
       const dailySince = new Date(); dailySince.setUTCHours(0,0,0,0)
       const dailyRows = this.dailyBudgetTokens > 0 || this.dailyBudgetUsd > 0
-        ? this.usageStore.summarizeMetrics({ projectId: ledgerProjectId, modality: "text", since: dailySince.toISOString() }) : []
+        ? this.usageStore.summarizeMetrics({ modality: "text", since: dailySince.toISOString() }) : []
       const dailyUnknownTokens = dailyRows.reduce((sum,row)=>sum+Number(row.unknown_token_runs || 0),0)
-      if (dailyUnknownTokens > 0) throw Object.assign(new Error("今日存在 Token 用量未知的调用，无法保证日预算；已停止本次模型调用"), { code: "TOKEN_USAGE_UNKNOWN" })
+      if (this.dailyBudgetTokens > 0 && dailyUnknownTokens > 0) throw Object.assign(new Error("今日存在 Token 用量未知的调用，无法保证日预算；已停止本次模型调用"), { code: "TOKEN_USAGE_UNKNOWN" })
       const dailyTokens = dailyRows.reduce((sum,row)=>sum+Number(row.total_tokens ?? (Number(row.observed_tokens || 0)+Number(row.estimated_tokens || 0)),0),0)
       const reservedDailyTokens = this.reservedDailyTokens.get(dailyKey) || 0
       if (this.projectBudgetTokens > 0 && used + reserved + tokenReservation > this.projectBudgetTokens) throw Object.assign(new Error(`项目 Token 预算将超限：已用 ${used}，本次预留 ${tokenReservation}，预算 ${this.projectBudgetTokens}`), { code: "TOKEN_BUDGET_EXCEEDED" })
@@ -537,7 +621,7 @@ export class LlmBridge {
       if (this.projectBudgetUsd > 0 || this.dailyBudgetUsd > 0 || hasCallCostLimit) {
         const unknownCost = rows.reduce((sum,row)=>sum+Number(row.unknown_cost_runs || 0),0)
         const dailyUnknownCost = dailyRows.reduce((sum,row)=>sum+Number(row.unknown_cost_runs || 0),0)
-        if (unknownCost > 0 || dailyUnknownCost > 0) throw Object.assign(new Error("历史调用金额未知，无法保证金额预算；已停止本次模型调用"), { code: "COST_USAGE_UNKNOWN" })
+        if ((this.projectBudgetUsd>0 && unknownCost>0) || (this.dailyBudgetUsd>0 && dailyUnknownCost>0)) throw Object.assign(new Error("历史调用金额未知，无法保证金额预算；已停止本次模型调用"), { code: "COST_USAGE_UNKNOWN" })
         const projectSpent = rows.reduce((sum,row)=>sum+Number(row.total_cost_usd || 0),0)
         const dailySpent = dailyRows.reduce((sum,row)=>sum+Number(row.total_cost_usd || 0),0)
         const conservativeRate = Math.max(inputRate,outputRate)
@@ -563,45 +647,59 @@ export class LlmBridge {
     let text = ""
     let status = "failed"
     let providerUsage = null
+    let failureCode = ''
+    let observedCost = null
+    let generated = false
     try {
       let failure
       try {
-        for await (const chunk of this.llm.stream(options)) {
-          if (!chunk || typeof chunk !== "object") continue
+        await readStream(this.llm,options,request.signal,timing,chunk=>{
           if (chunk.type === "text-delta") text += chunk.text ?? ""
+          if (text || (chunk.type==='reasoning-delta' && (chunk.text || chunk.delta)) || chunk.type==='tool-call') generated=true
           const usage = chunk.usage || chunk.totalUsage || chunk.response?.usage
-          const totalTokens = Number(usage?.totalTokens ?? usage?.total_tokens ?? usage?.totalTokenCount)
+          const totalTokens = Number(usage?.totalTokens ?? usage?.total_tokens ?? usage?.totalTokenCount ?? NaN)
           if (Number.isFinite(totalTokens) && totalTokens >= 0) providerUsage = { totalTokens, tokenizerId: String(usage?.tokenizer || usage?.provider || route.provider) }
+          const cost=usage?.cost_usd ?? usage?.costUsd
+          if(Number.isFinite(cost) && cost>=0) observedCost=cost
           if (chunk.type === "finish") {
             if (chunk.reason?.kind === "error") failure = chunk.reason.failure ?? { message: "模型调用失败", code: "error" }
-            else if (chunk.reason?.kind === "aborted") failure = chunk.reason.failure ?? { message: "模型调用已中断", code: "aborted" }
+            else if (chunk.reason?.kind === "aborted") throw new LlmBridgeError('模型调用已中断','LLM_ABORTED')
           }
-        }
+        })
       } catch (error) {
-        if (error?.name === "AbortError" || signal?.aborted) {
-          throw new LlmBridgeError(`${request.label ?? "生成"} 超时或已取消`, "LLM_ABORTED")
+        if(error instanceof LlmBridgeError) throw error
+        if (error?.name === "AbortError" || request.signal?.aborted) {
+          throw new LlmBridgeError(`${request.label ?? "生成"} 已取消`, "LLM_ABORTED")
         }
         const friendly = classifyProviderFailure(error)
-        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code, error)
+        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code,recoveryEvidence(error))
       }
       if (failure) {
         const friendly = classifyProviderFailure(failure)
-        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code, failure)
+        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code,recoveryEvidence(failure))
       }
       if (!text.trim()) throw new LlmBridgeError(`${request.label ?? "生成"} 没有返回文本`, "LLM_EMPTY")
       const plainFailure = providerTextFailure(text)
       if (plainFailure) {
-        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${plainFailure.message}`, plainFailure.code, { text: text.slice(0, 800) })
+        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${plainFailure.message}`, plainFailure.code)
       }
       status = "success"
       return text
+    } catch(error) {
+      failureCode=error?.code || 'LLM_CALL_FAILED'
+      if(error instanceof LlmBridgeError && (generated || providerUsage?.totalTokens>0 || observedCost>0)){
+        error.details={...error.details,retryable:false,output_chars:text.length}
+      }
+      if(error instanceof LlmBridgeError && ['LLM_TIMEOUT','LLM_IDLE_TIMEOUT','LLM_ABORTED'].includes(failureCode)) {
+        error.details={...error.details,input_chars:inputChars,output_chars:text.length,elapsed_ms:Date.now()-startedAt}
+      }
+      throw error
     } finally {
       try {
-        if (this.usageReady) await this.usageReady
         let estimatedTokens = null
         if (!providerUsage && this.tokenizer) {
           const inputTokens = Number(this.tokenizer(String(request.system || "") + String(request.prompt || "")))
-          const outputTokens = status === "success" ? Number(this.tokenizer(text)) : Number(request.maxTokens)
+          const outputTokens = status === "success" ? Number(this.tokenizer(text)) : Math.max(Number(this.tokenizer(text)),Number(options.maxTokens ?? 0))
           if (Number.isFinite(inputTokens) && inputTokens >= 0 && Number.isFinite(outputTokens) && outputTokens >= 0) {
             estimatedTokens = Math.ceil(inputTokens + outputTokens)
           }
@@ -613,26 +711,36 @@ export class LlmBridge {
         const estimatedCost = Number.isFinite(accountedTokens) && Number.isFinite(inputRate) && inputRate >= 0
           && Number.isFinite(outputRate) && outputRate >= 0
           ? accountedTokens * Math.max(inputRate, outputRate) / 1_000_000 : null
-        this.usageStore?.recordMetric?.({
-          project_id: projectId,
+        const metric={
+          project_id: budgetKey,
           stage,
           vendor: `${route.provider}/${route.model}`,
           modality: "text",
           status,
+          error_code: failureCode,
+          timeout_ms: timing.totalMs,
+          idle_timeout_ms: timing.idleMs,
+          role_id: timing.role,
+          shot_id: String(request.shot_id || context.shot_id || ''),
           input_chars: inputChars,
           output_chars: text.length,
           elapsed_ms: Date.now() - startedAt,
-          retries: 0,
+          retries: Number.isSafeInteger(request.retries) && request.retries>0 ? request.retries : 0,
           ...(providerUsage ? { tokens_used: providerUsage.totalTokens, token_count_status: "observed", tokenizer_id: providerUsage.tokenizerId } : estimatedTokens !== null ? {
             estimated_tokens: estimatedTokens,
             token_count_status: "estimated",
             tokenizer_id: String(this.tokenizer.id || this.tokenizer.name || "configured"),
           } : { token_count_status: "unknown" }),
-          ...(estimatedCost === null ? {} : { estimated_cost_usd: estimatedCost, cost_status: "estimated", pricing_id: String(price.id || `${route.provider}/${route.model}`) }),
-        })
+          ...(observedCost!==null ? {observed_cost_usd:observedCost,cost_status:'observed'} : estimatedCost === null ? {cost_status:'unknown'} : { estimated_cost_usd: estimatedCost, cost_status: "estimated", pricing_id: String(price.id || `${route.provider}/${route.model}`) }),
+        }
+        if(this.usageStore?.recordMetric) await this.usageStore.recordMetric(metric)
+        const report=request.onUsage ?? this.onUsage
+        if(typeof report==='function') {
+          try { Promise.resolve(report({...metric})).catch(()=>{}) } catch { /* diagnostics never change a result */ }
+        }
       } catch {
-        // Usage persistence must not hide a successful provider response. A
-        // budgeted call fails closed before generation if the store is absent.
+        // Never hide a completed result, but do not spend against an incomplete ledger.
+        this.usageWriteFailed=true
       }
       if (reservation) {
         const remaining = Math.max(0, (this.reservedChars.get(budgetKey) || 0) - reservation)
@@ -673,7 +781,7 @@ export class LlmBridge {
       const kind = error.details?.kind
       const shouldRetry = kind === "non_json" || request.retryOnSyntaxError === true
       if (!shouldRetry) throw error
-      const recovery = buildJsonRecoveryRequest(request, raw, kind)
+      const recovery = {...request, ...buildJsonRecoveryRequest(request, raw, kind), retries:(Number(request.retries)||0)+1}
       const recoveredRaw = await this.complete(recovery)
       try {
         return parseJsonLoose(recoveredRaw)

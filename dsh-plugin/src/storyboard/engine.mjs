@@ -1,3 +1,4 @@
+import {roleBrief} from '../crew/judgement.mjs'
 import {visualIssues} from './visual-world.mjs'
 import {lockShots} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
@@ -520,6 +521,7 @@ export function buildAssetSystem(rules, meta, learned) {
   const worldBrief = formatWorldDefaultsBrief(axes.worldDefaults)
   return `你是视觉资产设定师。你只做静态设定图提示词：人物三视图白底、纯白底场景三视图空镜、纯白底单件道具三视图，中英文正文必须明确白底与视角。你不写运镜、不写动作、不写台词、不写剧情，只写可复现的外观锚点、材质、陈设、光源和色温。
 
+${['07','08','09','10'].map(roleBrief).join('\n')}
 ━━━━ 视觉风格（只控服化道、环境陈设、光影质感）━━━━
 【${axes.style.zh}】服化道：${axes.style.production}；环境：${axes.style.environment}；光影：${axes.style.lighting}；色调：${axes.style.palette}；质感：${axes.style.texture}；关键词：${axes.style.keywords}
 
@@ -615,6 +617,7 @@ function assetBlock(assets, worldDefaults = null) {
 // The two frames are complete snapshots for continuity checks. Only the prose
 // describing an entity's additional visible facts should be incremental.
 const shotEvidenceRules = `【起止状态、拍摄主体与声音】
+${['04','05','06'].map(roleBrief).join('\n')}
 start_state、end_state 都是完整定格，不得只交差量。根层只写本镜公共空间与主体基准，人物动作过程归 actions 和 action_phases，不得把整段画面或动作复制到场景、人物、道具。
 characters 只放画内人物，禁止场景、物品、纯画外音进入 characters。按真实资产 ID 逐人填写 position_facing、posture、held_props（空手为 []），即使姿态相同也不得省略任何人。可选 state 只写该人物可见的增量变化，未变留空。props 逐件填 position、state、holder（持有人 ID 与 held_props 对应，无人持有为 null）。无对应实体时用 {}。模板人名、方位和动作仅示例，不照抄；禁用“既定位置、叙事方向、本镜既定状态、动作落点位置、画面位置及朝向、位置和朝向”等占位语。
 在 shot_size 和 image_description 明确特写拍摄主体（脸、手、脚、物品或环境）和可见范围，移动镜头写起止焦点。camera、camera_motion、画面描述和动作阶段的运镜一致，连续上摇不能同时写成切镜；transition 只写镜间衔接。保留动作接触对象与最终落点。

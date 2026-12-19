@@ -19,7 +19,7 @@
         mode: local
         localDataDir: null
         requestTimeoutMs: 30000
-        projectBudgetChars: 500000
+        projectBudgetChars: 0
         projectBudgetTokens: 0
         dailyBudgetTokens: 0
         projectBudgetUsd: 0

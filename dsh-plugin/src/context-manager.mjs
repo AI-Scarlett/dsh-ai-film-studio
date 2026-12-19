@@ -19,6 +19,8 @@ const ENTITY_PATHS = Object.freeze([
   ["assets.characters", "character"], ["assets.scenes", "scene"], ["assets.props", "asset"],
   ["story_development.bible.world_and_assets.characters", "character"],
   ["camera_plan.shots", "shot"], ["performance_plan.shots", "shot"],
+  ["camera_plan.shot_camera_specs", "shot"], ["performance_plan.shot_performances", "shot"],
+  ["final_segments", "shot"], ["image_tasks", "shot"], ["audio_tracks", "shot"],
 ])
 const SCOPE_KEYS = Object.freeze({
   shot_ids: "shot", shotIds: "shot", shots: "shot",
@@ -44,11 +46,11 @@ function serializedSize(value) {
 }
 
 function rowId(row, kind, index = 0) {
-  if (kind === "shot") return String(row?.shot_id || row?.id || `index:${index}`)
+  if (kind === "shot") return String(row?.shot_id || row?.clip_id || row?.id || `index:${index}`)
   if (kind === "beat") return String(row?.beat_id || row?.id || `index:${index}`)
   if (kind === "scene") return String(row?.scene_id || row?.location_id || row?.asset_id || row?.id || `index:${index}`)
   if (kind === "character") return String(row?.character_id || row?.asset_id || row?.id || `index:${index}`)
-  return String(row?.asset_id || row?.id || `index:${index}`)
+  return String(row?.asset_id || row?.prop_id || row?.id || `index:${index}`)
 }
 
 function relationIds(row, keys) {
@@ -56,7 +58,7 @@ function relationIds(row, keys) {
   for (const key of keys) {
     const value = row?.[key]
     for (const item of Array.isArray(value) ? value : value == null ? [] : [value]) {
-      const id = typeof item === "string" ? item : item?.asset_id || item?.character_id || item?.scene_id || item?.id
+      const id = typeof item === "string" ? item : item?.asset_id || item?.prop_id || item?.character_id || item?.scene_id || item?.id
       if (id != null && String(id).trim()) result.add(String(id).replace(/^@/, ""))
     }
   }
@@ -109,7 +111,7 @@ function selectEntities(source, scope) {
     const id = rowId(row, "shot", index)
     const sceneIds = relationIds(row, ["scene_id", "scene", "location_id"])
     const beatIds = relationIds(row, ["beat_id", "beat"])
-    const assetIds = relationIds(row, ["asset_refs", "asset_ids", "reference_images", "reference_assets", "subjects", "character_ids", "props"])
+    const assetIds = relationIds(row, ["asset_refs", "asset_ids", "refs", "reference_images", "reference_assets", "subjects", "character_ids", "prop_ids", "props"])
     return selected.shot.has(id) || [...sceneIds].some((value) => selected.scene.has(value))
       || [...beatIds].some((value) => selected.beat.has(value))
       || [...assetIds].some((value) => selected.asset.has(value) || selected.character.has(value))
@@ -119,15 +121,23 @@ function selectEntities(source, scope) {
     for (const { row } of matchedShots) {
       for (const id of relationIds(row, ["scene_id", "scene", "location_id"])) selected.scene.add(id)
       for (const id of relationIds(row, ["beat_id", "beat"])) selected.beat.add(id)
-      for (const id of relationIds(row, ["asset_refs", "asset_ids", "reference_images", "reference_assets", "props"])) selected.asset.add(id)
+      for (const id of relationIds(row, ["asset_refs", "asset_ids", "refs", "reference_images", "reference_assets", "prop_ids", "props"])) selected.asset.add(id)
       for (const id of relationIds(row, ["subjects", "character_ids"])) {
         selected.asset.add(id)
         selected.character.add(id)
       }
       const serialized = JSON.stringify(row)
       for (const [, id] of serialized.matchAll(/@([A-Za-z0-9_.:-]{1,160})/gu)) selected.asset.add(id)
+      for (const id of relationIds(row.spatial_lock,['reference_ids'])) selected.asset.add(id)
     }
     if (!requested.shot.size && matchedShots.length) for (const { row, index } of matchedShots) selected.shot.add(rowId(row, "shot", index))
+    for(const task of Array.isArray(source?.image_tasks)?source.image_tasks:[]) {
+      if(selected.shot.has(rowId(task,'shot'))) for(const id of relationIds(task,['reference_slots'])) selected.asset.add(id)
+    }
+    for(const id of selected.asset){
+      if(allKnown.character.has(id))selected.character.add(id)
+      if(allKnown.scene.has(id))selected.scene.add(id)
+    }
   }
   return { active, requested, selected, missing }
 }
@@ -153,9 +163,14 @@ function scopeFieldValue(field, value, selection) {
     }
     return { value: result, ids: entityIds }
   }
-  if (["camera_plan", "performance_plan"].includes(field) && Array.isArray(value.shots)) {
-    const filtered = entityFilteredValue(`${field}.shots`, "shot", value.shots, selection)
-    return { value: { ...value, shots: filtered.value }, ids: { [`${field}.shots`]: filtered.ids } }
+  if (["camera_plan", "performance_plan"].includes(field)) {
+    const plan={...value}
+    for(const key of ['shots','shot_camera_specs','shot_performances']) if(Array.isArray(value[key])) {
+      const filtered=entityFilteredValue(`${field}.${key}`, 'shot', value[key], selection)
+      plan[key]=filtered.value
+      entityIds[`${field}.${key}`]=filtered.ids
+    }
+    return { value: plan, ids: entityIds }
   }
   return { value, ids: [] }
 }
@@ -165,9 +180,12 @@ export function contextFields(stage) {
 }
 
 /** Build stage context by entity IDs first, then fill the byte budget entity by entity. */
-export function buildStageContext(stage, source, { maxBytes = 24000, required = [], truncated = [], entityScope = {} } = {}) {
-  const fields = [...new Set([...required, ...contextFields(stage)])]
-  const contract = stageContract(stage)
+export function buildStageContext(stage, source, { maxBytes = 24000, required = [], truncated = [], entityScope = {}, roleFields } = {}) {
+  const fields = [...new Set([...required, ...(roleFields || contextFields(stage))])]
+  const spec = stageContract(stage)
+  const contract = roleFields && source?.auto_draft===true
+    ? {spec_version:PRODUCTION_SPEC_VERSION,stage,mode:'auto_draft',inputs:required}
+    : spec
   const context = { production_contract: contract }
   const selection = selectEntities(source || {}, entityScope)
   const missing = [...selection.missing]

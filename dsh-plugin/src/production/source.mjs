@@ -1,5 +1,6 @@
 // Deterministic intake. Line numbers always refer to the original document;
 // scene directions, production notes and reference prompts are not speech.
+import {parseOii} from './oii-source.mjs'
 const id = (prefix, n) => prefix + String(n).padStart(3, '0')
 const uniq = a => [...new Set(a.filter(Boolean))]
 const clean = value => String(value ?? '').trim().replace(/^(?:#{1,6}\s*|[⚬●○•△▲◆►>-]\s*|\*\s+)+/u,'').replace(/\*\*/gu,'').trim()
@@ -76,6 +77,7 @@ function heading(value) {
 export function parseSource(text,options={}) {
   const lines=String(text ?? '').replace(/^\uFEFF/u,'').split(/\r\n?|\n/u)
   const doc={title:clean(options.title),type:'empty',sections:[],acts:[],dialogues:[],events:[],shots:[],characters:[],scenes:[],props:[],toneStyle:'',musicBrief:'',voiceBrief:'',sfxBrief:'',targetSec:null,intent:intentFor(options),issues:[],evidence:{}}
+  if(parseOii(doc,lines,{clean,speech}))return doc
   const explicit=lines.some(raw=>heading(clean(raw))==='screenplay')
   const promptPack=lines.some(raw=>/^\*\*(?:投喂正文|待修复草稿)/u.test(raw.trim()))
   const inlineScript=!promptPack && lines.some(raw=>heading(clean(raw))==='storyboard') && lines.some(raw=>{

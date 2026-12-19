@@ -9,7 +9,7 @@ import {resolveWorldLock,WORLD_FIELDS} from '../world-lock.mjs'
  *
  * - 阅读说明（重要）: 制作备注 / 投喂正文 双区结构 + @（…）插图插帧标记约定
  * - 一、素材资产提示词: 中文 / 英文 / 跨镜锚点
- * - 二、视频生成提示词: 每镜 时长/场景/对白 + 制作备注（挂图清单/起幅方式/尾帧输出）
+ * - 二、视频生成提示词: 每镜 时长/场景 + 制作备注（挂图清单/起幅方式/尾帧输出）
  *   + 单段投喂正文（@（人物参考图）/@（资产参考图）/@（上一镜尾帧）/首尾帧静帧）
  * - 三、通用负面提示词
  * - 四、使用说明
@@ -301,6 +301,8 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       prompt_measure: final.prompt_measure,
       production_note: {
         reference_list: referenceList.map((ref) => `\`${ref.id}\` ${ref.name}${ref.slot ? ` → ${ref.slot}` : ""}`.trim()),
+        source_ids: [shot.source_shot_id,shot.beat_id,...(Array.isArray(shot.event_ids)?shot.event_ids:[])].filter(v=>v && v!==shotId).join(' / '),
+        edit_cue: [shot.editing_transition?.in_cut,shot.editing_transition?.out_cut || shot.transition].map(cleanStr).filter(Boolean).join(' → '),
         start_mode: startMode,
         end_frame_ref: endFrameRef,
         strong_physical_action: strongPhysicalAction
@@ -399,6 +401,51 @@ function normalizeStructured(pack, options) {
   return buildStructuredPromptPack(pack, options)
 }
 
+// Older archived packs serialized all director fields as bullets in start_mode.
+// Keep the actionable frame instruction and the one parsePack post-dub record,
+// not a second, unofficial copy of the screenplay or camera specification.
+function executionNote(note,seg) {
+  const [start,...legacy]=cleanStr(note.start_mode).split(/\r?\n/u)
+  const lines=[`- 起幅方式：${start || '独立起幅'}`]
+  if(note.source_ids) lines.push(`- 来源：${note.source_ids}`)
+  if(note.edit_cue && !seg.compiled_prompt?.includes(note.edit_cue) && !(seg.dialogue && note.edit_cue.includes(seg.dialogue))) lines.push(`- 剪辑点：${note.edit_cue}`)
+  if(note.fallback) lines.push('- 提醒：11号动作缺失，本镜仅为预排备稿。')
+  if(note.end_frame_ref) lines.push(`- 尾帧输出：\`${note.end_frame_ref}\`（供下一镜挂图）`)
+  if(note.strong_physical_action) lines.push(`- 强物理动作：${note.strong_physical_action}`)
+  if(note.post_audio) lines.push(`- 后期：${note.post_audio}`)
+  if(Array.isArray(note.post_dialogue) && note.post_dialogue.length===2){
+    lines.push(`- 后期对白任务：${JSON.stringify(note.post_dialogue).replaceAll('`','\\u0060').replaceAll('<','\\u003c')}`)
+  } else {
+    for(const row of legacy)if(/^- (?:后期对白任务|母镜|剪辑点)：/u.test(row))lines.push(row)
+  }
+  for(const warning of new Set(seg.format_check?.warnings || [])){
+    const text=cleanStr(warning).replace(/\s+/gu,' ')
+    if(!text || seg.compiled_prompt?.includes(text))continue
+    const echo=[seg.dialogue,seg.compiled_prompt].some(v=>v && text.includes(v))
+    lines.push(`- 提醒：${echo?'请按镜号核对原文与格式检查记录。':text}`)
+  }
+  return [...new Set(lines)]
+}
+
+// The JSON pack keeps its complete audio and edit archive. Only remove duplicate
+// native voice scripts from the human rendering; an absent body is not delivery.
+function productionAppendix(structured) {
+  const source=structured.preproduction
+  const native=new Set(structured.video_prompt_groups.flatMap(g=>g.segments.filter(s=>s.compiled_prompt).map(s=>s.shot_id)))
+  const rows=source.audio?.dialogues || []
+  const dialogues=rows.filter(row=>row.audio_mode!=='native_sync' || !native.has(row.shot_id))
+  // Standard board edit prompts combine camera prose with cut directions. The
+  // structured archive retains the original; present the cut in the shot note
+  // and keep only the timeline linkage here. Planner rows contain cuts only.
+  const editing=(source.editing || []).map(row=>Object.hasOwn(row,'previous_shot_id') ? {
+    ...row,prompt:`${row.previous_shot_id || '片头'} → ${row.shot_id} → ${row.next_shot_id || '片尾'}`,
+  } : row)
+  const view={...source,editing,audio:{...source.audio,dialogues}}
+  let text=renderPreproductionAssets(view)
+  if(!dialogues.length)text=text.replace(/### 逐句配音\s+未指定。/u,'逐句人声按视频章节的原声正文或后期对白任务执行；不另抄台词。')
+  return text.replace(/^### /gm, '#### ').replace(/^## [五六七]、/gm, '### ')
+}
+
 export function renderPromptPackMarkdown(pack = {}, options = {}) {
   const structured = normalizeStructured(pack, options)
   const lines = []
@@ -406,7 +453,8 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
 
   lines.push(`# ${structured.title}${draftBanner}`)
   lines.push("")
-  lines.push(`> 由 ${structured.header.generator} 生成。题材：${structured.header.genre}。视觉基调：${structured.header.visual_tone}。`)
+  const visual=structured.header.visual_tone
+  lines.push(`> 由 ${structured.header.generator} 生成。题材：${structured.header.genre}。${visual && visual!==structured.header.tone_style ? `视觉基调：${visual}。` : ''}`)
   lines.push(`> 影调风格：${structured.header.tone_style}。`)
   const world=structured.header.world_defaults || {}
   const settings=Object.entries(WORLD_FIELDS).filter(([k])=>world[k] && k!=='tone_style').map(([k,label])=>`${label}：${world[k]}`)
@@ -484,17 +532,13 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       lines.push(`- 时长：${durLabel} ｜ 场景：${seg.scene || "未标注场景"}`)
       lines.push(`- 厂商：${seg.vendor_id || structured.header.vendor_profile}${seg.prompt_dialect?.template_label ? `（${seg.prompt_dialect.template_label}）` : ""} ｜ 模态：${seg.mode} ｜ 镜号：${seg.shot_id}`)
       if (seg.time_range) lines.push(`- 时间范围：${seg.time_range}`)
-      lines.push(`- 对白：${seg.dialogue_display || "无对白"}${seg.dialogue_mode === 'voice_over' ? '（画外音，不驱动口型）' : ''}`)
       lines.push("")
       lines.push("**制作备注（给出图/剪辑时看，勿复制给模型）**")
       lines.push("")
       const note = seg.production_note || {}
       const refList = (note.reference_list || []).join("；")
       lines.push(`- 挂图清单：${refList || "（无挂图资产）"}`)
-      lines.push(`- 起幅方式：${note.start_mode || "独立起幅"}`)
-      if (note.end_frame_ref) lines.push(`- 尾帧输出：\`${note.end_frame_ref}\`（供下一镜挂图）`)
-      if (note.strong_physical_action) lines.push(`- 强物理动作：${note.strong_physical_action}`)
-      for (const warning of seg.format_check?.warnings || []) lines.push(`- 提醒：${warning}`)
+      lines.push(...executionNote(note,seg))
       lines.push("")
       if (seg.compiled_prompt && !seg.compiled_prompt.includes("```")) {
         const copy = seg.translation
@@ -530,8 +574,7 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   })
   lines.push("")
   if (structured.preproduction) {
-    const appendix = renderPreproductionAssets(structured.preproduction)
-      .replace(/^### /gm, '#### ').replace(/^## [五六七]、/gm, '### ')
+    const appendix = productionAppendix(structured)
     lines.push('<details>', '<summary>制作附录：图片、声音与剪辑（不复制到视频正文）</summary>', '', appendix, '</details>', '')
   }
   const {passed, total} = structured.compile_summary || {}

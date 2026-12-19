@@ -4,6 +4,7 @@
 import { capabilityFor } from './vendor-capabilities.mjs'
 import { promptDialectFor } from './prompt-dialect.mjs'
 import { readStyle, restoreStyle } from './style-lock.mjs'
+import {roleBrief,reverseReview,sceneEvidence} from '../crew/judgement.mjs'
 import { dialogueContent } from './prompt-body.mjs'
 import { shotFacts, validateRewrittenPrompt } from './prompt-integrity.mjs'
 import { compileShotPrompt, applyPromptRewrite } from './video-prompt-compiler.mjs'
@@ -24,7 +25,7 @@ function sourceBlock(item) {
     shot_id:item.shot_id, mode:item.mode, duration_sec:item.duration_sec, title:item.title, scene:item.scene,
     dialogue_line:item.silent ? '' : dialogueContent(item.shot), silent:item.silent, tone_style:item.tone_style,
     reference_list:(item.reference_list || []).map(({name,slot,kind,prompt_name})=>({name,slot,kind,prompt_name})),
-    compiler_draft:item.draft, world_defaults:item.base?.world_defaults, shot_ir:shotFacts(item.shot),
+    compiler_draft:item.draft, world_defaults:item.base?.world_defaults, shot_ir:shotFacts(item.shot),story_evidence:sceneEvidence(item.shot),
   }
 }
 export function buildPromptRewriteRequest({items=[],capability={},projectName=''}={}) {
@@ -34,7 +35,7 @@ export function buildPromptRewriteRequest({items=[],capability={},projectName=''
     ...dialect.rules,`计数：${dialect.prompt_counting}；上限：${capability.prompt_limits?.[mode] ?? items[0]?.prompt_limit ?? '未公开，不得虚构'}`,
     JSON.stringify({shots:items.map(sourceBlock)}),
   ].join('\n')
-  return {system:REWRITE_SYSTEM,prompt,dialect}
+  return {system:roleBrief('11')+'\n'+REWRITE_SYSTEM,prompt,dialect}
 }
 
 const idOf = shot => String(shot?.shot_id || shot?.id || '')
@@ -126,7 +127,7 @@ export async function rewriteStoryboardPrompts({bridge,store,projectId,vendor=''
         if (!item.errors.length) candidates.push({...sourceBlock(item),candidate:item.text})
       }
       if (candidates.length) {
-        const reviews=uniqueRows((await call(REVIEW_SYSTEM,JSON.stringify({shots:candidates}),'提示词守恒复审',4096))?.reviews)
+        const reviews=uniqueRows((await call(reverseReview+'\n'+REVIEW_SYSTEM,JSON.stringify({shots:candidates}),'提示词守恒复审',4096))?.reviews)
         for (const item of items) {
           if (item.errors.length) continue
           const review=reviews.get(item.shot_id)

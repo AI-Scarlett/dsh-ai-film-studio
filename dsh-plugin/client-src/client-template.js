@@ -2582,7 +2582,7 @@ window.__ModuleLoader__.load({
       const vendor=Array.isArray(saved.vendors) && typeof saved.vendors[0]==='string' && saved.vendors[0] || 'seedance25@vercel-gateway'
       const modality=Array.isArray(saved.modalities) && typeof saved.modalities[0]==='string' && saved.modalities[0] || 'ref_video'
       return { text:'', pack:'', step:'source', edits:{}, selected:[], confirmed:false, options:{
-        mode:'faithful', vendor, modality, aspect_ratio:['16:9','9:16'].includes(saved.aspect_ratio)?saved.aspect_ratio:'16:9',
+        mode:'faithful', approvalMode:'automatic',vendor, modality, aspect_ratio:['16:9','9:16'].includes(saved.aspect_ratio)?saved.aspect_ratio:'16:9',
         audioMode:['native_sync','silent_for_dubbing'].includes(saved.audio_mode)?saved.audio_mode:'native_sync', musicMode:'post',
         referenceStyle:'manual',durationBudget:PLAN_BUDGETS.includes(saved.duration_budget)?saved.duration_budget:'auto',
         locks:Object.fromEntries(PLAN_LOCKS.map((key,i)=>[key,i<10])),
@@ -2601,6 +2601,170 @@ window.__ModuleLoader__.load({
       const rows = JSON.parse(localStorage.getItem(PLAN_DRAFT_KEY) || '[]')
       if (!Array.isArray(rows)) throw new Error('Invalid draft history')
       return rows.filter(r=>r && typeof r.text==='string' && typeof r.pack==='string' && r.options?.locks && r.edits && typeof r.stamp==='number')
+    }
+    const AUTO_IDS_KEY='dsh-film-studio:auto-runs:v1'
+    const validAutoId=id=>typeof id==='string' && /^[a-zA-Z0-9_-]{16,80}$/u.test(id)
+    function savedAutoIds(){
+      try {
+        const ids=JSON.parse(localStorage.getItem(AUTO_IDS_KEY)||'[]')
+        return Array.isArray(ids)?ids.filter(validAutoId).slice(0,12):[]
+      } catch {return []}
+    }
+    // Leave project-owned fields for the host's canonical preference resolver.
+    // Browser defaults are only sent for missing values or explicit user edits.
+    function autoProjectOptions(project,state) {
+      const send=planningPayload(state).options, display={...send}
+      const fields={vendor:['vendor','vendor_id','vendorId','videoModel','video_model','vendors'],modality:['modality','modalities','videoMode','video_mode','ai_mode'],aspect_ratio:['aspect_ratio','aspectRatio','aspect'],audioMode:['audioMode','audio_mode'],musicMode:['musicMode','music_mode'],referenceStyle:['referenceStyle','reference_style'],durationBudget:['durationBudget','duration_budget'],mode:['mode','adaptationMode','adaptation_mode']}
+      const layers=[project?.options,project,project?.production_options,project?.storyboard_settings,project?.storyboard_meta,project?.meta,project?.intent].filter(Boolean)
+      for(const [key,aliases] of Object.entries(fields)) {
+        if(state.explicit?.[key])continue
+        const stored=layers.flatMap(layer=>aliases.map(alias=>layer[alias])).flat().find(x=>typeof x==='string' && x.trim())
+        if(stored){display[key]=stored;delete send[key]}
+      }
+      if(!state.explicit?.locks && layers.some(layer=>layer.locks))delete send.locks
+      if(!send.vendor && !state.explicit?.modality && display.vendor!==state.options.vendor && send.modality){delete send.modality;display.modality='auto'}
+      return {send,display}
+    }
+    function AutoProduction({studio,state,patch,sourceText,linked,models,openCrew}) {
+      const {project,modelCatalog,modelSettings,t}=studio
+      const tr=k=>t('planning.'+k)
+      const list=v=>Array.isArray(v)?v:[]
+      const {options}=state
+      const mode=state.formalMode?'formal':options.approvalMode || 'automatic'
+      const projectOpts=autoProjectOptions(project,state)
+      const [ids,setIds]=useState(savedAutoIds)
+      const [job,setJob]=useState(()=>ids[0]?{runId:ids[0]}:null)
+      const [lookup,setLookup]=useState('')
+      const [error,setError]=useState('')
+      const [persistError,setPersistError]=useState(false)
+      const [pending,setPending]=useState('')
+      const lock=useRef(false),sequence=useRef(0)
+      const configured=modelCatalog?.default || modelSettings?.shots || modelSettings?.writer
+      const selected=state.autoWriter || state.writer || selectionKey(configured) || '__other__'
+      const custom=selected==='__other__'
+      const selection=custom?{provider:state.autoProvider?.trim(),model:state.autoModel?.trim()}:
+        models.find(m=>m.key===selected)?.selection || (selectionKey(configured)===selected ? configured : null)
+      const validModel=!!(selection?.model && selection?.provider)
+      const runId=job?.runId
+      const running=job?.status==='running'
+      const idle=!job && !pending
+      const remember=id=>{
+        const recent=[id,...savedAutoIds().filter(x=>x!==id)].slice(0,12)
+        setIds(recent)
+        try {localStorage.setItem(AUTO_IDS_KEY,JSON.stringify(recent));setPersistError(false)} catch {setPersistError(true)}
+      }
+      const check=(r,id)=>{
+        if(!r || r.runId!==id || !['running','blocked','draft','paused','cancelled','failed'].includes(r.status)) throw new Error(t('prepare.badResult'))
+        return r
+      }
+      const request=async (action,id,payload={})=>{
+        if(lock.current || (action==='start' && (!idle || !validModel)))return
+        if(!validAutoId(id))return setError(tr('autoInvalidId'))
+        lock.current=true
+        const stamp=++sequence.current
+        setPending(action);setError('')
+        if(action==='start') {
+          remember(id)
+          setJob({runId:id,selection:payload.selection,approvalMode:payload.options.approvalMode})
+        }
+        try {
+          let result=check(await postStoryboard('/production/auto',{...payload,action,runId:id}),id)
+          if(stamp!==sequence.current)return
+          setJob(result)
+          if(action==='status' && id!==runId) remember(id)
+          if(result.status!=='running') {
+            result=check(await postStoryboard('/production/auto',{action:'status',runId:id,includeDetails:true}),id)
+            if(stamp===sequence.current)setJob({...result,detailsLoaded:true})
+          }
+        } catch(err) {
+          if(stamp===sequence.current && action==='start' && ['PRODUCTION_INPUT','BAD_REQUEST','LLM_NO_MODEL'].includes(err.code)) {
+            setJob(null);setError(err.message)
+            const recent=savedAutoIds().filter(x=>x!==id);setIds(recent)
+            try{localStorage.setItem(AUTO_IDS_KEY,JSON.stringify(recent))}catch{setPersistError(true)}
+          }else if(stamp===sequence.current)setError([tr('autoUncertain'),err.message].join(' '))
+        } finally {
+          if(stamp===sequence.current){lock.current=false;setPending('')}
+        }
+      }
+      // Never retry a paid action implicitly. One status request at a time,
+      // and no timers after leaving this panel or reaching a checkpoint.
+      useEffect(()=>{
+        if(!runId || pending || error || (job.status && !running))return
+        const timer=setTimeout(()=>request('status',runId),running?2500:0)
+        return ()=>clearTimeout(timer)
+      },[runId,job,pending,error])
+      useEffect(()=>()=>{sequence.current++;lock.current=false},[])
+      const start=fromProject=>{
+        const text=fromProject?sourceText:state.text
+        if(!text?.trim() || text.length>150000 || !validModel || mode==='formal' || (!fromProject && state.projectId && !linked))return
+        const projectId=(fromProject || linked)?project?.project_id:undefined
+        const opts=fromProject && !linked ? {} : projectId ? {...projectOpts.send} : planningPayload(state).options
+        opts.approvalMode=mode
+        if(fromProject){
+          opts.title=project.name
+          if(!linked){delete opts.voiceProfiles; delete opts.dialogueChanges}
+        }
+        const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
+        const edits=fromProject && !linked?{}:Object.fromEntries(Object.entries(state.edits||{}).filter(([,e])=>e?.sourceHash))
+        return request('start',id,{text,options:opts,...(projectId && {projectId}),...(Object.keys(edits).length?{edits}:{}),selection:{provider:selection.provider,model:selection.model}})
+      }
+      const row=(...xs)=>h('div',{className:'fs-row'},...xs)
+      const note=x=>h('p',{className:'fs-muted'},x)
+      const button=(key,fn,disabled=false,primary=false)=>h(Btn,{disabled:!!(pending || state.busy || disabled),variant:primary?'primary':undefined,onClick:fn},tr(key))
+      const field=(key,value,onChange,items)=>h(Field,{label:tr(key)},h(items?'select':'input',{className:items?'fs-select':'fs-input','aria-label':tr(key),disabled:!!pending,value:value || '',onChange:e=>onChange(e.target.value)},
+        ...(items?items.map(([v,name])=>h('option',{key:v,value:v},name)):[])))
+      const exportData=(name,data,md=false)=>{
+        const file=String(name).replace(/[\\/:*?"<>|\u0000-\u001f]/gu,'_').slice(0,80)
+        if(!downloadText(`${runId}-${file}.DRAFT.${md?'md':'json'}`,md?data:JSON.stringify(data,null,2),md?'text/markdown;charset=utf-8':'application/json'))setError(t('prepare.downloadError'))
+      }
+      const summary=x=>typeof x==='string'?x:x?.message || (x?JSON.stringify(x):'')
+      const modelOptions=models.map(m=>[m.key,m.label || m.key])
+      if(selected && !custom && !models.some(m=>m.key===selected))modelOptions.unshift([selected,selected])
+      const resume=['blocked','paused','cancelled','failed'].includes(job?.status)
+      const buttonsDisabled=!validModel || !idle
+      const settings=o=>[o.vendor,o.modality,o.aspect_ratio,tr(o.audioMode),tr(o.mode)].filter(Boolean).join(' · ')
+      return h('section',{className:'fs-item fs-col','aria-label':tr('autoTitle')},
+        h('strong',null,tr('autoTitle')),
+        !job && field('approvalMode',mode,v=>patch({formalMode:v==='formal',...(v!=='formal' && {options:{...options,approvalMode:v}})}),['automatic','checkpoints','formal'].map(v=>[v,tr(v)])),
+        !job && mode==='formal' && row(note(tr('formalHint')),button('goCrew',openCrew,!openCrew)),
+        !job && mode!=='formal' && h('div',{className:'fs-col'},
+          note(tr(mode==='checkpoints'?'checkpointHint':'automaticHint')),
+          field('autoModel',selected,v=>patch({autoWriter:v}),[...modelOptions,['__other__',tr('autoCustom')]]),
+          (custom || !selected) && row(field('autoProvider',state.autoProvider,v=>patch({autoWriter:'__other__',autoProvider:v})),field('autoModelId',state.autoModel,v=>patch({autoWriter:'__other__',autoModel:v}))),
+          !validModel && note(tr('autoNoModel')),
+          note(settings(linked ? projectOpts.display : options)),
+          note(tr('autoBoundary')),
+          row(button('autoSource',()=>start(false),buttonsDisabled || !state.text.trim() || state.text.length>150000 || !!state.projectId && !linked,true),
+            project && sourceText && button('autoProject',()=>start(true),buttonsDisabled || sourceText.length>150000,!state.text.trim()),project && sourceText && note(`${project.name} · ${settings(projectOpts.display)}`))),
+        job && h('div',{className:'fs-col'},
+          row(h('strong',null,tr('autoRun')),h('code',null,runId),job.status && h(Badge,{tone:running?'neutral':job.status==='draft'?'ok':'warn'},tr('run.'+job.status))),
+          note([selectionKey(job.selection),job.approvalMode && tr(job.approvalMode)].filter(Boolean).join(' · ')),note(tr('autoActive')),
+          job.status==='paused' && note(tr('checkpointHint')),resume && note(tr('autoBoundary')),
+          row(button('autoCheck',()=>request('status',runId)),resume && button('autoResume',()=>request('resume',runId),!!error,true),
+            running && button('autoCancel',()=>request('cancel',runId)),
+            !running && (job.status || error) && button('autoNew',()=>{setJob(null);setError('');setLookup('')})),
+          list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
+            [item.id,item.name].filter(Boolean).join(' · '),h(Badge,null,item.status),item.detail && note(summary(item.detail))))),
+          running && job.recovery?.openUntil>Date.now() && note(tr('autoCooldown')),
+          list(job.scenes).length>0 && h('details',null,h('summary',null,tr('autoScenes')),list(job.scenes).map(scene=>h('p',{key:scene.scene},[scene.scene,...['04','05','06','10','11','12'].map(k=>`${k}: ${scene.done?.[k]||0}/${scene.total}`),!running && `${tr('autoGrade')} ${scene.readyForReview} / ${scene.needsWork}`].filter(Boolean).join(' · ')))),
+          job.quality && note(`${tr('autoCompare')}：${job.quality.fixed} / ${job.quality.regressed} / ${job.quality.net}`),
+          job.retainedPrevious && h('div',{className:'fs-warn'},tr('autoProtected')),
+          job.usage!=null && h('details',null,h('summary',null,tr('autoUsage')),h(Pre,{value:job.usage})),
+          job.error && h('div',{className:'fs-warn'},summary(job.error)),
+          list(job.issues).length>0 && h('details',null,h('summary',null,`${tr('autoIssues')} · ${job.issueCount??job.issues.length}${job.issueCount>job.issues.length?' · '+tr('autoPartial')+' '+job.issues.length:''}`),job.issues.map((item,i)=>h('p',{key:i},summary(item)))),
+          job.detailsLoaded && h('div',{className:'fs-col'},
+            row(job.markdown && button('autoMarkdown',()=>exportData('prompts',job.markdown,true),false,true),button('autoAll',()=>exportData('run',job))),
+            !job.markdown && note(tr('autoMissing')),
+            list(job.artifacts).length>0 && h('details',null,h('summary',null,`${tr('autoArtifacts')} · ${job.artifacts.length}`),job.artifacts.map((a,i)=>h('div',{key:i,className:'fs-row'},
+              [a.id,a.name].filter(Boolean).join(' · '),button('autoDownload',()=>exportData(`${a.id}-${a.name}`,a)))))),
+        ),
+        pending && pending!=='status' && h(Spinner),
+        persistError && note(tr('autoStorage')),
+        error && h('p',{role:'alert',className:'fs-warn'},error),
+        note(tr('autoKeepId')),
+        !running && h('details',null,h('summary',null,tr('autoHistory')),field('autoRun',lookup,setLookup),
+          button('autoCheck',()=>request('status',lookup.trim()),!validAutoId(lookup.trim())),
+          ids.filter(id=>id!==runId).map(id=>h('div',{key:id,className:'fs-row'},h('code',null,id),button('autoCheck',()=>request('status',id))))))
     }
     function PlanningDesk({studio, state, setState, standalone, close, openCrew}) {
       const {t,project,modelCatalog,modelSettings,notify}=studio
@@ -2652,7 +2816,7 @@ window.__ModuleLoader__.load({
       },[step,state.locate])
       const go=(key,locate='')=>patch({step:key,locate,error:''})
       const resetInputs=fields=>patch({...fields,...(fields.text!==undefined && {projectId:fields.projectId,options:{...(fields.options || options),voiceProfiles:{},dialogueChanges:{}}}),result:null,edits:{},lockDrafts:{},confirmed:false,error:'',dirty:false,selected:[],locate:'',name:'',correction:undefined,created:null})
-      const configure=fields=>patch({options:{...options,...fields,...((fields.locks?.dialogue || fields.allowTrim===false || fields.mode) && {dialogueChanges:{}})},edits:{},lockDrafts:{},dirty:true,configDirty:true,selected:[],error:'',locate:''})
+      const configure=fields=>patch({explicit:{...state.explicit,...Object.fromEntries(Object.keys(fields).map(k=>[k,true]))},options:{...options,...fields,...((fields.locks?.dialogue || fields.allowTrim===false || fields.mode) && {dialogueChanges:{}})},edits:{},lockDrafts:{},dirty:true,configDirty:true,selected:[],error:'',locate:''})
       const validSource=state.text.trim() && state.text.length<=150000 && state.pack.length<=400000
       const run=async (next,polish=false,correction,spatial=false)=>{
         if(busy || !validSource || pendingLocks || (polish && (spatial || blockedSelection)) || ((polish || spatial) && (!writer?.selection || dirty || !confirmed || !selected.length || selected.length>4))) return
@@ -2802,7 +2966,9 @@ window.__ModuleLoader__.load({
           button(tr('restore'),()=>setState({...newPlanningDraft(),text:d.text,pack:d.pack,projectId:d.projectId,options:{referenceStyle:'manual',durationBudget:'auto',aspect_ratio:'16:9',modality:planningMode(vendors.find(v=>v.id===d.options.vendor)),...d.options},edits:d.edits,name:d.name})),button(t('delete'),()=>save(d.stamp))))]
         if(step==='source') return [note(tr('affected')),row(sourceText && button(`${tr('script')} · ${project.name} · ${tr('checkProject')}`,()=>resetInputs({text:sourceText,projectId:project.project_id,options:{...options,title:project.name}})),standalone && button(tr('desk'),()=>resetInputs({text:standalone,options:{...options,title:''}}))),
           state.projectId && note(linked?tr('projectLinked'):tr('staleProject')),
-          input('text','original'),h(Field,{label:tr('projectName')},h('input',{className:'fs-input',disabled:busy,value:options.title || '',onChange:e=>resetInputs({options:{...options,title:e.target.value}})})),input('pack','pack'),row(button(tr('plan'),()=>run('confirm'),!validSource,true),button(tr('clear'),()=>setState(newPlanningDraft())))]
+          input('text','original'),h(Field,{label:tr('projectName')},h('input',{className:'fs-input',disabled:busy,value:options.title || '',onChange:e=>resetInputs({options:{...options,title:e.target.value}})})),
+          h(AutoProduction,{studio,state,patch,sourceText,linked,models,openCrew}),
+          input('pack','pack'),row(button(tr('plan'),()=>run('confirm'),!validSource),button(tr('clear'),()=>setState(newPlanningDraft())))]
         if(!output) return null
         if(step==='confirm') return [h('h3',null,`${output.title || ''} · ${output.type}`),
           row(...['dialogues','events','shots','characters','scenes','props'].map(key=>h(Badge,{key},`${tr(key)} · ${list(output[key]).length}`)),output.targetSec && `${output.targetSec}s`),

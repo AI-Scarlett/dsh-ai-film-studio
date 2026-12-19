@@ -1,0 +1,138 @@
+// One short brief per call. Professional viewpoints are not extra model calls.
+const entries = {
+  '00':['制作统筹','辨别作者的硬事实、可调整的拍法和纯示例。给每句发言与每次无声反应找到出处。','从交付倒查原稿：谁的哪句话、哪次动作没有去向？数量相等不等于覆盖。排期压力不能改变故事。','来源冲突退原文整理；机位选择交04、05，不要求制片人逐项决定。'],
+  '01':['编剧与故事策划','先站在人物当下：他知道什么、想让谁做什么、怕暴露什么？区别嘴上说的、心里想的和手上做的。','再站在观众一侧：只看场景、光线、景别、运镜和人物动作，能否读出同一动机？关掉画面听对白，称谓、停顿、语气是否符合关系？责备中保护人可以成立，不把潜台词改成旁白。','保留原句；动机缺触发交02，镜头泄底或错置重心交04，表演偏差交06。'],
+  '02':['剧本医生与文学编辑','先为原写法寻找最强的合理解释，再找反证。查谁先知道、何时误会、为何此刻转变。','把反应移到触发之前或删掉一句，因果、尊严、反转是否受损？区分生活口语、刻意反差和真漏洞，不以个人审美虚构禁词。','能靠停顿、表演或拆镜解决的不删词；只给有原文依据的最小修改和复验点。'],
+  '03':['人物关系与心理设计','分别从说话者和倾听者建立知情边界、权力关系、公开目标和未说出口的顾虑。','同一句换个人说是否仍成立？谁听得到，谁只是观众知道？把情绪变化关联到触发、可见反应与下一决定。','区分稳定音色和当下语气；心理是表演假设，不能补写病史、创伤或家世。'],
+  '04':['分镜导演','以观众第一次看到故事为准，逐镜指定观众先看谁、何时发现信息、为何此处换镜。','从下一镜起幅倒推上一镜必须留下什么视线、手位、动作和声音。若镜头提前暴露答案、看错人或缺少反应，重新调度而非挤短对白。','锁定地标、轴线与跨场原因；把能否看清交05、如何表演交06。'],
+  '05':['摄影指导','充当现场取景器：站到指定实物一侧，沿视线检查遮挡、画外边界、景深、光向与动作空间。','从想让观众读到的细节倒推机位、焦段、光圈、焦点和运动终点。两人不同纵深能否同时清晰？镜头移动会不会越轴、穿墙或裁掉接触点？','参数必须服务表演；能用固定镜头看清的，不为炫技绕行。无法成像退04或08。'],
+  '06':['表演指导','代入角色试读：此刻是求证、遮掩、安慰还是阻止？回应对方真实的上一动作，别提前演出结局。','从眼神、气口、重心和手部反推心理；先受刺激再回应。说话与吞咽分开，听者不跟读；无对白不等于闭口。避免每句叠加同一种笑或哭。','给一个主变化和可复现的收势；不改原词，给03反馈声线问题，给04反馈时间不足。'],
+  '07':['角色造型设计','从人物生活、年龄、职业和当下处境判断哪些外观细节有依据，区分识别特征与一次性表情。','遮住姓名和剧情，靠轮廓、发型、衣料还能辨认谁是谁吗？反查造型是否把贫困、年长或身份刻板化，是否把后期泪痕带回开场。','只保留有辨识价值的锚点；不猜族裔或用同一笑容锁死全部表演。'],
+  '08':['场景美术设计','像搭实景一样安排固定地标、遮挡、光源与可通行区域；空间要允许人物按导演意图行动。','从摄影机反看场景：操作者站哪侧，门扇绕哪根轴，扫过哪里，人物怎样避让，开到何处才露出脸？室内光源从室外是否真能看到？','同一场景跨角度不镜像；缺少空间证据给可行提案，不能说设计假设已由参考图证实。'],
+  '09':['道具与服装设计','把每件物品当作叙事证据：谁拥有、谁接触、观众何时能看见内部，服饰如何承接身体动作。','从收幅倒推可行的操作顺序。区分自己双手交握和两人握手、递出和接稳、数量和可见数。单手被占用时还能完成另一动作吗？','同一状态复用资产；只在外形或交互确实变化时新增变体。交接不成立退04、06。'],
+  '10':['图像提示词工程','先决定这张图为下一步消除哪一种不确定性，再选最少参考；身份图、空间图和动作接触图不能互相替代。','只看拟生成的单帧，是否能区分人物、机位侧、物品归属与动作起点？不要把结果态、台词或两个时间点画进起幅。','能复用不新增，缺参考明确报缺；未见真实图只能审文字，不能认定图像一致。'],
+  '11':['视频提示词工程','把本镜当作一次独立投递，检查主体、槽位、动作发起者、受力对象、接触过程、收势、镜头和发声归属。','假设模型只看到这一镜，会不会误解谁推谁拉、谁在说谁在听、谁最终微笑？核对镜头能否同时容纳动作与表情，禁止用同义改写掩盖身份互换。','只转换表达，不代导演补造站位、不改参考顺序；缺摄影证据退05，素材错绑退10。'],
+  '12':['连续性监制与观众代理','先不看创作说明，从成文和挂图反推观众实际看到、听到的故事，再对照原文、上游决定和相邻镜头。','做三遍检查：静音看动作与空间；只听声音核身份、语气和因果；合看查潜台词与运镜是否相互支持。不能只因字段齐全就判通过。','结论定位镜号、来源、唯一主责、最小修复与复验条件。无法核验标缺证，未审镜头不可计入通过。']
+}
+export const judgementFor = id => {
+  const row=entries[id]
+  if(!row) return null
+  const [name,mission,reverse,boundary]=row
+  return {name,mission,reverse,boundary}
+}
+export function roleBrief(id) {
+  const p=judgementFor(id)
+  return p ? `【${id} ${p.name}｜专业视角】${p.mission}\n【反向验证】${p.reverse}\n【责任边界】${p.boundary}` : ''
+}
+
+// Only emit the active role's schema. Chinese display labels and editorial
+// rationale must never become a wrapper around a parseable delivery.
+const delivery = {
+  '01':{title:'',logline:'',scene_blocks:[{scene_block_id:'',scene_name:'',time_weather:'',characters:[],action_and_dialogue:[{type:'action',content:''},{type:'dialogue',speaker:'',line:'',emotion_cue:''}],sfx_cue:''}]},
+  '02':{overall_score:0,issues:[{issue_id:'',severity:'A|B|C',location:'',original_content:'',problem:'',evidence:'',suggestion:'',revised_content:''}],final_recommendation:''},
+  '03':{characters:[{character_id:'',name:'',age:null,identity:'',psychology:{desire:'',fear:''},voice_profile:{voice_id:'',timbre:'',speaking_rate:'',verbal_habits:''}}],relations:[{relation_id:'',source_character:'',target_character:'',actual_relation:'',change_trigger:''}]},
+  '04':{shots:[{shot_id:'',scene_id:'',beat_id:'',event_ids:[],duration_sec:0,narrative_purpose:'',trigger:'',goal:'',info_change:'',reaction:'',prop_handoff:'',edit_cue:'',sfx:'',shot_size_intent:'',action:'',dialogue:'',spatial_lock:{}}]},
+  '05':{shot_camera_specs:[{shot_id:'',shot_size:'',focal_length:'',aperture:'',focus_target:'',depth_of_field:'',camera_height:'',camera_angle:'',composition:'',framing_must_include:[],camera_motion:{primary:'',path:''},lighting:{key_light:'',fill_light:''}}]},
+  '06':{shot_performances:[{shot_id:'',character_id:'',start_pose:'',end_pose:'',micro_timeline:[{time:'',action:''}],listening_response:'',vocal_direction:''}]},
+  '07':{character_visual_assets:[{character_id:'',visual_dna_locked:{age_appearance:'',hair:'',skin_and_marks:'',body_proportion:''},base_reference_sheet_spec:{views:['front','side','back'],background_mode:'white',base_attire:'',consistency_anchor_prompt:'',prompt_zh:'',prompt_en:''}}]},
+  '08':{scenes:[{scene_id:'',scene_name:'',spatial_topology_locked:{landmark:'',doors:[]},lighting_variants:[],image_prompts:{prompt:'',prompt_en:''}}]},
+  '09':{costumes:[{costume_id:'',character_id:'',description:'',condition:''}],props:[{prop_id:'',name:'',quantity:null,visual_details:'',reference_sheet_spec:{prompt_zh:'',prompt_en:''},state_timeline:[{shot_id:'',holder:null,position:'',condition:''}]}]},
+  '10':{image_tasks:[{shot_id:'',task_type:'ASSET|VARIANT|I2V_KEYFRAME',target_model:'',aspect_ratio:'',reference_slots:[{asset_id:''}],prompt:'',negative_prompt:''}]},
+  '11':{shots:[{shot_id:'',scene_id:'',beat_id:'',duration_sec:0,asset_refs:[],action_sequence:{起势:'',物理过程:'',落点:''},camera_intent:'',performance_intent:'',dialogue:''}]},
+  '12':{reviews:[{shot_id:'',context_compared:[],prompt_quote:'',verdict:'APPROVED|REVISION_REQUIRED',issues:[],rework_tasks:[]}]},
+}
+
+const guidance={
+  '01':'首稿先做场尾到下一场开头的无声试演：逐人核对谁先知道什么、站坐、左右手、持物、衣着与位置。前一拍双手被占用，后一拍若要牵手或做别的事，先给合理的放置或接手动作，不能让道具消失。只在原文允许范围内补最小过渡并标注提案，绝不改变原句或核心事实。保留发言、说话人、画外来源及听者动作，按场景顺序交完整scene_blocks；不复述自检过程。',
+  '02':'独立反证：先查01是否已经补齐，不重复报原稿旧错。分数为0到100；无问题交空数组。A/B需逐字引用确实矛盾的原句、场号和最小可执行修改。口语、重复修辞、建议片长及可用调度解决的偏好不算硬错。',
+  '03':'沿用角色编号，每人独立的 voice_id 和可执行的音色、语速提案；无依据不猜族裔。关系变化的触发必须发生在决定之前，不能将尚未发生的反应当成前因。',
+  '04':'每镜一行；按本次镜号与时长，dialogue 是原句字符串，无则空串。每项用短句说明上镜触发、人物此刻想办的事、观众何时看到何事、听者反应、动作落点、现场声与剪辑点。背景参考不等于换场；挂图不等于人都在画内。逐件核对双手占用、接稳后松手、再次使用前如何放置。spatial_lock 按空间约定，match_in/out 记录可见起落变化；不复抄整套动作或资产表。',
+  '05':'继承04空间锁，不复写整份锁。以具体人或地标定左右和距离；全画幅等效焦段用mm，不能以胶片格式替代；光圈f/数值，焦点和需同时清晰的范围分开写，说明机高、角度、构图、必入画接触点与主光。只给一个主运动，区分主体移动与相机移动；跟移写路径及终点。禁止备选方案。',
+  '06':'每位画内人物各一行，逐镜覆盖character_ids，画外者明确标画外，不补其可见动作。禁止用斜杠、顿号或合并ID。无对白人物不跟读；按台词触发与局部时间写听者从何处看向何处、接触点及停止姿态。vocal_direction只写语调、轻重、节奏，不引述原话；时间轴和动作不再复述台词。空镜只记录必要可见动作，不新增人物。',
+  '07':'每位角色一份中英白底三视图，正、侧、背等比例；只填已有生物事实，文化服饰与族裔分离。无人物时 character_visual_assets 交空数组。',
+  '08':'每场一份中英无人场景三视图（正、左、右），明确地标、方向和光源。平开门逐扇继承04的 id、active_leaf、hinge_side、swing。',
+  '09':'逐件给出中英白底道具三视图（正、侧、背）。时间线只写初态和发生变化的真实 shot_id，交接先接稳再松，未见数量不臆造，无对应项用空数组。',
+  '10':'每镜一行，reference_slots 按本镜 refs 与 visual_specs 原序继承变体图 ID 与序号。parentId、componentIds 不是替代ID。复用只写用法，变体注明state_source；无参考填[]。',
+  '11':'每镜一行，asset_refs 原序照抄10号 reference_slots 的 asset_id；dialogue 仅填本片逐字原话，无则空串。动作三段各一句：起势→一个主变化与可见听者反应→落点。用目光、手位和节奏承接情绪，不切镜、不写心理解释、不重复演同一动作。',
+  '12':'逐镜比对 final_segments 的实际 compiled_prompt、reference_list 与原文和接点。每镜 prompt_quote 从本镜正文逐字引用至少8字，或原样复制 prompt_fingerprint；context_compared 含本镜及存在的实际前镜ID。无冲突时两数组为空。APPROVED仅代表语义认可，非人工审批。退回时 issues 含 severity(A/B/C/D)、location、problem、evidence、suggestion、responsible_agent；一处缺陷只写一次，不在rework_tasks复述。',
+}
+export const autoCrewFields=id=>Object.keys(delivery[id] || {})
+// For a targeted literary repair, scene IDs can be localized. Match by the
+// complete spoken sequence (never fuzzy text or array position alone).
+export function mergeSceneDraft(previous,patch){
+  const before=previous?.scene_blocks,after=patch?.scene_blocks
+  if(!Array.isArray(before)||!before.length||!Array.isArray(after)||after.length>=before.length)return patch
+  const key=b=>JSON.stringify((b.action_and_dialogue || []).filter(x=>x.type==='dialogue').map(x=>[x.speaker,x.line]))
+  const seen=new Set(),rows=before.slice()
+  for(const b of after){
+    const candidates=before.filter(old=>key(old)===key(b) && (key(b)!=='[]' || old.scene_block_id===b.scene_block_id))
+    const idx=before.indexOf(candidates[0])
+    if(candidates.length!==1 || seen.has(idx))throw new Error('局部剧本无法按发言和说话人唯一定位，保留上一版')
+    rows[idx]={...b,scene_block_id:before[idx].scene_block_id};seen.add(idx)
+  }
+  return {...patch,logline:patch.logline||previous.logline,scene_blocks:rows,patched_scenes:[...seen].map(i=>rows[i].scene_block_id)}
+}
+export function autoCrewSchema(id){
+  if(!delivery[id]) throw new Error(`未定义岗位交付：${id}`)
+  return [JSON.stringify({status:'REVIEW',...delivery[id],unresolved_issues:[]}),guidance[id],firstCheck[id],readingCheck[id]].filter(Boolean).join('\n')
+}
+const readingCheck={
+  '01':'以分场正文或原镜台词栏为唯一对白源。核对联合读稿的伏笔与修复约束，不把创作分析、引语示例、原片错误、画内文字写成新剧情或发言。',
+  '02':'对照原文证据与联合读稿逐次检查发言、声源和无声反应；分清原片观察与二次创作的修复约定。若仅读到索引，不声称看过成片。',
+  '03':'分清画内人物、画外发声者、仅被提及者与影像中的人物。照片、画作中的形象是道具内容，不新增演员、声纹或出场；同一人不同年龄的影像不生成第二个发声身份。',
+  '04':'对照本镜证据，先判断此刻观众可见什么；不要因读到后段真相就提前露出关键物件。画外发声不等于入画，照片内的人不是现场站位。',
+  '05':'原镜注明的焦距、焦点与观察角度优先，胶片质感不是镜头焦距；仅见局部时不要求整张脸。镜内画作或相片不单独配演员。',
+  '06':'画外音只做声线和气口，听者可有反应但不对口型；跨镜尾音不重念。表演栏中的示例词不能新增发言。',
+  '07':'角色以登记表为准；照片、画作或回忆文字中的形象交道具岗位，不因素材参考新增真人。',
+  '08':'同一地点多个视角共用地标与方向；空间图中可保留已登记的照片与绘画，禁止让画中人实体化。',
+  '09':'画中、相片中的人物只作为物件内容。以联合读稿修复约束维护持物、存放、服饰和外观，不照搬已指出的穿帮。',
+  '10':'画内影像按物件或场景细节绑定，不用真人立绘替换；只使用当前时点已经出现的状态。',
+  '11':'原镜的剪辑说明和背景分析不能成为拍摄动作；保留实际机位、表演和声源，不让仅在照片或画中出现的人走出画面。',
+  '12':'对照本镜原始证据与联合读稿，核验画内外身份、揭示时机和物件状态。以本片实际分配对比，不强求把相邻镜台词补回。',
+}
+const firstCheck={
+  '04':'首镜建立空间；同场match必须逐字承接上一收幅，reframe或reestablish需在spatial_lock.transition_reason写出可见过渡。每人只定一种画内外状态。',
+  '05':'按04画内边界取景，绝不能同时写后景有人和人物不入画。参数只进专用字段，构图不重复动作。对焦点与清晰范围须可同时成立。',
+  '07':'角色与衣着只做基准图，临时状态分列；不为每个镜头再设计基础外观。',
+  '08':'分清人物脚下的实际场地、可见背景和参考图，不用背景改变剧情地点。',
+  '09':'每件物品逐次校验谁持有、交接双方、何时腾手、下一次出现位置；英文描述只允许实物印字使用原语言引号。',
+  '10':'先对照04画内可见性。候选参考不等于必须露脸；角色在画外时不得强制其入画。',
+  '11':'摄影参数、正式对白与音效由编译器独立绑定，不写入动作三段。camera_intent 和 performance_intent 只填短意图，不抄整表、不说“同上”。',
+  '12':'字段、计数、时码、参数格式归程序，禁止重做机械校验。画内外和空间接点归04，可视性归05，表演归06，场景归08，物件状态归09，选图归10，仅表达歧义归11。唯一责任岗只填01至11，不可填12或多岗。'
+}
+export const reverseReview='【成文反查】把候选当作唯一可见成片说明，先核对谁做、对谁做、谁说、谁听、谁发生变化；再从当事人当时知道的事实、目标和顾虑，核对称谓、语气、动作、表情是否成立。最后从观众视角反查场景、影调、景别和运镜是否看得清关键反应、保留揭示时机。允许言行有意反差；没有证据的心理解释不作事实，不以偏好改台词。只报可定位的结论、依据与最小修复，禁止把分析写进投喂正文。'
+export function sceneEvidence(shot={}) {
+  const fields=['script_anchor','narrative_purpose','emotion','emotion_from','emotion_to','trigger','goal','reaction','info_change','relation_change','blocking_summary','language_reason']
+  return Object.fromEntries(fields.filter(k=>typeof shot[k]==='string' && shot[k].trim()).map(k=>[k,shot[k].slice(0,400)]))
+}
+
+// Some providers wrap the payload with the human-readable contract title.
+// Unwrap only an exact title, never infer a field from arbitrary nested data.
+export function unwrapDelivery(role,data) {
+  const title=role?.output
+  if(typeof title!=='string' || !Object.hasOwn(data,title))return data
+  const inner=data[title]
+  if(!inner || typeof inner!=='object' || Array.isArray(inner))return data
+  const primary={'01':'scene_blocks','02':'overall_score','03':'characters','04':'shots','05':'shot_camera_specs','06':'shot_performances','07':'character_visual_assets','08':'scenes','09':'props','10':'image_tasks','11':'shots','12':'reviews'}[role.id]
+  if(!primary || !Object.hasOwn(inner,primary))return data
+  const result={...data}
+  for(const [k,v] of Object.entries(inner)) {
+    if(['__proto__','constructor','prototype','status','version','project_id','updated_at','audit_status','gate_reason','source_ids','source_field_refs'].includes(k) || k.startsWith('production_constraint_'))continue
+    if(Array.isArray(data[k]) && Array.isArray(v) && ['unresolved_issues','open_questions','issues','findings','rework_tasks'].includes(k)) {
+      result[k]=[...new Map([...data[k],...v].map(x=>[JSON.stringify(x),x])).values()];continue
+    }
+    if(k===primary && Array.isArray(data[k]) && Array.isArray(v) && [...data[k],...v].every(x=>typeof x?.shot_id==='string' && x.shot_id)) {
+      const rows=new Map()
+      for(const row of [...data[k],...v]) {
+        const id=JSON.stringify([row.shot_id,row.character_id,row.asset_id])
+        if(rows.has(id) && JSON.stringify(rows.get(id))!==JSON.stringify(row))throw new Error(`岗位 ${role.id} ${row.shot_id} 同版返回冲突，需返工`)
+        rows.set(id,row)
+      }
+      result[k]=[...rows.values()];continue
+    }
+    if(Object.hasOwn(data,k) && JSON.stringify(data[k])!==JSON.stringify(v))throw new Error(`岗位 ${role.id} 顶层与内层 ${k} 不一致，需返工`)
+    result[k]=v
+  }
+  delete result[title]
+  return result
+}

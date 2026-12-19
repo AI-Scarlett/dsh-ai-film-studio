@@ -1,3 +1,4 @@
+import {roleBrief} from './crew/judgement.mjs'
 /**
  * Model-facing AI stages for the Film Studio workbench.
  *
@@ -195,7 +196,7 @@ AI 可生成性：角色外貌要可稳定复现，场景要有明确空间结�
 格式与内容都必须成立：11 模块齐全只代表“能被解析”，13 项内容质量才代表“值得拍、拍得出来”。
 项目信息里必须写清叙事结构、核心叙事手法、信息释放/情绪推进，让导演、编剧、拆解和分镜都能理解讲述方式。`
 
-const SCORE_SYSTEM = `你是资深短剧评审 + AI 视频生产可行性审核。只输出 JSON，不要 Markdown 代码块，不要解释。
+const SCORE_SYSTEM = `${roleBrief('02')}\n你是资深短剧评审 + AI 视频生产可行性审核。只输出 JSON，不要 Markdown 代码块，不要解释。
 必须把“格式规范”和“内容质量”分开报告：格式按 11 模块检查；内容按 13 项质量维度评分。
 
 内容质量维度（每项 0-100，系统按权重加权）：
@@ -216,16 +217,16 @@ ${SCREENPLAY_STRUCTURE}
  "structure_check":[{"module":"项目信息","required":true,"present":true,"evidence":"剧名/题材/集数/时长","issue":""}],
  "strengths":["..."],"problems":["..."],"suggestions":["..."],"summary":"..."}`
 
-const OPTIMIZE_SYSTEM = `你是剧本医生与最小Patch编辑器。只输出合法 JSON Patch 数组，不要全文重写，不要Markdown，不要 body 字段。scene_id 必须原样使用调用方给出的 SCENE_001 这类内部 ID，禁止写成“第1场”或场次标题。每项必须精确指向 scene_id、op（replace/insert）、field、field_value 和 value；field_value 从该场逐字复制用于定位，insert 可留空。只改被点名的句子，不得删除或改写其他场次。无法准确定位时返回空数组。JSON Schema：[{"scene_id":"SCENE_001","op":"replace","field":"dialogue","field_value":"原文台词","value":"替换台词"}]。
+const OPTIMIZE_SYSTEM = `${roleBrief('02')}\n你是剧本医生与最小Patch编辑器。只输出合法 JSON Patch 数组，不要全文重写，不要Markdown，不要 body 字段。scene_id 必须原样使用调用方给出的 SCENE_001 这类内部 ID，禁止写成“第1场”或场次标题。每项必须精确指向 scene_id、op（replace/insert）、field、field_value 和 value；field_value 从该场逐字复制用于定位，insert 可留空。只改被点名的句子，不得删除或改写其他场次。无法准确定位时返回空数组。JSON Schema：[{"scene_id":"SCENE_001","op":"replace","field":"dialogue","field_value":"原文台词","value":"替换台词"}]。
 ${shortDramaLaws("")}
 ${SCREENPLAY_STRUCTURE}
 ${SCREENPLAY_QUALITY_RULES}`
 
-const WRITER_CREATE_SYSTEM = `你是 AI 短剧编剧。你只做一件事：把一句话创意/故事概要扩写成可拍摄、可审核、能被 AI 稳定拆成视频提示词的短剧文学剧本。题材策略以本次提示为准，不要把金手指套到所有题材。遵守生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。你只输出剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
+const WRITER_CREATE_SYSTEM = `${roleBrief('01')}\n你是 AI 短剧编剧。你只做一件事：把一句话创意/故事概要扩写成可拍摄、可审核、能被 AI 稳定拆成视频提示词的短剧文学剧本。题材策略以本次提示为准，不要把金手指套到所有题材。遵守生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。你只输出剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
 你输出的必须是一份结构完整的短剧剧本，不是只写几场戏：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白必须齐全；情绪标注、音效提示、结尾钩子尽量补齐。
 ${SCREENPLAY_QUALITY_RULES}`
 
-const WRITER_REVISE_SYSTEM = `你是 AI 短剧编剧，负责在剧本评审的诊断和剧本医生的修改稿基础上重写一版。你保留核心故事、人物关系与已成立的设定；评审意见是诊断，医生稿是参考而不是逐字照抄。按本次题材策略重写。遵守生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。只输出完整的新剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
+const WRITER_REVISE_SYSTEM = `${roleBrief('01')}\n你是 AI 短剧编剧，负责在剧本评审的诊断和剧本医生的修改稿基础上重写一版。你保留核心故事、人物关系与已成立的设定；评审意见是诊断，医生稿是参考而不是逐字照抄。按本次题材策略重写。遵守生产约束：${PRODUCTION_CONSTRAINTS.slice(0, 4200)}。只输出完整的新剧本正文，不要解释、不要 JSON、不要 Markdown 代码块。
 重写后的完整剧本必须保留或补齐：项目信息、故事梗概、人物设定、故事大纲、场次信息、场景描述、人物动作、人物对白；建议补上情绪标注、音效提示、结尾钩子。任何模块缺失都视为结构不合格。
 ${SCREENPLAY_QUALITY_RULES}`
 
@@ -1179,7 +1180,7 @@ export async function listModelCatalog(bridge) {
   return { providers: catalog, default: bridge.current() ?? null }
 }
 
-const DECOMPOSE_SYSTEM = `你是 04 总导演/分镜导演，兼影视剧本拆解师。你把锁定剧本按用户给定的单镜时长区间拆成 AI 友好的分镜表，同时抽出对白、人物、物品、场景和节拍。对白、独白、旁白、画外音都要拆出来，不能只挑引号里的对话；独白/旁白 speaker 写「独白」或角色名，text 保留原文。每个镜头的 dialogue 必须是本镜的台词/独白原文，不能清空；分镜动作必须承接上一镜。单镜只放一个核心动作/情绪转折；复杂长动作拆成起势镜头+落点/反应镜头。每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（由系统补）、duration_sec（秒的整数，禁止出现小数点）、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（t2v/i2v/v2v/start_end/ref_video），并写 emotion（主导情绪）与 language_reason（为什么用这个镜头语言）。另外写 narrative_purpose（叙事目的）、blocking_summary（站位/调度）、editing_transition（in_cut/out_cut）、audio_mood（ambient/bgm_cue）、script_anchor（本镜对应的剧本原文锚点，紧贴剧本句子/动作节拍）、beat_id、beat_type（剧本节拍/视觉补镜）、start_state、end_state。必须同时输出 beats：每个节拍带 beat_id、scene_id、event_id、beat_type、trigger、goal、obstacle、action、reaction、emotion_from、emotion_to、info_change、relation_change、prop_interaction、visual_event、result、next_hook。纯背景介绍不能当节拍。每个场次必须写 opening_anchor（time 时间、location 地点、core_state 核心状态），该场第 1 镜或前 2 镜必须拍出这三要素。剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头的 script_anchor 认领，漏一条即拆解不合格。缺失台词宁可新建一镜，也不要硬塞进已有镜头。没有台词/音效填空字符串，字段不能省。开场须承接剧本原意。只输出 JSON，不要 Markdown 代码块，不要解释。`
+const DECOMPOSE_SYSTEM = `${roleBrief('00')}\n${roleBrief('04')}\n你是 04 总导演/分镜导演，兼影视剧本拆解师。你把锁定剧本按用户给定的单镜时长区间拆成 AI 友好的分镜表，同时抽出对白、人物、物品、场景和节拍。对白、独白、旁白、画外音都要拆出来，不能只挑引号里的对话；独白/旁白 speaker 写「独白」或角色名，text 保留原文。每个镜头的 dialogue 必须是本镜的台词/独白原文，不能清空；分镜动作必须承接上一镜。单镜只放一个核心动作/情绪转折；复杂长动作拆成起势镜头+落点/反应镜头。每镜必须写全 15 个分镜字段：scene_id（场景ID）、shot_id（由系统补）、duration_sec（秒的整数，禁止出现小数点）、shot_size（景别）、angle（拍摄角度）、camera（运镜方式）、composition（构图）、image_description（画面描述）、action（人物动作）、expression（人物表情）、dialogue（台词）、sfx（音效）、lighting（光影）、transition（转场）、ai_mode（t2v/i2v/v2v/start_end/ref_video），并写 emotion（主导情绪）与 language_reason（为什么用这个镜头语言）。另外写 narrative_purpose（叙事目的）、blocking_summary（站位/调度）、editing_transition（in_cut/out_cut）、audio_mood（ambient/bgm_cue）、script_anchor（本镜对应的剧本原文锚点，紧贴剧本句子/动作节拍）、beat_id、beat_type（剧本节拍/视觉补镜）、start_state、end_state。必须同时输出 beats：每个节拍带 beat_id、scene_id、event_id、beat_type、trigger、goal、obstacle、action、reaction、emotion_from、emotion_to、info_change、relation_change、prop_interaction、visual_event、result、next_hook。纯背景介绍不能当节拍。每个场次必须写 opening_anchor（time 时间、location 地点、core_state 核心状态），该场第 1 镜或前 2 镜必须拍出这三要素。剧本里有台词、关键道具交互、情绪转折的句子必须 100% 被某个镜头的 script_anchor 认领，漏一条即拆解不合格。缺失台词宁可新建一镜，也不要硬塞进已有镜头。没有台词/音效填空字符串，字段不能省。开场须承接剧本原意。只输出 JSON，不要 Markdown 代码块，不要解释。`
 
 function toArray(value) {
   return Array.isArray(value) ? value : []

@@ -285,6 +285,7 @@ export class CrewStore {
         const prior = this.get(projectId, roleId)
         const current = Number(prior?.version || 0)
         if (expectedVersion !== undefined && expectedVersion !== current) throw Object.assign(new Error("岗位版本已变化，刷新后重试"), {status:409})
+        if (prior?.mode==='formal' && ['APPROVED','LOCKED'].includes(prior.status) && output.mode==='draft') throw Object.assign(new Error('草稿不可覆盖已批准或锁定的正式交付'),{status:409,code:'ROLE_LOCKED'})
         const version = current + 1
         const entry = structuredClone({ ...output, role_id:roleId, project_id:projectId, version })
         this.db.prepare("INSERT INTO crew_outputs(project_id,role_id,version,document,updated_at) VALUES(?,?,?,?,?)")

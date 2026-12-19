@@ -15,6 +15,8 @@ import { publicVendorCatalog } from "./storyboard/vendor-capabilities.mjs"
 import { currentRoles, decideRole, reviewFields, crewProgress } from "./crew/workflow.mjs"
 import { runCrewRole } from "./crew/runner.mjs"
 import { authorizeOwnerRequest } from "./request-auth.mjs"
+import { previewCrewArchive } from './production/crew-preview.mjs'
+import { parseSource } from './production/source.mjs'
 
 function sendJson(res, status, payload) {
   const text = JSON.stringify(payload)
@@ -29,7 +31,7 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
       sendJson(res, admission.status, { ok: false, error: { code: admission.code, message: "Request is not an authenticated owner call." } })
       return
     }
-    if (!bridge && req.method!=='GET') {
+    if (!bridge && req.method!=='GET' && req.url!=='/film-studio/crew/preview') {
       sendJson(res, 503, { ok: false, error: { code: "LLM_UNAVAILABLE", message: "This Host has no llm service." } })
       return
     }
@@ -43,6 +45,19 @@ export function createCrewHandler({ connection, bridge, store, ready, readProjec
       const path = url.pathname.replace(/^\/film-studio\/crew/, "") || "/"
       if (typeof readProject !== "function") {
         return sendJson(res, 503, { ok: false, error: { code: "PROJECT_READER_UNAVAILABLE", message: "剧组需要已保存项目，无法读取时禁止运行或审批。" } })
+      }
+      if (req.method==='POST' && path==='/preview') {
+        const body=await readJsonBody(req,4096)
+        const projectId=String(body?.project_id || '')
+        if(!projectId)return sendJson(res,400,{ok:false,error:{message:'缺项目编号'}})
+        const project=await readProject(projectId)
+        if(project?.project_id!==projectId)return sendJson(res,409,{ok:false,error:{message:'项目不匹配'}})
+        const records=Object.values(store.snapshot(projectId))
+        const order=(project.shots || []).map(s=>s.shot_id || s.id)
+        if(!order.length || order.length>800 || order.some(id=>!id) || new Set(order).size!==order.length || !records.some(r=>r.role_id==='11'))return sendJson(res,409,{ok:false,error:{message:'请先保存唯一镜号的分镜和11号岗位交付（每次最多800镜）'}})
+        const source=parseSource(project.screenplays?.at(-1)?.body || '',{title:project.name})
+        const preview=previewCrewArchive({source,order,records,options:{vendor:body.vendor || 'seedance25@vercel-gateway',modality:body.modality || 'ref_video',aspect_ratio:project.storyboard_meta?.aspect_ratio || '16:9'}})
+        return sendJson(res,200,{ok:true,result:{markdown:preview.markdown,status:preview.status}})
       }
       if (req.method === 'GET' && path === '/history') {
         const projectId=url.searchParams.get('project_id') || '', roleId=url.searchParams.get('role_id') || ''

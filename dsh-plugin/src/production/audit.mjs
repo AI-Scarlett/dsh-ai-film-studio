@@ -1,6 +1,7 @@
 import {computeDialogueMinDuration} from '../storyboard/prompt-linter.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {readStyle} from '../storyboard/style-lock.mjs'
+import {masterCamera,shotStyle} from './shot-master.mjs'
 
 const list = v => Array.isArray(v) ? v : []
 const clean = s => String(s ?? '').trim()
@@ -135,7 +136,13 @@ export function auditDelivery(source={},clips=[],options={}) {
       if(!Number.isFinite(Number(c.startSec)) || !Number.isFinite(Number(c.endSec)) || Math.abs(c.endSec-c.startSec-dur)>0.01 || Math.abs(c.startSec-lastEnd)>0.01) add('timeline_gap','时间码不连续或与片长不符')
       lastEnd=c.endSec
     }
-    if(!planOnly) checkText(c,profile,profile?.lang==='en' && /\p{Script=Han}/u.test(source.toneStyle) ? c.toneStyle : source.toneStyle,add)
+    if(!planOnly) {
+      // Recompute from the source and the actual camera evidence. Neither a
+      // model-supplied style nor a hand-edited clipboard payload can self-certify.
+      const style=source.toneStyle && !c.imported && c.shotMaster ? shotStyle(source.toneStyle,masterCamera(c),profile?.lang) : source.toneStyle
+      if(c.shotMaster && style && c.shotMaster.style!==style && profile?.lang!=='en')add('style_changed','镜头主档与锁定风格不一致')
+      checkText(c,profile,profile?.lang==='en' && /\p{Script=Han}/u.test(style) ? c.toneStyle : style,add)
+    }
     const audio=c.audio || {}, post=audio.speechRoute==='post' || audio.mode==='post'
     const payload=clean(c.prompt), sound=soundOf(payload)
     const actual=spoken(sound)

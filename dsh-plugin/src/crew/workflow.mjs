@@ -8,6 +8,39 @@ import { spatialFindings } from './spatial.mjs'
 
 export const digest = value => createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex")
 export const shotId = row => String(row?.shot_id || row?.id || "")
+const array=v=>Array.isArray(v)?v:[]
+const actorId=v=>String(typeof v==='string'?v:v?.character_id || v?.id || '').trim().replace(/^@/u,'')
+
+// Only an unambiguous explicit director decision can remove a source performer.
+// A plate, costume or other reference is not a casting decision. Never promote
+// missing/duplicated/malformed positions to offscreen to make a batch pass.
+export function performanceTargets(shot,director,characters=[]) {
+  const cast=new Set([...array(shot.character_ids),...array(director?.character_ids)].map(actorId).filter(Boolean))
+  const positions=new Map()
+  for(const p of array((director || shot).spatial_lock?.positions)) {
+    const id=actorId(p?.character_id)
+    if(!id)continue
+    positions.set(id,positions.has(id)?null:p?.screen_side)
+    if(p.screen_side!=='offscreen')cast.add(id)
+  }
+  const hasLine=Boolean(String(shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue ?? director?.dialogue ?? '').trim())
+  const explicit=actorId(shot.dialogue_character_id || shot.dialogue?.character_id || director?.dialogue_character_id)
+  const name=actorId(shot.dialogue_speaker || shot.dialogue?.speaker || director?.dialogue_speaker || director?.dialogue?.speaker)
+  const candidates=new Set(array(characters).filter(c=>name && [actorId(c),c?.name,...array(c?.aliases)].includes(name)).map(actorId).filter(Boolean))
+  const speaker=hasLine ? explicit || (cast.has(name) || positions.has(name) || /^C\d+$/u.test(name) ? name : candidates.size===1 ? [...candidates][0] : '') : ''
+  const voiceOnly=hasLine && ['voice_over','offscreen','narration','inner_monologue'].includes(shot.dialogue_mode || shot.dialogue?.mode || director?.dialogue_mode)
+  if(speaker)cast.add(speaker)
+  if(hasLine && !speaker)for(const candidate of candidates)cast.add(candidate)
+  const required=[],visible=[],offscreen=[],unresolved=[]
+  for(const id of cast) {
+    const side=positions.get(id)
+    if(['left','center','right'].includes(side))visible.push(id)
+    else if(side==='offscreen')offscreen.push(id)
+    else unresolved.push(id)
+    if(side!=='offscreen' || speaker===id || (hasLine && !speaker))required.push(id)
+  }
+  return {required,visible,offscreen,unresolved,speaker,voiceOnly}
+}
 export const dependencies = (role, outputs) => Object.fromEntries(role.upstream.map(id => [id, outputs[id]?.version ?? null]))
 export function sourceKey(project, role) {
   const { brief, genre, story_development, narrative_design, world_defaults, storyboard_settings, characters, locations } = project
@@ -29,6 +62,53 @@ export function currentRoles(project, outputs) {
     if (role.upstream.every(id => ready.has(id) && record.dependencies?.[id] === outputs[id].version)) ready.add(role.id)
   }
   return ready
+}
+
+// A draft dependency is not a human approval. Only callers explicitly opting
+// into the draft pipeline can use this view; formal consumers use currentRoles.
+export function autoDraftReadiness(project,outputs={}) {
+  const ready=new Set(), problems={}
+  for (const role of ROLES) {
+    const id=role.id, out=outputs[id], data=out?.data, issues=[]
+    const add=(code,message,responsible_agent=id,shot_id='')=>issues.push({code,message,responsible_agent,shot_id})
+    if (!data || typeof data!=='object' || !Object.keys(data).length) add('MISSING_OUTPUT','岗位没有可用产物')
+    else {
+      if (out.source_key!==sourceKey(project,role) || out.project_id && out.project_id!==project.project_id) add('STALE_SOURCE','岗位产物来源已变化')
+      if (out.generation_status!=='completed' || data.partial_delivery || out.parse_error || out.scope_partial) add('INCOMPLETE_OUTPUT','岗位缺少完整快照')
+      if (['ARCHIVED','PARSE_ERROR','REJECTED'].includes(out.status) || ['reject','rework'].includes(out.human_decision?.action)) add('REJECTED_OUTPUT','岗位已退回或失效')
+      if (out.audit_status==='blocked' || data.production_constraint_audit?.status==='blocked') add('BLOCKED_AUDIT','岗位审校存在硬性阻断')
+      if (id==='12' && Array.isArray(project.final_segments) && out.final_digest!==digest(project.final_segments)) add('STALE_FINAL_TEXT','正文变化，需重做末端复核')
+      if (id==='01' && !(Array.isArray(data.scene_blocks) && data.scene_blocks.length) && !String(data.screenplay_text || '').trim()) add('MISSING_FIELD','缺少剧本或分场正文')
+      if (id==='02' && (data.overall_score==null || !Number.isFinite(Number(data.overall_score)))) add('MISSING_FIELD','缺少剧本核对评分')
+      const arrays={'03':['characters'],'07':['character_visual_assets'],'08':['scenes'],'09':['costumes','props']}[id] || []
+      for(const field of arrays) {
+        if(!Array.isArray(data[field])) add('MISSING_FIELD',`缺少 ${field}，本片无该项也须给出空数组`)
+      }
+      for(const dep of role.upstream) {
+        if(!ready.has(dep) || out.dependencies?.[dep]!==outputs[dep]?.version) add('STALE_DEPENDENCY',`上游 ${dep} 不可用或版本已变化`,dep)
+      }
+      const key=shotLists[id]
+      if (key) {
+        const ids=new Set((Array.isArray(data[key])?data[key]:[]).map(shotId))
+        for(const shot of project.shots || []) if(!ids.has(shotId(shot))) add('MISSING_SHOT',`缺少 ${shotId(shot)}`,id,shotId(shot))
+        if(id==='06' && out.auto_draft){
+          const directors=new Map(array(outputs['04']?.data?.shots).map(s=>[shotId(s),s]))
+          const delivered=new Set(array(data[key]).map(r=>JSON.stringify([shotId(r),actorId(r?.character_id)])))
+          for(const shot of project.shots || []){
+            const sid=shotId(shot),targets=performanceTargets({...shot,...shot.parameters?.storyboard},directors.get(sid),[...array(project.characters),...array(outputs['03']?.data?.characters)])
+            for(const actor of targets.required)if(!delivered.has(JSON.stringify([sid,actor])))add('MISSING_PERFORMER',`${sid} 缺表演 ${actor}`,id,sid)
+          }
+        }
+      }
+      const findings=[data.production_constraint_findings,data.unresolved_issues,data.issues].filter(Array.isArray).flat()
+      for(const f of findings) {
+        if(f?.severity==='blocker') add('BLOCKER',f.claim || f.issue || f.problem || '未解决阻断',f.responsible_agent || id,f.shot_id || '')
+      }
+    }
+    if (!issues.length) ready.add(id)
+    else problems[id]=issues
+  }
+  return {ready,problems}
 }
 export function crewProgress(store,project,outputs=store.snapshot(project.project_id)) {
   const ready=currentRoles(project,outputs)
@@ -60,30 +140,43 @@ export function batchScope(project, outputs, batch) {
   const ids = new Set(batch.map(shotId))
   const director = outputs["04"]?.data?.shots?.filter(row => ids.has(shotId(row))) || []
   const rows = [...batch, ...director]
+  const references=outputs['10']?.data?.image_tasks?.filter?.(r=>ids.has(shotId(r))).flatMap(r=>Array.isArray(r.reference_slots)?r.reference_slots:[]) || []
   const first = project.shots.findIndex(s => shotId(s) === shotId(batch[0]))
   const prev = first > 0 ? project.shots[first-1] : null
-  const refs = new Set(rows.flatMap(s => [s.scene_id, s.scene_block_id, s.beat_id,
-    ...[s.refs,s.asset_refs,s.asset_ids,s.character_ids,s.prop_ids,s.subjects,s.reference_images,s.reference_assets].flatMap(list => Array.isArray(list) ? list : list == null ? [] : [list])
+  const last=project.shots.findIndex(s=>shotId(s)===shotId(batch.at(-1)))
+  const next=last>=0 ? project.shots[last+1] || null : null
+  const refs = new Set(rows.flatMap(s => [s.scene_id, s.scene_block_id, s.beat_id,s.event_id,s.dialogue_speaker,
+    ...[s.refs,s.asset_refs,s.asset_ids,s.character_ids,s.prop_ids,s.subjects,s.reference_images,s.reference_assets,s.spatial_lock?.reference_ids,s.beat_ids,s.event_ids].flatMap(list => Array.isArray(list) ? list : list == null ? [] : [list])
       .map(value => typeof value === "string" ? value : value?.asset_id || value?.character_id || value?.scene_id || value?.id)]
     .filter(Boolean).map(v => String(v).replace(/^@/, ""))))
+  for(const r of references)if(r?.asset_id)refs.add(String(r.asset_id).replace(/^@/,''))
+  for(const row of rows)for(const visual of Array.isArray(row.visual_specs)?row.visual_specs:[]){
+    for (const ref of [visual?.id,visual?.parentId,...(Array.isArray(visual?.componentIds)?visual.componentIds:[])])if(ref) refs.add(String(ref).replace(/^@/,''))
+  }
   function filter(data) {
     if (!data) return data
     const copy = { ...data }
     for (const [key, value] of Object.entries(copy)) {
-      if (key.startsWith("production_constraint_")) { delete copy[key]; continue }
+      if (key.startsWith("production_constraint_") || ['raw','raw_batches','delivery_progress','history','final_segments'].includes(key)) { delete copy[key]; continue }
       if (!Array.isArray(value)) continue
       copy[key] = value.filter(row => {
+        if (key==='shots' || Object.values(shotLists).includes(key)) return ids.has(shotId(row))
         if (row?.shot_id) return ids.has(shotId(row))
-        if (!["characters","scenes","props","costumes","character_visual_assets","scene_env_locks","beats","locations","uploads"].includes(key)) return true
+        if (!["characters","scenes","props","costumes","character_visual_assets","scene_env_locks","beats","locations","uploads","scene_blocks"].includes(key)) return true
+        if (key==='beats' && !rows.some(r=>r.beat_id || r.beat_ids?.length)) return true
+        if (key==='scene_blocks' && !rows.some(r=>r.scene_block_id)) return true
         const ref = row?.character_id || row?.prop_id || row?.scene_id || row?.scene_block_id || row?.beat_id || row?.asset_id || row?.id
-        return !ref || !refs.size || refs.has(String(ref).replace(/^@/, ""))
+        return !ref || !refs.size || refs.has(row.name) || refs.has(String(ref).replace(/^@/, ""))
       })
     }
     return copy
   }
-  return { project: { ...filter(project), previous_shot:prev, shots: batch, assets: filter(project.assets), camera_plan: filter(project.camera_plan),
-    performance_plan: filter(project.performance_plan), analysis_reports: [filter(project.analysis_reports?.at(-1))].filter(Boolean) },
-    outputs: Object.fromEntries(Object.entries(outputs).map(([id,out]) => [id,{...out,data:filter(out.data)}])) }
+  const report=filter(project.analysis_reports?.at(-1))
+  if(report?.analysis) report.analysis=filter(report.analysis)
+  const segments=Array.isArray(project.final_segments) ? project.final_segments.filter(s=>ids.has(shotId(s)) || ids.has(s.clip_id)) : undefined
+  return { project: { ...filter(project), previous_shot:prev, next_shot:next, shots:batch, assets:filter(project.assets), camera_plan:filter(project.camera_plan),
+    ...(segments && {final_segments:segments}), performance_plan:filter(project.performance_plan), analysis_reports:[report].filter(Boolean) },
+    outputs: Object.fromEntries(Object.entries(outputs).map(([id,out]) => [id,{role_id:id,version:out.version,status:out.status,data:filter(out.data)}])) }
 }
 export const shotLists = { "04":"shots", "05":"shot_camera_specs", "06":"shot_performances", "10":"image_tasks", "11":"shots", "12":"reviews" }
 function reviewIssues(row, label) {

@@ -1,9 +1,11 @@
 import { prepareMaterials } from "./preparation.mjs"
+import {createAutomaticService,toolReceipt} from './production/automatic.mjs'
 import { readFileSync } from "node:fs"
 import { readFile, realpath, stat } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { isAbsolute, join, relative, resolve } from "node:path"
+import { fileURLToPath } from 'node:url'
 
 import { callGateway, callGatewayRaw, toolCatalog, timeoutForTool } from "./gateway-client.mjs"
 import { createPluginUpdateFetchHandler, createProxyHandler, ROUTE_PREFIX, UPDATE_FETCH_ROUTE, readJsonBody } from "./proxy.mjs"
@@ -136,7 +138,7 @@ export function apply(ctx, config = {}) {
   const baseUrl = localMode ? "local" : (config.gatewayBaseUrl || "http://127.0.0.1:8780")
   const tokenEnv = config.gatewayTokenEnv || DEFAULT_TOKEN_ENV
   const timeoutMs = Number(config.requestTimeoutMs || 30000)
-  const llmTimeoutMs = Number(config.llmTimeoutMs || 180000)
+  const llmTimeoutMs = Number(config.llmTimeoutMs || 300000)
   const longTimeoutMs = Math.max(llmTimeoutMs + 30_000, Number(config.longRequestTimeoutMs) || 0)
   // Remote gateways are opt-in. Point gatewayBaseUrl at the Ubuntu GPU
   // machine and set allowRemoteGateway plus, ideally, an explicit host list.
@@ -286,6 +288,7 @@ export function apply(ctx, config = {}) {
   }
   // Virtual crew: 12 role definitions + per-project structured outputs. It
   // shares the Host LLM bridge but stores separately from the storyboard lab.
+  const automatic=createAutomaticService({dir:join(sharedStoreDir,'automatic'),readProject:readProjectSnapshot,preferences:config.productionDefaults})
   let crewStore
   let crewReady
   try {
@@ -391,6 +394,7 @@ export function apply(ctx, config = {}) {
         parameters: { type: "object", additionalProperties: true },
         output: GATEWAY_OUTPUT,
         async execute(args = {}) {
+          if(definition.name==='film_prepare_materials' && args.stage==='auto' && ['status','artifact','cancel','version'].includes(args.action))return automatic.dispatch(args,null,true)
           const bridge = await waitForLlm()
           if (!bridge) {
             const error = new Error("The DSH llm service is unavailable; configure a model route first.")
@@ -398,7 +402,8 @@ export function apply(ctx, config = {}) {
             throw error
           }
           const projectId = args.project_id || args.projectId || args.project?.project_id || args.meta?.filmProjectId || ""
-          return bridge.withContext({ projectId, stage: definition.name }, () => definition.handler(bridge, args))
+          const result=await bridge.withContext({ projectId, stage: definition.name }, () => definition.handler(bridge, args))
+          return toolReceipt(result)
         },
       })
     }
@@ -415,8 +420,21 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_prepare_materials",
-    "独立前置资料生产，不生成媒体、不写入已审批项目。stage: story/screenplay/breakdown/plan/assets/prompts；input: 上游正文或 {shots,assets}；meta: {vendors,modalities,aspect_ratio,image_model,audio_model,duration_max}，selection，polish；返回正文、分镜版本、校验与 Markdown。",
-    (bridge, request) => prepareMaterials({bridge,request,rules:storyboardRules,generateStoryboard}),
+    "独立前置资料生产。stage:auto 自动草稿，action:start/resume/status/cancel/artifact，text 原稿、selection:{provider,model}、options，续跑传 runId。只查状态或按 artifactId、offset、limit 读产物，不生成媒体、不审批。也兼容 stage:story/screenplay/breakdown/plan/assets/prompts。",
+    async (bridge, request) => {
+      if(request.stage!=='auto')return prepareMaterials({bridge,request,rules:storyboardRules,generateStoryboard})
+      // Local installations may receive an explicitly staged UTF-8 document.
+      // No arbitrary paths, profile reads, URLs, globbing or filename traversal.
+      if(request.action==='start' && request.staged===true){
+        if(!/^[a-f0-9]{64}$/u.test(request.sourceSha256) || request.text!=null || request.sourceRunId)throw new Error('须指定原件摘要且不能混用来源')
+        const packageRoot=await realpath(fileURLToPath(new URL('../../',import.meta.url)))
+        const dir=resolve(packageRoot,'../film-inbox')
+        const filename=join(dir,request.sourceSha256+'.txt')
+        if(await realpath(filename)!==filename || (await stat(filename)).size>600000)throw new Error('仅可导入本地暂存的指定文本')
+        request={...request,text:await readFile(filename,'utf8')}
+      }
+      return automatic.dispatch(request,bridge,true)
+    },
   )
   registerAiTool(
     "film_write_screenplay",
@@ -430,7 +448,7 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_run_crew_role",
-    "Run one virtual-crew role for a project. Args: project_id, role_id (01–12 or key), model {provider,model}, input, optional context_scope {shot_ids,scene_ids,beat_ids,character_ids,asset_ids} to load only selected entities (scoped runs are draft-only), and optional skip_upstream_reason for draft only. Uses the saved project; returns {output,state}.",
+    "Run one virtual-crew role for a project. Args: project_id, role_id (01–12 or key), model {provider,model}, input, optional context_scope and skip_upstream_reason for draft. Returns compact receipt. action:read with offset,limit reads saved data; full:true for legacy full result.",
     async (bridge, args = {}) => {
       if (!crewStore) {
         const error = new Error("The crew data directory is unavailable; check DSH_HOME permissions.")
@@ -439,7 +457,13 @@ export function apply(ctx, config = {}) {
       }
       await crewReady
       const project = await readProjectSnapshot(args.project_id || args.project?.project_id)
-      return runCrewRole({
+      if(args.action==='read') {
+        const item=crewStore.get(project.project_id,String(args.role_id))
+        if(!item)return {found:false}
+        const text=JSON.stringify(item),offset=Math.max(0,Number(args.offset)||0),limit=Math.min(24000,Math.max(1,Number(args.limit)||8000))
+        return {found:true,version:item.version,offset,total:text.length,text:text.slice(offset,offset+limit)}
+      }
+      const result=await runCrewRole({
         bridge,
         store: crewStore,
         roleId: args.role_id,
@@ -450,6 +474,10 @@ export function apply(ctx, config = {}) {
         input: typeof args.input === "string" ? args.input : "",
         auditStore: productionAuditStore,
       })
+      if(args.full===true)return result
+      const {raw,raw_batches,data,history,batch_errors,...receipt}=result.output
+      receipt.batch_error_count=batch_errors?.length || 0
+      return {output:receipt,role:result.role,stored:result.output.generation_status==='completed',fields:Object.keys(data||{})}
     },
   )
   registerAiTool(
@@ -728,7 +756,7 @@ export function apply(ctx, config = {}) {
         usageStore: storyboardStore,
         usageReady: storyboardReady,
       },
-      { projectBudgetChars: 500_000, ...config, requestTimeoutMs: llmTimeoutMs },
+      { ...config, requestTimeoutMs: config.llmTimeoutMs },
     )
     setLlmBridge(bridge)
     aiCtx.effect(
@@ -753,6 +781,7 @@ export function apply(ctx, config = {}) {
         "/film-studio/storyboard",
         createStoryboardHandler({
           bridge,
+          automatic,
           crewStore, crewReady,
           connection: aiCtx.connection,
           rules: storyboardRules,
@@ -814,6 +843,7 @@ export function apply(ctx, config = {}) {
     }`,
   )
   ctx.on?.("dispose", async () => {
+    await automatic.close()
     await Promise.allSettled([storyboardReady, crewReady, localReady, productionAuditReady])
     storyboardStore?.close?.()
     localBackend?.close?.()

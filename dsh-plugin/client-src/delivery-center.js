@@ -234,7 +234,12 @@
           select("生成模式",mode,[["","请选择模式或使用镜头已有模式"],...(profile?.modes || []).map(id=>[id,id])],setMode),
           h(Badge,null,"仅提示词文本")),
         profile && h("p",{className:"fs-muted"},[profile.evidence?.documentation,profile.evidence?.verified_at,"模板设计，未做真实生成验证"].filter(Boolean).join(" · ")),
-        row(button("导出草稿",()=>exportPack(false)),button("逐镜复审并导出",()=>exportPack(true))),
+        row(button("导出草稿",()=>exportPack(false)),button("逐镜复审并导出",()=>exportPack(true)),
+          button('从岗位记录补导核对包',()=>run('补导',async()=>{
+            const preview=await call('preview',{vendor,modality:mode})
+            if(!preview?.markdown || !downloadText('crew-review.DRAFT.md',preview.markdown,'text/markdown;charset=utf-8')) throw new Error('核对包下载失败')
+          }),!state.outputs['11'])),
+        h('p',{className:'fs-muted'},'补导仅取当前项目各岗最新保存记录，列明缺项，不调用模型、不改变审批；不合并其他项目。'),
         busy && h("p",null,busy+"中…"),
         error && h("p",{className:"fs-error"},error),
         result && h("div",{className:"fs-col"},
