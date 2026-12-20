@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {parseSource} from '../src/production/source.mjs'
+import {planProduction} from '../src/production/plan.mjs'
+import {auditDelivery,parsePack} from '../src/production/audit.mjs'
+import {createRunStore,runAutomatic} from '../src/production/automatic.mjs'
 
 const text=[
  '模块一：创作指南', '反例：“不要读我。”', '角色 A：女记者（约32岁）','服装细节：雨衣。','角色 B：店长','场景1A：旧书店（内部视角）：光线温暖。','场景1B：旧书店（俯拍）：桌面。','道具 1：黄铜台灯（有开关）。\u2028注意事项：','雨衣穿帮：进门前不先脱。',
@@ -25,4 +28,32 @@ test('OII gives source-located defects on incomplete slots, duplicate headings, 
  const doc=parseSource(text.replace('镜头 02','镜头 01').replace('00:05.412','00:02.000').replace('台词对白：无（承接“有吗”尾音）','台词对白：错漏'))
  for(const m of ['重复原镜号','倒置','归属不明'])assert.ok(doc.issues.some(i=>i.severity==='error'&&i.line>0&&i.message.includes(m)),m)
  assert.equal(parseSource(text.replace('台词对白：无（承接“有吗”尾音）','')).issues.at(-1).severity,'error')
+})
+
+test('OII cut clock survives dialogue splitting, vendor padding, audio and markdown roundtrip',async()=>{
+ const plan=await planProduction({text,options:{vendor:'seedance25@vercel-gateway'}})
+ assert.equal(plan.totalSec,5.412);assert.equal(plan.generationSec,plan.clips.reduce((n,c)=>n+c.durationSec,0))
+ assert.ok(plan.clips.every(c=>Number.isInteger(c.durationSec)&&c.durationSec>=4&&c.durationSec>=c.editSec))
+ assert.equal(plan.clips.filter(c=>c.sourceShotId==='S001').at(-1).endSec,3.329)
+ assert.equal(plan.tracks.at(-1).endSec,5.412);assert.equal(plan.timeline.at(-1).endSec,5.412)
+ const clock=c=>[c.startSec,c.endSec,c.editSec,c.durationSec]
+ const back=parsePack(plan.markdown)
+ assert.deepEqual(back.map(clock),plan.clips.map(clock));assert.match(plan.markdown,/00:05\.412/)
+ assert.equal(auditDelivery(plan.source,back).totalSec,5.412)
+ assert.ok(!plan.issues.some(i=>['target_duration','timeline_gap'].includes(i.code)))
+ back[1].startSec+=0.001
+ assert.ok(auditDelivery(plan.source,back).issues.some(i=>i.code==='timeline_gap'))
+})
+
+test('OII rejects broken source time, insufficient take and strict speech overflow before model calls',async()=>{
+ const gap=await planProduction({text:text.replace('开始 00:03.329','开始 00:03.330')})
+ assert.ok(gap.issues.some(i=>i.code==='source_timecode'&&i.severity==='error'))
+ const long=await planProduction({text:text.replace('00:05.412','00:25.412'),options:{maxSec:6}})
+ assert.ok(long.issues.some(i=>i.code==='edit_duration'))
+ const store=createRunStore(':memory:');let calls=0
+ try{
+  const result=await runAutomatic({text:text.replaceAll('00:03.329','00:00.800'),options:{mode:'timed'},selection:{provider:'fixture',model:'offline'},runId:'fixture-timing-00001'},{store,bridge:{completeJson(){calls++}}})
+  assert.equal(result.status,'blocked');assert.equal(calls,0)
+  assert.ok(result.issues.some(i=>i.code==='speech_window'&&i.severity==='error'))
+ }finally{store.close()}
 })

@@ -26,6 +26,12 @@ const fields = {
     use:'功能与操作方式', position:'初始归属与位置', wetness:'干湿程度', damage:'损坏情况', condition:'新旧与开合等状态',
   },
 }
+// Never infer a sparse role merely because a live profile is incomplete.
+export const limitedRoles = Object.freeze({
+  photo: {label:'仅照片',keys:['name','face','hair']},
+  voice: {label:'仅画外音',keys:['name','voice','speech']},
+})
+export const limitedRole = item => typeof item?.appearance_type==='string' && Object.hasOwn(limitedRoles,item.appearance_type) ? limitedRoles[item.appearance_type] : null
 const labels={world:'世界',characters:'人物',scenes:'场景',props:'道具'}
 const types={character:'characters',scene:'scenes',prop:'props',人物:'characters',场景:'scenes',道具:'props',世界:'world'}
 const unresolved=new Set(['nationality','nation','ethnicity','race','culture','fictional_race','civilization','lineage','faction','birthplace','upbringing','gender','language','accent','social_class','job'])
@@ -46,7 +52,7 @@ function template(kind) {
   item.en=Object.fromEntries(enKeys(kind).map(k=>[k,'']))
   return item
 }
-export const profileRule=`按模板填写全剧档案，所有键必填，用简短中文短语替换占位，每实体一项，名称全程一致。示例数值不是默认事实，无道具用[]。en内列出的键逐项给英文短语（数字原样保留，姓名音译），未列出的日期、量值及背景字段无需翻译。单项不得有竖线、换行或重复其他字段的可变状态。\n人物身份各自独立，只照原文或已确认设定，不按姓名、外貌、语言、地域、国家或族裔推断其他身份、五官、肤色、服装或声音。${[...unresolved].map(k=>fields.characters[k]).join('、')}无依据写待确认（en填pending）；明确不适用的虚构或身份分类写不适用（en填not applicable）。出生日期用YYYY-MM-DD或待确认。年龄为基准时非负整数周岁，身高cm、体重kg。无痣疤、配饰、损坏等明确写无。口头禅仅作风格依据，不增写台词。\n半球用north/south/tropical。尺寸为正数长×宽×高（外景或平面物可长×宽），末尾统一单位mm/cm/m。可变项只写初态，固定描述勿混入天气、位置或换装等状态。\n${JSON.stringify({world:template('world'),characters:[template('characters')],scenes:[template('scenes')],props:[template('props')]})}`
+export const profileRule=`按模板填写全剧档案，所有键必填，用简短中文短语替换占位，每实体一项，名称全程一致。示例数值不是默认事实，无道具用[]。en内列出的键逐项给英文短语（数字原样保留，姓名音译），未列出的日期、量值及背景字段无需翻译。单项不得有竖线、换行或重复其他字段的可变状态。\n人物身份各自独立，只照原文或已确认设定，不按姓名、外貌、语言、地域、国家或族裔推断其他身份、五官、肤色、服装或声音。${[...unresolved].map(k=>fields.characters[k]).join('、')}无依据写待确认（en填pending）；明确不适用的虚构或身份分类写不适用（en填not applicable）。出生日期用YYYY-MM-DD或待确认。年龄为基准时非负整数周岁，身高cm、体重kg。无痣疤、配饰、损坏等明确写无。口头禅仅作风格依据，不增写台词。\n特例：只在照片或画像中出现的人物，优先把图像特征写入道具details，也可独立建档 appearance_type="photo"，仅需 name、face、hair 及这三项en；仅画外音且从不现身者 appearance_type="voice"，仅需 name、voice、speech 及这三项en。其余无关字段省略，不编造生日、步态或体重。真人哪怕仅出现一次也不得使用这两个类型。\n半球用north/south/tropical。尺寸为正数长×宽×高（外景或平面物可长×宽），末尾统一单位mm/cm/m。可变项只写初态，固定描述勿混入天气、位置或换装等状态。\n${JSON.stringify({world:template('world'),characters:[template('characters')],scenes:[template('scenes')],props:[template('props')]})}`
 
 function validDate(s) {
   if(s==='待确认') return true
@@ -94,9 +100,11 @@ export function profileErrors(bible) {
         names.add(item.name)
       }
       const missing=[], badEn=[]
+      const role=kind==='characters' && limitedRole(item)
       const translated=new Set(enKeys(kind))
       for(const [key,label] of Object.entries(keys)) {
         const v=item[key]
+        if(role && !role.keys.includes(key) && (v==null || v==='' || v==='不适用' || v==='待确认')) continue
         if(!validValue(kind,key,v)) missing.push(`${label}(${key})`)
         else if(translated.has(key) && (!isObject(item.en) || !validEnglish(v,item.en[key]))) badEn.push(`${label}(en.${key})`)
       }

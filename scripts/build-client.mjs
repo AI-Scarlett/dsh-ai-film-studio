@@ -34,7 +34,9 @@ const transportNames = Object.keys(createClientTransport({
 if (!transportNames.length || new Set(transportNames).size !== transportNames.length) {
   throw new Error("Client transport registration is empty or contains duplicate names.")
 }
-const mount = `${transportSource}
+const zipSource = readFileSync(resolve(sourceDir,'draft-zip.mjs'),'utf8').replace(/^export /gmu,'')
+const mount = `${zipSource}
+${transportSource}
     const {
 ${transportNames.map((name) => `      ${name},`).join("\n")}
     } = createClientTransport({

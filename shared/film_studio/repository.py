@@ -63,6 +63,14 @@ class ProjectRepository:
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
+    @staticmethod
+    def _world(defaults, current=None):
+        world = {"ethnicity": "", "cultural_style": "", **(current or {})}
+        for key in "exact_era country region culture technology architecture transport props costume lighting tone_style forbidden_items ethnicity cultural_style".split():
+            if key in defaults:
+                world[key] = str(defaults[key] or "").strip()
+        return world
+
     def create_project(self, name, *, brief="", owner=None, world_defaults=None):
         if not isinstance(name, str) or not name.strip():
             raise FilmError("invalid_payload", "project name is required", status_code=400)
@@ -73,10 +81,7 @@ class ProjectRepository:
             "name": name.strip(),
             "brief": brief or "",
             "narrative_design": None,
-            "world_defaults": {
-                "ethnicity": str(defaults.get("ethnicity") or "").strip(),
-                "cultural_style": str(defaults.get("cultural_style") or "").strip(),
-            },
+            "world_defaults": self._world(defaults),
             "owner": owner,
             "status": "draft",
             "stage": "created",
@@ -106,7 +111,7 @@ class ProjectRepository:
         require_id(project_id, "project_id")
         return self._read(project_id)
 
-    def update_project(self, project_id, *, name=None, brief=None, narrative=None, world_defaults=None, director_plan=None, camera_plan=None, performance_plan=None, storyboard_meta=None, constraint_audit=None, storyboard_frame_images=None):
+    def update_project(self, project_id, *, name=None, brief=None, narrative=None, world_defaults=None, story_development=None, director_plan=None, camera_plan=None, performance_plan=None, storyboard_meta=None, constraint_audit=None, storyboard_frame_images=None):
         """Update the project's own name, story brief, narrative design or world defaults."""
         project = self.get(project_id)
         changed = []
@@ -129,12 +134,9 @@ class ProjectRepository:
             if not isinstance(world_defaults, dict):
                 raise FilmError("invalid_payload", "project world_defaults must be an object", status_code=400)
             current = project.get("world_defaults") if isinstance(project.get("world_defaults"), dict) else {}
-            project["world_defaults"] = {
-                "ethnicity": str(world_defaults.get("ethnicity", current.get("ethnicity", "")) or "").strip(),
-                "cultural_style": str(world_defaults.get("cultural_style", current.get("cultural_style", "")) or "").strip(),
-            }
+            project["world_defaults"] = self._world(world_defaults, current)
             changed.append("world_defaults")
-        for key, value in (("director_plan", director_plan), ("camera_plan", camera_plan), ("performance_plan", performance_plan), ("storyboard_meta", storyboard_meta), ("constraint_audit", constraint_audit)):
+        for key, value in (("story_development", story_development), ("director_plan", director_plan), ("camera_plan", camera_plan), ("performance_plan", performance_plan), ("storyboard_meta", storyboard_meta), ("constraint_audit", constraint_audit)):
             if value is not None:
                 if not isinstance(value, dict):
                     raise FilmError("invalid_payload", f"{key} must be an object", status_code=400)
@@ -223,7 +225,7 @@ class ProjectRepository:
         self._write(project, "analysis_imported")
         return document
 
-    def save_screenplay(self, project_id, *, title, body, author="user", revision_request=False):
+    def save_screenplay(self, project_id, *, title, body, author="user", revision_request=False, asset_bible=None):
         project = self.get(project_id)
         current = project["screenplays"][-1]["status"] if project["screenplays"] else "draft"
         if current == "locked":
@@ -240,6 +242,8 @@ class ProjectRepository:
             "status": "draft",
             "created_at": utc_now(),
         }
+        if asset_bible is not None:
+            item["asset_bible"] = asset_bible
         project["screenplays"].append(item)
         project["stage"] = "screenplay"
         event = "screenplay_revision_requested" if current == "approved" else "screenplay_saved"

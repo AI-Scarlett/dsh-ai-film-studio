@@ -129,15 +129,45 @@ export function promptDialectFor(capability = {}, modality = '') {
 export function checkPromptLimit(text, capability = {}, modality = "") {
   const counting = String(capability.prompt_counting || "characters")
   const measured = measurePrompt(text, counting)
-  const rawLimit = capability.prompt_limits?.[modality] ?? capability.limits?.[modality] ?? null
-  const limit = Number.isFinite(Number(rawLimit)) && Number(rawLimit) > 0 ? Number(rawLimit) : null
-  const ok = measured.unknown || limit === null ? true : measured.value <= limit
+  // Explicit null in the current profile means unverified, not permission to
+  // inherit a legacy limit from another endpoint.
+  const rawLimit = Object.hasOwn(capability.prompt_limits ?? {},modality) ? capability.prompt_limits[modality] : capability.limits?.[modality]
+  const limit = ['string','number'].includes(typeof rawLimit) && Number.isSafeInteger(Number(rawLimit)) && Number(rawLimit)>0 ? Number(rawLimit) : null
+  const ok = measured.unknown || limit === null ? null : measured.value <= limit
   return {
     counting,
     value: measured.value,
     unknown: measured.unknown,
     limit,
     ok,
-    ...(limit === null ? { note: "该厂商没有公开此模态的提示词字数上限" } : {}),
+    status: measured.unknown || limit===null ? 'unverified' : ok ? 'within_limit' : 'over_limit',
+    ...(limit === null ? { note: '当前渠道档案未确认此模态的提示词上限' } : {}),
   }
+}
+
+// Use the final text after editing or polishing, not the compiler's draft.
+// Known overruns remain hard per-clip errors in lintPromptPackSegment.
+export function promptLimitIssues(clips,profile){
+  const groups=new Map()
+  for(const clip of clips){
+    if(!clip.prompt?.trim())continue
+    const measure=checkPromptLimit(clip.prompt,profile,clip.modality)
+    clip.promptMeasure=measure
+    if(measure.status!=='unverified')continue
+    const mode=clip.modality
+    if(!groups.has(mode))groups.set(mode,{modality:mode,count:0,maxValue:null,longestClipId:null,counting:measure.counting,limit:measure.limit})
+    const group=groups.get(mode)
+    group.count++
+    if(!measure.unknown && (group.maxValue===null || measure.value>group.maxValue)){
+      group.maxValue=measure.value;group.longestClipId=clip.id
+    }
+  }
+  const vendor=profile.vendor_id || profile.profile_id || profile.id
+  return [...groups.values()].map(group=>{
+    const unit=({characters:'字符',words:'词',tokens:'tokens'})[group.counting] || group.counting
+    const length=group.maxValue===null?`缺少 ${unit} 计数器`:`最长 ${group.longestClipId} 为 ${group.maxValue} ${unit}`
+    const limit=group.limit===null?'渠道上限未核实':`档案上限 ${group.limit} ${unit}`
+    return {severity:'warning',code:'prompt_limit_unverified',vendor,...group,
+      message:`${vendor} / ${group.modality}：${group.count} 段，${length}，${limit}。请在对应渠道核对该模态的计量规则和上限后再提交；尚未判定是否超限。`}
+  })
 }

@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from "node:util"
 import { createHash, randomUUID } from "node:crypto"
 import { resolveDialogueBudget } from "./rules-config.mjs"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
@@ -57,7 +58,7 @@ function stableId(stage, category, evidence) {
 /** Bounded, deterministic tripwires. They report review candidates, never claim semantic certainty. */
 import {scriptCounts,lockShots} from './prop-counts.mjs'
 export function detectDeterministicFindings({ stage, text, context = {} }) {
-  const source = String(text ?? "").slice(0, MAX_AUDIT_TEXT)
+  const source = textOf(text)
   const asEntries = (value) => Array.isArray(value) ? value : value && typeof value === "object" ? Object.entries(value).map(([id, item]) => item && typeof item === "object" ? { id: item.id || id, ...item } : { id, name: id, state: item }) : []
   const stateTables = {
     costume_locks: [...asEntries(context.costume_locks), ...asEntries(context.costumes), ...asEntries(context.assets?.costumes)],
@@ -91,14 +92,15 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
     findings.push({ id: stableId(stage, category, evidence), stage, category, severity, claim, evidence, suggestion, source: "state-machine", confidence: "candidate" })
   }
   const structuredArtifact = text && typeof text === "object" ? text : (() => { try { return JSON.parse(source) } catch { return null } })()
-  const structuredShots = Array.isArray(structuredArtifact?.shots) ? structuredArtifact.shots : Array.isArray(context.shots) ? context.shots : []
+  const structuredShots = Array.isArray(structuredArtifact) ? structuredArtifact : Array.isArray(structuredArtifact?.shots) ? structuredArtifact.shots : Array.isArray(context.shots) ? context.shots : []
   let previousEndState = null
   for (const [index, shot] of structuredShots.entries()) {
     const start = shot?.start_state && typeof shot.start_state === "object" ? shot.start_state : null
     const end = shot?.end_state && typeof shot.end_state === "object" ? shot.end_state : null
     const evidence = JSON.stringify(shot)
-    if (previousEndState && start && JSON.stringify(start) !== JSON.stringify(previousEndState)) {
-      const changedFields = Object.keys({ ...previousEndState, ...start }).filter((k) => JSON.stringify(start[k]) !== JSON.stringify(previousEndState[k]))
+    const reset=(shot?.independent_start===true || ['time_jump','scene_change','offscreen'].includes(shot?.transition_type)) && String(shot?.discontinuity_reason||'').trim()
+    if (previousEndState && start && !reset && !isDeepStrictEqual(start,previousEndState)) {
+      const changedFields = Object.keys({ ...previousEndState, ...start }).filter((k) => !isDeepStrictEqual(start[k],previousEndState[k]))
       findings.push({ id: stableId(stage, "state_transition", evidence), stage, category: "state_transition", severity: "blocker", claim: `第${index + 1}镜start_state未承接前镜end_state${changedFields.length ? `（差异字段：${changedFields.join("、")}）` : ""}`, evidence, suggestion: "恢复上镜终态，或标明引发此状态变化的动作/事件。", source: "state-machine", confidence: "deterministic" })
     }
     const stateText = `${JSON.stringify(start || {})} ${JSON.stringify(end || {})} ${String(shot?.action || "")}`
@@ -153,7 +155,7 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
         }
       }
     }
-    previousEndState = end || previousEndState
+    previousEndState = end || (reset?null:previousEndState)
   }
   const knownGarments = new Set(contextEntries.flatMap(({ searchable }) => {
     const values = []
@@ -188,7 +190,7 @@ export function detectDeterministicFindings({ stage, text, context = {} }) {
     }
   }
 
-  return findings.slice(0, MAX_FINDINGS)
+  return findings
 }
 
 function normalizeModelFindings(raw, stage, text, deterministic, { model = null, errors = [], context = {} } = {}) {
@@ -198,7 +200,7 @@ function normalizeModelFindings(raw, stage, text, deterministic, { model = null,
   for (const [index, item] of (Array.isArray(raw?.findings) ? raw.findings : []).slice(0, MAX_FINDINGS).entries()) {
     const category = String(item?.category || "logic_consistency").slice(0, 64)
     const evidence = String(item?.evidence || "").trim().slice(0, 1000)
-    if (!evidence || !text.includes(evidence)) { errors.push("审核问题缺少逐字证据"); continue }
+    if (!/[\p{L}\p{N}]/u.test(evidence) || !text.includes(evidence)) { errors.push("审核问题缺少逐字证据"); continue }
     const key = `${category}\n${evidence}`
     if (seen.has(key)) {
       const existing = findings[seen.get(key)]
@@ -228,7 +230,7 @@ function normalizeModelFindings(raw, stage, text, deterministic, { model = null,
   const order = { blocker: 0, review: 1, warning: 2, info: 3 }
   findings.sort((a, b) => (order[a.severity] - order[b.severity]) || a.id.localeCompare(b.id))
   const counts = Object.fromEntries([...SEVERITY].map((severity) => [severity, findings.filter((item) => item.severity === severity).length]))
-  const status = errors.length ? "partial" : counts.blocker ? "blocked" : counts.review ? "needs_review" : counts.warning ? "passed_with_warnings" : "passed"
+  const status = counts.blocker ? "blocked" : errors.length ? "partial" : counts.review ? "needs_review" : counts.warning ? "passed_with_warnings" : "passed"
   return {
     version: 1,
     stage,
@@ -256,7 +258,7 @@ function auditPrompt({ stage, text, context, deterministic }) {
     characters: (context?.characters || []),
     costumes: (context?.costumes || []),
     locations: (context?.locations || context?.scenes || []),
-    shots: context?.shots || [], previous_shot:context?.previous_shot,
+    shots: context?.shots || [], previous_shot:context?.previous_shot, boundary:context?.boundary,
     story_evidence:(Array.isArray(context.beats)?context.beats:[]).slice(0,16).map(b=>({beat_id:b?.beat_id,...sceneEvidence(b || {})})),
     assets: context?.assets ? {
       characters: (context.assets.characters || []),
@@ -264,19 +266,77 @@ function auditPrompt({ stage, text, context, deterministic }) {
       props: (context.assets.props || []),
     } : undefined,
   }
-  return `检查生产流程的约束一致性。只报告有明确原文证据的问题。意图不明时标 review，不要擅自把创作选择当错误。将确定矛盾标 blocker；需要用户澄清标 review；可优化项标 warning。服装指代、人物外貌 DNA、场次服饰、道具交互、物品状态、天气/内外景/时间/环境匹配是重点。\n\n阶段：${stage}\n当前产物（最多 ${MAX_AUDIT_TEXT} 字符）：\n${text}\n\n可用上游上下文（JSON）：\n${JSON.stringify(compactContext,(key,value) => /^(file|path|url|base64|token|api_key|first_frame_image|last_frame_image)$/i.test(key) ? undefined:value)}\n\n规则引擎已发现的候选（仅供复核，不要盲目重复）：\n${JSON.stringify(deterministic)}\n\n输出 JSON：{"summary":"不超过 300 字","generation_contract":"下一阶段必须遵守的简明硬约束","findings":[{"category":"wardrobe_reference|weather_environment|costume_change|action_object_affordance|state_continuity|scene_continuity|character_identity|logic_consistency|other","severity":"blocker|review|warning|info","claim":"问题说明","evidence":"从当前产物逐字复制的一段连续文本","suggestion":"最小修复或需确认事项","location":"可选场景/镜头/模块","confidence":"high|medium|low"}]}\n禁止输出无逐字 evidence 的推断。`
+  return `检查生产流程的约束一致性。只报告有明确原文证据的问题。意图不明时标 review，不要擅自把创作选择当错误。将确定矛盾标 blocker；需要用户澄清标 review；可优化项标 warning。服装指代、人物外貌 DNA、场次服饰、道具交互、物品状态、天气/内外景/时间/环境匹配是重点。\n\n阶段：${stage}\n当前产物（最多 ${MAX_AUDIT_TEXT} 字符）：\n${text}\n\n可用上游上下文（JSON）：\n${JSON.stringify(compactContext,(key,value) => /^(file|path|url|base64|token|api_key|first_frame_image|last_frame_image)$/i.test(key) ? undefined:value)}\n\n规则引擎已发现的候选（仅供复核，不要盲目重复）：\n${JSON.stringify(deterministic.slice(0,20).map(({category,claim,severity,evidence})=>({category,claim,severity,evidence:evidence?.slice(0,160)})))}\n\n输出 JSON：{"summary":"不超过 300 字","generation_contract":"下一阶段必须遵守的简明硬约束","findings":[{"category":"wardrobe_reference|weather_environment|costume_change|action_object_affordance|state_continuity|scene_continuity|character_identity|logic_consistency|other","severity":"blocker|review|warning|info","claim":"问题说明","evidence":"从当前产物逐字复制的一段连续文本","suggestion":"最小修复或需确认事项","location":"可选场景/镜头/模块","confidence":"high|medium|low"}]}\n禁止输出无逐字 evidence 的推断。`
 }
 
 /**
  * Audit one production artifact. Deterministic checks always run; a configured
  * DSH model adds semantic review. Model findings require exact quoted evidence.
  */
-export async function auditProductionArtifact({ bridge, stage, text, context = {}, selection, signal } = {}) {
+export async function auditProductionArtifact({ bridge, stage, text, context = {}, selection, signal, checkpointStore,projectId='' } = {}, batch=false) {
   const validStage = CONSTRAINT_STAGES.includes(stage) ? stage : "screenplay"
   const content = String(textOf(text))
-  if (content.length > MAX_AUDIT_TEXT) return { stage: validStage, status:"partial", model_checked:false, findings:[], errors:["审核内容超限，须分段复审"] }
   if (!content.trim()) throw Object.assign(new Error("待检查内容为空"), { code: "BAD_REQUEST" })
-    const deterministic = detectDeterministicFindings({ stage: validStage, text: content, context })
+  const deterministic = batch?[]:detectDeterministicFindings({ stage: validStage, text: content, context })
+  if(content.length>MAX_AUDIT_TEXT){
+    // Preserve the exact bytes used for evidence and the full-artifact fingerprint.
+    // Prefer scene/shot boundaries, carry both neighbours, audit global locks once.
+    const parts=[]
+    for(let start=0;start<content.length;){
+      const limit=Math.min(start+MAX_AUDIT_TEXT,content.length)
+      let end=limit
+      if(limit<content.length){
+        const floor=start+Math.floor(MAX_AUDIT_TEXT*.55)
+        const next=[/\n(?=第.{1,8}场)/gu,/(?<=,)(?=\s*\{\s*"shot_id")/gu,/\n(?=\s*\{\s*"(?:id|scene_id)")/gu,/\n/gu]
+        for(const pattern of next){
+          const split=[...content.slice(floor,limit).matchAll(pattern)].at(-1)
+          if(split){end=floor+split.index+1;break}
+        }
+        if(/[\uD800-\uDBFF]/u.test(content[end-1]))end--
+      }
+      parts.push({start,end});start=end
+    }
+    const reports=[],errors=[]
+    const key=selection||bridge?.current?.()
+    const durable=key && checkpointStore?.loadCheckpoint && checkpointStore?.saveCheckpoint
+    const inputHash=durable && createHash('sha256').update(JSON.stringify([2,projectId,validStage,content,context,key,parts,PRODUCTION_CONSTRAINTS])).digest('hex')
+    const checkpointId='audit:'+inputHash
+    const saved=durable && await checkpointStore.loadCheckpoint(checkpointId,inputHash)
+    const completed=saved?.completed || {}
+    const save=async document=>{
+      if(durable)await checkpointStore.saveCheckpoint({checkpointId,inputHash,kind:'audit',projectId,document})
+    }
+    const failed=reason=>errors.push(reason)
+    const budget=Number(bridge?.qualityAuditMaxCostUsd)
+    const scoped=budget>0?{current:()=>bridge.current?.(),completeJson:req=>bridge.completeJson(req),qualityAuditMaxCostUsd:budget/parts.length}:bridge
+    if(parts.length>64)failed('审核超过64批，请按集拆分')
+    else for(const [index,{start,end}] of parts.entries()){
+      signal?.throwIfAborted()
+      const boundary={index:index+1,total:parts.length,before:content.slice(Math.max(0,start-900),start),after:content.slice(end,end+900)}
+      const report=completed[index] || await auditProductionArtifact({bridge:scoped,stage:validStage,text:content.slice(start,end),
+        context:{...context,shots:[],planShots:[],boundary},selection:key,signal},true)
+      if(!completed[index] && report.model_checked && !report.errors.length){
+        completed[index]=report
+        await save({completed})
+      }
+      reports.push(report)
+      if(report.errors.length){
+        failed('第'+(index+1)+'批：'+report.errors.join('，'))
+        if(!report.model_checked)break
+      }
+    }
+    const all=new Map()
+    for(const item of [...deterministic,...reports.flatMap(r=>r.findings)]){
+      const key=item.category+'\n'+item.evidence
+      if(!all.has(key)||item.severity==='blocker')all.set(key,item)
+    }
+    const complete=reports.length===parts.length && reports.every(r=>r.model_checked)
+    const result=normalizeModelFindings({summary:'分段检查 '+reports.length+'/'+parts.length,findings:[],
+      generation_contract:reports.map(r=>r.generation_contract).filter(Boolean).join('\n')},validStage,content,[...all.values()],
+      {model:complete?reports[0].model:null,errors,context})
+    if(complete && !errors.length)await save(null)
+    return {...result,batches:parts.map((p,i)=>({...p,status:reports[i]?.status||'not_run'}))}
+  }
   if (!bridge) {
     return normalizeModelFindings({ summary: "仅执行本地确定性规则；未配置模型，语义核验未运行。" }, validStage, content, deterministic, { errors: ["LLM_UNAVAILABLE"], context })
   }
@@ -297,6 +357,7 @@ export async function auditProductionArtifact({ bridge, stage, text, context = {
       ...(Number(bridge.qualityAuditMaxCostUsd) > 0 ? { maxCostUsd: Number(bridge.qualityAuditMaxCostUsd) } : {}),
     })
   } catch (error) {
+    signal?.throwIfAborted()
     return normalizeModelFindings(
       { summary: "语义审校模型调用失败；仍保留本地规则发现，请稍后手动重试。" },
       validStage,

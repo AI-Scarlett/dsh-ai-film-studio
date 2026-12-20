@@ -55,12 +55,18 @@ function validateModel(raw,source,group,reply){
  if(!problems.length && !reply.turns.length && !reply.shots.length && !reply.summary)problems.push({kind:'empty_read',line:group[0][0]})
  return problems
 }
-export async function jointRead({text,source,bridge,selection,signal,checkpoint={},save=()=>{}}){
+export async function jointRead({text,source,bridge,selection,signal,checkpoint={},save=()=>{},concurrency=2}){
  const lines=text.replace(/^\uFEFF/u,'').split(/\r\n?|\n/u),parts=chunks(lines),key=contentHash([system,text,selection])
  if(checkpoint.key!==key)Object.assign(checkpoint,{key,parts:[],selection})
  checkpoint.total=parts.length
  const issues=[]
- for(const [i,group] of parts.entries()){
+ // Initial reads are independent. Drain in-flight workers before releasing
+ // the run lease, then reconcile disputes in source order.
+ let cursor=0,failed
+ async function readParts(){
+  while(!failed && cursor<parts.length){
+   const i=cursor++,group=parts[i]
+   try {
   signal?.throwIfAborted()
   let part=checkpoint.parts[i]
   if(!part){
@@ -68,6 +74,15 @@ export async function jointRead({text,source,bridge,selection,signal,checkpoint=
    part={first:reply,from:group[0][0],to:group.at(-1)[0],conflicts:validateModel(lines,source,group,reply)}
    checkpoint.parts[i]=part;save()
   }
+   }catch(error){failed ||= error}
+  }
+ }
+ const limit=Math.min(parts.length,Math.max(1,Math.min(3,Math.floor(Number(concurrency)||2))))
+ await Promise.all(Array.from({length:limit},readParts))
+ if(failed)throw failed
+ for(const [i,group] of parts.entries()){
+  signal?.throwIfAborted()
+  const part=checkpoint.parts[i]
   if(part.conflicts.length && !part.second){
    const focus=new Set(part.conflicts.map(x=>x.line)),full=part.conflicts.some(x=>!group.some(([n])=>n===x.line)||['invalid_contract','empty_read'].includes(x.kind))
    const excerpt=full?group:group.filter(([n])=>[...focus].some(x=>n>=x-2 && n<=x+7))

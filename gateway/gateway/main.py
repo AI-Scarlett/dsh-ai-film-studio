@@ -36,6 +36,7 @@ class ProjectPatch(BaseModel):
     brief: Optional[str] = None
     narrative: Optional[dict] = None
     world_defaults: Optional[dict] = None
+    story_development: Optional[dict] = None
     director_plan: Optional[dict] = None
     camera_plan: Optional[dict] = None
     performance_plan: Optional[dict] = None
@@ -48,6 +49,7 @@ class ScreenplayIn(BaseModel):
     title: str
     body: str
     author: str = "user"
+    asset_bible: Optional[dict] = None
     revision_request: bool = False
 
 
@@ -144,6 +146,7 @@ def create_app(config=None, repository=None):
             brief=body.brief,
             narrative=body.narrative,
             world_defaults=body.world_defaults,
+            story_development=body.story_development,
             director_plan=body.director_plan,
             camera_plan=body.camera_plan,
             performance_plan=body.performance_plan,
@@ -211,6 +214,7 @@ def create_app(config=None, repository=None):
             title=body.title,
             body=body.body,
             author=body.author,
+            asset_bible=body.asset_bible,
             revision_request=body.revision_request,
         )
 

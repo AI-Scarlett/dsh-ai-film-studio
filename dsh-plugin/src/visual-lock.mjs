@@ -1,4 +1,5 @@
 import {assetSheet} from './storyboard/asset-sheet.mjs'
+import {limitedRoles} from './story-profiles.mjs'
 // Portable lines survive copying just the screenplay body, without project metadata.
 const fields = {
   人物: ['年龄','身高','体态','面部','发型','服装'],
@@ -23,7 +24,8 @@ export function inspectLocks(lines, prior=[]) {
     if(seen.has(key)) errors.push(`${key}重复设定`)
     seen.set(key,raw.trim())
     if(type==='道具' && body.trim()==='无') continue
-    const keys=fields[type], en=parts[keys.length] || ''
+    const limited=type==='人物' && Object.values(limitedRoles).find(role=>role.label===parts[0])
+    const keys=limited?['出场方式',...(limited===limitedRoles.photo?['面部','发型']:['声音','说话风格'])]:fields[type], en=parts[keys.length] || ''
     if(!name || /^(?:无|名称|待确认|未知)$/.test(name) || parts.length!==keys.length+1) errors.push(`${key}名称或字段数不合格，需${keys.join('、')}和英文译文`)
     keys.forEach((k,i)=>{
       const v=parts[i] || ''
@@ -32,7 +34,7 @@ export function inspectLocks(lines, prior=[]) {
         || (k==='身高' && !/^[1-9]\d*(?:\.\d+)?\s*(?:cm|厘米)$/i.test(v))
         || (k==='尺寸' && (!dimension.test(v) || numbers(v).some(n=>Number(n)<=0)))) errors.push(`${key}需明确${k}`)
     })
-    const numeric=parts.slice(0,type==='人物'?2:1).flatMap(numbers)
+    const numeric=parts.slice(0,limited?keys.length:type==='人物'?2:1).flatMap(numbers)
     if(!/[a-z]/i.test(en) || /\p{Script=Han}/u.test(en) || !numeric.every(n=>numbers(en).includes(n))) errors.push(`${key}英文译文缺失或数字不一致`)
     rows.push({kind:kinds[type],name,zh:`${name}：${keys.map((k,i)=>k+parts[i]).join('，')}`,en,line:raw.trim()})
   }
@@ -70,8 +72,10 @@ export function lockAssets(assets,rows) {
         if(item.prompt_zh) item.prompt_zh=zh
         if(item.prompt_en) item.prompt_en=en
         if(item.english_prompt) item.english_prompt=en
-        item.anchors=[]
-        item.visual_anchors=[]
+        // Discard untrusted generated anchors, then rebuild from the locked profile.
+        const anchors=row.kind==='characters' ? [row.zh].filter(Boolean) : []
+        item.anchors=anchors
+        item.visual_anchors=[...anchors]
         continue
       }
       for(const k of ['prompt','prompt_zh','prompt_en','english_prompt']) {

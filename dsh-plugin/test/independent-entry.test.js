@@ -5,7 +5,7 @@ import { createAiHandler, decomposeScreenplay, writeCompleteStory, writeScreenpl
 
 const current = () => ({ provider: 'local', model: 'writer' })
 const story = { title: '窗前', body: '小禾守着最后一盏灯。直到船靠岸，她才跑出门。爸爸回来了。', ending: '爸爸回来了。' }
-const scene = '第一场\n【状态锁】时间：早上；地点：渡口；天气：晴；服装：小禾=雨衣；手持物：小禾=空手\n小禾跑出门。'
+const scene = '第一场\n【状态锁】时间：早上；地点：渡口；天气：晴；服装：小禾=雨衣；手持物：小禾=空手\n小禾跑出门。\n小禾：爸！'
 const testBridge = (calls, duration = 5) => ({ current,
   complete: async ({ prompt }) => { calls.push(prompt); return scene },
   completeJson: async ({ prompt, label }) => {

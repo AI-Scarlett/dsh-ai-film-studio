@@ -37,7 +37,7 @@ export async function runProductionPipeline({
   }
   for (const stage of ORDER.slice(startIndex)) {
     const checkpoint = working.pending_stage
-    const bound = digest([source,stage,working.shots,working.director_plan,working.camera_plan,selections[stage] || bridge.current?.(),audit])
+    const bound = digest([source,stage,working.shots,working.director_plan,working.camera_plan,selections[stage] || bridge.current?.(),audit,bridge.stageReview===true])
     const cached = checkpoint?.stage===stage && checkpoint.bound===bound && checkpoint.fingerprint===digest([bound,checkpoint.result])
     const result = cached ? checkpoint.result : await runProductionStage({bridge,stage,project:working,selection:selections[stage],signal,audit})
     results.push(result)

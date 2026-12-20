@@ -1,3 +1,4 @@
+import {auditGate} from "./audit-status.mjs"
 /**
  * Storyboard Studio engine, merged into the Film Studio Host.
  *
@@ -15,6 +16,7 @@ import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { recommendVendorProfiles } from "./storyboard/vendor-selector.mjs"
 import { compileCachedShot } from "./storyboard/video-prompt-compiler.mjs"
 import { rewriteStoryboardPrompts } from "./storyboard/prompt-rewrite.mjs"
+import { reviewAssets, reviewShots, collectTickets, planCoverage } from './storyboard/stage-checks.mjs'
 import { previewMigration, migrateProject } from "./project-migration.mjs"
 import { prepareMaterials, boardSource } from "./preparation.mjs"
 import { planProduction } from './production/plan.mjs'
@@ -193,7 +195,7 @@ export async function generateStoryboard({
   if (!shotsModel) throw httpError("请先给「分镜镜头」选择模型", "LLM_NO_MODEL", 409)
 
   const useLocked = meta.useLockedAssets !== false
-  const locked = useLocked ? store.lockedAssetLists() : { ...EMPTY_ASSETS }
+  const locked = useLocked ? structuredClone(store.lockedAssetLists()) : { ...EMPTY_ASSETS }
   const learned = store.enabledLearned()
   const outcomeHints = typeof store.outcomeAdjustedHints === "function"
     ? store.outcomeAdjustedHints({ vendor: axes.vendors.map((item) => item.id).join(","), genre: (meta.genres || []).join(","), modality: axes.modalities.join(",") })
@@ -251,6 +253,20 @@ export async function generateStoryboard({
   }
 
   const assetBatches = buildAssetBatches(knownForAssets)
+  const stageReviews=[]
+  const recordReview=report=>{
+    stageReviews.push(report)
+    for(const ticket of report.tickets || []){
+      notices.push(`${ticket.owner}岗 ${ticket.code} ${ticket.shot_ids.join('、')}：${ticket.message}`)
+      onEvent({type:'review-ticket',stage:report.stage,ticket})
+    }
+  }
+  const checkAssets=async(payload,batch,source)=>{
+    if (bridge.stageReview!==true) return payload
+    const checked=await reviewAssets({bridge,selection:assetsModel,signal,source,payload,locked,known:batch,worldDefaults:axes.worldDefaults})
+    recordReview(checked.report)
+    return checked.draft
+  }
   const missedScenes = []
   const extractedAll = { characters: [], scenes: [], props: [] }
   const collectAssets = (payload) => {
@@ -287,7 +303,7 @@ export async function generateStoryboard({
         maxTokens: 8192,
         label: assetBatches.length > 1 ? `视觉资产 · ${batchIndex + 1}/${assetBatches.length}` : "视觉资产",
       })
-      collectAssets(payload)
+      collectAssets(await checkAssets(payload,batch,request.evidence))
     } catch (error) {
       if (error?.code !== "LLM_BAD_JSON" || !batch) throw error
       // A batch can still overrun if the model writes long text. Isolate each
@@ -316,7 +332,7 @@ export async function generateStoryboard({
           maxTokens: 4096,
           label: "视觉资产 · 单项",
         })
-        collectAssets(payload)
+        collectAssets(await checkAssets(payload,single,singleRequest.evidence))
       }
     }
   }
@@ -330,7 +346,7 @@ export async function generateStoryboard({
     const missing = []
     for (const kind of ["characters", "scenes", "props"]) {
       for (const item of covered.assets[kind] ?? []) {
-        if (!item.prompt && item.name) missing.push({ kind, item })
+        if (!item.prompt && item.name && !locked[kind]?.some(row=>row.name===item.name)) missing.push({ kind, item })
       }
     }
     for (const { kind, item } of missing) {
@@ -367,14 +383,14 @@ export async function generateStoryboard({
           maxTokens: 4096,
           label: "补齐资产提示词",
         })
-        const normalized = normalizeAssets(payload, locked, { known: single, worldDefaults: axes.worldDefaults })
+        const normalized = normalizeAssets(await checkAssets(payload,single,request.evidence), locked, { known: single, worldDefaults: axes.worldDefaults })
         const found = (normalized[kind] ?? []).find((entry) => entry.name === item.name)
         if (found) {
           Object.assign(item, found, {id:item.id})
           if (item.prompt) notices.push(`补齐拆解实体「${item.name}」的资产提示词`)
         }
       } catch (error) {
-        if (signal?.aborted) throw error
+        if (signal?.aborted || error.code?.startsWith('STAGE_')) throw error
         notices.push(`资产补齐失败：${item.name}`)
       }
     }
@@ -387,6 +403,10 @@ export async function generateStoryboard({
   const assetQualityFailures = []
   for (const character of assets.characters || []) {
     if (character.prompt_quality?.valid) continue
+    if (locked.characters.some(row=>row.name===character.name)) {
+      if (!character.prompt || character.prompt_quality?.valid===false) assetQualityFailures.push({asset_id:character.id,name:character.name,issues:['锁定人物缺少有效提示词，需先解锁修复']})
+      continue
+    }
     try {
       const knownOne = { characters: [{ name: character.name, description: character.description || "", ethnicity: character.ethnicity, cultural_style: character.cultural_style }], scenes: [], props: [] }
       const repairRequest = buildAssetPrompt({ rules, meta: { ...meta, production_findings: preflightFindings }, learned, existing: locked, known: knownOne, crewBrief, languageBrief, scene: { title: character.name, text } })
@@ -412,16 +432,28 @@ export async function generateStoryboard({
   lockAssets(assets,rows)
   if (meta.assets_only === true) {
     const count = assets.characters.length + assets.scenes.length + assets.props.length
-    return {assets, notices, asset_quality_failures:assetQualityFailures, generation_status: !count ? "failed" : assetQualityFailures.length ? "blocked" : "draft"}
+    return {assets, notices, stage_reviews:stageReviews,review_tickets:collectTickets(stageReviews), asset_quality_failures:assetQualityFailures, generation_status: !count ? "failed" : assetQualityFailures.length ? "blocked" : "draft"}
   }
   const shots = []
+  let cursor = 0
+  const checkShots=async (payload,request,batch=null)=>{
+    const raw=payload?.shots ?? payload
+    const options={axes,assets,startAt:cursor,shotOffset:shots.length,previous:shots.at(-1),plan:batch}
+    const compile=rows=>batch?normalizePlannedShots(rows,options):normalizeShots(rows,options)
+    if (bridge.stageReview!==true) return compile(raw)
+    if (!Array.isArray(raw) || !raw.length || (batch && raw.length!==batch.length)) throw new LlmBridgeError('镜头回包数量不符','LLM_EMPTY')
+    const {normalized,report}=await reviewShots({bridge,selection:shotsModel,signal,raw,compile,plan:batch,
+      source:{request:request.evidence,budget:axes.budget,audio:axes.audio}})
+    recordReview(report)
+    return normalized
+  }
   const persistPartial = async () => {
     try {
       await store.saveProject({
         id: draftId,
         title: meta.title || "未命名分镜",
         script: text,
-        meta: { ...meta, partial: true, progress: { assets: true, shots: shots.length } },
+        meta: { ...meta, stage_reviews:[...stageReviews], partial: true, progress: { assets: true, shots: shots.length } },
         assets,
         shots,
       })
@@ -437,12 +469,11 @@ export async function generateStoryboard({
       ? `生成拆解镜头提示词（${plan.length} 镜），模型 ${shotsModel.provider}/${shotsModel.model}`
       : `生成分镜（${scenes.length} 个场次），模型 ${shotsModel.provider}/${shotsModel.model}`,
   })
-  let cursor = 0
   if (planMode) {
     const batchSize = 3
     const totalBatches = Math.ceil(plan.length / batchSize)
     const appendPlan = async (batch, label) => {
-      const request = buildPlannedShotsPrompt({ rules, meta, learned, assets, plan: batch, crewBrief, languageBrief })
+      const request = buildPlannedShotsPrompt({ rules, meta, learned, assets, plan: batch, crewBrief, languageBrief,previous:shots.at(-1) })
       const payload = await bridge.completeJson({
         selection: shotsModel,
         system: request.system,
@@ -451,14 +482,26 @@ export async function generateStoryboard({
         maxTokens: 12288,
         label,
       })
-      const normalized = normalizePlannedShots(payload?.shots ?? payload, {
-        axes,
-        assets,
-        plan: batch,
-        previous: shots.at(-1),
-        startAt: cursor,
-        shotOffset: shots.length,
-      })
+      let inputs=payload
+      if(bridge.stageReview){
+        const aligned=planCoverage(batch,payload?.shots??payload)
+        if(!aligned)throw new LlmBridgeError('无法唯一绑定分镜',batch.length===1?'PLAN_REPAIR_FAILED':'LLM_EMPTY')
+        if(!aligned.some(Boolean))throw new LlmBridgeError('未收到有效镜头','LLM_EMPTY')
+        inputs={shots:aligned}
+        if(aligned.some(Boolean) && aligned.some(row=>!row)){
+          for(const [i,row] of aligned.entries()){
+            if(row)continue
+            signal?.throwIfAborted()
+            const repair=buildPlannedShotsPrompt({rules,meta,learned,assets,plan:[batch[i]],crewBrief,languageBrief,previous:i?aligned[i-1]:shots.at(-1)})
+            const fill=await bridge.completeJson({system:repair.system,prompt:repair.prompt,selection:shotsModel,signal,label:`${label} · 补缺 ${i+1}`,maxTokens:4096})
+            const item=planCoverage([batch[i]],fill?.shots??fill)?.[0]
+            if(!item)throw new LlmBridgeError('补缺回包未定位到指定镜头','PLAN_REPAIR_FAILED')
+            aligned[i]={...item,index:i+1,shot_id:batch[i].shot_id??batch[i].id}
+            notices.push(`仅补齐第${shots.length+i+1}镜，保留本批其余镜头`)
+          }
+        }
+      }
+      const normalized = await checkShots(inputs,request,batch)
       cursor = normalized.endAt
       notices.push(...normalized.notices)
       for (const [offset, shot] of normalized.shots.entries()) {
@@ -489,7 +532,7 @@ export async function generateStoryboard({
       try {
         await appendPlan(batch, label)
       } catch (error) {
-        if (error?.code !== "LLM_BAD_JSON") throw error
+        if (!["LLM_BAD_JSON","LLM_EMPTY"].includes(error?.code)) throw error
         // A four-shot answer can still be cut off; retry one shot at a time so
         // the rest of the plan is not lost.
         notices.push(`第 ${batchIndex + 1} 批镜头返回被截断，已逐镜重试`)
@@ -502,7 +545,8 @@ export async function generateStoryboard({
   } else {
     for (const [index, scene] of scenes.entries()) {
       if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
-      const request = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: maxShotsPerScene, crewBrief, languageBrief })
+      const previous=shots.at(-1)
+      const request = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: maxShotsPerScene, crewBrief, languageBrief,previous })
       const stageStartedAt = Date.now()
       let payload
       try {
@@ -514,12 +558,13 @@ export async function generateStoryboard({
           maxTokens: 12288,
           label: `分镜 · ${scene.title}`,
         })
+        if (bridge.stageReview===true && !(payload?.shots ?? payload)?.length) throw new LlmBridgeError('场次缺少镜头','LLM_EMPTY')
       } catch (error) {
         if (error?.code !== "LLM_BAD_JSON" && error?.code !== "LLM_EMPTY") throw error
         // A long scene can overrun the answer budget. Fall back to one shot so
         // the rest of the project still gets a usable (if partial) breakdown.
         notices.push(`场次「${scene.title}」返回被截断，已降级为单镜重试`)
-        const fallback = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: 1, crewBrief, languageBrief })
+        const fallback = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: 1, crewBrief, languageBrief,previous })
         try {
           payload = await bridge.completeJson({
             selection: shotsModel,
@@ -536,40 +581,41 @@ export async function generateStoryboard({
           continue
         }
       }
-      const normalized = normalizeShots(payload?.shots ?? payload, {
-        axes,
-        assets,
-        startAt: cursor,
-        shotOffset: shots.length,
-      })
+      let normalized = normalizeShots(payload?.shots ?? payload, {axes,assets,startAt:cursor,shotOffset:shots.length,previous:shots.at(-1)})
       if (typeof store.recordMetric === "function") {
         store.recordMetric({ project_id: draftId, stage: "shots", status: normalized.shots.length ? "completed" : "empty", vendor: axes.vendors.map((item) => item.id).join(","), genre: axes.genres.map((item) => item.id).join(","), modality: axes.modalities.join(","), input_chars: request.prompt.length, output_chars: JSON.stringify(payload).length, elapsed_ms: Date.now() - stageStartedAt, retries: 0 })
       }
-      notices.push(...normalized.notices)
       const vendorFailures = normalized.shots.flatMap((shot) => shot.compilation_reports || []).filter(report => !report.requires_translation && report.errors?.some(msg => /时长超限|动作预算|台词时长超载|duration_sec .*outside/.test(msg)))
+      let failedSplit=false
       if (vendorFailures.length) {
-        const retryRequest = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: Math.min(maxShotsPerScene, normalized.shots.length * 2), crewBrief, languageBrief })
+        const retryRequest = buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots: Math.min(maxShotsPerScene, normalized.shots.length * 2), crewBrief, languageBrief,previous })
         try {
           const retryPayload = await bridge.completeJson({ selection: shotsModel, system: retryRequest.system, prompt: `${retryRequest.prompt}\n\n【强制超限返工】上一轮发现模型时长硬上限冲突：${JSON.stringify(vendorFailures.map((item) => ({ shot_id: item.shot_id, vendor: item.vendor_id, modality: item.modality, remedies: item.remedies, errors: item.errors })))}。请将超限动作链拆成两个shot_id连续的新镜，分别提供Shot IR（action_sequence起势/物理过程/落点、start_state/end_state）及本次选定slot的提示词。禁止将duration_sec压到模型上限伪装通过。`, signal, maxTokens: 12288, label: `分镜 · ${scene.title} · 时长拆镜返工` })
-          const retried = normalizeShots(retryPayload?.shots ?? retryPayload, { axes, assets, startAt: cursor, shotOffset: shots.length })
+          const retried = normalizeShots(retryPayload?.shots ?? retryPayload, { axes, assets, startAt: cursor, shotOffset: shots.length, previous:shots.at(-1) })
           const dialogue = rows => rows.map(row => row.dialogue || "").join("").replace(/\s/g, "")
           const stillFailed = !retried.shots.length || dialogue(normalized.shots) !== dialogue(retried.shots)
             || normalized.shots.some(old => old.event_id && !retried.shots.some(row => row.event_id === old.event_id))
             || retried.shots.flatMap((shot) => shot.compilation_reports || []).some((report) => report.status !== "success")
           if (stillFailed) {
+            failedSplit=true
             notices.push(`场次「${scene.title}」超限拆镜返工仍未通过，镜头已阻断正式交付`)
             for (const shot of normalized.shots) shot.generation_status = "blocked"
           } else {
-            normalized.shots.splice(0, normalized.shots.length, ...retried.shots)
-            normalized.endAt = retried.endAt
+            payload=retryPayload
+            normalized=retried
             notices.push("超限镜头已拆镜重试并通过厂商能力检查")
           }
         } catch (retryError) {
           if (signal?.aborted) throw retryError
+          failedSplit=true
           notices.push(`场次「${scene.title}」超限拆镜返工失败：${retryError?.message || retryError}`)
           for (const shot of normalized.shots) shot.generation_status = "blocked"
         }
       }
+      // A failed re-split is still blocked. Do not recompile the old payload
+      // over that decision or invite the model to shorten a locked line.
+      if (bridge.stageReview===true && !failedSplit) normalized=await checkShots(payload,request)
+      notices.push(...normalized.notices)
       cursor = normalized.endAt
       if (!normalized.shots.length) missedScenes.push(scene.title)
       for (const shot of normalized.shots) {
@@ -584,20 +630,12 @@ export async function generateStoryboard({
   }
 
   const blockedShots = shots.filter(shot => shot.generation_status === "blocked")
-  const status = !shots.length ? "failed" : assetQualityFailures.length || blockedShots.length === shots.length ? "blocked"
+  let status = !shots.length ? "failed" : assetQualityFailures.length || blockedShots.length === shots.length ? "blocked"
     : missedScenes.length || blockedShots.length ? "partial" : "draft"
   if (signal?.aborted) throw new LlmBridgeError("生成已取消", "LLM_ABORTED")
-  const project = await store.saveProject({
-    id: draftId,
-    title: meta.title,
-    script: text,
-    meta: { ...meta, partial: status !== "draft", missed_scenes:missedScenes, generation_status:status, blocked_shots: shots.filter((shot) => shot.generation_status === 'blocked').map((shot) => shot.shot_id_stable || shot.shot_id), compiler_reports: shots.flatMap((shot) => shot.compilation_reports || []), retry_pending: shots.flatMap((shot) => shot.retry_plan || []), asset_quality_failures: assetQualityFailures },
-    assets,
-    shots,
-  })
   const continuityText = JSON.stringify({ script: text, assets, shots })
   const constraintAudit = audit
-    ? await auditProductionArtifact({ bridge, stage: "continuity", text: continuityText, context: { assets, shots, planShots: plan, world_defaults: axes.worldDefaults }, selection: audit.selection, signal })
+    ? await auditProductionArtifact({ bridge, checkpointStore:store, projectId:draftId, stage: "continuity", text: continuityText, context: { assets, shots, planShots: plan, world_defaults: axes.worldDefaults }, selection: audit.selection, signal })
     : {
       version: 1,
       stage: "continuity",
@@ -607,6 +645,16 @@ export async function generateStoryboard({
       counts: {},
       model_checked: false,
     }
+  const gate=auditGate(constraintAudit)
+  if(audit && !gate.may_proceed && status==='draft')status=gate.status==='partial'?'partial':'blocked'
+  const project = await store.saveProject({
+    id: draftId,
+    title: meta.title,
+    script: text,
+    meta: { ...meta, audit_status:gate.status, may_proceed:gate.may_proceed && status==="draft", stage_reviews:stageReviews, review_tickets:collectTickets(stageReviews),partial: status !== "draft", missed_scenes:missedScenes, generation_status:status, blocked_shots: shots.filter((shot) => shot.generation_status === 'blocked').map((shot) => shot.shot_id_stable || shot.shot_id), compiler_reports: shots.flatMap((shot) => shot.compilation_reports || []), retry_pending: shots.flatMap((shot) => shot.retry_plan || []), asset_quality_failures: assetQualityFailures },
+    assets,
+    shots,
+  })
   if (audit?.save) await audit.save({ stage: "continuity", text: continuityText, audit: constraintAudit })
   onEvent({ type: "constraint-audit", audit: constraintAudit })
   const result = {
@@ -614,9 +662,12 @@ export async function generateStoryboard({
     assets,
     shots,
     generation_status: status,
+    stage_reviews: stageReviews,
+    review_tickets: collectTickets(stageReviews),
     blocked_shots: blockedShots.map((shot) => ({ shot_id: shot.shot_id, stable_id: shot.shot_id_stable, retry_plan: shot.retry_plan })),
     constraint_preflight: preflightFindings,
     constraint_audit: constraintAudit,
+    may_proceed:gate.may_proceed && status==="draft", delivery_blocked:!gate.may_proceed || status!=="draft",
     notices: [...new Set(notices)],
     counts: { shots: shots.length, scenes: startScenes.length },
   }
@@ -662,7 +713,11 @@ export async function redrawStoryboardShot({
     maxTokens: 3072,
     label: "局部重绘",
   })
-  return normalizeSingleShot(payload, { axes, assets, previous, next, shot })
+  const options={axes,assets,previous,next,shot}
+  if (bridge.stageReview!==true) return normalizeSingleShot(payload,options)
+  const {normalized,report}=await reviewShots({bridge,selection,signal,source:request.prompt,raw:[payload?.shot ?? payload],
+    compile:rows=>({shots:[normalizeSingleShot(rows[0],options)]})})
+  return {...normalized.shots[0],stage_reviews:[report],review_tickets:collectTickets([report])}
 }
 
 /** Distil one prompt sample into reusable genes, shared by route and tool. */
@@ -872,7 +927,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return sendJson(res, 200, {ok:true, result:await buildLocalizedBoardPack(body,{bridge,selection:body.selection || bridge?.current?.(),signal:controller.signal})})
       }
       if (path === "/prepare") {
-        const run = () => prepareMaterials({bridge,rules,generateStoryboard,request:body,signal:controller.signal})
+        const run = () => prepareMaterials({bridge,rules,store,generateStoryboard,request:body,signal:controller.signal})
         const result = bridge?.withContext ? await bridge.withContext({stage:"preproduction"}, run) : await run()
         return sendJson(res, 200, {ok:true,result})
       }
@@ -1079,7 +1134,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
             })
           }
         } catch (error) {
-          send({ type: "error", code: error?.code ?? "GENERATE_FAILED", message: String(error?.message ?? error) })
+          send({ type: "error", code: error?.code ?? "GENERATE_FAILED", message: String(error?.message ?? error),review_tickets:error?.report?.tickets })
         }
         if (!res.writableEnded) res.end()
         return
@@ -1262,7 +1317,7 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
     } catch (error) {
       const status = Number(error?.status) || (error?.code === "BAD_REQUEST" ? 400 : error instanceof LlmBridgeError ? 502 : 500)
       if (!res.headersSent) {
-        sendJson(res, status, { ok: false, error: { code: error?.code ?? "INTERNAL", message: String(error?.message ?? error) } })
+        sendJson(res, status, { ok: false, error: { code: error?.code ?? "INTERNAL", message: String(error?.message ?? error),review_tickets:error?.report?.tickets } })
       } else if (!res.writableEnded) {
         res.end()
       }

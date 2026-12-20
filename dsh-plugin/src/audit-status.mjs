@@ -21,6 +21,8 @@ export const AUDIT_POLICY = Object.freeze({
 
 export function normalizeAuditStatus(review) {
   if (!review || typeof review !== "object") return "not_run"
+  if(review.status==="blocked" || review.findings?.some?.(item=>item?.severity==="blocker") || Number(review.counts?.blocker)>0)return "blocked"
+  if(review.errors?.length && review.status!=="not_run")return "partial"
   return AUDIT_STATUSES.includes(review.status) ? review.status : "not_run"
 }
 

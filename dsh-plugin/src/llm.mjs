@@ -442,6 +442,7 @@ export class LlmBridge {
    * @param {object} config plugin config (`requestTimeoutMs`, `temperature`).
    */
   constructor(deps, config = {}) {
+    this.stageReview = true
     this.llm = deps.llm
     this.defaultSelection = deps.defaultSelection
     this.timeoutMs = config.llmTimeoutMs ?? config.requestTimeoutMs

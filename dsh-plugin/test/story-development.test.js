@@ -54,8 +54,8 @@ test("Story Bible request carries a machine-readable JSON Schema alongside a str
   const received = []
   const bridge = { completeJson: async (request) => {
     received.push(request)
-    if (String(request.label || "").includes("责编")) return { checks: ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"].map((rule_id) => ({ rule_id, field: "five_act_narrative.act_1_setup", status: "PASS", evidence: "雨夜", fix_instruction: "" })), summary_feedback: "通过" }
-    if (String(request.label || "").includes("节拍")) return { beat_sheet: [{ beat_id: "B01", episode_no: 1, involved_scene_id: "LOC_01", involved_prop_ids: ["PROP_01"], cliffhanger: "谁在看" }], episode_outlines: [] }
+    if (String(request.label || "").includes("责编")) return { checks: ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"].map((rule_id) => ({ rule_id, status: "PASS", evidence: rule_id==="DRAMA_FLAT_ENDING"?"雨停时闸门终于关闭":"雨夜", fix_instruction: "" })), summary_feedback: "通过" }
+    if (String(request.label || "").includes("节拍")) return { beat_sheet: [{ beat_id: "B01", episode_no: 1, involved_scene_id: "LOC_01", involved_prop_ids: ["PROP_01"], key_event:"林夏打开检修门", cliffhanger: "谁在看" }], episode_outlines: [{episode_no:1,summary:"雨夜寻找钥匙"}] }
     return structuredClone(bible)
   } }
   const result = await developStory(bridge, { logline_idea: "雨夜钥匙", episode_count: 1, duration: "60-90 秒" })
@@ -76,7 +76,7 @@ test("story development keeps developer and reviewer calls independent and locks
   const bridge = { completeJson: async (request) => {
     calls.push(request.label)
     if (request.label.includes("责编")) {
-      return { checks: ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"].map((rule_id) => ({ rule_id, status: "PASS" })), summary_feedback: "通过" }
+      return { checks: ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"].map((rule_id) => ({ rule_id, status: "PASS", evidence:rule_id==="DRAMA_FLAT_ENDING"?"雨停时闸门终于关闭":"雨夜" })), summary_feedback: "通过" }
     }
     if (request.label.includes("节拍")) {
       return { beat_sheet: [{ beat_id: "B01", episode_no: 1, involved_scene_id: "LOC_01", involved_prop_ids: ["PROP_01"], key_event: "林夏打开检修门。", cliffhanger: "工牌里还有一双眼睛。" }], episode_outlines: [{ episode_no: 1, ending_cliffhanger: "谁在看。" }] }

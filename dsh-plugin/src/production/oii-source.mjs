@@ -94,7 +94,11 @@ function addShot(doc,block,speech){
   const cast=(f.cast||'').replace(/[（(][^）)]*[）)]/gu,'').split(/[、,，/／；;]/u).filter(visible).flatMap(s=>doc.characters.some(a=>a.aliases.includes(s.trim()))?[s]:s.split(/[和与]/u)).map(x=>x.trim()).filter(x=>x && !noLine.test(x))
   const people=cast.map(name=>actorFor(doc,name,at.cast)).filter(Boolean)
   const scene=sceneFor(doc,f)
-  const action=f.action||'',marks=action.replace(quoted,'')
+  // Only an opening cut is an instruction about the preceding shot. Leave
+  // internal cuts intact for the split/audit path; keep the raw OII as proof.
+  const raw=f.action || ''
+  const opening=raw.match(/^(?:镜头)?(?:硬切回|切回|切至|切到)(?=[^，。；：]{0,16}(?:特写|近景|中景|半身|全景|远景))/u)
+  const action=opening?raw.slice(opening[0].length):raw,marks=action.replace(quoted,'')
   const props=doc.props.filter(p=>{
     if(p.sourceLabel && f.references?.replace(/\s/gu,'').includes(p.sourceLabel))return true
     if(p.aliases.some(a=>a.length>=2 && marks.includes(a)))return true
@@ -117,9 +121,16 @@ function addShot(doc,block,speech){
   const sound=f.sound||''
   const sfx=f.sfx || partition(sound,/(?:环境|底噪|风声|风雪声|呼啸声|脚步|笑声|踩雪|咯吱|拉链|摩擦|窸窣|机械|快门|取出声|提示音|咔嚓|敲|沙沙|静默|抽泣)/u).replace(/(?:与|和)?带哭腔的“[^”]+”/gu,'').replace(/[“”]/gu,'')
   const music=f.music || partition(sound,/音乐|配乐|吉他|钢琴|弦乐|提琴|旋律|BGM/iu)
-  const camera=[f.size,f.composition,f.angle,f.movement,f.lens].filter(Boolean).join('；')
+  // A continuous push is legitimate only when explicitly supported by the
+  // action. Do not turn an arbitrary hard cut into an invented camera move.
+  const push=/镜头(?:缓缓|逐渐)?推近至[^。；，]{0,16}特写/u.test(action) && /切入\s*[^，。；]{0,10}特写/u.test(f.size || '')
+  const size=push?f.size.replace(/切入\s*/u,'起幅，连续推近至'):f.size
+  const movement=push && /^固定镜头/u.test(f.movement || '')?'落幅后'+f.movement:f.movement
+  const camera=[size,f.composition,f.angle,movement,f.lens].filter(Boolean).join('；')
+  const editNotes=[opening && raw.split(/[，。；]/u)[0],push && f.size].filter(Boolean)
   const refs=uniq([...people.map(x=>x.id),scene?.id,...props.map(x=>x.id)])
   const shot={id,line,number:num,title:event.title,act:null,text:action,action,camera,sfx,music,prompt:'',startSec,endSec,refs,dialogueIds:event.dialogueIds,eventIds:[event.id],oii:{...f,fieldLines:at,castIds:uniq(people.map(x=>x.id)),sceneId:scene?.id,propIds:props.map(x=>x.id)}}
+  if(editNotes.length)shot.editNotes=editNotes
   doc.events.push(event);doc.shots.push(shot)
 }
 export function parseOii(doc,lines,{clean,speech}){

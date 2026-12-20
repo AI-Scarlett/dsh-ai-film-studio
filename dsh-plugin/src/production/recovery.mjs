@@ -32,7 +32,7 @@ const possibleWork=r=>r.retryable===false || r.safeToRetry===false || r.safe_to_
   r.billingRisk || r.billing_risk || r.observed_cost_usd>0 || r.cost_usd>0 || r.tokens_used>0 || r.observed_tokens>0 || r.output_tokens>0 ||
   r.usage?.totalTokens>0 || r.usage?.total_tokens>0 || r.usage?.output_tokens>0 || r.usage?.outputTokens>0
 
-function classify(error, metric) {
+export function recoveryClass(error, metric) {
   const rows=[error,error?.details,error?.cause,error?.response,metric].filter(Boolean)
   const codes=rows.flatMap(r=>[r.code,r.provider_code,r.error_code]).filter(Boolean).map(cleanCode)
   const statuses=rows.flatMap(r=>[r.status,r.statusCode,r.status_code,r.http_status]).map(Number).filter(Number.isFinite)
@@ -126,7 +126,7 @@ export async function withRecovery(fn, options={}) {
         if(signal?.aborted)throw stop(error)
         let metric
         try {metric=getUsage?.(attempt)}catch {throw stop(error)}
-        const reason=classify(error,metric),code=cleanCode(error?.code)
+        const reason=recoveryClass(error,metric),code=cleanCode(error?.code)
         if(reason==='other')throw error // validation/format handling belongs to the caller
         if(reason!=='transient'){
           await notify('stop',attempt,code)

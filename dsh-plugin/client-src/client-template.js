@@ -262,6 +262,7 @@ window.__ModuleLoader__.load({
       const descriptionOf = (item) => String((item && (item.description || item.prompt || item.role)) || "").trim()
       const worldDefaults = projectWorld(project)
       const mapCharacter = (item) => ({
+        id:item.character_id || item.char_id || item.id,
         name: item.name,
         description: descriptionOf(item),
         ethnicity: String(item?.ethnicity || "").trim(),
@@ -272,11 +273,11 @@ window.__ModuleLoader__.load({
         ...((report && report.characters) || []).map(mapCharacter),
       ])
       const scenes = dedupe([
-        ...((project && project.locations) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
-        ...((report && report.scenes) || []).map((item) => ({ name: item.name, description: descriptionOf(item) })),
+        ...((project && project.locations) || []).map((item) => ({ id:item.scene_id || item.id, name: item.name, description: descriptionOf(item) })),
+        ...((report && report.scenes) || []).map((item) => ({ id:item.scene_id || item.id, name: item.name, description: descriptionOf(item) })),
       ])
       const props = dedupe([
-        ...((report && (report.items || report.props)) || []).map((item) => ({ name: item.name, quantity:item.quantity, name_en:item.name_en, description: descriptionOf(item) })),
+        ...((report && (report.items || report.props)) || []).map((item) => ({ id:item.prop_id || item.asset_id || item.id, name: item.name, quantity:item.quantity, name_en:item.name_en, description: descriptionOf(item) })),
       ])
       const shots = decompositionShots(project).map(planShotFrom)
       return {
@@ -695,6 +696,7 @@ window.__ModuleLoader__.load({
       const [name, setName] = useState("")
       const [title, setTitle] = useState("")
       const [synopsis, setSynopsis] = useState("")
+      const [readableBody,setReadableBody] = useState("")
       const [storyMode, setStoryMode] = useState("use")
       const [storyBusy, setStoryBusy] = useState(false)
       const [audience,setAudience] = useState("")
@@ -726,12 +728,15 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         setAutoSaved(false)
         setResult(null)
+        setJob(null)
+        setGenerating(false)
         autoSavedRef.current = ""
       }, [projectId])
 
       useEffect(() => {
         // A selected project's story is the working synopsis. Filling it after
         // creation is how a project started empty gets its first screenplay.
+        setReadableBody("")
         setAudience(project?.story_development?.input?.target_audience || "")
         setPlatform(project?.story_development?.input?.target_platform || "")
         setContentType(project?.story_development?.input?.content_type || "")
@@ -751,9 +756,12 @@ window.__ModuleLoader__.load({
         if (loadedBriefFor.current === projectId) return
         loadedBriefFor.current = projectId
         setTitle("")
-        setGenre(loadDefaultSelection(DEFAULT_GENRE_KEY))
+        const savedGenre=project?.story_development?.input?.genre_keywords?.[0]
+        setGenre(rules?.genres?.find(item=>item.zh===savedGenre)?.id || savedGenre || loadDefaultSelection(DEFAULT_GENRE_KEY))
         setWriterWorld(projectWorld(project))
-        setRequirement("")
+        setRequirement(project?.story_development?.input?.requirement || "")
+        setDuration(project?.story_development?.input?.duration || "90-120 秒")
+        setEpisodeCount(String(project?.story_development?.input?.episode_count || 1))
         setNarrative(project?.narrative_design || null)
         setStoryDevelopment(project?.story_development || null)
         setSynopsis(projectStory(project))
@@ -767,7 +775,8 @@ window.__ModuleLoader__.load({
           const nextRules = payload && payload.rules ? payload.rules : null
           setRules(nextRules)
           setGenre((current) => {
-            if (current && (nextRules?.genres || []).some((item) => item.id === current)) return current
+            const existing=(nextRules?.genres || []).find(item=>item.id===current || item.zh===current)
+            if(existing)return existing.id
             return preferredRuleId(nextRules?.genres, DEFAULT_GENRE_KEY)
           })
         }).catch(() => { if (!cancelled) setRules(null) })
@@ -786,7 +795,7 @@ window.__ModuleLoader__.load({
               setGenerating(true)
               setJob(record.id)
             } else if (state.status === "done") {
-              setResult(state.result)
+              setResult({...state.result,ownerProject:record.projectId})
               setGenerating(false)
             } else {
               setError(state.error?.message || t("ai.failed"))
@@ -812,7 +821,7 @@ window.__ModuleLoader__.load({
               return
             }
             if (state.status === "done") {
-              setResult(state.result)
+              setResult({...state.result,ownerProject:state.projectId||state.project_id||projectId})
             } else {
               setError(state.error?.message || t("ai.failed"))
               clearWriterJobRecord()
@@ -876,6 +885,119 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // Persist only job ids. A refresh may reconnect, never launch another paid job.
+      const storyOwner=useRef(null)
+      const storyJobKey="film-studio:story-job:"+(projectId||"new")
+      const forgetStory=()=>{
+        try{localStorage.removeItem(storyJobKey)}catch{}
+      }
+      const canonical=value=>JSON.stringify(value,(_,v)=>v && typeof v==="object" && !Array.isArray(v)
+        ? Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v)
+      const verifyDevelopment=async(id,development,brief)=>{
+        const saved=await apiCall("film_get_project",{project_id:id})
+        const read=saved?.story_development
+        if(read?.status!=="COMPLETED" || !read.handoff?.screenwriter || read.input?.logline_idea!==brief ||
+          canonical(read.input)!==canonical(development.input) ||
+          canonical(read.handoff.screenwriter)!==canonical(development.handoff?.screenwriter) ||
+          canonical(read.bible)!==canonical(development.bible) || canonical(read.structure)!==canonical(development.structure))
+          throw new Error("故事交接版本回读不一致，已停止编剧。")
+        return read
+      }
+      const saveDevelopment=async(id,development,brief)=>{
+        await apiCall("film_update_project",{project_id:id},{brief,story_development:development})
+        return verifyDevelopment(id,development,brief)
+      }
+      const genreLabelForStory=(rules?.genres || []).find(item=>item.id===genre)?.zh || genre.trim()
+      const currentDevelopment=storyDevelopment || project?.story_development
+      const initial=currentDevelopment?.input
+      const outdated=Boolean(currentDevelopment && (currentDevelopment.status!=="COMPLETED" || !initial ||
+        initial.logline_idea!==synopsis.trim() || (initial.requirement||"")!==requirement.trim() ||
+        initial.duration!==duration.trim() || initial.episode_count!==(Number(episodeCount)||1) ||
+        (initial.target_audience||"短剧观众")!==(audience.trim()||"短剧观众") ||
+        (initial.target_platform||"")!==platform.trim() || (initial.content_type||"")!==contentType.trim() ||
+        (initial.genre_keywords?.length && !initial.genre_keywords.includes(genreLabelForStory))))
+      const followStory=async(record,owner=storyOwner.current,restoring=false)=>{
+        const writing=record.kind==="synopsis"
+        const busy=writing?setStoryBusy:setStoryDevelopmentBusy
+        busy(true)
+        try{
+          let state
+          while(owner===storyOwner.current){
+            state=await getAiJob(record.id)
+            if(owner!==storyOwner.current)return
+            setStoryStage(state.progress?.stage || "")
+            if(state.status!=="running")break
+            await new Promise(resolve=>setTimeout(resolve,1500))
+          }
+          if(owner!==storyOwner.current)return
+          if(state?.status!=="done"){
+            try{localStorage.removeItem(storyJobKey)}catch{}
+            throw new Error(state?.error?.message||t("ai.failed"))
+          }
+          const next=state.result
+          if((state.projectId||state.project_id||"")!==projectId || state.kind!==record.kind){
+            forgetStory()
+            throw new Error("故事任务与当前项目不一致，请重新选择项目。")
+          }
+          if(restoring){
+            const input=writing?next.creation_input:next.input
+            if(input){
+              setRequirement(input.requirement || "")
+              setAudience(input.target_audience || input.audience || "")
+              setPlatform(input.target_platform || input.platform || "")
+              setContentType(input.content_type || "")
+              setEpisodeCount(String(input.episode_count || input.episodes || 1))
+              setDuration(input.duration || "90-120 秒")
+              const storedGenre=input.genre_keywords?.[0] || input.genre || ""
+              setGenre(rules?.genres?.find(item=>item.zh===storedGenre)?.id || storedGenre)
+              setWriterWorld(input.world_defaults || input.world || {})
+            }
+          }
+          if(writing){
+            setReadableBody(next.body || "")
+            setSynopsis(next.synopsis)
+            setStoryDevelopment(null)
+            if(next.title)setTitle(next.title)
+            notify("ok",t("ai.storyReady"))
+          }else{
+            if(restoring && next.input?.logline_idea)setSynopsis(next.input.logline_idea)
+            setStoryDevelopment(next)
+            if(next.status==="COMPLETED"){
+              setWriterWorld(current=>projectWorld({world_defaults:current,story_development:next}))
+              if(projectId){
+                await saveDevelopment(projectId,next,next.input.logline_idea)
+                if(owner!==storyOwner.current)return
+                await refresh({silent:true})
+                if(owner!==storyOwner.current)return
+              }
+            }
+            notify(next.status==="COMPLETED"?"ok":"error",next.status==="COMPLETED"?t("storyDev.locked"):t("storyDev.aborted"))
+          }
+          if(owner===storyOwner.current && !writing && projectId && next.status==="COMPLETED")forgetStory()
+        }catch(failure){
+          if(owner===storyOwner.current)setError(failure.message)
+        }finally{
+          if(owner===storyOwner.current){busy(false);setStoryStage("")}
+        }
+      }
+      useEffect(()=>{
+        const owner={}
+        storyOwner.current=owner
+        setStoryBusy(false);setStoryDevelopmentBusy(false)
+        try{
+          const record=JSON.parse(localStorage.getItem(storyJobKey))
+          if(record?.id && ["synopsis","story_development"].includes(record.kind))void followStory(record,owner,true)
+        }catch{}
+        return ()=>{storyOwner.current=null}
+      },[storyJobKey])
+      const trackStory=async(kind,payload)=>{
+        const owner=storyOwner.current
+        const job=await startAiJob(kind,payload)
+        const record={kind,id:job.job_id}
+        try{localStorage.setItem(storyJobKey,JSON.stringify(record))}catch{}
+        if(owner===storyOwner.current)await followStory(record,owner)
+      }
+
       const remixStory = async () => {
         const seed = synopsis.trim()
         if (!seed) {
@@ -890,7 +1012,8 @@ window.__ModuleLoader__.load({
         setError("")
         try {
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
-          const started = await startAiJob("synopsis", {
+          await trackStory("synopsis", {
+            readableStory:true,project_id:projectId,
             world_defaults: cleanWorld(writerWorld),
             mode: storyMode,
             seed,
@@ -901,19 +1024,6 @@ window.__ModuleLoader__.load({
             requirement: requirement.trim(),
             model: writerSelection,
           })
-          let state = null
-          for (let attempt = 0; attempt < 240; attempt += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 1200))
-            state = await getAiJob(started.job_id)
-            if (state.status !== "running") break
-          }
-          if (!state || state.status !== "done" || !state.result?.synopsis) {
-            throw new Error(state?.error?.message || t("ai.failed"))
-          }
-          setSynopsis(state.result.synopsis)
-          if (state.result.title && !title.trim()) setTitle(state.result.title)
-          notify("ok", t("ai.storyReady"))
-          await developCurrentStory(state.result.synopsis)
         } catch (failure) {
           setError(failure.message)
         } finally {
@@ -927,7 +1037,8 @@ window.__ModuleLoader__.load({
         setError("")
         try {
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
-          const started = await startAiJob("story_development", {
+          await trackStory("story_development", {
+            requirement:requirement.trim(),
             world_defaults: cleanWorld(writerWorld),
             project_id: projectId,
             logline_idea: seed,
@@ -937,21 +1048,6 @@ window.__ModuleLoader__.load({
             duration: duration.trim(),
             model: writerSelection,
           })
-          let state = null
-          for (let attempt = 0; attempt < 240; attempt += 1) {
-            await new Promise((resolve) => setTimeout(resolve, 1200))
-            state = await getAiJob(started.job_id)
-            setStoryStage(state.progress?.stage || "")
-            if (state.status !== "running") break
-          }
-          if (!state || state.status !== "done") throw new Error(state?.error?.message || t("storyDev.failed"))
-          setStoryDevelopment(state.result)
-          if (state.result.status === "COMPLETED") setWriterWorld(current => projectWorld({ world_defaults: current, story_development: state.result }))
-          if (projectId) {
-            await apiCall("film_update_project", { project_id: projectId }, { story_development: state.result })
-            await refresh({ silent: true })
-          }
-          notify(state.result.status === "COMPLETED" ? "ok" : "error", state.result.status === "COMPLETED" ? t("storyDev.locked") : t("storyDev.aborted"))
         } catch (failure) {
           setError(failure.message)
         } finally {
@@ -980,6 +1076,9 @@ window.__ModuleLoader__.load({
         autoSavedRef.current = ""
         try {
           const worldDefaults = cleanWorld(writerWorld)
+          const development=currentDevelopment
+          if(outdated)
+            throw new Error("创作条件已变化或故事尚未完成，请先更新故事开发。")
           let id = projectId
           if (!id) {
             const created = await apiCall("film_create_project", {}, {
@@ -989,7 +1088,6 @@ window.__ModuleLoader__.load({
             })
             id = created && created.project_id
             if (!id) throw new Error(t("projects.created"))
-            chooseProject(id)
           } else {
             const previous = cleanWorld(project?.world_defaults)
             const patch = {}
@@ -1003,10 +1101,13 @@ window.__ModuleLoader__.load({
             await apiCall("film_update_project", { project_id: id }, { narrative })
           }
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
+          const confirmed=development && await (projectId?verifyDevelopment:saveDevelopment)(id,development,synopsis.trim())
+          if(!projectId)chooseProject(id)
           const started = await startAiJob("writer", {
             mode: "create",
             project_id: id,
             require_asset_bible: true,
+            preserve_story: Boolean(readableBody && readableBody===synopsis.trim()),
             title: (title.trim() || name.trim() || (project && project.name) || "未命名剧本"),
             synopsis: synopsis.trim(),
             genre: genreLabel,
@@ -1016,9 +1117,10 @@ window.__ModuleLoader__.load({
             requirement: requirement.trim(),
             world_defaults: worldDefaults,
             narrative: narrative || project?.narrative_design || null,
-            story_development: project?.story_development || null,
+            story_development: confirmed || null,
             model: writerSelection,
           })
+          forgetStory()
           saveWriterJobRecord({ id: started.job_id, projectId: id })
           setJob(started.job_id)
         } catch (failure) {
@@ -1042,6 +1144,9 @@ window.__ModuleLoader__.load({
           })
           const id = created && created.project_id
           if (!id) throw new Error(t("projects.created"))
+          if(storyDevelopment?.status==="COMPLETED" && !outdated)
+            await saveDevelopment(id,storyDevelopment,synopsis.trim())
+          forgetStory()
           chooseProject(id)
           notify("ok", t("projects.created"))
         } catch (failure) {
@@ -1060,6 +1165,7 @@ window.__ModuleLoader__.load({
             world_defaults: cleanWorld(writerWorld),
           })
           await refresh({ silent: true })
+          forgetStory()
           notify("ok", t("projects.storySaved"))
         } catch (failure) {
           notify("error", failure.message)
@@ -1069,17 +1175,13 @@ window.__ModuleLoader__.load({
       }
 
       const saveDraft = async (auto = false) => {
-        if (!result) return
+        if (!result || result.delivery_blocked || result.ownerProject!==projectId) return
         const record = loadWriterJobRecord()
-        const id = (record && record.projectId) || (project && project.project_id)
-        if (!id) {
-          notify("error", t("projects.created"))
+        if(record && record.projectId!==projectId)return
+        const id=projectId
+        if (!id || (result.synopsis && result.synopsis.trim()!==synopsis.trim())) {
+          notify("error","项目或故事已变化，未自动保存旧版剧本。")
           return
-        }
-        if (synopsis.trim()) {
-          try {
-            await apiCall("film_update_project", { project_id: id }, { brief: synopsis.trim() })
-          } catch { /* keep the screenplay save even on an old gateway */ }
         }
         const approved = isScreenplayApproved(project, latestScreenplay(project))
         const saved = await request("save-ai-writer-init", "film_update_screenplay",
@@ -1107,8 +1209,8 @@ window.__ModuleLoader__.load({
       // A generated draft should not live only in component state: save it as
       // the first screenplay version immediately so the 剧本 tab always sees it.
       useEffect(() => {
-        if (!result || !result.body) return
-        const fingerprint = `${result.title || ""}:${result.body.length}`
+        if (!result || !result.body || result.delivery_blocked || result.ownerProject!==projectId) return
+        const fingerprint = JSON.stringify([projectId,result.title,result.body])
         if (autoSavedRef.current === fingerprint) return
         autoSavedRef.current = fingerprint
         void saveDraft(true)
@@ -1163,9 +1265,9 @@ window.__ModuleLoader__.load({
           h("textarea", {
             className: "fs-textarea",
             rows: 5,
-            value: synopsis,
+            value: synopsis, disabled:generating || storyBusy || storyDevelopmentBusy,
             placeholder: project ? t("projects.storyPlaceholder") : t("ai.synopsisPlaceholder"),
-            onChange: (event) => setSynopsis(event.target.value),
+            onChange: (event) => {forgetStory();if(readableBody)setReadableBody(event.target.value.trim());setSynopsis(event.target.value)},
           })),
           h("div", { className: "fs-row" },
             ["use", "change", "rewrite"].map((mode) => h("button", {
@@ -1176,9 +1278,10 @@ window.__ModuleLoader__.load({
               "aria-pressed": storyMode === mode,
               onClick: () => setStoryMode(mode),
             }, t(mode === "use" ? "ai.storyUse" : mode === "change" ? "ai.storyChange" : "ai.storyRewrite"))),
-            storyMode !== "use"
-              ? h(Btn, { disabled: storyBusy || !synopsis.trim() || !writerSelection, onClick: remixStory }, storyBusy ? t("ai.storyWorking") : t("ai.storyGenerate"))
-              : null),
+            h(Btn, { disabled: generating || storyBusy || storyDevelopmentBusy || !synopsis.trim() || !writerSelection, onClick: remixStory }, storyBusy ? t("ai.storyWorking") : t("ai.storyGenerate"))),
+          synopsis.trim() && !currentDevelopment ? h("label",{className:"fs-row"},
+            h("input",{type:"checkbox",checked:readableBody===synopsis.trim(),disabled:storyBusy || storyDevelopmentBusy || generating,
+              onChange:e=>setReadableBody(e.target.checked?synopsis.trim():"")}),t("prepare.preserveStory")) : null,
           storyMode !== "use"
             ? h("p", { className: "fs-muted" }, storyMode === "change" ? t("ai.storyChangeHint") : t("ai.storyRewriteHint"))
             : null,
@@ -1187,9 +1290,10 @@ window.__ModuleLoader__.load({
               h("div", { className: "fs-row" },
                 h(Badge, { tone: "neutral" }, t("storyDev.developer")),
                 h(Badge, { tone: "neutral" }, t("storyDev.reviewer")),
-                storyDevelopment?.status === "COMPLETED" ? h(Badge, { tone: "ok" }, t("storyDev.locked")) : h(Badge, { tone: "warn" }, t("storyDev.pending"))),
-              h(Btn, { disabled: storyDevelopmentBusy || !synopsis.trim() || !writerSelection, onClick: () => developCurrentStory() }, storyDevelopmentBusy ? `${t("storyDev.working")}${storyStage ? ` · ${storyStage}` : ""}` : t("storyDev.run"))),
-            h("p", { className: "fs-muted" }, t("storyDev.hint")),
+                !outdated && currentDevelopment?.status === "COMPLETED" ? h(Badge, { tone: "ok" }, t("storyDev.locked")) : h(Badge, { tone: "warn" }, t("storyDev.pending"))),
+              h(Btn, { disabled: generating || storyBusy || storyDevelopmentBusy || !synopsis.trim() || !writerSelection, onClick: () => developCurrentStory() }, storyDevelopmentBusy ? `${t("storyDev.working")}${storyStage ? ` · ${storyStage}` : ""}` : t("storyDev.run"))),
+            h("p", { className: "fs-muted" }, outdated?"创作条件已变化或故事开发未通过，请先更新故事开发。":
+              readableBody && readableBody===synopsis.trim()?"正文已生成。可直接编剧，只补缺失档案，或先开发并核对分集节拍。":t("storyDev.hint")),
             h("div",{className:"fs-row"},...[["内容类型",contentType,setContentType],["目标平台",platform,setPlatform],["目标受众",audience,setAudience]].map(([label,value,set])=>
               h(Field,{key:label,label},h("input",{className:"fs-input",value,maxLength:100,onChange:e=>set(e.target.value)})))) ,
             storyDevelopment?.bible
@@ -1274,16 +1378,16 @@ window.__ModuleLoader__.load({
           h("div", { className: "fs-row" },
             !project
               ? h(Btn, {
-                disabled: creating || !name.trim(),
+                disabled: creating || generating || storyBusy || storyDevelopmentBusy || !name.trim(),
                 onClick: createOnly,
               }, creating ? t("projects.creating") : t("projects.createOnly"))
               : h(Btn, {
-                disabled: savingStory,
+                disabled: savingStory || generating || storyBusy || storyDevelopmentBusy,
                 onClick: saveStory,
               }, savingStory ? t("saving") : t("projects.saveStory")),
             h(Btn, {
               variant: "primary",
-              disabled: generating || !writerSelection || !synopsis.trim() || (!project && !name.trim()),
+              disabled: outdated || generating || storyBusy || storyDevelopmentBusy || !writerSelection || !synopsis.trim() || (!project && !name.trim()),
               onClick: generate,
             }, generating ? t("ai.generating") : t("ai.generate"))),
           error ? h("p", { className: "fs-error" }, error) : null,
@@ -1297,9 +1401,13 @@ window.__ModuleLoader__.load({
                     h(Btn, { variant: "primary", onClick: () => goTab(onDone || "screenplay") }, t("ai.openScreenplay")))
                   : h(Btn, {
                     variant: "primary",
-                    disabled: busy === "save-ai-writer-init",
+                    disabled: result.delivery_blocked || busy === "save-ai-writer-init",
                     onClick: () => saveDraft(false),
                   }, t("ai.saveDraft"))),
+              result.delivery_blocked ? h("p",{className:"fs-error",role:"alert"},
+                ["此剧本未通过，请按检查结果修订。",...result.speech_errors||[],...result.visual_errors||[],
+                 ...result.world_errors||[],...result.quantity_errors||[],...result.constraint_audit?.errors||[],
+                 ...(result.constraint_audit?.findings||[]).filter(x=>["blocker","review"].includes(x.severity)).map(x=>x.claim)].join(" ")) : null,
               result.structure_check && result.structure_check.length
                 ? h("div", { className: "fs-col" },
                   h("span", { className: "fs-section-label" }, t("ai.structure")),
@@ -2590,6 +2698,8 @@ window.__ModuleLoader__.load({
     }
     function planningPayload(state, selection, spatial=false) {
       const options = {...state.options}
+      // Limits apply to explicit auto starts only, never offline planning or saved settings.
+      delete options.maxRequests;delete options.maxRepairPasses
       for (const key of ['targetSec','maxSec']) {
         if (!options[key]) delete options[key]
         else options[key] = Number(options[key])
@@ -2603,6 +2713,21 @@ window.__ModuleLoader__.load({
       return rows.filter(r=>r && typeof r.text==='string' && typeof r.pack==='string' && r.options?.locks && r.edits && typeof r.stamp==='number')
     }
     const AUTO_IDS_KEY='dsh-film-studio:auto-runs:v1'
+    const planningFileTypes='.txt,.md,.markdown,.json,.srt,.vtt,.csv,.tsv,.fountain'
+    async function readPlanningFile(file,limit,invalid) {
+      const suffix=file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+      if(!planningFileTypes.split(',').includes(suffix) || !file.size || file.size>4*limit)throw new Error(invalid)
+      // Treat imported structured files as source text only, never as host settings.
+      let text
+      try {text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer())} catch {throw new Error(invalid)}
+      if(!text.trim() || text.length>limit || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(text))throw new Error(invalid)
+      return text
+    }
+    function draftLimits(requests,passes) {
+      const max=String(requests??''),rounds=String(passes??4)
+      if((max!=='' && (!/^[1-9]\d{0,3}$/.test(max)||Number(max)>1000)) || !/^[0-4]$/.test(rounds))return null
+      return {...(max && {maxRequests:Number(max)}),maxRepairPasses:Number(rounds)}
+    }
     const validAutoId=id=>typeof id==='string' && /^[a-zA-Z0-9_-]{16,80}$/u.test(id)
     function savedAutoIds(){
       try {
@@ -2638,6 +2763,9 @@ window.__ModuleLoader__.load({
       const [error,setError]=useState('')
       const [persistError,setPersistError]=useState(false)
       const [pending,setPending]=useState('')
+      const [raise,setRaise]=useState('')
+      const [downloadError,setDownloadError]=useState(false)
+      const limits=draftLimits(options.maxRequests,options.maxRepairPasses)
       const lock=useRef(false),sequence=useRef(0)
       const configured=modelCatalog?.default || modelSettings?.shots || modelSettings?.writer
       const selected=state.autoWriter || state.writer || selectionKey(configured) || '__other__'
@@ -2662,7 +2790,8 @@ window.__ModuleLoader__.load({
         if(!validAutoId(id))return setError(tr('autoInvalidId'))
         lock.current=true
         const stamp=++sequence.current
-        setPending(action);setError('')
+        setPending(action);setError('');setDownloadError(false)
+        if(id!==runId || action==='resume')setRaise('')
         if(action==='start') {
           remember(id)
           setJob({runId:id,selection:payload.selection,approvalMode:payload.options.approvalMode})
@@ -2696,10 +2825,11 @@ window.__ModuleLoader__.load({
       useEffect(()=>()=>{sequence.current++;lock.current=false},[])
       const start=fromProject=>{
         const text=fromProject?sourceText:state.text
-        if(!text?.trim() || text.length>150000 || !validModel || mode==='formal' || (!fromProject && state.projectId && !linked))return
+        if(!limits || state.busy || !text?.trim() || text.length>150000 || !validModel || mode==='formal' || (!fromProject && state.projectId && !linked))return
         const projectId=(fromProject || linked)?project?.project_id:undefined
         const opts=fromProject && !linked ? {} : projectId ? {...projectOpts.send} : planningPayload(state).options
         opts.approvalMode=mode
+        Object.assign(opts,limits)
         if(fromProject){
           opts.title=project.name
           if(!linked){delete opts.voiceProfiles; delete opts.dialogueChanges}
@@ -2715,13 +2845,25 @@ window.__ModuleLoader__.load({
         ...(items?items.map(([v,name])=>h('option',{key:v,value:v},name)):[])))
       const exportData=(name,data,md=false)=>{
         const file=String(name).replace(/[\\/:*?"<>|\u0000-\u001f]/gu,'_').slice(0,80)
-        if(!downloadText(`${runId}-${file}.DRAFT.${md?'md':'json'}`,md?data:JSON.stringify(data,null,2),md?'text/markdown;charset=utf-8':'application/json'))setError(t('prepare.downloadError'))
+        setDownloadError(!downloadText(`${runId}-${file}.DRAFT.${md?'md':'json'}`,md?data:JSON.stringify(data,null,2),md?'text/markdown;charset=utf-8':'application/json'))
+      }
+      const exportZip=()=>{
+        try {setDownloadError(!downloadDraftZip(job))} catch {setDownloadError(true)}
       }
       const summary=x=>typeof x==='string'?x:x?.message || (x?JSON.stringify(x):'')
       const modelOptions=models.map(m=>[m.key,m.label || m.key])
       if(selected && !custom && !models.some(m=>m.key===selected))modelOptions.unshift([selected,selected])
       const resume=['blocked','paused','cancelled','failed'].includes(job?.status)
-      const buttonsDisabled=!validModel || !idle
+      const buttonsDisabled=!validModel || !idle || !limits
+      const screenplay=list(job?.artifacts).find(a=>a?.id==='screenplay-md' && typeof a.data==='string' && a.data.trim())
+      const cap=job?.limits?.maxRequests
+      const capped=resume && cap>0 && job?.usage?.requests>=cap
+      const increase=draftLimits(raise)?.maxRequests
+      const canResume=!error && (!capped || increase>job.usage.requests)
+      const resumeJob=()=>canResume && request('resume',runId,capped?{options:{maxRequests:increase}}:{})
+      const stop=resume && (summary(job.stopReason) || summary(job.error) || summary(list(job.progress).find(p=>['failed','blocked'].includes(p.status) && p.detail)?.detail) || tr('run.'+job.status))
+      const usageLine=u=>[`${tr('autoRequests')} ${u?.requests??'—'}`,`Tokens ${u?.observedTokens??'—'}`,u?.observedCostUsd!=null && `USD ${u.observedCostUsd}`,u?.failed>0 && `${tr('autoFailures')} ${u.failed}`].filter(Boolean).join(' · ')
+      const maxField=(label,value,onChange)=>h(Field,{label:tr(label)},h('input',{className:'fs-input',type:'text',inputMode:'numeric','aria-label':tr(label),value:value??'',disabled:!!pending || state.busy,placeholder:label==='autoMaxRequests'?tr('autoUnlimited'):undefined,onChange:e=>onChange(e.target.value)}))
       const settings=o=>[o.vendor,o.modality,o.aspect_ratio,tr(o.audioMode),tr(o.mode)].filter(Boolean).join(' · ')
       return h('section',{className:'fs-item fs-col','aria-label':tr('autoTitle')},
         h('strong',null,tr('autoTitle')),
@@ -2732,6 +2874,10 @@ window.__ModuleLoader__.load({
           field('autoModel',selected,v=>patch({autoWriter:v}),[...modelOptions,['__other__',tr('autoCustom')]]),
           (custom || !selected) && row(field('autoProvider',state.autoProvider,v=>patch({autoWriter:'__other__',autoProvider:v})),field('autoModelId',state.autoModel,v=>patch({autoWriter:'__other__',autoModel:v}))),
           !validModel && note(tr('autoNoModel')),
+          row(maxField('autoMaxRequests',options.maxRequests,value=>patch({options:{...options,maxRequests:value}})),
+            field('autoPasses',String(options.maxRepairPasses??4),value=>patch({options:{...options,maxRepairPasses:Number(value)}}),[0,1,2,3,4].map(n=>[String(n),String(n)]))),
+          !limits && h('p',{role:'alert',className:'fs-warn'},tr('autoBadLimits')),
+          note(tr('autoLimitHint')),
           note(settings(linked ? projectOpts.display : options)),
           note(tr('autoBoundary')),
           row(button('autoSource',()=>start(false),buttonsDisabled || !state.text.trim() || state.text.length>150000 || !!state.projectId && !linked,true),
@@ -2739,8 +2885,18 @@ window.__ModuleLoader__.load({
         job && h('div',{className:'fs-col'},
           row(h('strong',null,tr('autoRun')),h('code',null,runId),job.status && h(Badge,{tone:running?'neutral':job.status==='draft'?'ok':'warn'},tr('run.'+job.status))),
           note([selectionKey(job.selection),job.approvalMode && tr(job.approvalMode)].filter(Boolean).join(' · ')),note(tr('autoActive')),
+          job.summary && note([
+            job.summary.dialogue_coverage!=null && tr('autoMatched')+' '+job.summary.dialogue_coverage+'%',
+            job.summary.event_assignments!=null && tr('autoAssigned')+' '+job.summary.event_assignments+'/'+(job.coverage?.events?.total??'—'),
+            tr('autoReviewed')+' '+(job.summary.reviewed_clips??0)+'/'+(job.summary.clips??0),
+            tr('autoCopyable')+' '+(job.summary.copyable_clips??0),tr('autoUnapproved')
+          ].filter(Boolean).join(' · ')),
+          job.limits && note(`${tr('autoRequests')} ${job.usage?.requests??0} / ${cap || tr('autoUnlimited')} · ${tr('autoPasses')} ${job.limits.maxRepairPasses??4}`),
+          stop && h('div',{className:'fs-warn',role:'status'},tr('autoStop')+': '+stop),
+          capped && (job.usage.requests>=1000 ? note(tr('autoCeiling')) : maxField('autoRaise',raise,setRaise)),
+          capped && raise && !canResume && !error && note(tr('autoRaiseInvalid')),
           job.status==='paused' && note(tr('checkpointHint')),resume && note(tr('autoBoundary')),
-          row(button('autoCheck',()=>request('status',runId)),resume && button('autoResume',()=>request('resume',runId),!!error,true),
+          row(button('autoCheck',()=>request('status',runId)),resume && button('autoResume',resumeJob,!canResume,true),
             running && button('autoCancel',()=>request('cancel',runId)),
             !running && (job.status || error) && button('autoNew',()=>{setJob(null);setError('');setLookup('')})),
           list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
@@ -2749,10 +2905,16 @@ window.__ModuleLoader__.load({
           list(job.scenes).length>0 && h('details',null,h('summary',null,tr('autoScenes')),list(job.scenes).map(scene=>h('p',{key:scene.scene},[scene.scene,...['04','05','06','10','11','12'].map(k=>`${k}: ${scene.done?.[k]||0}/${scene.total}`),!running && `${tr('autoGrade')} ${scene.readyForReview} / ${scene.needsWork}`].filter(Boolean).join(' · ')))),
           job.quality && note(`${tr('autoCompare')}：${job.quality.fixed} / ${job.quality.regressed} / ${job.quality.net}`),
           job.retainedPrevious && h('div',{className:'fs-warn'},tr('autoProtected')),
-          job.usage!=null && h('details',null,h('summary',null,tr('autoUsage')),h(Pre,{value:job.usage})),
-          job.error && h('div',{className:'fs-warn'},summary(job.error)),
+          list(job.checkpointSummary).length>0 && h('div',null,h('strong',null,tr('autoSaved')),list(job.checkpointSummary).map(c=>h('p',{key:c.role_id},`${c.role_id} · ${c.completed??0} / ${c.total??'—'}`))),
+          job.usage!=null && h('details',null,h('summary',null,`${tr('autoUsage')} · ${usageLine(job.usage)}`),
+            Object.entries(job.usage.byRole||{}).sort(([a],[b])=>a.localeCompare(b)).map(([id,u])=>h('div',{key:id,className:'fs-item'},
+              h('strong',null,[id,list(job.progress).find(p=>p.id===id)?.name].filter(Boolean).join(' · ')),
+              ...['generation','review'].map(phase=>h('p',{key:phase},`${tr('autoPhase.'+phase)} · ${usageLine(u?.[phase])}`)))),
+            h('details',null,h('summary',null,tr('autoRaw')),h(Pre,{value:job.usage}))),
           list(job.issues).length>0 && h('details',null,h('summary',null,`${tr('autoIssues')} · ${job.issueCount??job.issues.length}${job.issueCount>job.issues.length?' · '+tr('autoPartial')+' '+job.issues.length:''}`),job.issues.map((item,i)=>h('p',{key:i},summary(item)))),
           job.detailsLoaded && h('div',{className:'fs-col'},
+            row(screenplay && button('autoScript',()=>exportData('screenplay',screenplay.data,true)),button('autoZip',exportZip)),
+            downloadError && h('p',{role:'alert',className:'fs-warn'},t('prepare.downloadError')),
             row(job.markdown && button('autoMarkdown',()=>exportData('prompts',job.markdown,true),false,true),button('autoAll',()=>exportData('run',job))),
             !job.markdown && note(tr('autoMissing')),
             list(job.artifacts).length>0 && h('details',null,h('summary',null,`${tr('autoArtifacts')} · ${job.artifacts.length}`),job.artifacts.map((a,i)=>h('div',{key:i,className:'fs-row'},
@@ -2840,9 +3002,7 @@ window.__ModuleLoader__.load({
         patch({busy:true,error:''})
         try {
           const limit=key==='pack'?400000:150000
-          if(!/\.(txt|md|markdown)$/iu.test(file.name) || file.size>4*limit) throw new Error(tr('invalid'))
-          const text=await file.text()
-          if(!text.trim() || text.length>limit) throw new Error(tr('invalid'))
+          const text=await readPlanningFile(file,limit,tr('invalid'))
           resetInputs({[key]:text,...(key==='text' && {options:{...options,title:file.name.replace(/\.[^.]+$/u,'')}})})
         } catch(err) {patch({error:err.message})} finally {patch({busy:false})}
       }
@@ -2905,7 +3065,7 @@ window.__ModuleLoader__.load({
       const check=(label,checked,onChange,disabled=false)=>h('label',{className:'fs-row'},h('input',{type:'checkbox',checked:!!checked,disabled:busy || disabled,onChange:e=>onChange(e.target.checked)}),label)
       const input=(key,label)=>h('div',{className:'fs-col'},h(Field,{label:tr(label),hint:`${state[key].length} / ${key==='text'?150000:400000}`},
         h('textarea',{className:'fs-textarea',rows:key==='text'?10:4,disabled:busy,'aria-label':tr(label),value:state[key],onChange:e=>resetInputs({[key]:e.target.value,created:null})})),
-        h(Field,{label:tr('import')},h('input',{type:'file',disabled:busy,accept:'.txt,.md,.markdown',onChange:e=>loadFile(e,key)})))
+        h(Field,{label:tr('import')},h('input',{type:'file',disabled:busy,accept:planningFileTypes,onChange:e=>loadFile(e,key)})))
       const editNumber=(key,value,change)=>h(Field,{label:tr(key)},h('input',{className:'fs-input',type:'number',min:1,step:1,disabled:busy,'aria-label':tr(key),value:value??'',onChange:e=>change(e.target.value)}))
       const spatialControl=(clip,key,label=key)=>h(Field,{label:tr(label)},h('input',{className:'fs-input',type:'text',maxLength:300,disabled:busy || clip.spatial.origin==='approved',
         'aria-label':`${tr(label)} ${clip.id}`,value:edits[clip.id]?.[key]??clip.spatial[key]??'',onChange:e=>editClip(clip,{[key]:e.target.value})}))
@@ -2955,7 +3115,8 @@ window.__ModuleLoader__.load({
           row(h(Badge,{tone:list(audit.issues).some(i=>i.severity==='error')?'error':'neutral'},audit.status || `${list(audit.issues).length}`),`${tr('time')}: ${audit.totalSec??'—'}`),
           ...['dialogues','events'].map(key=>{
             const coverage=cv[key] || (key==='dialogues'?cv:null)
-            return coverage?.total!=null && h('div',{key},`${tr(key)}: ${coverage.covered??tr('unverified')}/${coverage.total}`, ...['missing','duplicates'].map(k=>list(coverage[k]).length>0 && note(`${tr(k)}: ${coverage[k].join('、')}`)))
+            return coverage?.total!=null && h('div',{key},`${tr(key==='events'?'autoAssigned':key)}: ${coverage.covered??tr('unverified')}/${coverage.total}`,
+              key==='events' && !coverage.verified && note(tr('autoNotVerified')), ...['missing','duplicates'].map(k=>list(coverage[k]).length>0 && note(`${tr(k)}: ${coverage[k].join('、')}`)))
           }),
           cardList(audit.issues,issue=>row(h(Badge,{tone:issue.severity==='error'?'error':'warn'},issue.severity),[issue.clipId,issue.dialogueId,issue.message].filter(Boolean).join(' · '),
             !original && clips.some(c=>c.id===issue.clipId) && button(tr('locate'),()=>go('clips',issue.clipId)),
@@ -3168,11 +3329,16 @@ window.__ModuleLoader__.load({
           edit({ input: text, world_defaults: undefined })
         } catch (err) { patch({ error: err.message }) } finally { patch({ busy: false }) }
       }
-      const run = async () => {
-        patch({ busy: true, error: "", result: null, handedOff: false })
+      const run = async (intent="full") => {
+        const keep=intent==="profile" && result?.readable_story
+        patch({ busy: true, error: "", result: keep?result:null, handedOff: false })
         try {
-          const source = parseStageInput(input)
+          const source = keep ? {body:result.body,title:result.title,stage:"story",meta:result.meta} : parseStageInput(input)
           const meta = { delivery_kind: "prompt_text" }
+          if(stage==="story"){
+            if(state.requirement?.trim())meta.requirement=state.requirement.trim()
+            if(state.duration?.trim())meta.duration=state.duration.trim()
+          }
           if (state.world_defaults || importedWorld) {
             meta.world_defaults = cleanWorld(deskWorld)
             meta.tone_style = meta.world_defaults.tone_style
@@ -3189,6 +3355,7 @@ window.__ModuleLoader__.load({
             }
           }
           const next = await postStoryboard("/prepare", { stage, input: source, meta,
+            ...(stage==="story"?{readableStory:intent==="read",preserve_story:intent==="profile"}:{}),
             selection: writer?.selection || defaultWriter, polish: stage === "prompts" && state.polish })
           if (!next?.body && !next?.markdown && !next?.shots?.length && !next?.assets && !next?.variants?.length && !next?.issues?.length) throw new Error(t("prepare.badResult"))
           patch({ result: next, bibleText: undefined, bibleConfirmed: false })
@@ -3215,7 +3382,10 @@ window.__ModuleLoader__.load({
               options(t("prepare.writer"), writer?.key || "", models.length ? models.map(item => [item.key, item.label]) : [["", selectionKey(defaultWriter) || t("ai.noModels")]], value => edit({ writer: value }))),
             h("div", { className: "fs-row" },
               h(Field, { label: t("prepare.import") }, h("input", { type: "file", accept: ".txt,.md,.markdown,.json", disabled: busy, onChange: importFile })),
-              latest?.body && h(Btn, { disabled: busy, onClick: () => edit({ input: latest.body, stage: "breakdown", world_defaults: projectWorld(project) }) }, t("prepare.useScript")),
+              latest?.body && h(Btn, { disabled: busy, onClick: () => edit({ input: JSON.stringify({title:latest.title,body:latest.body,
+                asset_bible:project.story_development?.bible?.asset_bible || latest.asset_bible,
+                visual_locks:latest.visual_locks,knownAssets:workbenchSeedFromProject(project).knownAssets,
+                bible:project.story_development?.bible},null,2), stage: "breakdown", world_defaults: projectWorld(project) }) }, t("prepare.useScript")),
               project && h(Btn, { disabled: busy, onClick: () => edit({ world_defaults: projectWorld(project) }) }, t("world.import")),
               projectShots?.length ? h(Btn, { disabled: busy, onClick: () => edit({ stage: "plan", world_defaults: projectWorld(project), input: JSON.stringify({ title: project.name,
                 shots: projectShots.map(planShotFrom), known: workbenchSeedFromProject(project).knownAssets }, null, 2) }) }, t("prepare.useShots")) : null),
@@ -3240,7 +3410,13 @@ window.__ModuleLoader__.load({
                   ? [...(state.compare || []), item.id] : state.compare.filter(id => id !== item.id) }) }), item.id)))),
             stage === "prompts" && h("label", { className: "fs-check" }, h("input", { type: "checkbox", checked: state.polish, disabled: busy,
               onChange: e => edit({ polish: e.target.checked }) }), t("prepare.polish")),
-            h("div", { className: "fs-row" }, h(Btn, { variant: "primary", onClick: run, disabled: busy || !input.trim() || (video && !modality) }, busy ? t("prepare.waiting") : t("prepare.run"))),
+            stage==="story" && h("div",{className:"fs-form-grid"},
+              h(Field,{label:t("ai.duration")},h("input",{className:"fs-input",disabled:busy,value:state.duration||"",placeholder:"60-90 秒",onChange:e=>edit({duration:e.target.value})})),
+              h(Field,{label:t("ai.writerRequirement")},h("input",{className:"fs-input",disabled:busy,value:state.requirement||"",onChange:e=>edit({requirement:e.target.value})}))),
+            h("div", { className: "fs-row" },
+              stage==="story" && h(Btn,{variant:"primary",disabled:busy||!input.trim(),onClick:()=>run("read")},t("prepare.readStory")),
+              stage==="story" && !result?.readable_story && h(Btn,{disabled:busy||!input.trim(),onClick:()=>run("profile")},t("prepare.profileOnly")),
+              h(Btn, { variant: stage==="story"?undefined:"primary", onClick: ()=>run(), disabled: busy || !input.trim() || (video && !modality) }, busy ? t("prepare.waiting") : t("prepare.run"))),
             error && h("p", { role: "alert", className: "fs-error" }, error))),
         reviewBible && h(BibleReview, { t, result, state, patch, save, submit: data => handoff("screenplay", data) }),
         result && h(Card, { title: reviewBible ? t("bible.original") : result.title || t("prepare.result") },
@@ -3249,7 +3425,8 @@ window.__ModuleLoader__.load({
             video && h(Badge, null, `${result.meta?.vendors?.join(" / ") || profile?.id} · ${result.meta?.modalities?.join(" / ") || modality}`),
             markdown && h(Btn, { onClick: () => save("md", markdown) }, t("workbench.exportMd")),
             h(Btn, { onClick: () => save("json", JSON.stringify(result, null, 2)) }, t("workbench.exportJson")),
-            !reviewBible && !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
+            result.readable_story && stage==="story" && !blocked && h(Btn,{variant:"primary",disabled:busy,onClick:()=>run("profile")},t("prepare.keepStory")),
+            !result.readable_story && !reviewBible && !blocked && nextStage && h(Btn, { variant: "primary", onClick: () => handoff(nextStage) }, `${t("prepare.next")} · ${t(`prepare.${nextStage}`)}`),
             !blocked && stage === "prompts" && h(Btn, { onClick: () => handoff("plan") }, t("prepare.replan"))),
           blocked && h("p", { className: "fs-warn" }, t("prepare.review")),
           ...(Array.isArray(result.variants) ? result.variants : []).filter(v => v.markdown).map(v => h(Btn, { key: `${v.vendor}-${v.modality}`,

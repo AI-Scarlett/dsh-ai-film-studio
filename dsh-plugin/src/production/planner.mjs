@@ -171,11 +171,17 @@ function numberUnits(value) {
   return units
 }
 
-function voice(line) {
+// Source-timed takes already have explicit in/out points. Reserve one shared
+// half-second handle for the voice and motion, not two rounded-up handles.
+export const OII_VOICE_PAD=0.5
+export function oiiSpeechSeconds(line){
+  return voice(line,true).measure(String(line.text || ''))
+}
+function voice(line,timed=false) {
   const slow=/小女孩|小男孩|儿童|童声|哭腔|哽咽|抽噎|颤抖|慢速|放慢|结巴/u.test(`${line.speaker} ${line.direction}`)
   const rate=slow ? 3 : 3.8
-  const bufferSec=1.5
-  const measure=text=>{
+  const bufferSec=timed?OII_VOICE_PAD:1.5
+  const spokenSeconds=text=>{
     let units=0, pauses=0, english=0
     for (const token of text.match(/\d+|[a-z]+(?:['’][a-z]+)*|…+|./giu) || []) {
       if (/^\d/u.test(token)) units+=numberUnits(token)
@@ -186,9 +192,10 @@ function voice(line) {
       else if (/[。！？!?]/u.test(token)) pauses+=0.2
     }
     // Short punctuation can fit within the ordinary breath allowance.
-    return Math.ceil(units/rate+english/(slow?2.2:2.8)+Math.max(0,pauses-0.5))
+    return units/rate+english/(slow?2.2:2.8)+Math.max(0,pauses-0.5)
   }
-  return {rate,bufferSec,measure}
+  const precision=timed?1000:1
+  return {rate,bufferSec,measure:text=>Math.ceil(spokenSeconds(text)*precision)/precision}
 }
 
 function splitSpeech(text,clock,max) {
@@ -238,6 +245,94 @@ function visualBeats(action,max,limit) {
   return beats.map(value=>value.replace(/[，；。\s]+$/u,''))
 }
 
+// Reserve each utterance before distributing spare time. If a camera move
+// cannot fit, never take time from another speaker to hide the conflict.
+function cutLengths(rows,span,allowed){
+  const maxMs=allowed.at(-1)*1000
+  const speech=rows.map(c=>Math.max(1,Math.round(c.clocks.spokenSec*1000)))
+  const needs=rows.map(({clocks:c},i)=>Math.max(speech[i],c.actionSec*1000,c.cameraSec*1000))
+  const sum=values=>values.reduce((n,x)=>n+x,0)
+  const min=sum(needs)<=span?needs:sum(speech)<=span?speech:rows.map(()=>1)
+  const ceiling=Math.max(maxMs,Math.ceil(span/rows.length),...min)
+  let room=span-sum(min),weight=sum(needs),capacity=rows.length*ceiling-sum(min)
+  const lengths=min.map((floor,i)=>{
+    capacity-=ceiling-floor
+    const extra=Math.max(room-capacity,Math.min(ceiling-floor,Math.round(room*needs[i]/weight)))
+    room-=extra;weight-=needs[i]
+    return floor+extra
+  })
+  // Use unused take handles inside the same source shot. Move a boundary
+  // only if both spoken/action floors fit and it saves a vendor increment.
+  if(sum(needs)<=span && span<=rows.length*maxMs){
+    const budgets=rows.map((c,i)=>allowed.find(n=>n>=c.durationSec && n*1000>=lengths[i])*1000)
+    for(const [i,c] of rows.entries()){
+      const shorter=allowed.findLast(n=>n>=c.durationSec && n*1000<budgets[i])
+      if(!shorter)continue
+      const excess=lengths[i]-shorter*1000
+      if(excess<=0 || shorter*1000<needs[i])continue
+      const neighbor=[i-1,i+1].find(j=>budgets[j]-lengths[j]>=excess)
+      if(neighbor==null)continue
+      lengths[i]-=excess;lengths[neighbor]+=excess;budgets[i]=shorter*1000
+    }
+  }
+  return lengths
+}
+
+// An OII cut owns a fixed interval; vendor padding belongs to the take only.
+// Allocate in integer milliseconds and commit only after validating every cut.
+function conformCuts(source,clips,allowed,issues){
+  const cuts=[]
+  let index=0,cursor=0
+  for(const shot of source.shots){
+    const start=Math.round(shot.startSec*1000),end=Math.round(shot.endSec*1000)
+    const rows=[]
+    while(index<clips.length && clips[index].sourceShotId===shot.id)rows.push(clips[index++])
+    if(!rows.length || !Number.isFinite(shot.startSec) || !Number.isFinite(shot.endSec) || start!==cursor || end-start<rows.length){
+      issues.push({code:'source_timecode',severity:'error',message:`${shot.id} 时码不连续、缺失或无法分配，未套用原片时间轴`})
+      return null
+    }
+    const lengths=cutLengths(rows,end-start,allowed)
+    for(const [i,c] of rows.entries()){
+      const next=cursor+lengths[i]
+      const editSec=(next-cursor)/1000
+      cuts.push([c,{startSec:cursor/1000,endSec:next/1000,editSec,durationSec:allowed.find(n=>n>=Math.max(editSec,c.durationSec)) || allowed.at(-1)}])
+      cursor=next
+    }
+  }
+  if(index!==clips.length){issues.push({code:'source_timecode',severity:'error',message:'存在无原镜时码的片段，未套用原片时间轴'});return null}
+  for(const [clip,timing] of cuts)Object.assign(clip,timing)
+  return cursor/1000
+}
+
+function episodicTiming(source,clips,allowed,issues,options){
+  const [min,max]=source.episodeRangeSec||[]
+  if(!source.episodes?.length || !min || min>max || source.oii)return
+  const links=new Map(source.events.map(e=>[e.id,e]))
+  for(const c of clips){
+    const e=links.get(c.eventIds[0]);c.episode=e?.episode;c.scriptScene=e?.scriptScene
+    if(e?.locationId && !c.refs.includes(e.locationId))c.refs.push(e.locationId)
+  }
+  for(const ep of source.episodes){
+    const group=clips.filter(c=>c.episode===ep.number)
+    let seconds=group.reduce((s,c)=>s+c.durationSec,0)
+    // Keep spoken text intact. Prefer time for observed action and reactions;
+    // never extend locked material or exceed a vendor's discrete take budget.
+    if(!source.intent?.locks?.shotDuration && !source.shots.length && !options.targetSec && !source.targetSec){
+      while(seconds<min){
+        const choice=group.map(c=>({c,next:allowed.find(n=>n>c.durationSec),weight:(c.durationSec-c.minSec)/(c.dialogue?1:2)}))
+          .filter(({c,next})=>next && seconds+next-c.durationSec<=max).sort((a,b)=>a.weight-b.weight)[0]
+        if(!choice)break
+        seconds+=choice.next-choice.c.durationSec;choice.c.durationSec=choice.next
+      }
+    }
+    ep.plannedSec=seconds
+    if(seconds<min || seconds>max)issues.push({severity:'warning',code:'episode_duration',message:`第${ep.number}集预排${seconds}秒，要求${min}–${max}秒；需复核拆镜和节奏。`})
+  }
+  let cursor=0
+  for(const c of clips){c.startSec=cursor;cursor+=c.durationSec;c.endSec=cursor}
+  return cursor
+}
+
 export function planClips(source,master,options={}) {
   const profile=capabilityFor(options.vendor || 'minimax-h3@api')
   const issues=[], clips=[]
@@ -264,7 +359,7 @@ export function planClips(source,master,options={}) {
       const line=byId.get(id)
       if (!line || used.has(id) || !line.text) {issue('error',`${shot.id} 对白 ${id} 缺失或重复`);continue}
       used.add(id)
-      const clock=voice(line)
+      const clock=voice(line,source.oii)
       for (const dialogue of splitSpeech(line.text,clock,max)) speeches.push({line,clock,dialogue})
     }
     const beats=visualBeats(shot.action,max,profile.max_actions || 1)
@@ -288,15 +383,17 @@ export function planClips(source,master,options={}) {
       clips.push({id,masterId:shot.id,sourceShotId:shot.sourceShotId,eventIds:[...shot.eventIds],dialogueIds:line?[line.id]:[],refs:[...list(shot.refs)],
         ...(shot.parts?{camera:shot.camera || '',sfx:index===0?shot.sfx:undefined,music:shot.music}:{}),
         title:shot.title,act:shot.act,dialogue,speaker,mode,action,modality,vendor:profile.id,audioMode,durationSec,startSec:totalSec,endSec:totalSec+durationSec,minSec,
-        clocks:{speechSec,actionSec,cameraSec,bufferSec,rate:clock?.rate || 0}})
+        clocks:{speechSec,actionSec,cameraSec,bufferSec,rate:clock?.rate || 0,...(source.oii?{spokenSec:speechSec}:{})}})
       totalSec+=durationSec
     }
   }
   for (const id of byId.keys()) if (!used.has(id)) issue('error',`原始对白 ${id} 未分配`)
   if (!clips.length) issue('error','没有可规划的导演镜头')
+  if(source.oii && clips.length)totalSec=conformCuts(source,clips,allowed,issues) ?? totalSec
+  totalSec=episodicTiming(source,clips,allowed,issues,options)??totalSec
   const target=Number(options.targetSec || source.targetSec)
   const strict=options.lockedDuration || options.strictDuration || ['timed','strict_time'].includes(options.mode)
   if (target>0 && (totalSec>target || (strict && totalSec!==target))) issues.push({severity:strict?'error':'warning',code:'target_duration',message:`预计总时长 ${totalSec} 秒，目标 ${target} 秒；请调整预算或审核改编，不自动删改对白`})
   if (strict && !(target>0)) issue('error','严格控时需要有效的目标总时长')
-  return {clips,totalSec,issues}
+  return {clips,totalSec,generationSec:clips.reduce((n,c)=>n+c.durationSec,0),issues}
 }

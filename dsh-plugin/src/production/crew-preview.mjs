@@ -10,7 +10,8 @@ import {describeLock,safeLock} from './spatial-fields.mjs'
 import {opticsSlate,opticsErrors} from './optics.mjs'
 import {spatialFindings} from '../crew/spatial.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
-import {checkPromptLimit} from '../storyboard/prompt-dialect.mjs'
+import {checkPromptLimit,promptLimitIssues} from '../storyboard/prompt-dialect.mjs'
+import {matchesReview} from '../crew/review-evidence.mjs'
 import {lintPromptPackSegment} from '../exporters/final-prompt.mjs'
 import {isDeepStrictEqual} from 'node:util'
 
@@ -221,7 +222,7 @@ function validateFinal(c,text,source,options) {
     if(r.prompt_name && !visual.slice(offset).trimStart().replace(/^<Subject \d+>\s*/u,'').startsWith(r.prompt_name))errors.push(`素材身份与引用不符：${r.name}`)
   }
   const scoped={...source,events:[],targetSec:null,dialogues:c.dialogueIds.map(id=>({id,text:c.dialogue,speaker:c.speaker}))}
-  const review=auditDelivery(scoped,[{...c,prompt:text,eventIds:[],startSec:0,endSec:c.durationSec}],{vendor:options.vendor})
+  const review=auditDelivery(scoped,[{...c,prompt:text,eventIds:[],startSec:0,endSec:c.editSec ?? c.durationSec}],{vendor:options.vendor})
   return unique([...errors,...review.issues.filter(i=>i.severity==='error').map(i=>i.message)])
 }
 
@@ -231,10 +232,7 @@ function checkReview(c,review,previous,allowUnreviewed,add){
     add(id,'缺少12终审交付，待审，不代表人工批准','review_pending',allowUnreviewed?'warning':'error','12')
     return 'pending'
   }
-  const mark=clean(review.prompt_fingerprint || review.prompt_hash || review.fingerprint)
-  const quote=typeof review.prompt_quote==='string'?review.prompt_quote.trim():''
-  const actual=review.final_prompt || review.compiled_prompt
-  const linked=c.sourceKind==='crew' && Boolean(c.prompt) && (mark ? mark===c.fingerprint : actual ? actual===c.prompt : quote.length>=8 && c.prompt.includes(quote))
+  const linked=c.sourceKind==='crew' && matchesReview(review,c.prompt,c.fingerprint)
   const compared=list(review.context_compared).map(s=>clean(s?.shot_id || s?.id || s))
   const failed=review.verdict!=='APPROVED' || list(review.issues).some(i=>['A','B','blocker','error'].includes(i?.severity)) || list(review.rework_tasks).some(t=>t?.status!=='RESOLVED')
   if(!linked)add(id,'12号核对依据不是本次最终正文或缺少正文指纹/原句','review_evidence','error','12')
@@ -249,6 +247,15 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
   const add=(clipId,message,code='missing_delivery',severity='error',responsible_agent='')=>issues.push({severity,code,clipId,message,responsible_agent})
   const index=indexAuto(records,add,opts), {assets,actors}=autoAssets(index,source,add)
   const visualPlan=new Map(list(plannedAssets).filter(a=>a?.id).map(a=>[a.id,a]))
+  const owners=new Map()
+  for(const [collection,role] of [['characters','07'],['scenes','08'],['props','09']]){
+    for(const asset of list(source[collection]))if(asset?.id)owners.set(asset.id,role)
+  }
+  for(const actor of actors.keys())owners.set(actor,'07')
+  for(const [id,asset] of visualPlan){
+    const role=({character:'07',scene:'08',prop:'09'})[asset.kind]
+    if(role && !asset.parentId && !owners.has(id))owners.set(id,role)
+  }
   const planned=new Map(list(plannedClips).filter(c=>c?.id).map(c=>[c.id,c]))
   const fields={'04':'shots','05':'shot_camera_specs','06':'shot_performances','10':'image_tasks','11':'shots','12':'reviews'}
   const grouped=Object.fromEntries(Object.entries(fields).map(([id,key])=>[id,index.group(id,key)]))
@@ -293,7 +300,15 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     const modality=options.modality || plannedClip.modality || opts.modality
     if(modality!=='t2v' && (!slots.length || slots.includes('')))err('10号挂图为空或有空槽位','reference_gap','10')
     if(modality!=='t2v' && slots.length && !isDeepStrictEqual(slots,proposedRefs))err('11号引用与10号槽位不一致，预览保留10号顺序','reference_gap','11')
-    const refIds=modality==='t2v'?[]:slots.filter(Boolean)
+    const refIds=modality==='t2v'?[]:unique(slots)
+    if(modality!=='t2v' && refIds.length!==slots.filter(Boolean).length)err('10号挂图槽位重复，预览仅保留首次引用，须核对槽位序号','reference_duplicate','10')
+    const missing=new Set()
+    const missingRef=assetId=>{
+      if(missing.has(assetId))return
+      missing.add(assetId)
+      const role=owners.get(assetId) || '10'
+      err(`未找到视觉资产 ${assetId}，请${role}号核对${role==='10'?'槽位及衍生图':'主资产交付'}`,'reference_missing',role)
+    }
     const bindings=[]
     for(const assetId of refIds){
       const registered=assets.get(assetId)
@@ -307,7 +322,15 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
         assets.set(assetId,{id:assetId,kind:variant.kind,name:clean(variant.name) || assetId,parentId:variant.parentId,componentIds:list(variant.componentIds),usage:'required',prompt,prompt_en,clipIds:[id],evidence:task?.prompt?'10':'plan'})
       }
       const asset=assets.get(assetId)
-      if(!asset){err(`未找到视觉资产 ${assetId || '空槽位'}`,'reference_missing','10');continue}
+      if(!asset){missingRef(assetId);continue}
+      // A layout or variant cannot supply an absent master by mentioning its ID.
+      const dependencies=new Set(unique([asset.parentId,...list(asset.componentIds)]))
+      for(const dep of dependencies){
+        const item=assets.get(dep) || visualPlan.get(dep)
+        if(!assets.has(dep) && (owners.has(dep) || !item))missingRef(dep)
+        if(item?.parentId)dependencies.add(item.parentId)
+        for(const component of list(item?.componentIds))dependencies.add(component)
+      }
       bindings.push({id:assetId,kind:asset.kind,name:asset.name,parentId:asset.parentId,componentIds:asset.componentIds})
     }
     const act=performances.find(p=>p.character_id===original?.characterId || (speaker && resolve(p.character_id)===speaker)) || (!original?.characterId && mode!=='voice_over' && performances.length===1?performances[0]:null)
@@ -324,14 +347,25 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     const clip={id,masterId,sourceShotId:plannedClip.sourceShotId || '',eventIds,dialogueIds,dialogue,speaker,mode,action,audio,bindings,durationSec,startSec:totalSec,endSec:totalSec+durationSec,
       title:plannedClip.title || safeText(dir.narrative_purpose || dir.action) || id,minSec:plannedClip.minSec,visualState:list(plannedClip.visualState),modality,vendor:opts.vendor,evidence,
       review:review || null,performances,images,sourceKind:beats.length?'crew':'plan_fallback',startState:dir.start_state || null,endState:dir.end_state || null}
-    totalSec+=durationSec
+    if(plannedClip.editSec!=null){
+      const {editSec,startSec,endSec,clocks}=plannedClip
+      Object.assign(clip,{editSec,startSec,endSec,clocks})
+      Object.assign(audio,{startSec,endSec})
+    }
+    totalSec=clip.endSec
     if(!masters.has(masterId))masters.set(masterId,{id:masterId,eventIds:[],action:''})
     const master=masters.get(masterId);master.eventIds=unique([...master.eventIds,...eventIds]);master.action=unique([master.action,safeText(dir.action || action)]).join('；')
     try {
       clip.spatial=makeSpatial(dir,cam,v,performances,images,plannedClip,resolve,err)
       if(['ref_video','multi_ref'].includes(modality)) {
         const bound=new Set(bindings.flatMap(b=>[b.id,b.parentId,...list(b.componentIds)]))
-        for(const ref of list(clip.spatial.lock?.reference_ids))if(!bound.has(clean(ref)))err(`缺导演指定参考 ${ref}`,'reference_missing','10')
+        for(const ref of unique(names(clip.spatial.lock?.reference_ids))){
+          if(bound.has(ref) || missing.has(ref))continue
+          const positions=list(clip.spatial.lock.positions).filter(p=>clean(p.character_id)===ref)
+          if(positions.length===1 && positions[0].screen_side==='offscreen'){
+            err(`导演将 ${ref} 同时标为画外和必挂参考，须核对空间锁与挂图要求`,'reference_scope','04')
+          }else err(`缺导演指定参考 ${ref}`,'reference_missing','10')
+        }
       }
       clip.shotIR={director:dir,camera:cam,video:v}
       const {issues:extra,...compiled}=renderClip(source,clip,{...opts,modality})
@@ -353,10 +387,18 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     clip.spatial={...clip.spatial,review:`${Object.values(evidence).flat().map(t=>t.version).join(' / ')}；12号：${clip.reviewState}，非人工审批`}
     tracks.push(audio);clips.push(clip)
   }
+  const profile=capabilityFor(opts.vendor)
+  if(profile){
+    for(let i=issues.length-1;i>=0;i--){
+      const item=issues[i]
+      if(item.code==='prompt_limit_unverified' || (item.code==='format' && item.severity==='warning' && item.message==='计数器或上限未确认，请在目标模型中核对长度'))issues.splice(i,1)
+    }
+    issues.push(...promptLimitIssues(clips,profile))
+  }
   const audit=auditDelivery(source,clips,{...opts,planOnly:false});issues.push(...audit.issues)
   for(const c of clips)c.draftState=issues.some(i=>i.clipId===c.id && i.severity==='error')?'blocked':c.reviewState==='model_reviewed'?'draft':'pending'
   const voices=[...actors.values()].map(([{value:v}])=>({id:v.character_id,name:v.name,timbre:usable(v.voice_profile?.timbre),accent:usable(v.voice_profile?.accent),rate:usable(v.voice_profile?.speaking_rate)}))
-  const result={mode:'auto',source,master:[...masters.values()],clips,assets:[...assets.values()],issues,options:opts,execution:index.execution,roleEvidence:index.evidence,changes:[],musicTimeline:list(musicTimeline),totalSec,tracks,voices,coverage:audit.coverage,
+  const result={mode:'auto',source,master:[...masters.values()],clips,assets:[...assets.values()],issues,options:opts,execution:index.execution,roleEvidence:index.evidence,changes:[],musicTimeline:list(musicTimeline),totalSec:audit.totalSec,generationSec:audit.generationSec,tracks,voices,coverage:audit.coverage,
     revision:contentHash([index.evidence,clips.map(c=>[c.id,c.fingerprint])]),status:issues.some(i=>i.severity==='error')?'blocked':'draft',approved:false}
   result.markdown=planMarkdown(result)
   const back=parsePack(result.markdown)

@@ -562,9 +562,7 @@ ${knownEntitiesBlock(normalizeKnownAssets(known), axes.worldDefaults)}
 
 以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。中文 prompt、英文 prompt_en 同步覆盖关键视觉特征。
 `
-  return {
-    system: `${buildAssetSystem(rules, meta, learned)}\n\n【阶段生产约束】${PRODUCTION_CONSTRAINTS}`,
-    prompt: `【阶段生产约束】只核对本阶段服装、材质和环境；发现候选问题标注 evidence 和待确认，不要无依据改事实。\n${worldBrief ? `项目世界观与视觉基准：${worldBrief}\n` : ""}资产必须匹配人物档案与场景天气；拿不准的服装/状态不要补造，应在备注里标待确认。
+  const evidence = `【阶段生产约束】只核对本阶段服装、材质和环境；发现候选问题标注 evidence 和待确认，不要无依据改事实。\n${worldBrief ? `项目世界观与视觉基准：${worldBrief}\n` : ""}资产必须匹配人物档案与场景天气；拿不准的服装/状态不要补造，应在备注里标待确认。
 【任务】从下面的剧本片段中抽取本段需要的视觉资产，并写出可直接用于生图的设定提示词。
 ${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置检查候选】\n${JSON.stringify(meta.production_findings)}\n不可静默删除候选中涉及的事实；证据不足则保留待确认，不要擅自编造修复。\n` : ""}
 
@@ -574,7 +572,11 @@ ${worldBrief ? `\n【项目世界观与角色默认设定】\n${worldBrief}\n` :
 ${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
 ${languageBrief ? `【题材/画面风格基线】\n${languageBrief}\n` : ''}
 【本段剧本 · ${scene.title}】
-${scene.text}
+${scene.text}`
+  return {
+    system: `${buildAssetSystem(rules, meta, learned)}\n\n【阶段生产约束】${PRODUCTION_CONSTRAINTS}`,
+    evidence,
+    prompt: `${evidence}
 
 【抽取与写法要求】
 1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，views 只写 ["front","side","back"]，不带剧情道具，必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中只基于档案描述个人特征（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
@@ -630,22 +632,31 @@ const frameTemplate = JSON.stringify({
 const soundTemplate = `"voice_profile":{"timbre":"具体音色；无对白留空","tone":"说话语气；无对白留空","speaking_rate":"normal"},
       "music":""`
 
+// Never carry compiled vendor text, historical versions or media into a new batch.
+export function shotHandoff(shot) {
+  if (!shot) return ''
+  const {shot_id,id,scene_id,timeline_id,action,end_state,prop_counts,transition}=shot
+  return `【上批末镜，只读数据】${JSON.stringify({shot_id:shot_id??id,scene_id,timeline_id,action,end_state,prop_counts,transition})}\n同一连续动作核对手部、持物、站位与数量；换场、闪回及独立起幅以本镜原文与时点锁为准，不默认继承。\n`
+}
+
 /** Shot stage prompt: one scene to a vendor-neutral Shot IR. */
-export function buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots, crewBrief = '', languageBrief = '' }) {
+export function buildShotsPrompt({ rules, meta, learned, scene, assets, maxShots, crewBrief = '', languageBrief = '', previous }) {
   const axes = resolveAxes(rules, meta)
   const timelineNote = 'IR只含顺序动作，不输出多厂商/多模态提示词；编译器按厂商能力处理时间轴。'
-  return {
-    system: buildSystem(rules, meta, learned),
-    prompt: `【全流程生产硬约束】规则引擎会在本阶段检查状态一致性；只根据可见证据写内容，不新增事实。\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 4000)}\n` : ""}【任务】把下面的剧本片段拆成分镜。模型只写镜头中间表示：动作过程、起止状态、资产 ID；不要一次写完整多厂商提示词。
+  const evidence = `【全流程生产硬约束】规则引擎会在本阶段检查状态一致性；只根据可见证据写内容，不新增事实。\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 4000)}\n` : ""}【任务】把下面的剧本片段拆成分镜。模型只写镜头中间表示：动作过程、起止状态、资产 ID；不要一次写完整多厂商提示词。
 
-【本段剧本 · ${scene.title}】
+${shotHandoff(previous)}【本段剧本 · ${scene.title}】
 ${scene.text}
 
 【可用资产（refs 只能填这些 id）】
 ${assetBlock(assets, axes.worldDefaults)}
 
 ${crewBrief ? `【上游剧组交付（只读，必须遵循）】\n${crewBrief}\n` : ''}
-${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
+${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}`
+  return {
+    system: buildSystem(rules, meta, learned),
+    evidence,
+    prompt: `${evidence}
 【分镜要求】
 1. 时长：每镜 duration_sec 必须是 ${axes.budget.min}~${axes.budget.max} 之间的整数秒${axes.budget.allowed_durations?.length ? `，且只能取所选厂商允许的 ${axes.budget.allowed_durations.join("/")} 秒之一` : ""}（禁止出现小数点）；动作上限 ${axes.budget.maxActions} 个；台词原文保留在 dialogue。动作超载时拆成连续短镜。
 2. 镜头数：本段最多 ${maxShots} 镜，按叙事顺序，不要遗漏剧情转折。
@@ -777,22 +788,24 @@ function planBlock(plan) {
  * Planned-shot prompt: the breakdown already fixed the shot list, so the model
  * only fills shot-level IR fields and refs; vendor prompts are compiler output.
  */
-export function buildPlannedShotsPrompt({ rules, meta, learned, assets, plan, crewBrief = '', languageBrief = '' }) {
+export function buildPlannedShotsPrompt({ rules, meta, learned, assets, plan, crewBrief = '', languageBrief = '', previous }) {
   const axes = resolveAxes(rules, meta)
   const indexes = plan.map((_, index) => index + 1).join('、')
-  return {
-    system: buildSystem(rules, meta, learned, "executor"),
-    prompt: `【全流程生产硬约束】规则引擎会在本阶段检查状态一致性；只根据锁定镜头中间表示编译，不增删事实。\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 4000)}\n` : ""}【任务】下面的镜头清单已经由剧本拆解固定，不要增删镜头、不要改动顺序。你只负责为每一镜补全Shot IR字段与refs；厂商提示词由编译器生成。
+  const evidence = `【全流程生产硬约束】规则引擎会在本阶段检查状态一致性；只根据锁定镜头中间表示编译，不增删事实。\n${Array.isArray(meta.production_findings) && meta.production_findings.length ? `【前置候选】${JSON.stringify(meta.production_findings).slice(0, 4000)}\n` : ""}【任务】下面的镜头清单已经由剧本拆解固定，不要增删镜头、不要改动顺序。你只负责为每一镜补全Shot IR字段与refs；厂商提示词由编译器生成。
 
 【可用资产（refs 只能填这些 id）】
 ${assetBlock(assets, axes.worldDefaults)}
 
-【固定镜头清单（顺序、数量、运镜、动作、台词、时长均不可更改）】
+${shotHandoff(previous)}【固定镜头清单（顺序、数量、运镜、动作、台词、时长均不可更改）】
 ${planBlock(plan)}
 
 本阶段仅交付Shot IR和资产refs。目标厂商slot仅供后处理编译，不要输出prompts、prompt或厂商成品提示词。
 ${crewBrief ? `【上游剧组交付（只读，必须遵循；不能改清单字段）】\n${crewBrief}\n` : ''}
-${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}
+${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ''}`
+  return {
+    system: buildSystem(rules, meta, learned, "executor"),
+    evidence,
+    prompt: `${evidence}
 【写作要求】
 1. 必须输出 ${plan.length} 个 shot 对象，index 依次为 ${indexes}，与清单一一对应且顺序一致；不得合并、拆分或新增镜头。
 2. camera、action、dialogue、duration_sec、time_range、connect_prev 已由拆解固定，原样保留，不要改写、不要补写；dialogue 即使静音模式也不得清空。只输出 index 对齐、refs、intent 与Shot IR字段，禁止输出 prompts、prompt 或 negative_prompt。

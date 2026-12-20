@@ -6,11 +6,15 @@
  * status PARSE_ERROR so the UI can show what the model actually said instead of
  * losing the work.
  */
-import { sourceKey, dependencies, currentRoles, autoDraftReadiness, scopedProject, batchScope, coverageIssues, shotLists, shotId, reviewFields, digest, performanceTargets } from "./workflow.mjs"
+import { sourceKey, dependencies, currentRoles, autoDraftReadiness, scopedProject, batchScope, coverageIssues, shotLists, shotId, reviewFields, digest, performanceTargets, visualRoster, missingVisuals } from "./workflow.mjs"
 import { createHash, randomUUID } from "node:crypto"
 import { spatialFindings } from './spatial.mjs'
 import {runSceneBatches} from '../production/schedule.mjs'
 import { unwrapDelivery,mergeSceneDraft } from './judgement.mjs'
+import {writerBrief,writerIssues,bindWriterFacts,writerHandoff} from './writer-contract.mjs'
+import {matchesReview} from './review-evidence.mjs'
+import {reviewCrewBatch,reviewWriterAssembly} from './semantic-review.mjs'
+import {resolvePropConflicts} from './prop-conflict.mjs'
 import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
 import { normalizeSelection } from "../ai.mjs"
 import { parseDurationInteger } from "../storyboard/timing.mjs"
@@ -126,8 +130,7 @@ function reviewReusable(review,segment,prevId){
   const compared=review?.context_compared || [],text=segment?.compiled_prompt
   if(!text || review?.verdict!=='APPROVED' || !Array.isArray(compared) || !compared.includes(shotId(review)) || prevId && !compared.includes(prevId))return false
   if(review.issues?.some(t=>['A','B','blocker','error'].includes(t?.severity)) || review.rework_tasks?.some(t=>t?.status!=='RESOLVED'))return false
-  if(review.prompt_fingerprint)return review.prompt_fingerprint===segment.prompt_fingerprint
-  return review.final_prompt===text || review.compiled_prompt===text || typeof review.prompt_quote==='string' && review.prompt_quote.trim().length>=8 && text.includes(review.prompt_quote.trim())
+  return matchesReview(review,text,segment.prompt_fingerprint)
 }
 
 function mergeBatchData(merged, part, key, targetIds = null) {
@@ -346,14 +349,14 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   // cache hit, input rejection or skipped review creates no synthetic calls.
   const observed=async(kind,args,batch,attempt=1,shot_ids=[])=>{
     signal?.throwIfAborted()
-    const method=kind==='generation'?'complete':'completeJson'
+    const method=kind==='generation' || !bridge.completeJson?'complete':'completeJson'
     if (typeof bridge[method]!=='function') throw new LlmBridgeError('岗位模型接口不可用','LLM_UNAVAILABLE')
     const event={kind,batch,attempt,shot_ids,input_hash:digest([args.system,args.prompt]),started_at:new Date().toISOString()}
     const start=Date.now()
     try {
       const raw=await bridge[method]({...args,role_id:role.id,retries:attempt-1})
       event.output_hash=digest(raw)
-      let result=raw
+      let result=method==='complete' && kind==='audit' ? parseJsonLoose(raw) : raw
       if (kind==='generation') {
         try { result={raw,data:autoDraft?parseAutoDelivery(raw,role):parseJsonLoose(raw)} }
         catch(error) {error.rawOutput=raw;throw error}
@@ -385,6 +388,21 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if (target && (!reviewFields(prior.data).includes(target) || locked.includes(target))) throw new LlmBridgeError("修订目标不可写","FIELD_LOCKED")
   const targetRow = target ? prior.data[target.split(".")[0]]?.[target.split(".")[1]] : null
   const castRun=autoDraft && role.id==='06'
+  const writerRun=autoDraft && role.id==='01'
+  const sceneRepair=writerRun && prior?.source_key===key && !writerIssues(project,prior.data).length
+  const writerInput=writerRun?'\n'+writerBrief(project):''
+  let writerDraft=null,repairIds=new Set()
+  let writerTargets=null,writerParts=[],writerOffset=0
+  const writingEvents=writerRun && project.writer_source && !project.writer_source.oii
+  // Validate a partial screenplay against precisely the prefix already delivered.
+  const writerPrefix=count=>{
+    const src=project.writer_source
+    if(!writingEvents)return {...project,writer_source:{...src,shots:src.shots.slice(0,count)}}
+    const events=src.events.slice(0,count),ids=new Set(events.map(row=>row.id))
+    return {...project,writer_source:{...src,events,dialogues:src.dialogues.filter(d=>ids.has(d.eventId))}}
+  }
+  const visualRun=autoDraft && role.id==='07'
+  let correction=''
   if ((formal || autoDraft) && shotLists[role.id] && !scoped.shots.length) throw new LlmBridgeError("须先完成镜头拆解","CONTEXT_BLOCKED",{missing:['shots'],responsible_agent:'00'})
   if (role.id !== "04" && shotLists[role.id] && outputs["04"]?.data?.shots?.length) {
     const directors=new Map(outputs['04'].data.shots.map(row=>[shotId(row),row]))
@@ -405,6 +423,23 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const promptFor = (batch,attempt) => {
     const scope = batchScope(scoped,permitted,batch)
     scope.project={...scope.project,crew_batch:{role_id:role.id,shot_ids:batch.map(shotId),attempt}}
+    // The automatic OII screenplay is an expanded duplicate of writer_source.
+    // Scope only that generated view; never filter a free-form user screenplay.
+    if(writerTargets && scope.project.auto_draft && project.writer_source.oii){
+      const rows=project.writer_source.shots
+      const batchRows=rows.filter(r=>writerTargets.includes(r.id))
+      if(batchRows.every(r=>r.action)){
+        const body=batchRows.map(r=>`${r.id} ${r.oii?.scene || ''} ${r.action}`).join('\n')
+        const latest=scope.project.screenplays?.at(-1)
+        scope.project.screenplays=[{...latest,body}]
+      }
+    }
+    if(writerTargets && writingEvents){
+      const rows=project.writer_source.events.filter(r=>writerTargets.includes(r.id))
+      const body=rows.map(r=>[r.id,r.scriptScene,r.text].filter(Boolean).join(' ')).join('\n')
+      scope.project.screenplays=[{...project.screenplays?.at(-1),body}]
+      if(Array.isArray(scope.project.beats))scope.project.beats=scope.project.beats.filter(b=>writerTargets.includes(b.event_id||b.beat_id))
+    }
     const prev=scope.project.previous_shot
     if(prev && role.id==='04') {
       // Continuation must use the last actual delivery, not the stale input
@@ -436,7 +471,18 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       return {shot_id:shotId(shot),deliver:pendingCast(shot,mergedData),visible,offscreen,unresolved,speaker,voiceOnly}
     }):null
     const roster=castRun?`\n【逐镜交付名单】只给 deliver 中每个 ID 各写一条 shot_performances，不合并、不漏人。名单以此为准，挂图和空间参照不代表入画；未定位置禁止猜成画外。画外声源只写声音与时间，不设计可见口型或动作。画内声源与画外位置冲突请记录，不得删除发言人。空镜 deliver 为空交一条 character_id 为空的场面记录。每条完整给出起止姿态和微时间轴。\n${JSON.stringify(manifest)}`:''
-    const full = prompt+repair+"\n上游规则候选，须结合证据复核："+JSON.stringify(findings)+roster
+    const anchors=sceneRepair?(prior.data.scene_blocks || []).map(b=>[b.scene_block_id,(b.action_and_dialogue || []).filter(a=>a.type==='dialogue').map(a=>[a.speaker,a.line])]):[]
+    const contract=sceneRepair?`\n原场号和发言顺序锁定，片号不是场号。只交受影响的完整原场。返工意见不得重排、增删或改写对白和说话人，只调整动作及反应时机。无法兼容请列 unresolved_issues。${JSON.stringify(anchors)}`:
+      visualRun?`\n登记角色名单（每次均须完整交付，每个 ID 一份 character_visual_assets）：${JSON.stringify(visualRoster(project))}`:''
+    const batchBrief=writerTargets?`\n【本批编剧交付范围】本批只交 ${writerTargets.join('、')}，按原序；勿复写其他块。${writingEvents?"本批可合并同场连续事件，每块 event_ids 必须按原序覆盖，scene_block_id 取本块首个事件编号。":""}上批末尾及道具状态：${JSON.stringify(writerHandoff(writerParts,project.writer_source.props))}\nedge为已交付动作，registered只是最近登记状态；以时间较晚的动作交接为准，空表不代表复位。已收纳的物件再出现要有取出依据，不能默认仍在手中。`:''
+    const facts=writerTargets?'\n'+writerBrief(project,writerTargets):writerInput
+    let carry=''
+    if(autoDraft && prev && batch[0]?.scene_id && batch[0].scene_id===prev.scene_id && ['05','06','11'].includes(role.id)){
+      const fields={'05':['shot_size','focus_target','camera_motion'],'06':['character_id','end_pose'],'11':['action_sequence']}[role.id]
+      const rows=(mergedData?.[rowKey] || []).filter(r=>shotId(r)===shotId(prev)).map(r=>Object.fromEntries(fields.map(k=>[k,k==='action_sequence'?r[k]?.落点:r[k]])))
+      if(rows.length)carry=`\n【同场已交前镜末态，只读】${shotId(prev)} ${JSON.stringify(rows)}`
+    }
+    const full = prompt+repair+"\n上游规则候选，须结合证据复核："+JSON.stringify(findings)+roster+facts+contract+batchBrief+carry+correction
     if (Buffer.byteLength(full) > 160000) throw new LlmBridgeError("上下文超限，请拆分场次或缩短输入，未截断锁定内容","CONTEXT_BLOCKED")
     return full
   }
@@ -453,6 +499,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const finalDigest=role.id==='12'?digest(project.final_segments):null
   const completeRows=new Set(Array.isArray(prior?.data?.[rowKey])?prior.data[rowKey].map(shotId):[])
   const canCompare=!forceRegenerate && autoDraft && batchInfo && role.id!=='04' && prior?.auto_draft && prior.mode==='draft' && !prior.scope_partial && prior.source_key===key && prior.generation_status==='completed' &&
+    (bridge.stageReview!==true || prior.stage_reviewed===true) &&
     (!prior.project_id || prior.project_id===projectId) && !prior.human_decision && !prior.parse_error && !prior.data?.partial_delivery &&
     !['ARCHIVED','PARSE_ERROR','REJECTED','LOCKED','APPROVED'].includes(prior.status) && prior.audit_status!=='blocked' &&
     completeRows.size===allInputItems.length && allInputItems.every(s=>completeRows.has(shotId(s))) &&
@@ -488,7 +535,8 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if(partialScope && prior && !mergePrior)throw new LlmBridgeError('局部补跑无法与已有版本安全合并：请核对来源、依赖和版本后重排','SCOPED_SOURCE_MISMATCH',{responsible_agent:role.id,missing:inputIds})
   if(!batchInfo && !formal && prior && hasEntityScope(context_scope))throw new LlmBridgeError('非镜头类岗位不能以局部结果覆盖已有交付','SCOPED_SOURCE_MISMATCH')
   if(mergePrior && rowKey==='reviews' && prior.final_digest!==finalDigest && !canCompare)throw new LlmBridgeError('最终正文已变，不能沿用未重审镜头的旧复审结果','SCOPED_SOURCE_MISMATCH')
-  const batchFingerprint = digest({ schema:autoDraft?8:6,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
+  const batchFingerprint = digest({ schema:autoDraft?11:6,stageReview:bridge.stageReview===true,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
+    ...(writerRun?{writerInput,limits:limits(project)}:{}),
     previous_version:prior?.version ?? 0,request,finalDigest,batches:batches.map(rows=>rows.map(shotId)),targets:digest(items),
     upstream_data:digest(Object.entries(permitted).map(([id,out])=>[id,out.data])) })
   const checkpoint = batchInfo ? store.loadCheckpoint?.(projectId, role.id, batchFingerprint) : null
@@ -518,10 +566,10 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     signal?.throwIfAborted()
     const ids=batch.map(shotId)
     const feedback=errorsByShot.filter(x=>x.attempt===attempt-1 && ids.includes(x.shot_id)).slice(0,8)
-    const retry=attempt>1?`\n【本批修复 第${attempt-1}次】仅返回这些目标镜头；已完成的镜头禁止重复。不写额外解释，JSON必须闭合。${feedback.length ? '缺项：'+JSON.stringify(feedback).slice(0,1200) : ''}`:''
-    let part
+    const retry=attempt>1 && batchInfo?`\n【本批修复 第${attempt-1}次】仅返回这些目标镜头；已完成的镜头禁止重复。不写额外解释，JSON必须闭合。${feedback.length ? '缺项：'+JSON.stringify(feedback).slice(0,1200) : ''}`:''
+    let part,prompt,stageReview
     try {
-      const prompt=promptFor(targetRow?.shot_id ? scoped.shots.filter(row=>shotId(row)===shotId(targetRow)) : batch,attempt)+retry+(batchInfo?'\n本批目标镜头：'+ids.join('、'):'')
+      prompt=promptFor(targetRow?.shot_id ? scoped.shots.filter(row=>shotId(row)===shotId(targetRow)) : batch,attempt)+retry+(batchInfo?'\n本批目标镜头：'+ids.join('、'):'')
       const label=`虚拟剧组 ${role.id} ${role.name}`+(batches.length>1?` · ${number}/${batches.length}`:'')+(retry?` · 仅补 ${ids.join('、') || '当前岗位'}`:'')
       const units=castRun?batch.reduce((sum,row)=>sum+Math.max(1,pendingCast(row,mergedData).length),0):batch.length
       const outputBudget=limits(project).tokens
@@ -552,9 +600,76 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       compactRetry=true
       return submit(batch,number,attempt+1)
     }
+    // Review only the current generation, before merging inherited/locked
+    // rows or persisting a checkpoint. The downstream audit still runs.
+    if(bridge.stageReview===true || typeof bridge.completeJson==='function'){
+      let round=0
+      const reviewBridge={stageReview:bridge.stageReview,completeJson:args=>observed('audit',args,number,++round,ids)}
+      // Reuse the scoped evidence and handoffs, omit fixed generation
+      // instructions already covered by the reviewer's own role contract.
+      const reviewSource=autoDraft?prompt.split('\n').filter(line=>!/^【(?:联合读稿|独立复核|空间锁字段|目标)】|^即使资料不全也不得/u.test(line)).join('\n'):prompt
+      const reviewed=await reviewCrewBatch({bridge:reviewBridge,selection,signal,role,projectId,source:reviewSource,script:outputs['01']?.data,
+        draft:part.data,batch,target,autoDraft,formal,checkShot:draftShotIssues})
+      part.data=reviewed.draft
+      if(reviewed.report.checked)stageReview=reviewed.report
+    }
+    const receipt={batch:number,attempt,shot_ids:ids,raw:String(part.raw),...(stageReview?{stage_review:stageReview}:{})}
     if(!batchInfo){
-      rawBatches.push({batch:number,attempt,shot_ids:ids,raw})
-      mergedData=part.data
+      rawBatches.push(receipt)
+      try {
+        const missing=visualRun?missingVisuals(project,part.data):[]
+        if(missing.length)throw new LlmBridgeError('缺失或重复的登记角色：'+missing.join('、'),'MISSING_VISUAL')
+        mergedData=sceneRepair&&!writerDraft?mergeSceneDraft(prior.data,part.data):part.data
+        if(writerRun && project.writer_source){
+          if(writerTargets){
+            const incoming=part.data.scene_blocks
+            const matches=Array.isArray(incoming) && (writingEvents
+              ? JSON.stringify(incoming.flatMap(b=>b?.event_ids||[]))===JSON.stringify(writerTargets)
+              : incoming.length===writerTargets.length && incoming.every((b,i)=>b?.scene_block_id===writerTargets[i]))
+            if(!matches)throw new LlmBridgeError('仅交本批完整原场：'+writerTargets.join('、'),'WRITER_CONTRACT')
+            mergedData={...writerHeader,scene_blocks:[...writerParts,...incoming],unresolved_issues:[...writerQuestions,...(Array.isArray(part.data.unresolved_issues)?part.data.unresolved_issues:[])]}
+          }
+          if(writerDraft && Array.isArray(part.data.scene_blocks)){
+            const changes=new Map(part.data.scene_blocks.map(b=>[b?.scene_block_id,b]))
+            if(!changes.size||changes.size!==part.data.scene_blocks.length || [...changes.keys()].some(id=>!repairIds.has(id)))throw new LlmBridgeError('仅补这些原场，每镜一块：'+[...repairIds].join('、'),'WRITER_CONTRACT')
+            mergedData={...writerDraft,scene_blocks:writerDraft.scene_blocks.map(b=>changes.get(b.scene_block_id) || b),unresolved_issues:part.data.unresolved_issues ?? writerDraft.unresolved_issues}
+          }
+          const checkProject=writerTargets?writerPrefix(writerOffset+writerTargets.length):project
+          const transfers=[]
+          let problems=writerIssues(checkProject,mergedData,transfers)
+          // Resolve only conflicts which survive the exact writer contract.
+          // A malformed batch follows normal missing-row repair instead.
+          if(bridge.stageReview===true && !target && !prior?.human_decision && !locked.length && transfers.length && transfers.length===problems.length){
+            let round=0
+            const reviewBridge={stageReview:true,completeJson:args=>observed('audit',args,number,++round,transfers.map(t=>mergedData.scene_blocks[t.current].scene_block_id))}
+            const resolved=await resolvePropConflicts({bridge:reviewBridge,selection,signal,project:checkProject,data:mergedData,transfers})
+            mergedData=resolved.data
+            receipt.continuity_proposals=resolved.proposals
+            receipt.continuity_review=resolved.report
+            problems=writerIssues(checkProject,mergedData)
+          }
+          if(problems.length){
+            const blocks=mergedData.scene_blocks
+            const aligned=!writerTargets && project.writer_source.oii && Array.isArray(blocks) && blocks.length===project.writer_source.shots.length && blocks.every((b,i)=>b?.scene_block_id===project.writer_source.shots[i].id)
+            writerDraft=aligned?mergedData:null
+            if(aligned)repairIds=new Set(problems.map(p=>p.split('：')[0]))
+            throw new LlmBridgeError((writerTargets?'仅重交本批：':aligned?'只补下列原场完整块，不重复合格块：':'按事实表重新交完整稿：')+problems.slice(0,32).join('；').slice(0,2200),'WRITER_CONTRACT')
+          }
+          if(writerTargets){
+            writerHeader??={title:part.data.title,logline:part.data.logline,status:part.data.status}
+            writerParts=mergedData.scene_blocks;writerQuestions=mergedData.unresolved_issues
+            mergedData={...mergedData,...writerHeader}
+          }
+          mergedData=bindWriterFacts(checkProject,mergedData)
+        }
+      }catch(error){
+        if(!['SCENE_MISMATCH','MISSING_VISUAL','WRITER_CONTRACT'].includes(error.code))throw error
+        rawBatches.at(-1).error=error.code
+        if(attempt>=maxAttempts)throw error
+        compactRetry=true
+        correction=`\n【上次交付校验失败，请重新交付】${error.message}`
+        return submit(batch,number,attempt+1)
+      }
       if(target){
         const value=part.data.value,patched=structuredClone(prior.data)
         const keys=target.split('.'), field=keys.pop(),parent=keys.reduce((row,k)=>row[k],patched)
@@ -568,7 +683,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     }
     // Compatibility for a single unscoped legacy draft returned as one row.
     if(!formal && !autoDraft && !focused.active && items.length===1 && !Array.isArray(part.data[rowKey]) && shotId(part.data)){
-      mergedData=part.data;rawBatches.push({batch:number,attempt,shot_ids:ids,raw});completed.add(ids[0]);batchesCompleted=1;return
+      mergedData=part.data;rawBatches.push(receipt);completed.add(ids[0]);batchesCompleted=1;return
     }
     const rows=Array.isArray(part.data[rowKey])?part.data[rowKey]:[]
     const valid=[], pending=[], castRows=[]
@@ -586,7 +701,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       if(problems.length){pending.push(item);errorsByShot.push({shot_id:sid,attempt,issues:problems,responsible_agent:role.id});continue}
       valid.push(sid)
     }
-    rawBatches.push({batch:number,attempt,shot_ids:ids,accepted_ids:valid,...(castRun?{accepted_people:castRows.map(r=>[shotId(r),r.character_id])}:{}),raw})
+    rawBatches.push({...receipt,accepted_ids:valid,...(castRun?{accepted_people:castRows.map(r=>[shotId(r),r.character_id])}:{})})
     if(valid.length || castRows.length){
       mergedData=mergeBatchData(mergedData,castRun?{...part.data,[rowKey]:castRows}:part.data,rowKey,new Set(castRun?ids:valid))
       for(const sid of valid)completed.add(sid)
@@ -601,6 +716,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       if(pending.length>pivot)await submit(pending.slice(pivot),number,attempt+1)
     }
   }
+  let writerHeader,writerQuestions=[],assemblyReview
   try {
     const processBatch=async(batch,batchIndex)=>{
       const remaining=batch.filter(row=>!completed.has(shotId(row)))
@@ -608,16 +724,54 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       failedBatch=batchIndex+1
       await submit(remaining,batchIndex+1)
     }
-    if(autoDraft && !target && ['10','11','12'].includes(role.id) && project.storyboard_settings?.approvalMode==='automatic'){
+    const sourceRows=writerRun && !sceneRepair && project.writer_source?(writingEvents?project.writer_source.events:project.writer_source.shots):[]
+    const writerLimit=Math.max(1,Math.floor((limits(project).tokens-512)/450))
+    // Keep adjacent events of one scene together where possible. A long
+    // single scene is bounded by both event count and verbatim text size.
+    const spans=[]
+    let start=0,chars=0
+    for(const [i,row] of sourceRows.entries()){
+      const size=writingEvents?String(row.text||'').length:0
+      const boundary=writingEvents && i>start && row.scriptScene!==sourceRows[i-1].scriptScene
+      if(i>start && (i-start>=writerLimit || chars+size>6000 || (boundary && i-start>=writerLimit*.65 && sourceRows.length-start>writerLimit))){
+        spans.push([start,i]);start=i;chars=0
+      }
+      chars+=size
+    }
+    if(start<sourceRows.length)spans.push([start,sourceRows.length])
+    if(spans.length>1){
+      const saved=store.loadCheckpoint?.(projectId,role.id,batchFingerprint)
+      const count=writingEvents?saved?.draft?.scene_blocks?.flatMap(b=>b.event_ids||[]).length:saved?.draft?.scene_blocks?.length
+      if(saved?.fingerprint===batchFingerprint && count>0 && spans.some(([,end])=>end===count) && saved.hash===digest(saved.draft) && !writerIssues(writerPrefix(count),saved.draft).length){
+        mergedData=saved.draft
+        writerOffset=count
+        writerParts=mergedData.scene_blocks;writerQuestions=mergedData.unresolved_issues || []
+        writerHeader={title:mergedData.title,logline:mergedData.logline,status:mergedData.status}
+        rawBatches.push(...saved.raw_batches)
+      }
+      for(const [i,[from,end]] of spans.entries()){
+        if(end<=writerOffset)continue
+        correction=''
+        writerTargets=sourceRows.slice(from,end).map(b=>b.id)
+        await submit([],i+1)
+        writerOffset=end
+        store.saveCheckpoint?.(projectId,role.id,batchFingerprint,{fingerprint:batchFingerprint,draft:mergedData,hash:digest(mergedData),raw_batches:[...rawBatches]})
+      }
+    }else if(autoDraft && !target && ['10','11','12'].includes(role.id) && project.storyboard_settings?.approvalMode==='automatic'){
       await runSceneBatches(batches,processBatch,{signal,limit:project.storyboard_settings.concurrency})
       rawBatches.sort((a,b)=>a.batch-b.batch)
     }else for(const [i,batch] of batches.entries())await processBatch(batch,i)
     data = reuse ? composePatch(role,prior,{[rowKey]:[]},selectedIds,shotOrder) : mergePrior ? composePatch(role,prior,mergedData,selectedIds,shotOrder) : mergedData
-    if(autoDraft && role.id==='01' && prior?.source_key===key)data=mergeSceneDraft(prior.data,data)
+    if(bridge.stageReview===true && writerRun && (spans.length>1 || (project.writer_source?.oii && (sceneRepair || writerDraft || rawBatches.some(r=>r.continuity_review)))) && data?.scene_blocks?.length>1){
+      let attempt=0
+      const reviewBridge={stageReview:true,completeJson:args=>observed('audit',args,0,++attempt,[])}
+      const checked=await reviewWriterAssembly({bridge:reviewBridge,selection,signal,project,data,proposals:rawBatches.flatMap(row=>row.continuity_proposals||[])})
+      data=checked.data;assemblyReview=checked.report
+    }
     raw = JSON.stringify(data)
   } catch (error) {
     signal?.throwIfAborted()
-    if (target || doNotRetry(error)) throw error
+    if (target || doNotRetry(error) || error.report?.tickets?.length || /^STAGE_(REVIEW|NEEDS_CONFIRMATION)/.test(error.code)) throw error
     if (["CONTEXT_INCOMPLETE","CONTEXT_BLOCKED"].includes(error.code)) {
       const missing=error.missing || []
       const responsible_agent=({'camera_plan':'05','performance_plan':'06','beats':'00','shots':'00','assets':'10','final_segments':'11'})[String(missing[0] || '').split(':')[0]] || role.id
@@ -741,9 +895,19 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   const latest = screenplays.length ? screenplays[screenplays.length - 1] : null
   const reports = Array.isArray(project.analysis_reports) ? project.analysis_reports : []
   const report = reports.length ? reports[reports.length - 1] : null
+  const reviewReports=rawBatches.filter(r=>!r.error).flatMap(r=>[r.stage_review,r.continuity_review]).filter(Boolean)
+  const proposals=rawBatches.filter(r=>!r.error).flatMap(r=>r.continuity_proposals||[])
+  if(assemblyReview)reviewReports.push(assemblyReview)
+  const inheritedWarnings=reuse || mergePrior || target || sceneRepair ? prior?.stage_warnings || [] : []
+  const warnings=[...inheritedWarnings.filter(t=>!mergePrior || !t.shot_ids?.some(id=>selectedIds.has(id))),...reviewReports.flatMap(r=>r.tickets || [])].filter(t=>t.severity==='warning')
   const output = {
     ...(castRun?{performance_targets:scoped.shots.filter(s=>mergePrior || reuse || selectedIds.has(shotId(s))).map(shot=>({shot_id:shotId(shot),...shot.performance_targets})),missing_performers:items.filter(shot=>!completed.has(shotId(shot))).map(shot=>({shot_id:shotId(shot),ids:pendingCast(shot,mergedData)}))}:{}),
     run_id:runId,spatial_findings:spatial,audit_source:auditSource,
+    stage_reviewed:bridge.stageReview===true && !parseError && (!(reuse || mergePrior || target || sceneRepair) || prior?.stage_reviewed===true) &&
+      (reuse || (reviewReports.length>0 && reviewReports.every(r=>['passed','warning'].includes(r.status)))),
+    stage_warnings:[...new Map(warnings.map(w=>[digest(w),w])).values()],
+    ...(assemblyReview?{assembly_review:assemblyReview}:{}),
+    ...(proposals.length?{continuity_proposals:proposals}:{}),
     auto_draft:Boolean(autoDraft),scope_partial:partialScope && !scoped.shots.every(s=>data?.[rowKey]?.some?.(row=>shotId(row)===shotId(s))),
     ...(role.id==='12'?{final_digest:finalDigest}:{}),
     ...(autoDraft && batchInfo?{shot_inputs:inputHashes}:{}),
@@ -793,6 +957,6 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     return { output, state: store.snapshot(projectId), role: { id: role.id, name: role.name } }
   }
   const saved = await store.save(projectId, role.id, output, prior?.version || 0,event)
-  if (batchInfo && batchesCompleted === batches.length && !parseError) store.clearCheckpoint?.(projectId, role.id, batchFingerprint)
+  if (writerRun || batchInfo && batchesCompleted === batches.length && !parseError) store.clearCheckpoint?.(projectId, role.id, batchFingerprint)
   return { output: saved, state: store.snapshot(projectId), role: { id: role.id, name: role.name } }
 }

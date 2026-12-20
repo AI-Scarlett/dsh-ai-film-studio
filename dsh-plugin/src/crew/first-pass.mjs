@@ -1,3 +1,4 @@
+import {matchesReview} from './review-evidence.mjs'
 // Cheap editorial checks run before the first model call. Hints never replace facts.
 const list=v=>Array.isArray(v)?v:[]
 const clipKeys=['04','05','06','10','11','12']
@@ -16,49 +17,90 @@ export function continuityHints(source){
   }
   return hints.slice(0,16)
 }
-export function literaryFixes(data,body,script){
-  const sources=[String(body||''), ...list(script?.scene_blocks).flatMap(s=>list(s.action_and_dialogue).map(v=>v.content || v.line || ''))]
-  return list(data?.issues).filter(i=>['A','B'].includes(i.severity) && i.evidence && i.suggestion && [i.evidence,i.original_content].some(s=>typeof s==='string' && s.split(/…+|\.{3}/u).some(t=>t.trim().length>=4 && sources.some(v=>v.includes(t.trim())))))
+export function literaryFixes(data,_body,script){
+  // Never use raw source, commentary or a different scene as proof against 01.
+  const blocks=list(script?.scene_blocks)
+  return list(data?.issues).filter(i=>{
+    if(!['A','B'].includes(i?.severity) || i.status==='RESOLVED' || !i.evidence || !i.suggestion)return false
+    const location=String(i.location || '').match(/\bS\d+\b/iu)?.[0]
+    const id=i.scene_block_id || location
+    const selected=id?blocks.filter(b=>b.scene_block_id===id):blocks
+    const sources=selected.flatMap(b=>list(b.action_and_dialogue).map(v=>v.content || v.line || ''))
+    if(!id && !blocks.length && script?.screenplay_text)sources.push(script.screenplay_text)
+    const cited=String(i.original_content || i.evidence).trim().replace(/^[“「"](.+)[”」"]$/u,'$1')
+    const parts=cited.split(/…+|\.{3}/u).map(v=>v.trim()).filter(Boolean)
+    return parts.some(p=>p.length>=4) && sources.some(source=>{
+      let at=0
+      return parts.every(part=>{const next=String(source).indexOf(part,at);at=next+part.length;return next>=0})
+    })
+  })
 }
 export function sceneNotes(data,shots){
-  const byShot={}
+  const byShot={},mapped=new Map(),explicit=new Set()
   for(const block of list(data?.scene_blocks)){
     const actions=list(block.action_and_dialogue).filter(a=>a.type==='action').map(a=>a.content).filter(Boolean)
-    const turns=list(block.action_and_dialogue).filter(a=>a.type==='dialogue').map(a=>a.line).filter(Boolean)
-    const matches=list(shots).filter(s=>s.dialogue && turns.some(line=>line.includes(s.dialogue)))
-    const acts=new Set(matches.map(s=>s.act).filter(Boolean))
-    if(!actions.length || !matches.length)continue
-    const range=acts.size===1?list(shots).filter(s=>s.act===matches[0].act):matches
-    const text=actions.join('；').slice(0,1200)
-    for(const row of range)byShot[row.shot_id]=text
+    if(!actions.length)continue
+    const turns=list(block.action_and_dialogue).filter(a=>a.type==='dialogue' && a.line)
+    const indexed=block.source_shot_id || list(block.event_ids).length
+    const matches=indexed?list(shots).filter(s=>block.source_shot_id?s.source_shot_id===block.source_shot_id:list(s.event_ids).some(id=>block.event_ids.includes(id))):turns.flatMap(turn=>{
+      const found=list(shots).filter(s=>s.dialogue && turn.line.includes(s.dialogue) && (!turn.speaker || !s.dialogue_speaker || turn.speaker.includes(s.dialogue_speaker)))
+      return found.length===1?found:[]
+    })
+    const props=list(block.prop_states).map(p=>`${p.prop_id}：${p.from}→${p.to}`)
+    const text=[actions.join('；').slice(0,1200),block.beat_result && `本拍落点：${block.beat_result}`,...props].filter(Boolean).join('；')
+    for(const {shot_id:id} of matches){
+      if(indexed){explicit.add(id);byShot[id]=byShot[id]?[byShot[id],text].join('；'):text}
+      else mapped.set(id,mapped.has(id)?null:text)
+    }
   }
+  for(const [id,text] of mapped)if(text && !explicit.has(id))byShot[id]=text
   return byShot
+}
+export function addRepair(tasks,id,key,reason){
+  if(!tasks.has(id))tasks.set(id,new Map())
+  const m=tasks.get(id),old=m.get(key),message=String(reason).trim()
+  if(!old || !old.includes(message))m.set(key,[old,message].filter(Boolean).join('；').slice(0,600))
+}
+// A repeated ticket must not suppress unrelated newly revealed failures.
+export function freshRepairs(tasks,tickets){
+  const fresh=new Map(),skipped=[]
+  const signature=([key,msg])=>JSON.stringify([key,String(msg).replace(/\s+/gu,'').replace(/\b(\d\d)-v\d+：/gu,'$1：')])
+  for(const [id,items] of tasks){
+    const prior=tickets.map(t=>t.targets?.[id]).filter(Array.isArray)
+    const seen=new Set(prior.flat().map(signature))
+    for(const pair of items){
+      if(prior.length>=2 || seen.has(signature(pair)))skipped.push({id,key:pair[0],limit:prior.length>=2})
+      else addRepair(fresh,id,...pair)
+    }
+  }
+  return {fresh,skipped}
 }
 export function repairTargets(review,preview){
   const tasks=new Map(), rejected=[]
   const clips=new Map(list(preview.clips).map(c=>[c.id,c]))
-  const add=(id,key,reason)=>{
-    if(!tasks.has(id))tasks.set(id,new Map())
-    const m=tasks.get(id),old=m.get(key)
-    m.set(key,[...new Set([old,reason].filter(Boolean))].join('；').slice(0,600))
-  }
+  const previous=new Map(list(preview.clips).map((c,i,all)=>[c.id,all[i-1]?.id]))
   for(const row of list(review?.reviews)){
     const c=clips.get(row.shot_id)
     if(!c)continue
-    const linked=row.prompt_fingerprint?row.prompt_fingerprint===c.fingerprint:typeof row.prompt_quote==='string' && row.prompt_quote.length>=8 && c.prompt.includes(row.prompt_quote)
-    if(!linked){rejected.push({shot_id:c.id,reason:'无对应正文证据'});continue}
-    if(row.verdict!=='REVISION_REQUIRED')continue
+    const linked=c.sourceKind!=='plan_fallback' && matchesReview(row,c.prompt,c.fingerprint)
+    const ids=list(row.context_compared).map(x=>x?.shot_id || x?.id || x)
+    const scope=(!c.reviewState && !row.context_compared) || ids.includes(c.id) && (!previous.get(c.id) || ids.includes(previous.get(c.id)))
+    if(!linked || !scope || c.reviewState==='unverified'){
+      rejected.push({shot_id:c.id,reason:'无对应正文或相邻镜头证据'})
+      addRepair(tasks,'12',c.id,'逐字引用本镜正文或完整复制指纹，并核对前一镜头。');continue
+    }
+    if(row.verdict!=='REVISION_REQUIRED' && c.reviewState!=='rework')continue
     for(const t of [...list(row.rework_tasks),...list(row.issues)]){
       if(t.status==='RESOLVED' || ['C','D','warning','info'].includes(t.severity))continue
       const reason=t.revision_instruction || t.suggestion || t.problem || t.description
       if(!validOwner(t.responsible_agent) || !reason){rejected.push({shot_id:c.id,reason:'责任岗无效或缺少修复要求'});continue}
-      if(/(?:全片|音轨|startSec|endSec)/u.test(JSON.stringify(t)) && /超出|超时|超过/u.test(JSON.stringify(t)) && Math.abs(c.endSec-c.startSec-c.durationSec)<0.001 && !/语速|朗读|字数/u.test(JSON.stringify(t))){rejected.push({shot_id:c.id,reason:'先核对全片与局部坐标，不凭绝对时码判超时'});continue}
-      add(t.responsible_agent,c.id,reason)
+      if(/(?:全片|音轨|startSec|endSec)/u.test(JSON.stringify(t)) && /超出|超时|超过/u.test(JSON.stringify(t)) && Math.abs(c.endSec-c.startSec-(c.editSec ?? c.durationSec))<0.001 && !/语速|朗读|字数/u.test(JSON.stringify(t))){rejected.push({shot_id:c.id,reason:'先核对全片与局部坐标，不凭绝对时码判超时'});continue}
+      addRepair(tasks,t.responsible_agent,c.id,reason)
     }
   }
   for(const i of list(preview.issues)){
-    if(i.severity!=='error'||!clips.has(i.clipId)||!validOwner(i.responsible_agent)||['rework','role_issue','role_incomplete'].includes(i.code))continue
-    add(i.responsible_agent,i.clipId,i.message)
+    if(i.severity!=='error'||!clips.has(i.clipId)||!validOwner(i.responsible_agent)||['rework','role_incomplete'].includes(i.code))continue
+    addRepair(tasks,i.responsible_agent,i.clipId,i.message)
   }
   return {tasks,rejected}
 }

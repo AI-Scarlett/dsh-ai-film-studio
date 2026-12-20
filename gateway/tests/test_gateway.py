@@ -356,3 +356,21 @@ def test_project_world_defaults_and_character_profile_roundtrip(client):
     assert cast.status_code == 200
     assert cast.json()["characters"][0]["ethnicity"] == "中东 / 阿拉伯裔"
     assert cast.json()["characters"][0]["cultural_style"] == "现代街头休闲"
+
+
+def test_authoring_contract_survives_gateway_roundtrip(client):
+    client.headers["Authorization"] = "Bearer test-token"
+    created = client.post("/api/projects", json={"name": "Roundtrip"}).json()
+    url = "/api/projects/" + created["project_id"]
+    story = {"status": "COMPLETED", "input": {"duration": "50-70 秒", "requirement": "保留对白"}}
+    world = {"exact_era": "1998年", "tone_style": "暗青"}
+    bible = {"timeline": [{"id": "T01"}]}
+    result = client.put(url, json={"story_development": story, "world_defaults": world})
+    assert result.status_code == 200
+    script = client.put(url + "/screenplay", json={"title": "试稿", "body": "第一场", "asset_bible": bible})
+    assert script.status_code == 200
+    client.put(url, json={"brief": "新稿"})
+    saved = client.get(url).json()
+    assert saved["story_development"] == story
+    assert all(saved["world_defaults"][key] == value for key, value in world.items())
+    assert saved["screenplays"][-1]["asset_bible"] == bible

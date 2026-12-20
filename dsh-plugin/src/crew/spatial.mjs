@@ -17,8 +17,14 @@ function actors(s) {
   return [...new Set([...list(s?.character_ids), ...list(s?.subjects).filter(v=>!['environment','voice','prop','object','vehicle'].includes(v?.kind)).map(v=>v?.asset_id || v?.character_id || v?.id)].map(clean).filter(Boolean))]
 }
 function doorAction(s) {
-  const text=[s?.action,s?.image_description,s?.blocking_summary,...list(s?.actions).map(v=>[v?.verb,v?.target_id].join(' '))].join(' ')
-  return Boolean(s?.spatial_lock?.door || (doors.test(text) && !nonHinged.test(text)))
+  if(s?.spatial_lock?.door)return true
+  // “拍向玻璃门” describes the camera, “敞开的门” describes a state.
+  // Remove only the ambiguous verb, not a second operation in that clause.
+  return [s?.action,s?.image_description,s?.blocking_summary,...list(s?.actions).map(v=>[v?.verb,v?.target_id].join(' '))]
+    .some(value=>String(value||'').split(/[，。；,;\n]/u).some(part=>{
+      const text=part.replace(/(?<!手|掌|拳)(?:拍向|拍摄|拍到|拍出|拍下)|(?:敞开|打开|半开|关闭)(?=的|着的)|关着的/gu,'')
+      return doors.test(text) && !nonHinged.test(text)
+    }))
 }
 function continuous(a,b) {
   return Boolean(a && b && !b.discontinuity_reason && a.scene_id && a.scene_id===b.scene_id && (!a.scene_block_id || !b.scene_block_id || a.scene_block_id===b.scene_block_id))
@@ -58,12 +64,52 @@ function inspectDoor(door,people,report) {
   if(door.motion!==expected) fail(`门推拉与铰链开向或操作侧矛盾，应为 ${expected}`)
 }
 
+// A recorded loss of custody followed by renewed possession is not proof
+// of a transfer. Require the missing evidence; never guess a storage place.
+function propFindings(data,shots){
+  const order=new Map(list(shots).map((s,i)=>[sid(s),i])),findings=[]
+  for(const prop of list(data?.props)){
+    const states=list(prop?.state_timeline).filter(row=>order.has(sid(row))).sort((a,b)=>order.get(sid(a))-order.get(sid(b)))
+    for(let i=1;i<states.length-1;i++){
+      const prev=states[i-1],row=states[i],next=states[i+1]
+      if(!present(prev.holder) || row.holder!=null || !present(next.holder))continue
+      if(!/(?:放置|存放|收纳|搁置)(?:位置|地点|去向)(?:未说明|不明|未知|未见|待确认)/u.test(clean(row.position)))continue
+      findings.push({shot_id:sid(row),code:'prop_custody_gap',field:'props.state_timeline',responsible_agent:'09',
+        message:`${sid(row)} ${clean(prop.prop_id)}：${sid(prev)} 由 ${clean(prev.holder)} 持有，放置位置未明，${sid(next)} 再由 ${clean(next.holder)} 持有；核对04的放下、取回或省略依据，缺证保留待核，禁止补造。`})
+    }
+  }
+  return findings
+}
+
+// Only compare explicit physical locations, never a camera's facing target.
+function topologyConflicts(landmark,lock,required,report){
+  const side=lock.camera_side,anchor=clean(lock.camera_anchor)
+  if(['A','B'].includes(side)){
+    const def=landmark.match(new RegExp(`(?:^|[，。；、\\s])${side}侧机位(?:位于|在)(柜台|吧台|前台|收银台|大门|门口|窗户)(前|后|内侧|外侧)(?=[，。、；\\s]|$)`,'u'))
+    const actual=anchor.match(/^(?:机位(?:位于|在))?(柜台|吧台|前台|收银台|大门|门口|窗户)(前|后|内侧|外侧)(?=[，。、；\s]|$)/u)
+    if(def && actual && def[1]===actual[1]){
+      // Only counters have the customer-side (front/outside) convention.
+      const counter=/台$/u.test(def[1])
+      const opposite=counter ? ['前','外侧'].includes(def[2])!==['前','外侧'].includes(actual[2]) : ['前后','后前','内侧外侧','外侧内侧'].includes(def[2]+actual[2])
+      if(opposite)report('camera_landmark',`场景定义 ${side} 侧在${def[1]}${def[2]}，04 的机位锚点在${actual[1]}${actual[2]}；核对两者，不按拍摄朝向反推站位。`,'spatial_topology_locked.landmark')
+    }
+  }
+  const excluded=landmark.matchAll(/(背包|书包|双肩包|P\d+)(?:不入画|不得入画|不(?:得)?出现(?:在)?(?:背上或)?画面(?:中|内))/gu)
+  for(const [,name] of excluded){
+    const match=name.startsWith('P')?new RegExp(`\\b${name}\\b`,'u'):/(?:背包|书包|双肩包)/u
+    const must=list(required).find(v=>typeof v==='string' && match.test(v) && !/若|如入画|可选|画外|不入画|不出现|不在身上|不在背上|不背|不得|不含|不可见|不展示/u.test(v))
+    if(must)report('prop_visibility',`场景地标排除${name}入画，但05的 framing_must_include 写明“${must.slice(0,100)}”；分开核对持有、放置与本镜可见性，不以放置状态推定出画。`,'spatial_topology_locked.landmark')
+  }
+}
+
 export function spatialFindings(roleId,data,shots=[],outputs={}) {
+  if(roleId==='09')return propFindings(data,shots)
   if(!table[roleId]) return []
   const findings=[]
   const rows=list(data?.[table[roleId]])
   const upstream=id=>list(outputs[id]?.data?.[table[id]])
   const directors=new Map((roleId==='04'?rows:upstream('04')).map(d=>[sid(d),d]))
+  const framing=roleId==='08'?new Map(upstream('05').map(r=>[sid(r),r.framing_must_include])):null
   const base=list(shots).map(s=>({...s,...s?.parameters?.storyboard,shot_id:sid(s)}))
   const timeline=base.map(shot=>{
     const director=directors.get(sid(shot))
@@ -96,15 +142,26 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       for(const p of list(lock.positions)) if(!present(p?.character_id) || ![...leftRight,'center','offscreen'].includes(p.screen_side) || !present(p.facing) || !present(p.gaze_target)) report('missing_facing','缺少人物屏幕侧、身体朝向或视线目标','spatial_lock.positions')
       const refs=list(lock.reference_ids).map(clean)
       if(!Array.isArray(lock.reference_ids) || refs.some(x=>!x) || refs.length!==new Set(refs).size) report('invalid_refs','参考资产ID为空、重复或缺少清单','spatial_lock.reference_ids')
+      const speaker=clean(original.dialogue_character_id || original.dialogue?.character_id)
+      const offered=new Set(list(original.refs).map(v=>clean(v?.asset_id || v?.id || v)))
+      for(const p of list(lock.positions))if(p?.screen_side==='offscreen'){
+        const actor=clean(p.character_id)
+        if(actor && actor===speaker && original.dialogue_mode==='on_screen' && present(original.dialogue?.line ?? original.dialogue?.text ?? original.dialogue)){
+          report('speaker_visibility',`${actor} 的原句为 on_screen，站位却是 offscreen；复核画面和口型，不能将原句改作画外音。`,'spatial_lock.positions')
+        }
+        if(actor && Array.isArray(original.refs) && refs.includes(actor) && !offered.has(actor)){
+          report('offscreen_reference',`${actor} 仅在画外且不在本镜 refs，不能从全场名单补挂；按本镜参考与原变体ID复核。`,'spatial_lock.reference_ids')
+        }
+      }
       if(continuous(prev,s) && prev.spatial_lock) {
         const old=prev.spatial_lock
-        if(lock.cut_type!=='reestablish' && (old.axis_id!==lock.axis_id || old.camera_side!==lock.camera_side && ![old.camera_side,lock.camera_side].includes('neutral'))) report('axis_flip','同场改变轴线或跨侧，缺少重建镜头')
+        if(lock.cut_type!=='reestablish' && (old.axis_id!==lock.axis_id || old.camera_side!==lock.camera_side && ![old.camera_side,lock.camera_side].includes('neutral'))) report('axis_flip',`同场 ${sid(prev)} ${clean(old.axis_id)} / ${clean(old.camera_side)} → ${clean(lock.axis_id)} / ${clean(lock.camera_side)}，反打不自动换侧；若确需越轴须重建并写可见过渡。`)
         if(lock.cut_type==='match' && old.match_out!==lock.match_in) report('unmatched_cut','前镜收幅与起幅接点不一致','spatial_lock.match_in')
         if(lock.cut_type!=='match' && !present(lock.transition_reason)) report('missing_transition','重新构图或建轴须说明过渡','spatial_lock.transition_reason')
         if(lock.cut_type==='match' && old.door && lock.door && old.door.view_side!==lock.door.view_side) report('view_flip','门内外反向机位须重构图或建轴','spatial_lock.cut_type')
         if(!present(lock.transition_reason)) for(const p of list(lock.positions)) {
           const before=list(old.positions).find(a=>a?.character_id===p?.character_id)
-          if(leftRight.includes(before?.screen_side) && leftRight.includes(p?.screen_side) && before.screen_side!==p.screen_side) report('position_flip','人物无过渡左右翻转','spatial_lock.positions')
+          if(leftRight.includes(before?.screen_side) && leftRight.includes(p?.screen_side) && before.screen_side!==p.screen_side) report('position_flip',`${p.character_id} 从 ${sid(prev)} 的 ${before.screen_side} 无过渡翻至 ${p.screen_side}，核对人物走位或重构图接点。`,'spatial_lock.positions')
         }
       }
       if(prev?.scene_id && s.scene_id && s.scene_id!==prev.scene_id && lock.cut_type!=='reestablish') report('scene_axis','切换场景须明确重建空间','spatial_lock.cut_type')
@@ -124,6 +181,7 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       if(original.spatial_lock && !equal(original.spatial_lock,directors.get(id)?.spatial_lock)) report('lock_changed','导演改写或丢失上游已定空间锁')
     } else if(roleId==='08') {
       const topology=rows.find(row=>clean(row?.scene_id)===clean(s.scene_id))?.spatial_topology_locked
+      topologyConflicts(clean(topology?.landmark),lock,framing.get(id),report)
       if(!topology || !Object.values(topology).some(v=>present(v))) report('missing_topology','场景缺少固定地标与空间拓扑','spatial_topology_locked')
       if(lock.door) {
         const def=list(topology?.doors).find(d=>d?.id===lock.door.id && d?.active_leaf===lock.door.active_leaf)

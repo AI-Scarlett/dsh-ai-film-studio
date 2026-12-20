@@ -2,6 +2,8 @@ import { buildSystemPrompt } from "./system-prompt.mjs"
 import { buildStageContext } from "../context-manager.mjs"
 import { auditProductionArtifact } from "../production-constraints.mjs"
 import { auditGate, createNotRunAudit, shotsFingerprint } from "../audit-status.mjs"
+import { reviewStage } from '../stage-review.mjs'
+import { crewPatchAllowed } from './semantic-review.mjs'
 
 const STAGE_SYSTEMS = {
   director: "你是总导演。为每镜定义戏剧目的、观众焦点、视觉优先级、动作起势/过程/落点、起止状态和剪辑理由。不更改剧本事实。输出 JSON。",
@@ -53,7 +55,7 @@ export async function runProductionStage({ bridge, stage, project, selection, si
     return { stage, status: "blocked", input_completeness: request.input_completeness, output: null }
   }
   const started = Date.now()
-  const output = await bridge.completeJson({
+  const draft = await bridge.completeJson({
     selection,
     system: request.system,
     prompt: request.prompt,
@@ -62,6 +64,18 @@ export async function runProductionStage({ bridge, stage, project, selection, si
     signal,
     label: `制作流水线 · ${stage}`,
   })
+  const {draft:output, report} = await reviewStage({bridge,selection,signal,stage,source:request.context,draft,
+    project_id:project.project_id,instructions:`${STAGE_SYSTEMS[stage]} 复核交付：${JSON.stringify(OUTPUT_SCHEMAS[stage])}`,
+    allowPatch:(path,_draft,value)=>path[0]==='shots' && path.length>=3 && crewPatchAllowed(path,value),
+    validate:data=>{
+      if (!Array.isArray(data?.shots) || !data.shots.length) return ['缺少 shots']
+      const ids = new Set(data.shots.map(s=>s?.shot_id))
+      if (ids.size!==data.shots.length || [...ids].some(id=>typeof id!=='string' || !id.trim())) return ['镜号缺失或重复']
+      if (stage==='director') return []
+      const errors=contextProject.shots.filter(s=>!ids.has(s.shot_id)).map(s=>`漏镜 ${s.shot_id}`)
+      if (contextProject.shots.length!==ids.size) errors.push('镜头数量与导演交付不符')
+      return errors
+    }})
   const review = audit
     ? await auditProductionArtifact({ bridge, stage, text: output, context: request.context, selection, signal })
     : createNotRunAudit({
@@ -72,6 +86,7 @@ export async function runProductionStage({ bridge, stage, project, selection, si
     })
 
   const metrics = {
+    stage_review: report,
     input_chars: request.prompt.length,
     output_chars: JSON.stringify(output).length,
     elapsed_ms: Date.now() - started,

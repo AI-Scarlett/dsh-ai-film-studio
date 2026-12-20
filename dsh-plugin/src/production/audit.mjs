@@ -1,4 +1,5 @@
 import {computeDialogueMinDuration} from '../storyboard/prompt-linter.mjs'
+import {oiiSpeechSeconds,OII_VOICE_PAD} from './planner.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {readStyle} from '../storyboard/style-lock.mjs'
 import {masterCamera,shotStyle} from './shot-master.mjs'
@@ -35,9 +36,10 @@ export function parsePack(markdown) {
     const prompt=clean(part.match(/^```(?:text|txt)?[ \t]*\n([\s\S]*?)^```/mu)?.[1])
     const id=header.match(/镜号[：:]\s*([^\s｜]+)/u)?.[1] || header.match(/^([A-Za-z][\w.-]*)/u)?.[1] || `S${String(i+1).padStart(2,'0')}`
     const durationSec=Number(header.match(/(?:时长[：:]|｜)\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/iu)?.[1] || 0)
-    const range=header.match(/时间范围[：:]\s*([\d:]+)\s*[-–~至]\s*([\d:]+)/u)
-    const startSec=range ? seconds(range[1]) : cursor
-    const endSec=range ? seconds(range[2]) : startSec+durationSec
+    const range=header.match(/时间范围[：:]\s*([\d:]+(?:\.\d+)?)\s*[-–~至]\s*([\d:]+(?:\.\d+)?)/u)
+    const startSec=range ? Math.round(seconds(range[1])*1000)/1000 : cursor
+    const endSec=range ? Math.round(seconds(range[2])*1000)/1000 : startSec+durationSec
+    const cut=header.match(/^- 剪辑取用：([\d.]+) 秒/mu)
     cursor=endSec
     const sound=soundOf(prompt), dialogue=spoken(sound).join('')
     const job=header.match(/^- 后期对白任务：(.*)$/mu)?.[1]
@@ -50,7 +52,7 @@ export function parsePack(markdown) {
     }
     const mode=!dialogue?'none':/画外音|旁白|voice.over/iu.test(sound.split(/[“「"]/u)[0])?'voice_over':'on_screen'
     const modality=header.match(/(?:模态[：:]|｜)\s*(ref_video|i2v|t2v|multi_ref|multi_shot|start_end|v2v)/u)?.[1]
-    return {id,imported:true,audio,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
+    return {id,imported:true,audio,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,...(cut?{editSec:Number(cut[1])}:{}),prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
   })
 }
 
@@ -112,6 +114,22 @@ function checkText(clip,profile,style,add) {
   auditBindings(clip,prompt,add)
 }
 
+// Only flag an explicit reversal of the same object. Other wording requires
+// semantic review; assigning an event identifier never certifies meaning.
+export function reversedAction(original,rendered) {
+  const text=String(rendered||'').replace(quotes,'')
+  const pairs=[['打开','关上'],['拿起','放下'],['穿上','脱下'],['进入','离开'],['推开','关上'],['举起','放下']]
+  for(const [a,b] of pairs) for(const [from,to] of [[a,b],[b,a]]){
+    const source=String(original||'')
+    if(source.includes(to))continue
+    for(const match of source.matchAll(new RegExp('(?<!不|未|没)'+from+'(?:了)?([\\p{Script=Han}]{1,8})(?=[，。！？、；\\s]|$)','gu'))){
+      const noun=match[1]
+      if(new RegExp('(?<!不|未|没)'+to+'了?'+noun,'u').test(text) && !text.includes(from))return from+' → '+to+' '+noun
+    }
+  }
+  return ''
+}
+
 export function auditDelivery(source={},clips=[],options={}) {
   const issues=[], dialogues=list(source.dialogues), events=list(source.events)
   const queue=list(clips), planOnly=options.planOnly===true
@@ -119,7 +137,9 @@ export function auditDelivery(source={},clips=[],options={}) {
   const byId=new Map(dialogues.map(d=>[d.id,d]))
   const speakers=[...new Set(dialogues.map(d=>d.speaker).filter(Boolean))].sort((a,b)=>b.length-a.length)
   const external=queue.some(c=>c.imported), unmatched=[]
-  let totalSec=0, lastEnd=0, previous=-1
+  const timedImports=[]
+  let totalSec=0, generationSec=0, lastEnd=0, previous=-1
+  const strict=options.strictDuration || options.lockedDuration || ['timed','strict_time'].includes(options.mode)
   function report(code,message,clipId='',dialogueId='',severity='error') {issues.push({severity,code,message,clipId,dialogueId})}
   if(!queue.length) report('empty_delivery','未找到可审计镜头')
   for(const [index,c] of queue.entries()) {
@@ -131,9 +151,13 @@ export function auditDelivery(source={},clips=[],options={}) {
     if(vendor && !profile) add('unknown_vendor','未知厂商档案')
     const dur=Number(c.durationSec)
     if(!Number.isFinite(dur) || dur<=0 || (profile?.duration?.enum?.length && !profile.duration.enum.includes(dur))) add('invalid_duration','时长无效或不在厂商允许范围')
-    if(Number.isFinite(dur) && dur>0) totalSec+=dur
+    if(Number.isFinite(dur) && dur>0) generationSec+=dur
+    const edit=Number(c.editSec ?? dur)
+    if(!Number.isFinite(edit) || edit<=0 || edit>dur) add('edit_duration',`剪辑需 ${edit} 秒，生成 ${dur} 秒；请核对取用区间或拆镜`)
+    if(Number.isFinite(edit) && edit>0)totalSec=Math.round((totalSec+edit)*1000)/1000
+    if(c.editSec!=null && (c.startSec==null || c.endSec==null))add('timeline_gap','缺少成片起止时码')
     if(c.startSec!=null && c.endSec!=null) {
-      if(!Number.isFinite(Number(c.startSec)) || !Number.isFinite(Number(c.endSec)) || Math.abs(c.endSec-c.startSec-dur)>0.01 || Math.abs(c.startSec-lastEnd)>0.01) add('timeline_gap','时间码不连续或与片长不符')
+      if(!Number.isFinite(Number(c.startSec)) || !Number.isFinite(Number(c.endSec)) || Math.abs(c.endSec-c.startSec-edit)>0.0005 || Math.abs(c.startSec-lastEnd)>0.0005) add('timeline_gap','时间码不连续或与片长不符')
       lastEnd=c.endSec
     }
     if(!planOnly) {
@@ -164,7 +188,15 @@ export function auditDelivery(source={},clips=[],options={}) {
     const primary=pieces[0] || ''
     const estimate=computeDialogueMinDuration({dialogue:primary,voice_profile:{speaking_rate:/放慢语速|慢速/u.test(sound)?'slow':audio.rate}}).min_duration_sec
     const minSec=Number(c.minSec)>0 && (!primary || primary===clean(c.dialogue)) ? Number(c.minSec) : Math.max(Number(c.minSec)||0,estimate)
-    if(minSec>dur+0.01) add('dialogue_too_long',`当前 ${dur} 秒，按动作或对白预算至少需要 ${minSec} 秒`)
+    const checkTiming=(minimum,spokenSec)=>{
+      if(minimum>dur+0.0005) add('dialogue_too_long',`当前 ${dur} 秒，按动作或对白预算至少需要 ${minimum} 秒`)
+      if(c.editSec!=null && primary && spokenSec>edit+0.0005) add('speech_window',`剪辑窗口 ${edit} 秒，预计发声 ${spokenSec} 秒，请实测或复核跨镜声轨，不可截断对白`,strict?'error':'warning')
+    }
+    // The pack does not certify speaker/rate or source IDs. Wait until the
+    // verbatim fragment join below recovers them from the original script.
+    if(c.imported && source.oii && c.editSec!=null && primary){
+      timedImports.push({offset:unmatched.length,count:pieces.length,checkTiming,estimate,speaker:audio.speaker,add})
+    }else checkTiming(minSec,c.clocks?.spokenSec ?? estimate)
     for(const id of list(c.eventIds)) if(!eventIndex.has(id)) eventIndex.set(id,index)
     if(c.imported) {for(const text of pieces) unmatched.push({text,clipId:c.id});continue}
     const ids=list(c.dialogueIds)
@@ -197,12 +229,23 @@ export function auditDelivery(source={},clips=[],options={}) {
         if(expected!==joined) continue
         for(let k=i;k<=j;k++) {
           unmatched[k].used=true
+          unmatched[k].sourceLine=d
           track.get(d.id).push({...unmatched[k],index:k})
         }
         break
       }
       if(track.get(d.id).length) break
     }
+  }
+  for(const {offset,count,checkTiming,estimate,speaker,add} of timedImports){
+    const fragments=unmatched.slice(offset,offset+count)
+    if(fragments.some(row=>!row.sourceLine)){checkTiming(estimate,estimate);continue}
+    let ms=0
+    for(const {sourceLine,text} of fragments){
+      if(speaker && sourceLine.speaker && speaker!==sourceLine.speaker)add('speaker_changed','后期对白说话人发生变化','error',sourceLine.id)
+      ms+=Math.round(oiiSpeechSeconds({...sourceLine,text})*1000)
+    }
+    checkTiming(ms/1000+OII_VOICE_PAD,ms/1000)
   }
   const missing=[], duplicates=[],changed=[]
   for(const d of dialogues) {
@@ -221,7 +264,18 @@ export function auditDelivery(source={},clips=[],options={}) {
     if(d) {duplicates.push(d.id);report('dialogue_duplicate','原文对白重复',row.clipId,d.id)}
     else report('unmatched_dialogue','声音段引语无法对应原文，需核对是否改写或含制作说明',row.clipId,'','warning')
   }
-  const absent=[]
+  const absent=[],reversed=[]
+  if(!external)for(const clip of queue){
+    for(const id of list(clip.eventIds)){
+      const event=events.find(e=>e.id===id)
+      if(!event || list(event.dialogueIds).length)continue
+      const conflict=reversedAction(event.text,clip.action)||reversedAction(event.text,clip.prompt)
+      if(conflict){
+        reversed.push(id)
+        report('event_action_reversed','事件 '+id+' 动作相反：'+conflict,clip.id)
+      }
+    }
+  }
   if(external && events.length) report('event_unverified','外部文本无事件编号，事件依赖需人工核对','','','warning')
   if(!external) for(const e of events) {
     const i=eventIndex.get(e.id)
@@ -230,9 +284,9 @@ export function auditDelivery(source={},clips=[],options={}) {
     for(const id of list(e.dialogueIds)) if(track.get(id)?.some(row=>!list(queue[row.index]?.eventIds).includes(e.id))) report('event_dialogue','对白未分配给原始事件',queue[i].id,id)
   }
   const target=Number(options.targetSec ?? source.targetSec)
-  if(target>0 && totalSec!==target) report('target_duration',`累计 ${totalSec} 秒，目标 ${target} 秒；请调整预算或审核改编，未自动删改台词`,'','',options.strictDuration?'error':'warning')
+  if(target>0 && totalSec!==target) report('target_duration',`累计 ${totalSec} 秒，目标 ${target} 秒；请调整预算或审核改编，未自动删改台词`,'','',strict?'error':'warning')
   const total=dialogues.length,covered=total-missing.length-changed.length
   const result={total,covered,missing,duplicates,changed,percent:total?Math.round(10000*covered/total)/100:100}
-  const coverage={...result,dialogues:result,events:{total:events.length,covered:external?null:events.length-absent.length,missing:absent,verified:!external}}
-  return {ok:!issues.some(i=>i.severity==='error'),planOnly,issues,coverage,totalSec,clipCount:queue.length}
+  const coverage={...result,dialogues:result,events:{total:events.length,covered:external?null:events.length-absent.length,missing:absent,reversed,assigned:!external && !absent.length,verified:false,semantic_status:reversed.length?"blocked":"not_run"}}
+  return {ok:!issues.some(i=>i.severity==='error'),planOnly,issues,coverage,totalSec,generationSec,clipCount:queue.length}
 }

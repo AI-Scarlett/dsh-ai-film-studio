@@ -1,7 +1,9 @@
+import {isDeepStrictEqual} from 'node:util'
+import {productionInputs,compareTurns,anchorMatches} from './source-contract.mjs'
 import { isApproved } from "./artifact-contracts.mjs"
 import { auditGate, shotsFingerprint } from "./audit-status.mjs"
 import { validateShotForDelivery } from "./storyboard/validate-shot.mjs"
-import { validateStoryBible } from "./story-development.mjs"
+import { validateStoryBible,validateStoryStructure } from "./story-development.mjs"
 import {requireBible,assertScript,applyTimeline} from './asset-bible.mjs'
 import {shotTerms} from './visual-lock.mjs'
 import { buildEventCoverageMatrix } from "./event-coverage.mjs"
@@ -83,11 +85,26 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   if (!story) missing.push("story_development")
   else if (storyStatus === "ABORTED") failures.push("故事开发已 ABORTED")
   else if (storyStatus !== "COMPLETED") failures.push("故事开发尚未完成")
+  const {knownAssets,asset_conflicts}=productionInputs(project)
   if (!story?.bible) {
     missing.push("story_development.bible")
   } else {
     const legacy=!story.bible.asset_bible && !screenplay?.asset_bible && !screenplay?.body?.includes('【档案版本】') && !shots.some(s=>s.timeline_id)
-    const bibleCheck = validateStoryBible(story.bible,{}, {legacy})
+    const bibleCheck = validateStoryBible(story.bible,story.input || {}, {legacy,registry:knownAssets})
+    if(!legacy && story.input){
+      const structure=validateStoryStructure(story.structure,story.bible)
+      for(const error of structure.errors)failures.push('分集结构：'+error.message)
+      if(story.input.logline_idea && story.input.logline_idea.trim()!==String(project.brief||'').trim())failures.push('项目故事与开发输入不一致，请重新核对交接')
+      const handed=story.handoff?.screenwriter
+      if(!isDeepStrictEqual(handed?.bible,story.bible) || !isDeepStrictEqual(handed?.beat_sheet,story.structure?.beat_sheet) ||
+        !isDeepStrictEqual(handed?.episode_outlines,story.structure?.episode_outlines))failures.push('编剧交接和当前故事版本不一致')
+    }
+    if(!legacy && screenplay?.body && shots.length){
+      const mapping=compareTurns({screenplay,shots})
+      for(const line of mapping.missing)failures.push('剧本第'+line.line+'行对白未按原文和声源覆盖')
+      for(const id of mapping.extra)failures.push('镜头 '+id+' 存在无法对齐的对白')
+      for(const shot of shots)if(!anchorMatches(screenplay.body,shot))failures.push('镜头 '+shot.shot_id+' 无法定位至对应场次')
+    }
     if(legacy) warnings.push('旧版故事未锁定身份和时间线，不能验证年龄与季节连续性')
     else if(bibleCheck.ok) {
       try {
@@ -96,7 +113,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
         const expected=shots.map(s=>({...s}))
         applyTimeline(expected,plan,{coverage:true})
         for(const [i,s] of expected.entries()) {
-          if(s.story_date!==shots[i].story_date || s.season!==shots[i].season || JSON.stringify(s.visual_specs)!==JSON.stringify(shots[i].visual_specs)) failures.push(`镜头 ${s.shot_id} 与故事时间线不一致`)
+          if(s.story_date!==shots[i].story_date || s.season!==shots[i].season || !isDeepStrictEqual(s.visual_specs,shots[i].visual_specs)) failures.push(`镜头 ${s.shot_id} 与故事时间线不一致`)
           for(const c of compiled.filter(c=>c.shot_id===s.shot_id)) {
             const text=String(c.compiled_prompt || c.prompt || '')
             if(![false,true].some(en=>shotTerms(s,en).every(term=>text.includes(term)))) failures.push(`镜头 ${s.shot_id} 缺少本场资产与时间设定`)
@@ -129,13 +146,7 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
   if (!shots.length) missing.push("shots")
 
   const visualEvents = Array.isArray(story?.bible?.visual_events) ? story.bible.visual_events : []
-  const bibleAssets = story?.bible?.world_and_assets || {}
-  const projectAssets = project.assets || {}
-  const knownAssets = {
-    characters: [...(projectAssets.characters || []), ...(bibleAssets.characters || [])],
-    scenes: [...(projectAssets.scenes || []), ...(bibleAssets.core_scenes || [])],
-    props: [...(projectAssets.props || []), ...(bibleAssets.core_props || [])],
-  }
+  failures.push(...asset_conflicts)
   const eventCoverage = buildEventCoverageMatrix({ visual_events: visualEvents, shots, knownAssets, compiled })
   for (const event of visualEvents) if (event?.needs_review || event?.review_status === "needs_review") failures.push("剧情事件 " + event.event_id + " 迁移后待审核")
   if (visualEvents.length) {

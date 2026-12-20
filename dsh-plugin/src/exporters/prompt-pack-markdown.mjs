@@ -529,7 +529,8 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       lines.push(`### 镜头 ${group.group_index}｜${seg.title || group.scene_title}`)
       lines.push("")
       const durLabel = seg.duration_sec != null ? `${seg.duration_sec} 秒` : "未定时长"
-      lines.push(`- 时长：${durLabel} ｜ 场景：${seg.scene || "未标注场景"}`)
+      lines.push(`- ${seg.edit_sec!=null?'生成':''}时长：${durLabel} ｜ 场景：${seg.scene || "未标注场景"}`)
+      if(seg.edit_sec!=null)lines.push(`- 剪辑取用：${seg.edit_sec} 秒`)
       lines.push(`- 厂商：${seg.vendor_id || structured.header.vendor_profile}${seg.prompt_dialect?.template_label ? `（${seg.prompt_dialect.template_label}）` : ""} ｜ 模态：${seg.mode} ｜ 镜号：${seg.shot_id}`)
       if (seg.time_range) lines.push(`- 时间范围：${seg.time_range}`)
       lines.push("")

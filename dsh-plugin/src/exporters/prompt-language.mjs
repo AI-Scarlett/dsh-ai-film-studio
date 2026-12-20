@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import { checkPromptLimit } from '../storyboard/prompt-dialect.mjs'
 import { capabilityFor } from '../storyboard/vendor-capabilities.mjs'
 import { lintPromptPackSegment } from './final-prompt.mjs'
@@ -42,12 +43,20 @@ export async function localizePack(pack, requested, context) {
   if (!['auto','zh','en','bilingual'].includes(language)) throw Object.assign(new Error('未知视频提示词语言'),{status:400})
   pack.header.prompt_language = language
   if (language === 'auto') return
-  for (const group of pack.video_prompt_groups) for (const seg of group.segments) {
+  const jobs=pack.video_prompt_groups.flatMap(group=>group.segments)
+  const translations=new Map()
+  let cursor=0
+  async function worker(){
+   while(cursor<jobs.length) {
+    context.signal?.throwIfAborted()
+    const seg=jobs[cursor++]
     const native = seg.prompt_dialect.lang === 'en' ? 'en' : 'zh'
     if (language === native || !seg.format_check.ok) continue
     const target = native === 'zh' ? 'en' : 'zh'
     try {
-      seg.translation = {lang:target, text:await translatedCopy(seg,target,context),source_fingerprint:seg.prompt_fingerprint}
+      const fingerprint=createHash('sha256').update(JSON.stringify([target,seg.compiled_prompt,seg.vendor_id,seg.mode,seg.prompt_dialect,seg.reference_list,seg.prompt_fingerprint,context.selection,translate,review])).digest('hex')
+      if(!translations.has(fingerprint)) translations.set(fingerprint,translatedCopy(seg,target,context))
+      seg.translation = {lang:target, text:await translations.get(fingerprint),source_fingerprint:seg.prompt_fingerprint}
     } catch (error) {
       context.signal?.throwIfAborted()
       pack.draft = true
@@ -55,4 +64,8 @@ export async function localizePack(pack, requested, context) {
       pack.format_check.errors.push(`${seg.shot_id} ${langName[target]}未交付：${String(error.message).slice(0,160)}`)
     }
   }
+  }
+  const results=await Promise.allSettled(Array.from({length:Math.min(jobs.length,2)},worker))
+  const failure=results.find(r=>r.status==='rejected')
+  if(failure)throw failure.reason
 }

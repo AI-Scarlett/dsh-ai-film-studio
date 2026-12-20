@@ -18,13 +18,14 @@ function evidence(c,prev,fingerprint) {
   const r=c.review
   if(!r || c.sourceKind!=='crew' || !text(c.prompt))return 'missing'
   if(c.fingerprint && c.fingerprint!==fingerprint || text(r.shot_id)!==idOf(c))return 'stale'
-  const mark=text(r.prompt_fingerprint || r.prompt_hash || r.fingerprint)
-  const body=r.final_prompt || r.compiled_prompt,quote=text(r.prompt_quote)
-  if(mark && mark!==fingerprint || body && body!==c.prompt)return 'stale'
+  const marks=[r.prompt_fingerprint,r.prompt_hash,r.fingerprint].filter(Boolean)
+  const bodies=[r.final_prompt,r.compiled_prompt].filter(Boolean),quote=text(r.prompt_quote)
+  if(marks.some(m=>m!==fingerprint) || bodies.some(b=>b!==c.prompt))return 'stale'
   const compared=list(r.context_compared).map(idOf)
   if(!compared.includes(idOf(c)) || prev && !compared.includes(idOf(prev)))return 'scope_missing'
-  if(mark)return 'fingerprint'
-  if(body)return 'full_text'
+  if(marks.length)return 'fingerprint'
+  if(bodies.length)return 'full_text'
+  if(/^[a-f0-9]{64}$/iu.test(quote))return quote===fingerprint?'fingerprint':'stale'
   if(quote.length>=8 && c.prompt.includes(quote))return 'quote'
   return 'unlinked'
 }

@@ -206,7 +206,10 @@ export function renderClip(source={},clip={},options={}) {
   const continuity=bindings.some(b=>b.kind==='layout')?'按合成图保持人物站位与身份对应':modality==='i2v'?'承接首帧的构图与接触关系':'保持人物朝向、物体位置与光线连续'
   const time=dialect.timeline_required ? (dialect.timeline_style==='bracket'?`[0s-${clip.durationSec}s] `:`0-${clip.durationSec}s `) : ''
   const stop=en?'. ':'。'
-  const visual=unique([camera,action].map(v=>nonSpeech(v,track.dialogue))).join(stop)
+  const fitsCut=Math.max(clip.clocks?.spokenSec || 0,clip.clocks?.actionSec || 0,clip.clocks?.cameraSec || 0)<=clip.editSec
+  const window=clip.editSec!=null && clip.editSec<clip.durationSec && fitsCut
+    ? (en?`Complete the beat and any speech within ${clip.editSec} seconds, then hold the final pose`:`前${clip.editSec}秒完成本镜动作${track.dialogue?'和对白':''}，余下时间保持收势`):''
+  const visual=unique([camera,action,window].filter(Boolean).map(v=>nonSpeech(v,track.dialogue))).join(stop)
   const silence=!track.dialogue && track.mode!=='mute' && supportsNativeAudio(profile,false) && (en?'No dialogue':'无对白')
   const audio=unique([sound,silence,music && (en?'Music: ':'配乐：')+music]).join(stop)
   let prompt
@@ -216,11 +219,11 @@ export function renderClip(source={},clip={},options={}) {
     prompt=[`subject_definitions: ${refs || cast || (modality==='i2v'?'沿用首帧中的主体':focus || action.split(/[，。]/u)[0])}`,
       `summary: ${overview}。影调风格：${toneStyle}。`,
       `retention_analysis: ${continuity}，单一连续镜头，无字幕、水印和新增画面文字。`,
-      `detailed_description: ${action}。`,
+      `detailed_description: ${[action,window].filter(Boolean).join('。')}。`,
       `overall_soundscape: ${sound || 'none'}`,
       `non_diegetic_music: ${music || 'none'}`].join('\n')
   } else if (dialect.template==='directing') {
-    prompt=`【世界观】${location || '遵循参考空间的时代与环境'}。【人物】${refs || person || '延续本镜主体'}。【风格】${toneStyle}。【场景】${camera}。【完整脚本】${[action,audio].filter(Boolean).join('。')}。【负面清单】不新增人物、字幕或水印。`
+    prompt=`【世界观】${location || '遵循参考空间的时代与环境'}。【人物】${refs || person || '延续本镜主体'}。【风格】${toneStyle}。【场景】${camera}。【完整脚本】${[action,window,audio].filter(Boolean).join('。')}。【负面清单】不新增人物、字幕或水印。`
   } else {
     const style=(en?'Tone & Style: ':'影调风格：')+toneStyle
     const start=modality==='i2v'?(en?'Continue from the supplied first frame':'承接首帧构图'):''

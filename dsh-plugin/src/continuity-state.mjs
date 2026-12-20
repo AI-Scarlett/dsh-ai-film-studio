@@ -118,7 +118,7 @@ export function checkContinuityStates(shots = []) {
   for (let index = 1; index < list.length; index += 1) {
     const previous = list[index - 1] || {}
     const current = list[index] || {}
-    if ((["time_jump", "scene_change", "offscreen"].includes(current.transition_type) && text(current.discontinuity_reason))
+    if (((current.independent_start===true || ["time_jump", "scene_change", "offscreen"].includes(current.transition_type)) && text(current.discontinuity_reason))
       || (previous.scene_id && current.scene_id && previous.scene_id !== current.scene_id)) continue
     const before = previous.end_state || {}
     const after = current.start_state || {}

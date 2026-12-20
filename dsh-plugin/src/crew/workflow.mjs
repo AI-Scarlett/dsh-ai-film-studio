@@ -5,6 +5,7 @@ import { validateCameraMotion } from "../storyboard/shot-contract.mjs"
 import { validateActionPhasesByDuration } from "../storyboard/validate-shot.mjs"
 import { ROLES } from "./roles.mjs"
 import { spatialFindings } from './spatial.mjs'
+import { writerIssues } from './writer-contract.mjs'
 
 export const digest = value => createHash("sha256").update(JSON.stringify(value ?? null)).digest("hex")
 export const shotId = row => String(row?.shot_id || row?.id || "")
@@ -64,6 +65,31 @@ export function currentRoles(project, outputs) {
   return ready
 }
 
+export function visualRoster(project){
+  return [...new Set(array(project.characters).map(c=>c?.character_id || c?.id).filter(Boolean))]
+}
+export function missingVisuals(project,data){
+  const rows=array(data?.character_visual_assets)
+  return visualRoster(project).filter(id=>rows.filter(r=>r?.character_id===id).length!==1)
+}
+// Compact drafts omit inherited lock copies. Gate concrete contradictions,
+// not absent duplicate fields. Group by shot: the repair queue keys by shot ID.
+const handoffCodes=new Set(['axis_flip','position_flip','view_flip','door_geometry','door_move','door_still','door_jump','door_flip','door_topology',
+  'speaker_visibility','offscreen_reference','camera_landmark','prop_visibility','prop_custody_gap'])
+function checkHandoff(id,data,project,outputs,ready,add){
+  if(!['04','08','09'].includes(id))return
+  const context=id==='08'?{'04':outputs['04'],'05':ready.has('05')?outputs['05']:null}:{}
+  const grouped=new Map()
+  const transitions=new Set(array(data.shots).filter(row=>['reframe','reestablish'].includes(row?.spatial_lock?.cut_type)).map(shotId))
+  for(const f of spatialFindings(id,data,project.shots,context)){
+    if(!handoffCodes.has(f.code) && !(f.code==='missing_transition' && transitions.has(f.shot_id)))continue
+    const row=grouped.get(f.shot_id)
+    if(row)row.message+='；'+f.message
+    else grouped.set(f.shot_id,{...f})
+  }
+  for(const f of grouped.values())add(f.code,f.message,id,f.shot_id)
+}
+
 // A draft dependency is not a human approval. Only callers explicitly opting
 // into the draft pipeline can use this view; formal consumers use currentRoles.
 export function autoDraftReadiness(project,outputs={}) {
@@ -79,14 +105,17 @@ export function autoDraftReadiness(project,outputs={}) {
       if (out.audit_status==='blocked' || data.production_constraint_audit?.status==='blocked') add('BLOCKED_AUDIT','岗位审校存在硬性阻断')
       if (id==='12' && Array.isArray(project.final_segments) && out.final_digest!==digest(project.final_segments)) add('STALE_FINAL_TEXT','正文变化，需重做末端复核')
       if (id==='01' && !(Array.isArray(data.scene_blocks) && data.scene_blocks.length) && !String(data.screenplay_text || '').trim()) add('MISSING_FIELD','缺少剧本或分场正文')
+      if (id==='01' && out.auto_draft)for(const message of writerIssues(project,data))add('WRITER_CONTRACT',message)
       if (id==='02' && (data.overall_score==null || !Number.isFinite(Number(data.overall_score)))) add('MISSING_FIELD','缺少剧本核对评分')
       const arrays={'03':['characters'],'07':['character_visual_assets'],'08':['scenes'],'09':['costumes','props']}[id] || []
+      if(id==='07' && out.auto_draft)for(const actor of missingVisuals(project,data))add('MISSING_VISUAL',`角色造型缺失或重复：${actor}`)
       for(const field of arrays) {
         if(!Array.isArray(data[field])) add('MISSING_FIELD',`缺少 ${field}，本片无该项也须给出空数组`)
       }
       for(const dep of role.upstream) {
         if(!ready.has(dep) || out.dependencies?.[dep]!==outputs[dep]?.version) add('STALE_DEPENDENCY',`上游 ${dep} 不可用或版本已变化`,dep)
       }
+      if(out.auto_draft && !issues.length)checkHandoff(id,data,project,outputs,ready,add)
       const key=shotLists[id]
       if (key) {
         const ids=new Set((Array.isArray(data[key])?data[key]:[]).map(shotId))

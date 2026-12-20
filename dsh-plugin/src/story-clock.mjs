@@ -1,3 +1,4 @@
+import {limitedRole} from './story-profiles.mjs'
 const fields = {
   characters: new Set(['costume', 'hair', 'weight', 'height', 'build', 'proportions', 'age_look', 'nationality', 'job', 'marks', 'wetness', 'position', 'accessories', 'voice', 'condition']),
   props: new Set(['wetness', 'damage', 'position', 'condition']),
@@ -47,7 +48,7 @@ export function resolveClock(bible) {
       const name = text(item?.name)
       if (!name || entries.has(name)) { errors.push(`${kind} 名称缺失或重复：${name}`); continue }
       const entry = { name, state: new Map() }
-      if (kind === 'characters') {
+      if (kind === 'characters' && !limitedRole(item)) {
         const birth = text(item.birth_date)
         if (validDate(birth)) entry.birth = birth
         else if (birth !== '待确认') errors.push(`${name} 的 birth_date 出生日期无效，请用 YYYY-MM-DD 或待确认`)

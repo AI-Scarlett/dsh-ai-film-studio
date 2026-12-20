@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {profileRule,profileErrors,profileTerms} from './story-profiles.mjs'
+import {profileRule,profileErrors,profileTerms,limitedRole} from './story-profiles.mjs'
 import {clockRule,resolveClock} from './story-clock.mjs'
 import {inspectLocks,lockLines} from './visual-lock.mjs'
 import {resolveWorldLock} from './world-lock.mjs'
@@ -13,6 +13,8 @@ const labels={characters:'人物',scenes:'场景',props:'道具'}
 const seasons={春季:'spring',夏季:'summer',秋季:'autumn',冬季:'winter',雨季:'rainy season',旱季:'dry season',干季:'dry season',湿季:'wet season'}
 const bad=message=>Object.assign(new Error(message),{code:'ASSET_BIBLE_INVALID',status:400})
 function coreLine(kind,item) {
+  const role=kind==='characters' && limitedRole(item)
+  if(role) return `【人物锁】${[item.name,role.label,...role.keys.slice(1).map(k=>item[k]),role.keys.map(k=>item.en[k]).join(', ')].join('｜')}`
   const zh=keys[kind].map(k=>k==='age'?`${item.age}岁`:item[k])
   const en=[item.en.name,...keys[kind].map(k=>k==='age'?`${item.age} years old`:item.en[k] || item[k])]
   return `【${labels[kind]}锁】${[item.name,...zh,en.join(', ')].join('｜')}`
@@ -28,6 +30,7 @@ function spec(kind,item,snapshot={}) {
     const voice=state.voice?.value || item.voice
     result.rate=/快速|语速快|急促|偏快/.test(voice)?'fast':/缓慢|慢速|语速慢|偏慢/.test(voice)?'slow':'normal'
     result.age=snapshot.age ?? item.age
+    if(limitedRole(item)) result.appearance_type=item.appearance_type
   }
   return result
 }
@@ -46,14 +49,15 @@ export function prepareBible(bible) {
   for(const kind of kinds) for(const item of bible[kind]) {
     const dates=frames.filter(f=>kind==='scenes'?f.scene===item.name:f[kind].some(x=>x.name===item.name)).sort((a,b)=>a.date.localeCompare(b.date))
     if(!dates.length) errors.push(`${item.name}没有对应的时间点`)
-    if(kind!=='props') for(const [i,frame] of dates.entries()) {
+    const limited=kind==='characters' && limitedRole(item)
+    if(kind!=='props' && !limited) for(const [i,frame] of dates.entries()) {
       if(!i || dates[i-1].season===frame.season) continue
       const event=bible.timeline[frames.indexOf(frame)]
       const field=kind==='characters'?'costume':'weather'
       const changed=event.changes?.some(c=>c.kind===kind && c.name===item.name && c.field===field)
       if(!changed && !/^(?!待确认|不详|无$).{3,}/u.test(String(event.season_reason || '').trim())) errors.push(`${frame.id} ${item.name}跨季，请更新${field}或填写不变原因 season_reason`)
     }
-    if(kind==='characters' && dates.length) {
+    if(kind==='characters' && dates.length && !limited) {
       const age=dates[0].characters.find(x=>x.name===item.name).age
       if(age!==null && age!==item.age) errors.push(`${item.name}在${dates[0].date}应为${age}岁，基准年龄不符`)
       if(age===null && dates[0].date!==dates.at(-1).date) errors.push(`${item.name}跨日期出场，须确认出生日期再计算周岁`)
@@ -128,11 +132,12 @@ export function frameSpecs(plan,f) {
 
 // Models restart their numbering in each chunk. Reconcile local references by
 // exact name before merging, without changing IDs already used by other shots.
-export function bindChunk(payload,frame,merged) {
+export function bindChunk(payload,frame,merged,registry={}) {
   const out={...payload,shots:payload.shots.map(s=>({...s,timeline_id:frame.id}))}
   for(const [key,idKey,field] of [['characters','character_id','character_ids'],['items','prop_id','prop_ids'],['scenes','scene_id','scene_id']]) {
     const idOf=x=>String(x?.[idKey] || x?.id || x?.asset_id || x?.name || '')
-    const names=new Map(merged[key].map(x=>[x.name,idOf(x)]))
+    const established=registry[key==='items'?'props':key] || []
+    const names=new Map([...merged[key],...established].filter(x=>x.name).map(x=>[x.name,idOf(x)]))
     const used=new Set(names.values()), local=new Map()
     const list=payload[key] || (key==='items'?payload.props:null) || []
     out[key]=list.map(item=>{

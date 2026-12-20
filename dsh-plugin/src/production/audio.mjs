@@ -15,6 +15,19 @@ function scoreTimeline(brief,total,route,issues) {
   const cues=raw.split(/→|->|⇒/u).map(cue).filter(Boolean)
   if (!cues.length) return []
   const segments=[]
+  const spans=cues.map(v=>v.match(/^(\d{1,3}):(\d{2}(?:\.\d+)?)\s*[-–—~至]\s*(\d{1,3}):(\d{2}(?:\.\d+)?)\s*[:：]\s*(.+)$/u))
+  if(spans.some(Boolean)){
+    for(const span of spans){
+      const start=span?round(Number(span[1])*60+Number(span[2])):NaN
+      const end=span?round(Number(span[3])*60+Number(span[4])):NaN
+      if(!span||Number(span[2])>=60||Number(span[4])>=60||start<(segments.at(-1)?.endSec??0)||end<=start||end>total){
+        issues.push({severity:'error',code:'music_timecode',message:'配乐时间范围混用、重叠或超出成片；保留原文待核，不自动均分。'})
+        return []
+      }
+      segments.push({startSec:start,endSec:end,music:span[5],route,estimated:false})
+    }
+    return segments
+  }
   let startSec=0
   let estimated=false
   for (const [index,entry] of cues.entries()) {
@@ -55,6 +68,34 @@ function foley(action,brief) {
   if (/夏夜|夜晚|夜色/u.test(action)) effects.push(cues.find(x=>x.includes('虫鸣')))
   if (/系好?鞋带/u.test(action)) effects.push('鞋带摩擦声')
   return join(effects)
+}
+
+// Propose, never execute, J/L cuts for offscreen dubbing. Reserve neighbouring
+// speech in full; a silent image is not evidence that its sound may be erased.
+export function voiceWindows(clips,tracks){
+  const scene=c=>c?.spatial?.sceneId || c?.bindings?.find(b=>b.kind==='scene')?.id
+  const free=tracks.map(t=>t.dialogue?null:[t.startSec,t.endSec])
+  for(const [i,t] of tracks.entries()){
+    const c=clips[i],need=c.clocks?.spokenSec
+    if(!t.dialogue || c.editSec==null || !(need>c.editSec))continue
+    const deficitSec=round(need-c.editSec)
+    const takeSec=Number(c.durationSec)
+    t.speechReview={needSec:need,availableSec:c.editSec,status:'需试读',deficitSec,
+      strategy:t.sourceMode==='on_screen'?'动作与开口同步，保留完整口型和句尾，试读后核算剪辑点。':'核对画外音入点、尾音与前后发声窗口。',
+      // A longer generated take is not spare time on the edit timeline.
+      nextStep:takeSec>=need?'若试读超窗，提交同场剪辑重排，不直接延长成片。':'若试读超窗，退回时长规划拆镜，禁止截词或强行加速。'}
+    if(t.speechRoute!=='post'||t.sourceMode!=='voice_over'||!scene(c))continue
+    const adjacent=j=>free[j] && scene(clips[j])===scene(c)
+    const before=adjacent(i-1)&&free[i-1][1]===t.startSec?round(t.startSec-free[i-1][0]):0
+    const after=adjacent(i+1)&&free[i+1][0]===t.endSec?round(free[i+1][1]-t.endSec):0
+    const extra=round(need-c.editSec)
+    if(round(before+after)<extra)continue
+    const tail=Math.min(extra,after),head=round(extra-tail)
+    const startSec=round(t.startSec-head),endSec=round(t.endSec+tail)
+    if(head)free[i-1][1]=startSec
+    if(tail)free[i+1][0]=endSec
+    t.speechReview.proposal={startSec,endSec,kind:head&&tail?'J+L':head?'J':'L',approved:false}
+  }
 }
 
 /** Plan only. No files, generation calls, or automatic consent to move dialogue. */
@@ -122,6 +163,8 @@ export function planAudio(source={},clips=[],options={}) {
       rate:clip.clocks?.rate || clip.rate || row.rate || voice?.rate || '',startSec,endSec,
       sfx,sfxRoute:!sfx ? 'none' : nativeSound && !isPost ? 'native' : 'post',music:'',musicRoute:'none'}
   })
+  voiceWindows(clips,tracks)
+  proposeEditWindows(clips,tracks,source.intent?.locks?.shotDuration===true)
   const musicTimeline=scoreTimeline(source.musicBrief,cursor,musicRoute,issues)
   for (const [index,track] of tracks.entries()) {
     if (track.mode==='mute' || musicRoute==='none') continue
@@ -130,4 +173,37 @@ export function planAudio(source={},clips=[],options={}) {
     if (track.music) track.musicRoute=track.mode==='post' ? 'post' : musicRoute
   }
   return {voices,tracks,musicTimeline,issues,voiceBrief,sfxBrief:text(source.sfxBrief)}
+}
+
+// Estimate a *joint* recut. Only contiguous shots of the same scene can lend
+// time. Preserve action, camera, speech and buffer floors on every donor.
+// Never change the cut, locked timecodes, model length or approval in place.
+export function proposeEditWindows(clips,tracks,locked){
+  if(locked)return
+  const ms=v=>Math.round(v*1000)
+  const usable=(c,i)=>c?.spatial?.sceneId && c.editSec>0 && c.durationSec>=c.editSec &&
+    Number.isFinite(c.startSec) && Number.isFinite(c.endSec) && ms(c.endSec)-ms(c.startSec)===ms(c.editSec) &&
+    tracks[i]?.speechRoute==='native' && tracks[i]?.sourceMode==='on_screen' && c.clocks?.spokenSec>0
+  for(let i=0;i<clips.length;){
+    const start=i++
+    if(!usable(clips[start],start))continue
+    while(usable(clips[i],i)&&clips[i].spatial.sceneId===clips[start].spatial.sceneId&&ms(clips[i-1].endSec)===ms(clips[i].startSec))i++
+    const group=clips.slice(start,i)
+    if(group.length<2 || !group.some((_,j)=>tracks[start+j].speechReview))continue
+    const floor=group.map(({clocks:t})=>ms(Math.max(t.actionSec||0,t.cameraSec||0,t.spokenSec)+(t.bufferSec||0)))
+    if(floor.some((v,j)=>!Number.isFinite(v)||v>ms(group[j].durationSec)))continue
+    const lengths=group.map(c=>ms(c.editSec))
+    let needed=lengths.reduce((n,v,j)=>n+Math.max(0,floor[j]-v),0)
+    for(let j=0;j<lengths.length;j++){
+      const give=Math.min(needed,Math.max(0,lengths[j]-floor[j]))
+      lengths[j]=Math.max(lengths[j],floor[j])-give;needed-=give
+    }
+    if(needed)continue
+    let cursor=ms(group[0].startSec)
+    lengths.forEach((v,j)=>{
+      const end=cursor+v,c=group[j]
+      if(cursor!==ms(c.startSec)||end!==ms(c.endSec))tracks[start+j].recut={startSec:cursor/1000,endSec:end/1000,approved:false,group:group[0].id}
+      cursor=end
+    })
+  }
 }

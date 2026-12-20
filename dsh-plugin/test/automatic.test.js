@@ -5,6 +5,8 @@ import {createHash} from 'node:crypto'
 import {parsePack} from '../src/production/audit.mjs'
 import {scheduleRoles,runSceneBatches} from '../src/production/schedule.mjs'
 import {continuityHints,repairTargets,sceneNotes} from '../src/crew/first-pass.mjs'
+import {mergeSceneDraft} from '../src/crew/judgement.mjs'
+import {missingVisuals} from '../src/crew/workflow.mjs'
 const text='《钟铺》\n第一场 内 钟表店 日\n小夏抬起头。\n小夏：“慢慢来。”'
 const selection={provider:'fixture',model:'offline'}
 const req={text,selection,runId:'fixture-0000000001'}
@@ -32,7 +34,7 @@ function fixture({reject=false}={}){
   const each=fn=>ids.map(shot_id=>({shot_id,...fn(shot_id==='CLIP_002',shot_id)}))
   const common=i=>({scene_id:'scene_1',duration_sec:4,beat_id:i?'E002':'E001',dialogue:i?'慢慢来。':''})
   const entry={
-   '01':{scene_blocks:[{scene_block_id:'s',action_and_dialogue:[{type:'dialogue',speaker:'小夏',line:'慢慢来。'}]}]},'02':{overall_score:95,issues:[]},
+    '01':{scene_blocks:[{scene_block_id:'s',scene_name:'钟表店',event_ids:['E001','E002'],action_and_dialogue:[{type:'action',content:'小夏抬起头。'},{type:'dialogue',speaker:'小夏',line:'慢慢来。'}]}]},'02':{overall_score:95,issues:[]},
    '03':{characters:[{character_id:'C001',name:'小夏',voice_profile:{timbre:'清亮',speaking_rate:'慢速'}}]},
    '04':{shots:each(i=>({...common(i),narrative_purpose:'抬头',shot_size_intent:'近景',action:'小夏抬头',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'工作台左角前方',camera_facing:'小夏',cut_type:i?'match':'reestablish',match_in:i?'抬起头':'低头',match_out:i?'望向右侧':'抬起头',positions:[{character_id:'C001',screen_side:'left',facing:'右',gaze_target:'工作台'}],reference_ids:['C001']}}))},
    '05':{shot_camera_specs:each(()=>({focal_length:'50mm',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',composition:'人物居左',framing_must_include:['小夏'],camera_motion:{primary:'static'},lighting:{key_light:'左窗'}}))},
@@ -45,10 +47,58 @@ function fixture({reject=false}={}){
  }}
  return bridge
 }
+test('scene repair distinguishes reversed turns from ambiguous speakers and retains the global logline',()=>{
+ const a={type:'dialogue',speaker:'甲',line:'好。'},b={...a,speaker:'乙'}
+ const block=(scene_block_id,...action_and_dialogue)=>({scene_block_id,action_and_dialogue})
+ const original={logline:'全片',scene_blocks:[block('S1',a),block('S2',a,b),block('S3',a)]}
+ const patch=(...scene_blocks)=>mergeSceneDraft(original,{scene_blocks,logline:'局部'})
+ assert.throws(()=>patch(block('片2',b,a)),/发言顺序改变.*S2/)
+ assert.throws(()=>patch(block('片1',a)),/唯一定位/)
+ assert.throws(()=>patch(block('S1',a,b)),/唯一定位/)
+ assert.throws(()=>patch(block('S2',a,{...b,speaker:'丙'})),/唯一定位/)
+ assert.throws(()=>patch(block('S1',a),block('S2',b,a),block('S3',a)),/整稿/)
+ const r=patch(block('S3',a),block('片2',a,b));assert.deepEqual(r.patched_scenes,['S3','S2']);assert.equal(r.logline,'全片');assert.equal(r.scene_blocks[0],original.scene_blocks[0])
+})
+test('automatic retries invalid scene repairs with the original anchors, without accepting reordered speech',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ let tries=0
+ bridge.completeJson=async args=>{
+   const data=await answer(args)
+   if(args.role_id==='12' && tries===1)Object.assign(data.reviews[0],{verdict:'REVISION_REQUIRED',rework_tasks:[{responsible_agent:'01',revision_instruction:'复核动作'}]})
+   if(args.role_id==='01'){
+     tries++
+     if(tries===2)data.scene_blocks[0].action_and_dialogue[1].speaker='错误角色'
+     if(tries===3)assert.match(args.prompt,/原场号和发言顺序锁定.*小夏.*\n.*整稿发言/)
+   }
+   return data
+ }
+ try{await runAutomatic(req,{store,bridge});const s=store.read(req.runId);assert.equal(tries,3);assert.equal(s.outputs['01'].version,2);assert.equal(s.outputs['01'].raw_batches[0].error,'SCENE_MISMATCH')}
+ finally{store.close()}
+})
+test('visual roster checks missing and duplicate IDs, retries before downstream work and stops after three attempts',async()=>{
+ const c={character_id:'C001'}
+ assert.deepEqual(missingVisuals({characters:[c,{id:'C002'}]},{character_visual_assets:[c,c]}),['C001','C002'])
+ for(const recover of [true,false]){
+  const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+  let tries=0
+  bridge.completeJson=async args=>{
+   const data=await answer(args)
+   if(args.role_id==='07'){
+    if(++tries>1)assert.match(args.prompt,/缺失或重复的登记角色：C001/)
+    if(!recover || tries===1)data.character_visual_assets=[]
+   }
+   return data
+  }
+  try{const r=await runAutomatic(req,{store,bridge});assert.equal(tries,recover?2:3);assert.equal(bridge.calls.includes('10'),recover);assert.equal(r.status,recover?'draft':'blocked')}
+  finally{store.close()}
+ }
+})
 test('automatic: all roles, end text evidence, one local repair, no false approvals',async()=>{
  const store=createRunStore(':memory:');const bridge=fixture({reject:true})
  try{const r=await runAutomatic(req,{store,bridge});const s=store.read(req.runId)
  assert.equal(r.status,'draft',JSON.stringify({error:r.error,p:r.progress,i:r.issues.slice(0,5),calls:bridge.calls}))
+ assert.equal(r.summary.reviewed_clips,2);assert.equal(r.summary.copyable_clips,2)
+ assert.equal(r.summary.approved,false);assert.equal(r.summary.formal_delivery,false)
  assert.equal(s.approved,undefined);assert.equal(r.approved,false);assert.equal(parsePack(r.markdown).length,2)
  assert.equal(Object.keys(s.outputs).length,12);assert.equal(s.outputs['11'].version,2);assert.equal(s.outputs['12'].version,2);assert.equal(s.outputs['11'].data.shots.length,2);assert.ok(s.clips.every(c=>c.reviewState==='model_reviewed'))
   assert.equal(r.quality.fixed,1);assert.equal(r.quality.regressed,0);assert.ok(r.artifacts.some(x=>x.id==='baseline'))
@@ -124,6 +174,19 @@ test('story doctor corrects grounded defects before downstream spending and neve
  }finally{store.close()}
  const notes=sceneNotes({scene_blocks:[{action_and_dialogue:[{type:'action',content:'锁好保险柜'},{type:'dialogue',line:'打烊了。'}]}]},[{shot_id:'x',dialogue:'开店吧。',act:1},{shot_id:'y',dialogue:'打烊了。',act:2}])
  assert.deepEqual(notes,{y:'锁好保险柜'})
+})
+test('a grounded repeat after literary repair stops before cast and director calls',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ bridge.completeJson=async args=>{
+   const response=await answer(args)
+   if(args.role_id==='02')response.issues=[{severity:'B',evidence:'小夏抬起头',suggestion:'先停住脚再抬头'}]
+   return response
+ }
+ try{
+   const r=await runAutomatic(req,{store,bridge})
+   assert.equal(r.status,'blocked');assert.ok(r.issues.some(i=>i.code==='writer_unresolved'))
+   assert.deepEqual(bridge.calls,['00','01','02','01','02'])
+ }finally{store.close()}
 })
 test('prevent double-booked hands, distinguish review errors from generation defects',()=>{
  const events=[{id:'1',text:'快递员双手抱着纸箱。'},{id:'2',text:'他腾出双手鼓掌。'}]

@@ -13,15 +13,47 @@ const record=v=>v!==null && typeof v==='object' && !Array.isArray(v)
 const supplied=v=>v!=null && (typeof v!=='string' || v.trim()!=='')
 const trim=v=>typeof v==='string'?v.trim():v
 const fail=message=>{throw Object.assign(new Error(message),{status:400,code:'PRODUCTION_INPUT'})}
+// Only explicit run options authorize a budget; not project/source metadata.
+export function validateProductionBudget(options={}){
+  if(!record(options))fail('生产预算 options 须为对象')
+  for(const [key,min,max] of [['maxRequests',1,1000],['maxRepairPasses',0,4]]){
+    if(!Object.hasOwn(options,key))continue
+    const n=options[key]
+    if(!Number.isSafeInteger(n)||n<min||n>max)fail(`${key} 须为 ${min} 至 ${max} 的整数`)
+  }
+}
 const vendorKey=v=>String(v).toLowerCase().replace(/[\s_-]+/gu,'')
 const vendors=new Map()
+const sourceNames=new Set()
 for(const profile of vendorCapabilities()) {
   for(const alias of [profile.id,profile.id.split('@')[0],...(profile.aliases || [])]) {
+    // Generic brands such as "wan" or "seedance" do not identify a version.
+    if(/\d|@/u.test(alias))sourceNames.add(alias)
     const key=vendorKey(alias)
     // An ambiguous short name is not a licence to pick an arbitrary channel.
     const old=vendors.get(key)
     vendors.set(key,old===null || old && old.id!==profile.id ? null : profile)
   }
+}
+
+// Only flag registered model names. A mention in a comparison, example or
+// previous production is not authorization to change the selected channel.
+const escapedName=name=>name.replace(/[.*+?^${}()|[\]\\]/gu,'\\$&').replace(/[ _-]+/gu,'[ \\t_-]*')
+const namePattern=new RegExp(`(?<![a-z0-9_@-])(?:${[...sourceNames].sort((a,b)=>b.length-a.length).map(escapedName).join('|')})(?![a-z0-9_@-]|\\.\\d)`,'giu')
+export function sourceVendorIssues(text,selected){
+  const mentions=new Map()
+  let line=0
+  for(const row of String(text ?? '').split(/\r\n?|\n/u)){
+    line++
+    for(const [name] of row.matchAll(namePattern)){
+      const id=vendors.get(vendorKey(name))?.id
+      if(id && id!==selected && !mentions.has(id))mentions.set(id,{vendor:id,line,name:name.slice(0,64)})
+    }
+  }
+  if(!mentions.size)return []
+  const hints=[...mentions.values()]
+  return [{severity:'warning',code:'source_vendor_hint',selected,hints,
+    message:`原稿提到 ${hints.map(h=>`${h.name}（第${h.line}行，对应档案 ${h.vendor}）`).join('、')}；当前视频档案为 ${selected}，未自动切换。如需改用原稿提到的型号，请在视频模型中选择对应渠道或设置 options.vendor 后重新预检。`}]
 }
 
 const aliases={
@@ -64,6 +96,7 @@ export function resolveProductionOptions(request={},project={},preferences={}) {
   const groups=[layers(request),layers(project),layers(preferences)]
   const field=key=>select(groups,key)
   const options={...request.options}
+  validateProductionBudget(options)
   delete options.selection
   delete options.model
   // Only the explicit options bag may contain engine extensions. Do not carry
@@ -110,7 +143,9 @@ export function resolveProductionOptions(request={},project={},preferences={}) {
   }
   for(const key of ['targetSec','maxSec'])if(options[key]!=null){
     const n=Number(options[key])
-    if(!['number','string'].includes(typeof options[key]) || !Number.isSafeInteger(n) || n<1 || n>86400)fail(`${key} 须为正整数秒`)
+    if(key==='targetSec'){
+      if(!['number','string'].includes(typeof options[key]) || !/^\d+(?:\.\d{1,3})?$/u.test(String(options[key])) || n<=0 || n>86400)fail('targetSec 须为正秒数，最多三位小数且不超过 86400 秒')
+    }else if(!['number','string'].includes(typeof options[key]) || !Number.isSafeInteger(n) || n<1 || n>86400)fail(`${key} 须为正整数秒`)
     options[key]=n
   }
   // Preserve a lower-priority lock if the caller changes a different field.

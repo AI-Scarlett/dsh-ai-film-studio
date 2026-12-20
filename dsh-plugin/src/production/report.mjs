@@ -2,7 +2,10 @@ import {renderPromptPackMarkdown} from '../exporters/prompt-pack-markdown.mjs'
 
 const list = value => Array.isArray(value) ? value : []
 const inline = value => String(value ?? '').replace(/[\r\n]+/gu,' ').replaceAll('`','′').replaceAll('<','‹').replaceAll('>','›')
-const clock = sec => `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`
+const clock = sec => {
+  const ms=Math.round(sec*1000)
+  return `${String(Math.floor(ms/60000)).padStart(2,'0')}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}${ms%1000?'.'+String(ms%1000).padStart(3,'0'):''}`
+}
 const ratio = ({covered,total}={})=>`${covered ?? '待核'}/${total ?? '待核'}`
 const join = values=>values.filter(Boolean).map(inline).join(' ｜ ')
 const route = key=>({native:'原生',post:'后期',none:'无'})[key] || '待核'
@@ -129,6 +132,7 @@ export function planMarkdown(result) {
   const used=new Map(), constraints=new Map(), editing=[]
   const sceneNames=new Map(result.assets.filter(a=>a.kind==='scene').map(a=>[a.id,a.name]))
   const aspect=inline(options.aspect_ratio || '16:9')
+  const sourceCuts=new Map(list(source.shots).filter(s=>s.editNotes?.length).map(s=>[s.id,s.editNotes]))
   const groups=clips.map((c,i)=>{
     const bindings=manifest(c), spatial=c.spatial || {}, audio=c.audio || {}
     for(const ref of bindings) {
@@ -142,14 +146,21 @@ export function planMarkdown(result) {
     const story=c.shotIR?.director || {}
     const sourceIds=join([c.masterId,c.sourceShotId,list(c.eventIds).join('/'),list(c.dialogueIds).join('/')])
     const cut=story.edit_cue || spatial.transition
+    if(sourceCuts.has(c.sourceShotId) && clips[i-1]?.sourceShotId!==c.sourceShotId){
+      editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,prompt:'原镜剪辑参考（非镜内指令）：'+inline(sourceCuts.get(c.sourceShotId).join('；'))})
+    }
     const risks=issues.filter(v=>v.clipId===c.id)
+    const proposal=audio.speechReview?.proposal
+    if(audio.speechReview?.strategy)editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,prompt:`试读预估差 ${audio.speechReview.deficitSec} 秒。${audio.speechReview.strategy}${audio.speechReview.nextStep}`})
+    if(audio.recut)editing.push({shot_id:c.id,start_sec:audio.recut.startSec,end_sec:audio.recut.endSec,prompt:`同场重排提案（${audio.recut.group} 组，须整组复核，未批准）：${clock(audio.recut.startSec)}–${clock(audio.recut.endSec)}；原剪辑点不变。`})
+    if(proposal)editing.push({shot_id:c.id,start_sec:proposal.startSec,end_sec:proposal.endSec,prompt:`${proposal.kind} 跨镜画外音提案 ${clock(proposal.startSec)}–${clock(proposal.endSec)}，仅后配，未批准；试读并核对原环境声及揭示顺序。`})
     if(cut && !c.prompt?.includes(cut))editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,prompt:inline(cut)})
     const vendor=c.vendor || options.vendor
     constraints.set(`${vendor}:${c.modality}`,{vendor_id:vendor,modality:c.modality,summary:inline(c.dialect?.summary || '按模型档案复核'),negative_field:c.dialect?.negative_field})
     const title=inline(c.title).trim()
     const shortTitle=title && title.length<=32 && !c.prompt?.includes(title) && !(audio.dialogue && title.includes(audio.dialogue)) ? title : c.id
     return {group_index:i+1,segments:[{shot_id:c.id,title:shortTitle,duration_sec:c.durationSec,scene:inline(scene),vendor_id:vendor,mode:c.modality,
-      time_range:`${clock(c.startSec)}-${clock(c.endSec)}`,
+      time_range:`${clock(c.startSec)}-${clock(c.endSec)}`,edit_sec:c.editSec,
       dialogue_mode:audio.sourceMode || c.mode,prompt_dialect:c.dialect,compiled_prompt:c.prompt,
       production_note:{reference_list:bindings.map(r=>r.label),start_mode:start,source_ids:sourceIds,
         post_dialogue:post?[audio.speaker,audio.dialogue]:null,
@@ -162,7 +173,8 @@ export function planMarkdown(result) {
   const pack={schema_version:'dsh-prompt-pack/1.2',title:`《${inline(source.title)}》分镜提示词包`,draft:true,scope:'preproduction',
     header:{generator:'film-studio · 生产统筹',genre:inline(options.genre || '未指定'),world_defaults:source.world_defaults,visual_tone:tone,tone_style:tone,vendor_profile:options.vendor,aspect_ratio:aspect},
     vendor_constraints:[...constraints.values()],assets:visual.assets,video_prompt_groups:groups,
-    reading_notes:[`${master.length} 个导演镜头 → ${clips.length} 个片段 ｜ ${clock(totalSec)}（${totalSec} 秒） ｜ ${list(result.changes).length?'已确认修订稿':'原句'}拼接匹配 ${ratio(coverage.dialogues)} ｜ 事件分配 ${ratio(coverage.events)}。`,
+    reading_notes:[`${master.length} 个导演镜头 → ${clips.length} 个片段 ｜ ${clock(totalSec)}（${totalSec} 秒） ｜ ${list(result.changes).length?'已确认修订稿':'原句'}拼接匹配 ${ratio(coverage.dialogues)} ｜ 事件分配 ${ratio(coverage.events)}。分配只核对引用，语义与正式审批须另行核验。`,
+      ...(clips.some(c=>c.editSec!=null)?[`成片时间轴 ${totalSec} 秒，生成素材合计 ${result.generationSec} 秒。时间范围按成片计；同镜多段按动作和发声估分，余量留作剪辑，不得直接截断对白。`]:[]),
       `主资产 ${visual.masters} 项；镜头清单直接挂图 ${used.size} 项（跨片去重）；可选衍生 ${visual.optional} 项。主资产也可能直接挂图。仅为文字规划，未核验图片、配音、实拍或审批。`,
       options.referenceStyle==='manual'?'手动挂图：按 @ 标记与本镜清单逐项选图，不能把描述式标签当作网关参数。':'按本镜挂图清单和对应厂商语法绑定素材，参考序号逐镜重新计算。'],
     video_reading_note:'只复制本镜投喂正文；制作备注、后期任务不送入视频模型。被阻断的正文仅供修复。',

@@ -422,7 +422,7 @@ export function apply(ctx, config = {}) {
     "film_prepare_materials",
     "独立前置资料生产。stage:auto 自动草稿，action:start/resume/status/cancel/artifact，text 原稿、selection:{provider,model}、options，续跑传 runId。只查状态或按 artifactId、offset、limit 读产物，不生成媒体、不审批。也兼容 stage:story/screenplay/breakdown/plan/assets/prompts。",
     async (bridge, request) => {
-      if(request.stage!=='auto')return prepareMaterials({bridge,request,rules:storyboardRules,generateStoryboard})
+      if(request.stage!=='auto')return prepareMaterials({bridge,request,store:storyboardStore,rules:storyboardRules,generateStoryboard})
       // Local installations may receive an explicitly staged UTF-8 document.
       // No arbitrary paths, profile reads, URLs, globbing or filename traversal.
       if(request.action==='start' && request.staged===true){
@@ -439,7 +439,7 @@ export function apply(ctx, config = {}) {
   registerAiTool(
     "film_write_screenplay",
     "AI screenwriter: mode='create' expands a synopsis into a short-drama screenplay; mode='revise' rewrites the current body using review diagnostics and an optional doctor draft. Returns {title, body, provider, model}.",
-    (bridge, args) => writeScreenplay(bridge, { ...args, require_asset_bible:true, readProject: readProjectSnapshot }),
+    (bridge, args) => writeScreenplay(bridge, { ...args, require_asset_bible:true, checkpointStore:storyboardStore, readProject: readProjectSnapshot }),
   )
   registerAiTool(
     "film_list_crew_roles",
@@ -561,8 +561,7 @@ export function apply(ctx, config = {}) {
       if (args.external_draft === true) return decomposeScreenplay(bridge, { ...args, projectId: "", project_id: "" })
       const project = await readProjectSnapshot(projectId)
       const gate = assertScreenplayApprovedForBreakdown(project, args)
-      return decomposeScreenplay(bridge, { ...args, ...gate, projectId, body:project.screenplays.at(-1).body,
-        visual_events:project.story_development?.bible?.visual_events || args.visual_events || [] })
+      return decomposeScreenplay(bridge, { ...args, ...gate, projectId, checkpointStore:storyboardStore, body:project.screenplays.at(-1).body })
     },
   )
   registerAiTool(

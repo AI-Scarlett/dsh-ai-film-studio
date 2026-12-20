@@ -353,7 +353,13 @@ export function planAssets(source={},clips=[],options={}) {
   }
   const used=new Map()
   for(const [clipId,refs] of Object.entries(bindings)) for(const ref of refs) {
-    for(const id of [ref.id,...list(ref.componentIds)]) {
+    // A composite may itself reference state variants. Attribute their parent
+    // masters to this clip without adding extra slots to the vendor request.
+    const dependencies=new Set([ref.id])
+    for(const id of dependencies) {
+      const row=assets.get(id)
+      if(row?.parentId)dependencies.add(row.parentId)
+      for(const part of list(row?.componentIds))dependencies.add(part)
       if(!used.has(id)) used.set(id,new Set())
       used.get(id).add(clipId)
     }

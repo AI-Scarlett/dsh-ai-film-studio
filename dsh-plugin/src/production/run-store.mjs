@@ -41,15 +41,15 @@ export function createRunStore(dir){
   }}
 }
 export function crewSnapshot(state,persist){
-  const recordCrewEvent=(_pid,id,event)=>{state.trace.push({...event,role_id:id,at:new Date().toISOString()});persist()}
+  const recordCrewEvent=(_pid,id,event)=>{state.trace.push({...event,role_id:id,at:new Date().toISOString()})}
   return {
     snapshot:()=>structuredClone(state.outputs), get:(_pid,id)=>structuredClone(state.outputs[id]),
     recordCrewEvent,
     save:async(pid,id,out,prior,event)=>{
       if((state.outputs[id]?.version || 0)!==prior)throw inputError('岗位版本已变化')
-      const saved=toolReceipt({...out,version:prior+1,project_id:pid})
+      const saved=toolReceipt({...out,review_policy:out.stage_reviewed?state.engine:undefined,version:prior+1,project_id:pid})
       state.outputs[id]=saved;state.history.push(saved);delete state.partial[id]
-      recordCrewEvent(pid,id,event);return structuredClone(saved)
+      recordCrewEvent(pid,id,event);persist();return structuredClone(saved)
     },
     loadCheckpoint:(_pid,id,f)=>state.checkpoints[id]?.fingerprint===f?state.checkpoints[id]:undefined,
     saveCheckpoint(_pid,id,f,value){state.checkpoints[id]=structuredClone({...value,fingerprint:f});persist()},
