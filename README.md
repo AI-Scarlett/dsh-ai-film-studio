@@ -18,6 +18,10 @@
 
 新故事会附带双语资产档案。在独立生产中核对人物身份、声音、服饰、场景尺寸和道具，检查日期、周岁、季节后确认。跨季换装或天气变化写入 changes，不变时说明 season_reason。闪回按实际事件时间读取状态。修改档案后重新生成剧本和分镜；请使用完整 JSON 交接，旧项目不会自动补写档案。缺乏依据的国籍、民族、族裔和种族分别标为待确认，不按外貌猜测。
 
+### 先看故事，再补档案
+
+只有创意时，在独立生产中点「先读完整故事」，读完结局、改好正文，再补人物、场景、道具和时间线。已有原稿时点「已有正文，只补档案」，保留原文。核对并确认档案后再编剧和拆分镜头。长稿中断后可用原任务继续，输入相符的已完成批次会复用。遇到计费状态不明的请求，先核对服务商记录再重试。
+
 ### 独立生产
 
 从「独立生产」选择完整故事、文学剧本、拆解、片段规划、资产或提示词。粘贴正文或导入 TXT、Markdown、JSON，无须把外部资料冒充已审批项目。用 JSON 保留镜号、来源、道具状态与模型变体，用 Markdown 复制正文。独立任务不自动写入项目，请在离开前下载结果。切换模型后由原分镜重新计算片段，不覆盖原稿。正式制作包仍需在项目中完成审批。远程 Python Gateway 的项目导出只保存快照；提示词包由工作台的 Host 文本编译器导出。
@@ -30,11 +34,11 @@
 
 自动草稿（`film_prepare_materials` 的 `stage:auto`）：程序和模型独立读稿、按场景分批、复用未变化的镜头，支持断点恢复与返工前后对照。默认不设累计字符硬上限，显式预算仍生效。仅生成文本，使用模型可能产生费用。
 
-**最新版本：0.18.2** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.2) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.2/dsh-ai-film-studio-0.18.2.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.2/dsh-ai-film-studio-0.18.2.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.2/release/0.18.2/manifest.json) · MIT License
+**最新版本：0.18.3** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.3) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.3/dsh-ai-film-studio-0.18.3.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.3/dsh-ai-film-studio-0.18.3.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.3/release/0.18.3/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.2 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.2 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.3 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.3 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

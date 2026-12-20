@@ -2,7 +2,7 @@
 
 A standalone-by-default short-drama production workbench for DeepSeek Harness (DSH). It combines a visual sidebar, an embedded project backend, DSH-routed AI assistance, 12 virtual production roles, and a storyboard prompt workshop.
 
-**Current release: 0.18.2** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.2) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.2/dsh-ai-film-studio-0.18.2.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.2/dsh-ai-film-studio-0.18.2.zip.sha256) · MIT License
+**Current release: 0.18.3** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.3) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.3/dsh-ai-film-studio-0.18.3.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.3/dsh-ai-film-studio-0.18.3.zip.sha256) · MIT License
 
 **Compatibility boundary:** DSH 0.3.0-rc.1 WebServer owner-Peer and official Plugin Manager contracts are supported, with legacy authentication fallback retained. Only `web` is declared in `compatibility.profiles`; DSH Desktop runtime acceptance has not been performed.
 
@@ -13,6 +13,8 @@ A standalone-by-default short-drama production workbench for DeepSeek Harness (D
 
 ## Features
 
+- Read and revise a complete story before generating asset profiles, or keep an existing manuscript intact and add profiles only.
+- Resume long scripts from saved batches when inputs match. Review dialogue, action direction and source references before exporting shot prompts.
 - Project and screenplay version management with story briefs and restore history.
 - AI screenwriting, review scoring, structural checks, doctor edits, and review-guided rewrites.
 - Review gate before screenplay breakdown; breakdown extracts dialogue, characters, props, scenes, and connected shots, with coverage checks and long-script chunking.
@@ -33,15 +35,15 @@ The effective value for a field is character override first, then project defaul
 
 ## Install in DSH
 
-For automatic updates use the full commit-pinned source from the v0.18.2 Release notes in DSH Plugin Manager. The tag below is for fixed installations only:
+For automatic updates use the full commit-pinned source from the v0.18.3 Release notes in DSH Plugin Manager. The tag below is for fixed installations only:
 
 ```text
-github:AI-Scarlett/dsh-ai-film-studio#v0.18.2
+github:AI-Scarlett/dsh-ai-film-studio#v0.18.3
 ```
 
-Release assets and SHA-256 are listed at [the 0.18.2 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.2); the download archive does not itself install or mutate a DSH Profile.
+Release assets and SHA-256 are listed at [the 0.18.3 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.3); the download archive does not itself install or mutate a DSH Profile.
 
-When an upgrade is available but the current source is not updatable, use the copyable commit source shown by the checker or the [v0.18.2 release notes](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.2). No migration is required just to check the current version.
+When an upgrade is available but the current source is not updatable, use the copyable commit source shown by the checker or the [v0.18.3 release notes](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.3). No migration is required just to check the current version.
 
 DSH's `updateBundle()` API only updates Git bundles pinned to a full commit. Existing tag-pinned installations need this one-time manual migration; after that, Film Studio updates the current Profile through DSH's official plugin manager.
 
