@@ -1,7 +1,8 @@
 import { resolveFrameContinuity, resolveToneStyle } from "../storyboard/prompt-linter.mjs"
 import { checkPromptLimit, promptDialectFor } from "../storyboard/prompt-dialect.mjs"
 import {readStyle} from '../storyboard/style-lock.mjs'
-import {cameraInstructions} from '../production/optics.mjs'
+import {deliveryOptics,resolver} from '../storyboard/prompt-body.mjs'
+import {cameraInstructions,photographyOmissions,visualInstructions} from '../production/optics.mjs'
 import {hasShotMarker} from '../production/voice-cues.mjs'
 
 /** 描述性槽位供手动插帧；有原生编号或命名语法时使用模型的标记。 */
@@ -170,8 +171,8 @@ export function finalizePromptText({ compiledPrompt, shot = {}, promptItem = {},
   const continuity = mode === "start_end" ? { ...frame, mode: "start_end_frames", reason: "按本镜首帧及尾帧插值" }
     : mode && mode !== "i2v" ? { mode: "independent_start_frame", prev_shot_id: "", start_frame_ref: "", end_frame_ref: frame.end_frame_ref || "", reason: "按本镜独立生成" } : frame
   const refs = referencesForDelivery(shot, promptItem, assets, assetIndex, dialect, capability, mode)
-  const spec=shot.shot_camera_specs || shot.camera_spec || shot.spatial_lock?.optics || shot
-  const camera=spec?.focal_length || spec?.aperture ? cameraInstructions(spec,shot.spatial_lock,lang) : ''
+  const spec=deliveryOptics(shot,lang),resolve=resolver(shot,assets,lang)
+  const camera=spec?.focal_length || spec?.aperture ? resolve(cameraInstructions(spec,shot.spatial_lock,lang)) : ''
   const text = alreadyFinal ? String(compiledPrompt || "") : formatDeliveryPrompt({ compiledPrompt, shot, promptItem, assets, assetIndex, toneStyle: tone, frameContinuity: continuity, dialect, referenceList: refs, camera })
   // Local paths, signed URLs and compiler-only cue strings never belong to portable notes.
   const publicFrame = { mode: continuity.mode, reason: continuity.reason, prev_shot_id: continuity.prev_shot_id || "",
@@ -180,7 +181,8 @@ export function finalizePromptText({ compiledPrompt, shot = {}, promptItem = {},
   const result = { compiled_prompt: text, reference_list: refs, prompt_dialect: dialect, prompt_measure: checkPromptLimit(text, capability, mode), frame_continuity: publicFrame, tone_style: tone }
   const format = lintPromptPackSegment({ ...result, mode, duration_sec: promptItem.duration_sec ?? shot.duration_sec })
   if(camera){
-    const image=text.replace(quoted,'').replace(/(?:影调风格|Tone & Style)[:：][^\n]*/giu,'').replace(/\d+\s*mm\s*(?:胶片|film grain)/giu,'')
+    format.errors.push(...photographyOmissions(text,spec,{lang,resolve}))
+    const image=visualInstructions(text)
     for(const param of [spec.focal_length,spec.aperture])if(param && !image.includes(param))format.errors.push(`投喂正文缺少摄影参数 ${param}，须重新编译并复审`)
   }
   if (Number(capability.max_reference_images) > 0 && refs.length > capability.max_reference_images) format.errors.push(`挂图超过模型上限 ${capability.max_reference_images}`)
@@ -218,7 +220,7 @@ export function formatDeliveryPrompt({
   const lines = []
   text = text.replace(quoted, line => `\uE000${lines.push(line) - 1}\uE001`)
   if(camera){
-    const known=text.replace(/(?:影调风格|Tone & Style)[:：][^\n]*/giu,'').replace(/\d+\s*mm\s*(?:胶片|film grain)/giu,'')
+    const known=visualInstructions(text)
     const details=camera.split(/[；;]\s*/u).filter(part=>!known.includes(part.replace(/^[^:：]+[:：]\s*/u,''))).join(lang==='en'?'; ':'；')
     if(details)text=multiline?text.replace(/^summary:\s*/mu,()=>`summary: ${details}。`):details+(lang==='en'?'. ':'。')+text
   }

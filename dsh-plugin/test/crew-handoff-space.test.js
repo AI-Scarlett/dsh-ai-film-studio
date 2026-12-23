@@ -9,7 +9,8 @@ const shot={shot_id:'s1',scene_id:'L1',action:'停住',dialogue:'好。',dialogu
 const dir={...shot,spatial_lock:lock}
 function setup(){
   const project={project_id:'p',shots:[shot]}
-  const outputs={},data={'01':{scene_blocks:[{}]},'02':{overall_score:80},'03':{characters:[]},'04':{shots:[structuredClone(dir)]},'05':{shot_camera_specs:[{shot_id:'s1',framing_must_include:['女孩旁的背包']} ]},'07':{character_visual_assets:[]},'08':{scenes:[{scene_id:'L1',spatial_topology_locked:{landmark:'书包不出现在背上或画面中。'}}]},'09':{props:[],costumes:[]}}
+  const outputs={},data={'01':{scene_blocks:[{}]},'02':{overall_score:80},'03':{characters:[]},'04':{shots:[structuredClone(dir)]},'05':{shot_camera_specs:[{shot_id:'s1',shot_size:'中景',camera_height:'1.5m',camera_angle:'平视',focal_length:'40mm',aperture:'f/5.6',
+    camera_motion:{primary:'固定机位'},composition:'柜台居中',focus_target:'柜台边缘',depth_of_field:'柜台清晰，远处虚化',lighting:'窗外左侧光',color_temperature:'4500K',framing_must_include:['女孩旁的背包']} ]},'07':{character_visual_assets:[]},'08':{scenes:[{scene_id:'L1',spatial_topology_locked:{landmark:'书包不出现在背上或画面中。'}}]},'09':{props:[],costumes:[]}}
   for(const role of ROLES.filter(r=>data[r.id]))outputs[role.id]={auto_draft:true,version:1,generation_status:'completed',source_key:sourceKey(project,role),dependencies:dependencies(role,outputs),data:data[role.id]}
   return {project,outputs,data}
 }

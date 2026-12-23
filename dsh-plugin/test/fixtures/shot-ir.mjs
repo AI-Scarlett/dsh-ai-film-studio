@@ -6,6 +6,8 @@ export function validShotIR(overrides = {}) {
     duration_sec: 4,
     shot_size: "medium shot",
     angle: "eye level",
+    focal_length:"50mm", aperture:"f/4", focus_target:"Lin's eyes", depth_of_field:"moderate depth of field",
+    camera_anchor:"beside the desk", camera_facing:"toward Lin", camera_height:"1.5m", framing_must_include:["face"], color_temperature:"5000K",
     camera: "fixed medium shot",camera_motion:{primary:"static",relation:"simultaneous"},sfx:"",ai_mode:"t2v",
     composition: "Lin stands beside a desk, door visible in the background",
     image_description: "Lin stands beside the desk facing the closed door",

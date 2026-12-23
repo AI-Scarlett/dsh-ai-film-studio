@@ -11,7 +11,8 @@ import {planMarkdown} from './report.mjs'
 import {auditDelivery,parsePack} from './audit.mjs'
 import {contentHash} from '../production-spec.mjs'
 import {describeLock,safeLock} from './spatial-fields.mjs'
-import {opticsSlate,opticsErrors,cameraAnchorError,lightSourceConflict} from './optics.mjs'
+import {MOVES} from '../storyboard/intent-rules.mjs'
+import {opticsSlate,opticsErrors,cameraAnchorError,cameraFacingError,lightSourceConflict,photographyOmissions,cameraInstructions,visualInstructions} from './optics.mjs'
 import {spatialFindings} from '../crew/spatial.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {checkPromptLimit,promptLimitIssues} from '../storyboard/prompt-dialect.mjs'
@@ -80,8 +81,9 @@ export function previewCrewArchive(request={}) {
     if(bindings.length!==ids.length)flag(id,'引用未登记视觉资产')
     const seq=v.action_sequence || {},action=[seq['起势'],seq['物理过程'],seq['变化'],seq['落点']].map(flatten).filter(Boolean).map(s=>s.replace(/。$/u,'')).join('，').replace(/\b[CLP]\d{3}\b/gu,k=>assets.find(a=>a.id===k)?.name || k)
     if(!action || /待确认|待审/u.test(action))flag(id,'动作状态未确定')
-    const move=({static:'固定',slow_push:'缓慢推进',track:'跟拍'})[cam.camera_motion?.primary] || cam.camera_motion?.primary
-    const cameraText=[cam.focal_length,cam.aperture,cam.camera_angle,move,cam.composition].map(flatten).filter(Boolean).join('，')
+    const move=motion(cam.camera_motion?.primary)
+    const cameraText=cameraInstructions({...cam,shot_size:cam.shot_size || dir.shot_size_intent,
+      camera_motion:{...cam.camera_motion,primary:move}},dir.spatial_lock || cam.spatial_lock)
     const audio={clipId:id,dialogue,speaker,mode,sourceMode:mode,speechRoute:dialogue?'native':'none',tone:dialogue?usable(act.vocal_direction):'',timbre:usable(voice?.timbre),rate:usable(voice?.speaking_rate),musicRoute:'post',sfxRoute:'none'}
     const origin=[director,camera,acting,images,video,reviews].map(m=>m.get(id)?.stamp).filter(Boolean).join(' / ')
     const clip={id,masterId:id,title:dir.action || id,action,dialogue,speaker,mode,dialogueIds:match?[match.id]:[],eventIds:[],durationSec,startSec:totalSec,endSec:totalSec+durationSec,bindings,audio,modality:opts.modality,spatial:{camera:cameraText,action,review:`${origin}；12号意见：${review.verdict || '未审'}，非人工审批`,continuity:flatten(v.camera_intent)}}
@@ -109,7 +111,7 @@ const unique=xs=>[...new Set(xs.filter(Boolean))]
 const names=xs=>list(xs).map(x=>clean(x?.asset_id || x?.id || x))
 const line=v=>typeof v==='string'?v:typeof v?.line==='string'?v.line:typeof v?.text==='string'?v.text:''
 const safeText=v=>flatten(v).replace(/`{3,}/gu,'′′′').replace(/[\r\n]+/gu,' ').trim()
-const motion=v=>({static:'固定',slow_push:'缓慢推进',track:'跟拍',pan:'横摇',pull_back:'拉远'})[v] || clean(v)
+const motion=v=>MOVES[v] || (v==='pull_back'?'拉远':clean(v))
 const bodyText=t=>t.replace(/“[^”]*”|「[^」]*」|"[^"\n]*"/gu,'')
 const slotKey=(id,k)=>`${id}:${k}`
 
@@ -205,12 +207,14 @@ function autoAssets(index,source,add) {
 
 function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue){
   const lock=dir.spatial_lock || cam.spatial_lock || plan.spatial?.lock
-  const optics={...lock?.optics,...cam,shot_size:cam.shot_size || dir.shot_size_intent || lock?.optics?.shot_size}
+  const optics={...cam,shot_size:cam.shot_size || dir.shot_size_intent}
   const movement=motion(optics.camera_motion?.primary || cam.camera_motion || cam.camera)
   const camera=unique([optics.focal_length,optics.aperture,optics.camera_anchor,optics.camera_height,optics.camera_angle,optics.shot_size,movement,cam.composition,cam.lighting].map(safeText)).join('，')
+  const defects=opticsErrors(optics,{checkAnchor:false,shotSize:dir.shot_size_intent})
   const spatial={sceneId:clean(dir.scene_id || v.scene_id || plan.spatial?.sceneId),camera,transition:safeText(dir.editing_transition || lock?.transition_reason),continuity:safeText(v.camera_intent)}
-  if(!safeLock(lock)) {
-    if(lock || plan.spatial?.required)issue('缺少有效空间锁，不能沿用计划稿的通过状态','spatial_missing','04')
+  if(!safeLock(lock) || cameraFacingError({spatial_lock:lock})) {
+    issue('缺少有效空间锁，不能沿用计划稿的通过状态','spatial_missing','04')
+    for(const msg of defects)issue(msg,'optics','05')
     return spatial
   }
   for(const [role,row] of [['05',cam],['11',v],...img.map(x=>['10',x]),...performances.map(x=>['06',x])]) {
@@ -218,7 +222,7 @@ function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue){
   }
   const anchor=cameraAnchorError({spatial_lock:lock})
   if(anchor)issue('spatial_lock.camera_anchor：'+anchor,'camera_anchor',dir.spatial_lock?'04':cam.spatial_lock?'05':'04')
-  for(const msg of opticsErrors(optics,{checkAnchor:false}))issue(msg,'optics','05')
+  for(const msg of defects)issue(msg,'optics','05')
   const lens={...optics,camera_motion:{...optics.camera_motion,primary:movement}}
   delete lens.spatial_lock
   const continuity=describeLock(lock,resolve)
@@ -240,6 +244,12 @@ export function validateFinal(c,text,source,options) {
   if(c.audio.speechRoute==='native' && !text.includes(c.dialogue))errors.push('原声对白缺失或变更')
   if(c.dialect.lang==='en'){
     const before=c.originalPrompt||c.prompt
+    if(c.shotMaster?.camera?.focal_length) {
+      const image=visualInstructions(text)
+      for(const label of ['Lens','Aperture','Shot size','Height','Angle','Camera position','Facing','Focus','Depth of field','Light source','Color temperature','Keep in frame','Composition','Camera movement']){
+        if(before.includes(label+': ') && !new RegExp('(?:^|[;；.。]\\s*)'+label+':\\s*[^\\s;；.。]','iu').test(image))errors.push('摄影指令缺失：'+label)
+      }
+    }
     const fixed=/"[^"\n]*"|@（[^）]+）|Reference \d+|Off-screen voice of|On-screen dialogue with synchronized lips by|\d+(?:\.\d+)? characters per second|\d+(?:\.\d+)?mm|f\/\d+(?:\.\d+)?|\d+(?:\.\d+)?/gu
     if(!isDeepStrictEqual(before.match(fixed),text.match(fixed)))errors.push('原声、参考顺序、摄影参数或时间数值被改动')
     const window=before.match(/Complete the beat.*?then hold the final pose/u)?.[0]
@@ -247,10 +257,7 @@ export function validateFinal(c,text,source,options) {
   }
   if(c.dialect.lang==='zh'){
     const o=c.shotMaster?.camera || c.spatial?.lock?.optics || {}
-    // The model may separate key and fill with sentence punctuation. Keep
-    // every lighting instruction verbatim, without requiring the join token.
-    const lights=o.lighting && typeof o.lighting==='object'?Object.values(o.lighting).map(safeText):[safeText(o.lighting)]
-    for(const field of [o.focal_length,o.aperture,o.camera_height,o.camera_angle,o.shot_size,o.focus_target,o.depth_of_field,o.camera_motion?.primary,o.camera_motion?.path,...list(o.framing_must_include),o.camera_anchor,o.camera_facing,o.color_temperature,o.light_source,o.composition,...lights])if(typeof field==='string' && field && !visual.replace(/35\s*mm\s*胶片/giu,'胶片').includes(nonSpeech(field,c.dialogue)))errors.push('摄影参数或空间接点丢失：'+field)
+    errors.push(...photographyOmissions(text,o,{resolve:v=>nonSpeech(v,c.dialogue)}))
     if(c.shotMaster)for(const phrase of masterBlocking(c.shotMaster,c).split('；'))if(phrase && !visual.includes(nonSpeech(phrase,c.dialogue)))errors.push('人物朝向或物理接点丢失：'+phrase)
     if(c.audio.speechRoute==='native')for(const s of [c.speaker,c.audio.timbre,c.audio.accent,c.audio.tone])if(s && !visual.includes(nonSpeech(s,c.dialogue)))errors.push(`发声设定丢失：${s}`)
   }

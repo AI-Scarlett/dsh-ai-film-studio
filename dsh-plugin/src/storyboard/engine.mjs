@@ -1,4 +1,5 @@
 import {roleBrief} from '../crew/judgement.mjs'
+import {boardOpticsBrief,boardOpticsTemplate,boardOptics,boardOpticsFields} from '../production/optics.mjs'
 import {groupName} from '../production/oii-evidence.mjs'
 import {visualIssues} from './visual-world.mjs'
 import {lockShots} from '../prop-counts.mjs'
@@ -622,6 +623,7 @@ function assetBlock(assets, worldDefaults = null) {
 // The two frames are complete snapshots for continuity checks. Only the prose
 // describing an entity's additional visible facts should be incremental.
 const shotEvidenceRules = `【起止状态、拍摄主体与声音】
+${boardOpticsBrief}
 ${['04','05','06'].map(roleBrief).join('\n')}
 start_state、end_state 都是完整定格，不得只交差量。根层只写本镜公共空间与主体基准，人物动作过程归 actions 和 action_phases，不得把整段画面或动作复制到场景、人物、道具。
 characters 只放画内人物，禁止场景、物品、纯画外音进入 characters。按真实资产 ID 逐人填写 position_facing、posture、held_props（空手为 []），即使姿态相同也不得省略任何人。可选 state 只写该人物可见的增量变化，未变留空。props 逐件填 position、state、holder（持有人 ID 与 held_props 对应，无人持有为 null）。无对应实体时用 {}。模板人名、方位和动作仅示例，不照抄；禁用“既定位置、叙事方向、本镜既定状态、动作落点位置、画面位置及朝向、位置和朝向”等占位语。
@@ -638,8 +640,8 @@ const soundTemplate = `"voice_profile":{"timbre":"具体音色；无对白留空
 // Never carry compiled vendor text, historical versions or media into a new batch.
 export function shotHandoff(shot) {
   if (!shot) return ''
-  const {shot_id,id,scene_id,timeline_id,action,end_state,prop_counts,transition}=shot
-  return `【上批末镜，只读数据】${JSON.stringify({shot_id:shot_id??id,scene_id,timeline_id,action,end_state,prop_counts,transition})}\n同一连续动作核对手部、持物、站位与数量；换场、闪回及独立起幅以本镜原文与时点锁为准，不默认继承。\n`
+  const {shot_id,id,scene_id,timeline_id,action,end_state,prop_counts,transition,shot_size,camera_motion}=shot
+  return `【上批末镜，只读数据】${JSON.stringify({shot_id:shot_id??id,scene_id,timeline_id,action,end_state,prop_counts,transition,shot_size,camera_motion,...boardOptics(shot)})}\n同一连续动作核对手部、持物、站位、数量、视轴和上镜落幅；换场、闪回及独立起幅以本镜原文与时点锁为准，不默认继承。\n`
 }
 
 /** Shot stage prompt: one scene to a vendor-neutral Shot IR. */
@@ -669,7 +671,7 @@ ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪
 6. 台词：${axes.audio.zh}。${axes.audio.rule}。dialogue 保留原文。
 7. 每镜只写一份 Shot IR：action_sequence 必须含起势、物理过程、变化、落点；start_state 是起幅定格，end_state 是收幅定格。拍摄角度写在 angle。遵守项目影调与场景光源。首尾帧画面由编译器生成，不要自己写 prompts。
 8. 输出 tone 和 speech_rate。
-9. 每镜写全 15 字段：scene_id 场景ID、duration_sec、shot_size 景别、angle 拍摄角度、camera 运镜方式、composition 构图、image_description 画面描述、action 人物动作、expression 人物表情、dialogue 台词、sfx 音效、lighting 光影、transition 转场、ai_mode AI 生成方式。
+9. 每镜写全摄影设计和基础字段：scene_id 场景ID、duration_sec、shot_size 景别、angle 拍摄角度、camera 运镜方式、composition 构图、image_description 画面描述、action 人物动作、expression 人物表情、dialogue 台词、sfx 音效、lighting 光影、transition 转场、ai_mode AI 生成方式。
 10. 每镜写 emotion 和 language_reason。
 11. 第 1 镜承接本段原始节拍，并补 source_text。${narrativePolicy(meta)}
 ${shotEvidenceRules}
@@ -717,7 +719,8 @@ ${shotEvidenceRules}
       "tone": "平静/压抑/低语/哽咽/冷笑/急促/爆发/独白/旁白",
       "speech_rate": "slow/normal/fast/very_fast",
       "actions":[{"action_id":"A1","actor_id":"@char_01","body_part":"右手","verb":"指向","target_id":"门把","source_position":"身侧","target_position":"胸前","state_before":"手下垂","state_after":"手举起"}],
-      "camera_motion":{"primary":"static","relation":"simultaneous"},
+      ${boardOpticsTemplate},
+      "camera_motion":{"primary":"static","relation":"simultaneous","start_framing":"","speed":"","path":"","end_framing":""},
       "action_phases": [{"action_id":"A1","t":"0-2s","actor":"@char_01","moving_parts":["right hand"],"motion":"手掌向前推到门板并接触门把","amplitude":"small","speed":"steady","still_parts":["双脚站定"],"contact_points":["手掌接触门板","双脚接触地面"],"support":"双脚支撑地面","start_posture":"standing","end_posture":"standing"}],
       "subjects": [{"asset_id":"@char_01","count":1,"posture":"standing","support":"双脚支撑地面","contact_points":["左脚接触地面","右脚接触地面"],"relative_position":"画面左侧"}]
     }
@@ -759,6 +762,7 @@ function planBlock(plan) {
         item?.shot_size_intent && `景别：${item.shot_size_intent}`,
         item?.angle && `角度：${item.angle}`,
         item?.composition && `构图：${item.composition}`,
+        (item?.camera_motion || Object.keys(boardOptics(item)).length) && `摄影设计（保留已有值，补缺项）：${JSON.stringify({...boardOptics(item),camera_motion:item.camera_motion})}`,
         item?.image_description && `画面：${item.image_description}`,
         item?.expression && `表情：${item.expression}`,
         item?.emotion && `情绪：${item.emotion}`,
@@ -855,7 +859,8 @@ ${shotEvidenceRules}
       ${soundTemplate},
       "dialogue_speaker": "本镜说话人的主体 asset_id；无对白填空字符串",
     "actions":[{"action_id":"A1","actor_id":"@char_01","body_part":"右手","verb":"指向","target_id":"门把","source_position":"身侧","target_position":"胸前","state_before":"手下垂","state_after":"手举起"}],
-      "camera_motion":{"primary":"static","relation":"simultaneous"},
+      ${boardOpticsTemplate},
+      "camera_motion":{"primary":"static","relation":"simultaneous","start_framing":"","speed":"","path":"","end_framing":""},
       "action_phases": [{"action_id":"A1","t":"0-3s","actor":"@char_01","moving_parts":["具体身体部位"],"motion":"方向、接触点与动作落点","amplitude":"small/medium/large","speed":"steady/slow/fast","still_parts":["保持不动的部位"],"contact_points":["接触点一","接触点二"],"support":"身体支撑关系","start_posture":"standing","end_posture":"standing"}],
       "subjects": [{"asset_id":"@char_01","count":1,"posture":"standing","support":"双脚支撑地面","contact_points":["左脚接触地面","右脚接触地面"]}]
     }
@@ -889,7 +894,7 @@ ${neighbour('下一镜', next)}
 
 【当前这一镜（需要重绘）】
 第${shot.shot_id}镜｜意图：${shot.intent ?? ''}｜运镜：${shot.camera ?? ''}｜动作：${shot.action ?? ''}｜台词：${shot.dialogue ?? ''}｜时长：${clampDuration(shot.duration_sec, axes.budget)}秒
-原镜景别、影调与声音（未要求修改时沿用）：${JSON.stringify({shot_size:shot.shot_size,image_description:shot.image_description,tone_style:shot.tone_style,dialogue_mode:resolveDialogueMode(shot),dialogue_speaker:shot.dialogue_speaker,voice_profile:shot.voice_profile,sfx:shot.sfx,music:shot.music})}
+原镜景别、影调与声音（未要求修改时沿用）：${JSON.stringify({...boardOptics(shot),camera_motion:shot.camera_motion,angle:shot.angle,composition:shot.composition,lighting:shot.lighting,shot_size:shot.shot_size,image_description:shot.image_description,tone_style:shot.tone_style,dialogue_mode:resolveDialogueMode(shot),dialogue_speaker:shot.dialogue_speaker,voice_profile:shot.voice_profile,sfx:shot.sfx,music:shot.music})}
 编译器成品提示词只读；本次仅重写Shot IR。
 
 ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
@@ -916,7 +921,7 @@ ${shotEvidenceRules}
     "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场",
     "start_state": ${frameTemplate},
     "end_state": ${frameTemplate},
-    "shot_size":"景别及特写主体",
+    "shot_size":"景别及特写主体","angle":"拍摄角度","composition":"构图","lighting":"光源与方向",
     "image_description":"本镜可见画面",
     "tone_style":"沿用锁定视觉影调",
     "dialogue_mode":"on_screen|voice_over|none",
@@ -924,7 +929,8 @@ ${shotEvidenceRules}
     ${soundTemplate},
       "dialogue_speaker": "本镜说话人的主体 asset_id；无对白填空字符串",
       "actions":[{"action_id":"A1","actor_id":"@char_01","body_part":"右手","verb":"指向","target_id":"门把","source_position":"身侧","target_position":"胸前","state_before":"手下垂","state_after":"手举起"}],
-      "camera_motion":{"primary":"static","relation":"simultaneous"},
+      ${boardOpticsTemplate},
+      "camera_motion":{"primary":"static","relation":"simultaneous","start_framing":"","speed":"","path":"","end_framing":""},
       "action_phases": [{"action_id":"A1","t":"0-2s","actor":"@char_01","moving_parts":["具体身体部位"],"motion":"物理动作和落点","amplitude":"small/medium/large","speed":"steady/slow/fast","still_parts":["保持不动的部位"],"contact_points":["接触点一","接触点二"],"support":"身体支撑关系","start_posture":"standing","end_posture":"standing"}],
     "subjects": []
   }
@@ -1146,7 +1152,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
 import {shotSpecs} from '../visual-lock.mjs'
 function pickSourceFields(row = {}) {
   const keys = ['prop_states','prop_counts','quantity_errors','source_shot_ids','source_shot_id','source_time_range','source_artifact_ids','source_version_id','clip_id','clip_index','clip_count','event_ids','beat_ids','scene_block_id','scene_title','scene_name','shot_title','title','name','episode','narrative_purpose','blocking_summary','action_sequence','audio_mood','editing_transition','independent_start','frame_continuity','pipeline_mode','planning_instruction','dialogue_lines','dialogue_voice_id','source_segments','duration_estimated']
-  keys.push('visual_specs','timeline_id','story_date','season','world_defaults','spatial_lock','spatial_topology_locked','camera_height','aperture','framing_must_include','focal_length')
+  keys.push('visual_specs','timeline_id','story_date','season','world_defaults','spatial_lock','spatial_topology_locked',...boardOpticsFields)
   return Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]))
 }
 
@@ -1525,7 +1531,7 @@ export function normalizePlannedShots(payloadShots, { axes, assets, plan, startA
       start_state: item?.start_state ?? modelShot?.start_state ?? (item?.independent_start?undefined:planItems[position - 1]?.end_state),
       end_state: item?.end_state ?? modelShot?.end_state,
       actions: item?.actions?.length ? item.actions : modelShot?.actions,
-      camera_motion:item?.camera_motion || modelShot?.camera_motion,
+      camera_motion:item?.camera_motion ? {...modelShot?.camera_motion,...item.camera_motion} : modelShot?.camera_motion,
       native_audio:item?.native_audio ?? modelShot?.native_audio,
       voice_profile:item?.voice_profile && modelShot?.voice_profile
         ? {...modelShot.voice_profile,...item.voice_profile} : item?.voice_profile || modelShot?.voice_profile,

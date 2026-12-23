@@ -1,3 +1,4 @@
+import {opticsErrors,shotOptics} from '../production/optics.mjs'
 import { assetSheet } from '../storyboard/asset-sheet.mjs'
 import { localizePack } from './prompt-language.mjs'
 import { audioLockErrors } from '../storyboard/prompt-integrity.mjs'
@@ -239,7 +240,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       toneStyle: item.tone_style || resolveToneStyle(shot, { lang: capability?.lang, toneStyle: projectToneStyle }) })
     const { compiled_prompt: compiledPrompt, prompt_dialect: dialect, reference_list: referenceList, frame_continuity: frameContinuity, tone_style: toneStyle } = final
     const fingerprint = createHash("sha256").update(compiledPrompt).digest("hex")
-    const issues = [...(item.errors || []), ...(item.format_check?.errors || [])]
+    const issues = [...(item.errors || []), ...(item.format_check?.errors || []), ...opticsErrors(shotOptics(shot))]
     if (options.vendor && capabilityFor(options.vendor, options.catalog)?.id !== capability?.id) issues.push('厂商与目标规格不一致，需重新编译')
     if (options.modality && mode !== options.modality) issues.push('模态与目标规格不一致，需重新编译')
     if (item.aspect_ratio && item.aspect_ratio !== aspectRatio) issues.push('画幅与目标规格不一致，需重新编译')

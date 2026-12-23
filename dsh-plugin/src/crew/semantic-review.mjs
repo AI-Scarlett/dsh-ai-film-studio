@@ -3,7 +3,7 @@ import {stagingDefects,reviewTiming} from '../storyboard/staging.mjs'
 import {hasShotMarker} from '../production/voice-cues.mjs'
 import {spatialFindings} from './spatial.mjs'
 import {directsCut} from '../production/audit.mjs'
-import {opticsErrors,cameraAnchorError,cropContinuityErrors} from '../production/optics.mjs'
+import {opticsErrors,cameraAnchorError,cameraFacingError,motionDraft,cropContinuityErrors} from '../production/optics.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import { reviewStage } from '../stage-review.mjs'
 import {doctorProjection,localFinding} from './doctor-citations.mjs'
@@ -24,6 +24,7 @@ export function crewPatchAllowed(path,value) {
 
 export async function reviewCrewBatch({bridge, selection, signal, role, projectId, source, draft, batch, target, autoDraft, formal, checkShot,script,ticketScope,onTicketError,vendor,previousDirector,previousCamera,directorEdges=[],gripHistory=[],cast=[]}) {
   const id = role.id, key = shotLists[id]
+  if(id==='05' && !target && draft?.[key])draft={...draft,[key]:motionDraft(draft[key])}
   const roots = new Set([...autoCrewFields(id), ...(id === '01' && !autoDraft ? ['screenplay_text'] : [])])
   const productionDraft=autoDraft && !target && ['04','05','06','08','09','10','11'].includes(id)
   const profile=productionDraft && vendor && ['04','05','11'].includes(id) && capabilityFor(vendor)
@@ -104,6 +105,7 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
     const missing=batch.flatMap(shot => {
       const rows = data[key].filter(row => shotId(row) === shotId(shot))
       if (!rows.length) return []
+      if(formal && id==='05')return opticsErrors({...rows[0],spatial_lock:shot.spatial_lock || rows[0].spatial_lock},{shotSize:shot.shot_size_intent}).map(s=>shotId(shot)+' '+s)
       if (formal) return coverageIssues(id,{[key]:rows},[shot]).filter(s => s.includes(' 缺少 ') && crewPatchAllowed([s.split(' 缺少 ').at(-1)]))
       if (!autoDraft) return []
       if(id==='06' && rows.some(r=>hasShotMarker(r.vocal_direction)))defects.push(shotId(shot)+' vocal_direction 去除内部镜号，保留本镜情绪变化和气口')
@@ -118,16 +120,14 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
           }
         }
       }
-      if(productionDraft && profile && id==='04' && rows[0].spatial_lock?.camera_anchor!=null){
+      if(productionDraft && id==='04' && (shot.spatial_task || shot.staging || rows[0].spatial_lock?.camera_anchor!=null)){
         const error=cameraAnchorError({spatial_lock:rows[0].spatial_lock})
         if(error)defects.push(shotId(shot)+' spatial_lock.camera_anchor：'+error)
+        const facing=cameraFacingError({spatial_lock:rows[0].spatial_lock})
+        if(facing)defects.push(shotId(shot)+' spatial_lock.camera_facing：'+facing)
       }
-      if(productionDraft && profile && id==='05'){
-        const row=rows[0]
-        // 05 cannot rewrite 04's camera anchor. Check photographic fields only.
-        for(const reason of opticsErrors(row,{checkAnchor:false})){
-          if(shot.spatial_task || !reason.startsWith('缺少'))defects.push(shotId(shot)+' '+reason)
-        }
+      if(productionDraft && id==='05'){
+        for(const reason of opticsErrors(rows[0],{checkAnchor:false,shotSize:shot.shot_size_intent}))defects.push(shotId(shot)+' '+reason)
       }
       if(single && productionDraft && ['05','11'].includes(id)){
         const row=rows[0]

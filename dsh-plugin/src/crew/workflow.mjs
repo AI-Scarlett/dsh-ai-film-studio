@@ -1,4 +1,4 @@
-import {opticsErrors,cameraAnchorError} from '../production/optics.mjs'
+import {opticsErrors,cameraAnchorError,cameraFacingError} from '../production/optics.mjs'
 import { createHash } from "node:crypto"
 import { auditGate } from "../audit-status.mjs"
 import { validateIntentSlots } from "../storyboard/intent-rules.mjs"
@@ -82,16 +82,18 @@ function checkHandoff(id,data,project,outputs,ready,add){
   const context=id==='08'?{'04':outputs['04'],'05':ready.has('05')?outputs['05']:null}:{}
   const assigned=new Set(array(project.shots).filter(s=>s.spatial_task).map(shotId))
   if(id==='05'){
+    const sizes=new Map(array(outputs['04']?.data?.shots).map(r=>[shotId(r),r.shot_size_intent]))
     for(const row of array(data.shot_camera_specs)){
-      if(!assigned.has(shotId(row)))continue
-      for(const issue of opticsErrors(row,{checkAnchor:false}))add('optics',issue,id,shotId(row))
+      for(const issue of opticsErrors(row,{checkAnchor:false,shotSize:sizes.get(shotId(row))}))add('optics',issue,id,shotId(row))
     }
     return
   }
   if(id==='04')for(const row of array(data.shots)){
-    if(!assigned.has(shotId(row)))continue
+    if(!assigned.has(shotId(row)) && row?.spatial_lock?.camera_anchor==null && !array(project.shots).some(s=>shotId(s)===shotId(row) && s.staging))continue
     const error=cameraAnchorError({spatial_lock:row?.spatial_lock})
     if(error)add('camera_anchor',error,id,shotId(row))
+    const facing=cameraFacingError({spatial_lock:row?.spatial_lock})
+    if(facing)add('camera_facing',facing,id,shotId(row))
   }
   const grouped=new Map()
   const transitions=new Set(array(data.shots).filter(row=>['reframe','reestablish'].includes(row?.spatial_lock?.cut_type)).map(shotId))

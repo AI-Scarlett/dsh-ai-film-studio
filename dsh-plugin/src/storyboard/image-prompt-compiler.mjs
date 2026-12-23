@@ -1,3 +1,4 @@
+import {shotOptics} from '../production/optics.mjs'
 import { assetSheet } from './asset-sheet.mjs'
 import {countText,lockShots} from '../prop-counts.mjs'
 import {resolveWorldLock} from '../world-lock.mjs'
@@ -79,12 +80,18 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
   const context = people.filter(name => !zhState.includes(name)).join(english ? ', ' : '、')
   if(!shot.prop_counts?.length) shot=lockShots([shot],options.assets?.props)[0]
   const detail = english ? enState : zhState
+  const optics=shotOptics(shot)
+  const frame=boundary==='start'?optics.camera_motion?.start_framing:optics.camera_motion?.end_framing
+  const composition=[frame || optics.shot_size,optics.camera_angle,optics.camera_anchor,optics.camera_facing,optics.camera_height,
+    optics.focal_length,optics.aperture,optics.focus_target || optics.focus_point,optics.depth_of_field,
+    optics.color_temperature || optics.white_balance || optics.lighting?.color_temperature,
+    optics.composition,optics.framing_must_include].flat().map(resolve).filter(Boolean).join(english?', ':'，')
   const refs = unique([shot.scene_id, ...strings(shot.character_ids), ...strings(shot.prop_ids), ...strings(shot.refs), ...(Array.isArray(shot.subjects) ? shot.subjects.map(row => row?.asset_id) : [])].map(idOf))
   const task = compileImagePrompt({
     prompt_id: `${shot.shot_id || shot.id || 'shot'}_${boundary}_frame`, subject: context, scene,
     visual_specs:shot.visual_specs,world_defaults:shot.world_defaults, character_ids:shot.character_ids, prop_ids:shot.prop_ids, prop_counts:shot.prop_counts,
-    action: detail, description:countText(shot,english?'en':'zh',boundary), composition: [shot.shot_size, shot.angle, shot.composition].map(resolve).filter(Boolean).join(english ? ', ' : '，'),
-    lighting: resolve(shot.lighting || shot.global_env_lock?.lighting || shot.global_env_lock?.key_light_direction || shot.global_env_lock),
+    action: detail, description:countText(shot,english?'en':'zh',boundary), composition,
+    lighting: resolve(optics.light_source || optics.lighting?.key_light || optics.lighting || shot.global_env_lock?.lighting || shot.global_env_lock?.key_light_direction || shot.global_env_lock),
     style: resolve(shot.tone_style || options.toneStyle || shot.visual_style),
     reference_asset_ids: refs, locked_fields: shot.locked_fields, negative_constraints: shot.negative_constraints,
   }, { ...options, aspect: options.aspect || shot.aspect_ratio || '16:9', mode: 'keyframe' })

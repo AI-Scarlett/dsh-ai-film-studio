@@ -1,7 +1,7 @@
 import { capabilityFor, normalizeModality } from '../storyboard/vendor-capabilities.mjs'
 import {movementOf,takeInstruction} from '../storyboard/staging.mjs'
 import {fitsEdit} from './speech-clock.mjs'
-import {cameraInstructions} from './optics.mjs'
+import {cameraInstructions,photographyOmissions} from './optics.mjs'
 import {buildShotMaster,masterCameraText,scheduledTone} from './shot-master.mjs'
 import { promptDialectFor, checkPromptLimit } from '../storyboard/prompt-dialect.mjs'
 import { resolveDuration } from '../storyboard/prompt-measure.mjs'
@@ -236,6 +236,7 @@ export function renderClip(source={},clip={},options={}) {
     const start=modality==='i2v'?(en?'Continue from the supplied first frame':'承接首帧构图'):''
     prompt=unique([refs,cast,start,time+visual,audio,style]).join(stop)+(en?'.':'。')
   }
+  if(clip.shotIR && !en)for(const problem of photographyOmissions(prompt,shotMaster.camera,{resolve:v=>nonSpeech(v,clip.dialogue)}))issue('camera_conflict',problem)
   const translate=en && han.test(prompt.replace(quote,''))
   if (translate) issue('translation_required','英文档案的中文画面或声音指令需翻译并复审，原声台词保持原文')
   const check=lintPromptPackSegment({mode:modality,duration_sec:clip.durationSec,compiled_prompt:prompt,reference_list:referenceList,prompt_dialect:dialect,prompt_measure:checkPromptLimit(prompt,profile,modality),tone_style:toneStyle})

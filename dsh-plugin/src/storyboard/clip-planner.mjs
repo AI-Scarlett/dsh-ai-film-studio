@@ -4,6 +4,7 @@ import { vendorAllowedDurations, snapDurationToAllowed } from './engine.mjs'
 import { computeDialogueMinDuration, resolveDialogueMode } from './prompt-linter.mjs'
 import { clipAudioMode, dialogueText as lineOf, supportsNativeAudio } from './audio-policy.mjs'
 import { parseDurationInteger, retimePhases, recommendShotDuration } from './timing.mjs'
+import {boardOpticsFields} from '../production/optics.mjs'
 import { isDeepStrictEqual } from 'node:util'
 
 const unique = values => [...new Set(values.filter(Boolean))]
@@ -45,7 +46,7 @@ function canMerge(a, b, min, max) {
   if (!a.scene_id || a.scene_id !== b.scene_id || !b.connect_prev || b.independent_start || b.start_frame_ref || a.end_frame_ref) return false
   if (a.dialogue || b.dialogue || a.handoff || b.handoff || /切|转场|闪回|cut/iu.test([b.transition,b.editing_transition?.in_cut,a.editing_transition?.out_cut].join(' '))) return false
   if (!a.action || !b.action || !a.camera || a.source_segments.length > 1) return false
-  return ['camera','camera_motion','shot_size','angle','character_ids','prop_ids','characters','subjects','props','refs','lighting','tone_style','audio_mode','episode'].every(k => isDeepStrictEqual(a[k], b[k]))
+  return ['camera','camera_motion','shot_size','angle','composition',...boardOpticsFields,'camera_spec','shot_camera_specs','spatial_lock','character_ids','prop_ids','characters','subjects','props','refs','lighting','tone_style','audio_mode','episode'].every(k => isDeepStrictEqual(a[k], b[k]))
     && (!a.end_state || !b.start_state || isDeepStrictEqual(a.end_state, b.start_state))
 }
 

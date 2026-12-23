@@ -38,3 +38,24 @@ test('readable reviewed storyboard and image drafts survive a downstream stop wi
  state.outputs['04'].data.shots[0].dialogue='别动'
  assert.deepEqual(draftArtifacts(state),[])
 })
+
+test('readable storyboard pairs the reviewed camera design by shot and director version',()=>{
+ const shots=['A','B'].map(id=>({id,durationSec:4}))
+ const output=data=>({generation_status:'completed',version:3,stage_reviewed:true,data})
+ const camera=(shot_id,focal_length)=>({shot_id,focal_length,aperture:'f/4',camera_height:'1米',camera_angle:'平视',
+   focus_target:'杯子',depth_of_field:'杯子清晰，后景虚化',composition:'杯子居中',framing_must_include:['杯沿'],
+   lighting:{key_light:'窗外侧光'},color_temperature:'5200K',camera_motion:{primary:'固定机位'}})
+ const state={runId:'pair',preflight:{shots},progress:['04','05'].map(id=>({id,status:'draft'})),outputs:{
+   '04':output({shots:shots.map(c=>({shot_id:c.id,duration_sec:4,action:'杯子落下',shot_size_intent:'近景',
+     spatial_lock:{camera_anchor:'桌沿左端',camera_facing:'杯口'}}))}),
+   '05':{...output({shot_camera_specs:[camera('B','85mm'),camera('A','50mm')]}),dependencies:{'04':3}}
+ }}
+ const board=()=>draftArtifacts(state).find(a=>a.id==='storyboard-md').data
+ const [,a,b]=board().split('\n## ')
+ assert.match(a,/50mm[\s\S]*桌沿左端[\s\S]*对焦：杯子[\s\S]*后景虚化[\s\S]*固定机位/)
+ assert.doesNotMatch(a,/85mm/);assert.match(b,/85mm/)
+ state.outputs['05'].data.shot_camera_specs[1].focus_target='待补'
+ assert.match(board(),/摄影设计待补/);assert.doesNotMatch(board(),/50mm/)
+ state.outputs['04'].version++
+ assert.doesNotMatch(board(),/85mm/);assert.match(board(),/摄影设计待补/)
+})

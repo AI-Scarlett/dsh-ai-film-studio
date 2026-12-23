@@ -1,6 +1,7 @@
 import {productionInputs,compareTurns,anchorMatches,protectedSpeechErrors} from './source-contract.mjs'
 import {auditGate} from './audit-status.mjs'
 import {roleBrief} from './crew/judgement.mjs'
+import {boardOptics,boardOpticsTemplate,boardOpticsBrief} from './production/optics.mjs'
 /**
  * Model-facing AI stages for the Film Studio workbench.
  *
@@ -1669,6 +1670,7 @@ export function normalizeDecomposition(payload, { title, body, model, target } =
       timing_needed_sec: Math.round(needed * 10) / 10,
       timing_warning: needed > (allowed?.at(-1) ?? 20) || (needed > 0 && needed > shotDuration + 0.15),
       scene_id: String(item?.scene_id || item?.scene || ""),
+      ...boardOptics(item),camera_motion:item?.camera_motion,
       shot_size: String(item?.shot_size || item?.shot_size_intent || ""),
       angle: String(item?.angle || item?.camera_angle || ""),
       composition: String(item?.composition || ""),
@@ -1870,10 +1872,11 @@ ${worldBrief ? `【项目默认族裔与文化服饰基调】\n${worldBrief}\n` 
   "items": [{"id":"PROP_001", "name": "物品名", "description": "外观与用途"}],
   "scenes": [{"scene_id":"SCENE_001", "name": "场景名", "description": "时间/地点/光线", "opening_anchor": {"time": "傍晚", "location": "老旧小区楼下", "core_state": "母亲提着旧保温桶在路灯下等女儿"}}],
   "beats": [{"beat_id":"B01","scene_id":"SCENE_001","summary":"节拍内容"}],
-  "shots": [{"scene_id": "SCENE_001", "beat_id":"B01", "duration_sec": ${target.allowed_durations.find(n => n >= 5) || target.allowed_durations.at(-1)}, "shot_size": "中景", "angle": "平视", "camera": "固定", "composition": "三分法", "image_description": "画面主体、环境、人物位置", "action": "这一镜的连贯动作", "expression": "人物表情", "dialogue": "这一镜的台词", "dialogue_speaker":"说话人", "sfx": "环境音/动作音", "lighting": "光源方向+明暗+色调", "transition": "硬切", "ai_mode": "${target.modalities[0] || 'i2v'}", "emotion": "本镜主导情绪", "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场", "script_anchor": "本镜对应的剧本原文/动作节拍", "beat_type": "剧本节拍", "scene": "场景名", "connect_prev": false, "narrative_purpose": "这一镜的叙事目的", "blocking_summary": "站位/调度", "shot_size_intent": "近景", "editing_transition": {"in_cut": "硬切", "out_cut": "动作顺接"}, "audio_mood": {"ambient": "环境声", "bgm_cue": "BGM 提示"}}]
+  "shots": [{"scene_id": "SCENE_001", "beat_id":"B01", "duration_sec": ${target.allowed_durations.find(n => n >= 5) || target.allowed_durations.at(-1)}, "shot_size": "中景", "angle": "平视", "camera": "固定", ${boardOpticsTemplate}, "camera_motion":{"primary":"static","relation":"simultaneous","start_framing":"","speed":"","path":"","end_framing":""}, "composition": "三分法", "image_description": "画面主体、环境、人物位置", "action": "这一镜的连贯动作", "expression": "人物表情", "dialogue": "这一镜的台词", "dialogue_speaker":"说话人", "sfx": "环境音/动作音", "lighting": "光源方向+明暗+色调", "transition": "硬切", "ai_mode": "${target.modalities[0] || 'i2v'}", "emotion": "本镜主导情绪", "language_reason": "为什么用这个景别/角度/运镜/构图/光影/转场", "script_anchor": "本镜对应的剧本原文/动作节拍", "beat_type": "剧本节拍", "scene": "场景名", "connect_prev": false, "narrative_purpose": "这一镜的叙事目的", "blocking_summary": "站位/调度", "shot_size_intent": "近景", "editing_transition": {"in_cut": "硬切", "out_cut": "动作顺接"}, "audio_mood": {"ambient": "环境声", "bgm_cue": "BGM 提示"}}]
 }
 要求：
 ${rules}
+${boardOpticsBrief} camera_motion.primary 按实际运动填 static/push/pull/track/follow/tilt/pan/orbit/zoom/rack_focus 等标准值。
 
 ${languageBrief ? `【镜头语言调用基线（题材给基线，剧情/情绪做最终选择）】\n${languageBrief}\n` : ""}
 【本段剧本】

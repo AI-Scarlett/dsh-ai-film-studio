@@ -104,7 +104,7 @@ test('during generation a real match cut or location change must be fixed by the
 })
 
 test('a vague side is repaired on the director anchor before photography starts',async()=>{
- const row={shot_id:'K2',scene_id:'L1',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'桌边，店主侧前方与肩膀平齐'}}
+ const row={shot_id:'K2',scene_id:'L1',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'桌边，店主侧前方与肩膀平齐',camera_facing:'店主'}}
  const anchor='桌边A侧，店主右侧前方与肩膀平齐'
  const bridge={stageReview:true,completeJson:async req=>{
    const p=JSON.parse(req.prompt)
@@ -120,7 +120,7 @@ test('a vague side is repaired on the director anchor before photography starts'
 
 test('05 sees measured crop conflicts before delivery, including across a batch edge',async()=>{
  const prev={shot_id:'CLIP_007',camera_motion:{primary:'固定'},camera_angle:'向下约18°',camera_height:'距地面1.25米'}
- const row={shot_id:'CLIP_008',focal_length:'50mm',aperture:'f/4',framing_must_include:['手'],camera_motion:{primary:'固定'},camera_angle:'约17°俯角',camera_height:'距地面1.22米，保持前镜高度'}
+ const row={shot_id:'CLIP_008',focal_length:'50mm',shot_size:'近景',composition:'手在画面左侧',focus_target:'手',depth_of_field:'浅景深',lighting:'侧窗光',color_temperature:'5200K',aperture:'f/4',framing_must_include:['手'],camera_motion:{primary:'固定'},camera_angle:'约17°俯角',camera_height:'距地面1.22米，保持前镜高度'}
  const shot={shot_id:row.shot_id,spatial_lock:{camera_anchor:'门口，沿CLIP_007光轴'}}
  const bridge={stageReview:true,completeJson:async req=>{
    const p=JSON.parse(req.prompt)

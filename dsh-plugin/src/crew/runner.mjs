@@ -8,6 +8,7 @@
  */
 import { sourceKey, dependencies, currentRoles, autoDraftReadiness, scopedProject, batchScope, coverageIssues, shotLists, shotId, reviewFields, digest, performanceTargets, visualRoster, missingVisuals } from "./workflow.mjs"
 import { createHash, randomUUID } from "node:crypto"
+import {opticsErrors,cameraAnchorError,cameraFacingError} from '../production/optics.mjs'
 import { spatialFindings } from './spatial.mjs'
 import {referenceErrors} from './reference-coverage.mjs'
 import {propScope,propWindows,propHandoff,joinProps,validPropCheckpoint} from './prop-windows.mjs'
@@ -300,6 +301,10 @@ function draftShotIssues(id,rows,shot,registered) {
   const nonempty=v=>typeof v==='string'?v.trim().length>0:v && typeof v==='object'?Object.keys(v).length>0:Boolean(v)
   for(const row of rows){
     for(const k of required[id] || [])if(!nonempty(row[k]))errors.push(`缺 ${k}`)
+    if(id==='04' && (shot.staging || shot.spatial_task || row.spatial_lock?.camera_anchor!=null)){
+      const director={spatial_lock:row.spatial_lock}
+      errors.push(...[cameraAnchorError(director),cameraFacingError(director)].filter(Boolean))
+    }
     if(id==='04' && Array.isArray(shot.refs)){
       const ref=new Set(shot.refs),people=new Set(shot.character_ids||[])
       const {positions,reference_ids}=row.spatial_lock||{}
@@ -307,7 +312,7 @@ function draftShotIssues(id,rows,shot,registered) {
       if(positions!=null && (!Array.isArray(positions) || positions.some(x=>!people.has(x?.character_id) &&
         !(x?.screen_side==='offscreen' && registered?.has(x.character_id) && !reference_ids?.includes?.(x.character_id)))))errors.push('本片站位超出登记人物，画外人物必须已登记并明确标记 offscreen')
     }
-    if(id==='05' && !nonempty(row.camera_motion?.primary))errors.push('缺主运镜')
+    if(id==='05')errors.push(...opticsErrors(row,{checkAnchor:false,shotSize:shot.shot_size_intent}))
     if(id==='06' && /[/、，,]/u.test(row.character_id || ''))errors.push('人物须单独交付')
     if(id==='10' && !Array.isArray(row.reference_slots))errors.push('缺参考清单')
     if(id==='11' && !Array.isArray(row.asset_refs))errors.push('缺资产清单')
@@ -547,7 +552,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       (links.length?'\n原文重复登记的画外承接，前镜保留整句，后镜也逐字保留对应尾句，同一次发声只可列为试读提案，不能认定原稿要求合并。不可截短前镜台词。只交当前批次。'+JSON.stringify(links):'')
     let carry=windows?'\n【道具分批】仅处理本批镜号，跨批只继承已核实末态。已交服装不再交，已交道具仅返回 prop_id 与本批变化的 state_timeline，不重写基础档案。新道具交完整档案。无变化用空数组。前批只读：'+propHandoff(mergedData):''
     if(autoDraft && prev && batch[0]?.scene_id && batch[0].scene_id===prev.scene_id && ['05','06','11'].includes(role.id)){
-      const fields={'05':['shot_size','focus_target','camera_motion'],'06':['character_id','end_pose'],'11':['action_sequence']}[role.id]
+      const fields={'05':['shot_size','camera_height','camera_angle','focal_length','aperture','focus_target','depth_of_field','camera_motion','color_temperature'],'06':['character_id','end_pose'],'11':['action_sequence']}[role.id]
       const rows=(mergedData?.[rowKey] || []).filter(r=>shotId(r)===shotId(prev)).map(r=>Object.fromEntries(fields.map(k=>[k,k==='action_sequence'?r[k]?.落点:r[k]])))
       if(rows.length)carry=`\n【同场已交前镜末态，只读】${shotId(prev)} ${JSON.stringify(rows)}`
     }
@@ -650,7 +655,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if(partialScope && prior && !mergePrior)throw new LlmBridgeError('局部补跑无法与已有版本安全合并：请核对来源、依赖和版本后重排','SCOPED_SOURCE_MISMATCH',{responsible_agent:role.id,missing:inputIds})
   if(!batchInfo && !formal && prior && hasEntityScope(context_scope))throw new LlmBridgeError('非镜头类岗位不能以局部结果覆盖已有交付','SCOPED_SOURCE_MISMATCH')
   if(mergePrior && rowKey==='reviews' && prior.final_digest!==finalDigest && !canCompare)throw new LlmBridgeError('最终正文已变，不能沿用未重审镜头的旧复审结果','SCOPED_SOURCE_MISMATCH')
-  const batchIdentity = { schema:autoDraft?(['10','11','12'].includes(role.id)?12:11):6,stageReview:bridge.stageReview===true,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
+  const batchIdentity = { ...(role.id==='05'?{photography:1}:{}),schema:autoDraft?(['10','11','12'].includes(role.id)?12:11):6,stageReview:bridge.stageReview===true,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
     ...(writerRun?{writerInput,limits:limits(project)}:{}),
     ...(propRun?{propContext:digest([scoped.reading_brief,scoped.beats,scoped.shots,scoped.assets,scoped.name,scoped.storyboard_meta]),limits:limits(project)}:{}),
     previous_version:prior?.version ?? 0,request,finalDigest,batches:batches.map(rows=>rows.map(shotId)),targets:digest(items),

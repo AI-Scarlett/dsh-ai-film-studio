@@ -1,7 +1,8 @@
 import { contentHash, PROMPT_COMPILER_VERSION, PRODUCTION_RULES_VERSION } from '../production-spec.mjs'
-import { dialogueContent, forbiddenBody, resolver, voiceTone } from './prompt-body.mjs'
+import { dialogueContent, forbiddenBody, resolver, deliveryOptics, voiceTone } from './prompt-body.mjs'
 import { lintCompiledPrompt, resolveDialogueMode, localizeSpeakingRate } from './prompt-linter.mjs'
 import {readStyle} from './style-lock.mjs'
+import {boardOpticsFields,photographyOmissions} from '../production/optics.mjs'
 import {describeLock} from '../production/spatial-fields.mjs'
 import { promptDialectFor, checkPromptLimit } from './prompt-dialect.mjs'
 import { lintPromptPackSegment } from '../exporters/final-prompt.mjs'
@@ -12,7 +13,7 @@ export function shotFacts(shot = {}) {
   const keys = ['shot_id','event_id','beat_id','scene_id','duration_sec','shot_size','angle','camera','camera_motion',
     'composition','image_description','action','actions','action_phases','handoff','subjects','start_state','end_state',
     'staging','edit_sec','edit_start_sec','edit_end_sec','speech_window',
-    'spatial_lock','spatial_topology_locked','camera_height','aperture','framing_must_include','focal_length',
+    'spatial_lock','spatial_topology_locked',...boardOpticsFields,'camera_angle','camera_spec','shot_camera_specs',
     'dialogue','dialogue_mode','dialogue_speaker','speaker','voice_over','voice_profile','tone','vocal_direction','native_audio','expression',
     'performance','lighting','global_env_lock','sfx','music','tone_style','global_style','script_anchor','character_ids',
     'prop_ids','refs','prev_shot_id','start_frame_ref','end_frame_ref','first_frame_sha256','last_frame_sha256',
@@ -45,9 +46,11 @@ function lockedContent(text, shot, segment, dialect, assets) {
     } else if (!/口型|唇|开口|说|问|喊|lip|speak|says?|asks?|whispers?/iu.test(visual)) errors.push('画内对白缺失说话动作')
   } else if (lines.length || (line && text.includes(line)) || /开口说|张嘴说|说道|\bsays?\b/iu.test(visual)) errors.push('无对白或后期配音镜头不得添加对白')
   const tone = segment.tone_style || shot.tone_style
-  if(shot.spatial_lock) for(const value of [describeLock(shot.spatial_lock,render),shot.focal_length,shot.aperture,shot.camera_height,shot.framing_must_include].map(render)) {
+  if(shot.spatial_lock) for(const value of [describeLock(shot.spatial_lock,render,{omitCamera:true}),shot.focal_length,shot.aperture,shot.camera_height,shot.framing_must_include].map(render)) {
     if(value && !translated(value) && !compact(visual).includes(compact(value))) errors.push('改写丢失已锁定的摄影参数或空间接点')
   }
+  const optics=deliveryOptics(shot,lang)
+  if(optics.focal_length)errors.push(...photographyOmissions(text,optics,{lang,resolve:render}))
   errors.push(...audioLockErrors(text,shot,segment,dialect,assets))
   if (tone && !translated(tone) && compact(readStyle(text))!==compact(tone)) errors.push('改写改变了锁定影调风格')
   const body = compact(visual.replace(/(?:影调风格|Tone & Style)[：:].*/giu,''))

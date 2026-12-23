@@ -1,5 +1,6 @@
 // Draft-only orchestration. No project, approval or media writes. The same
 // path serves the project workspace, independent desk and offline acceptance.
+import {photographyOmissions} from './optics.mjs'
 import {parseSource} from './source.mjs'
 import {addressChoice} from './screenplay.mjs'
 import {plainFrames} from './plain-cast.mjs'
@@ -49,7 +50,8 @@ function checkFinal(c,profile) {
     const visual=c.prompt.replace(/“[^”]*”|"[^"\n]*"/gu,'').replace(/^(?:overall_soundscape|non_diegetic_music):.*$/gmu,'')
     if (c.spatial?.lock && profile.lang==='zh') {
       const o=c.spatial.lock.optics || {}
-      if([c.spatial.continuity,o.focal_length,o.aperture,o.camera_height,o.camera_angle,o.camera_motion?.primary].some(v=>v && !visual.includes(v))) errors.push('已核定的摄影参数、人物站位或动作接点被改写，退回摄影复核')
+      if(c.spatial.continuity && !visual.includes(c.spatial.continuity))errors.push('已核定的人物站位或动作接点被改写，退回摄影复核')
+      errors.push(...photographyOmissions(c.prompt,{...o,camera_anchor:c.spatial.lock.camera_anchor,camera_facing:c.spatial.lock.camera_facing}))
     }
     if (c.dialect.multiline && c.bindings.length && c.modality==='ref_video') {
       const defs=visual.split('\n')[0]

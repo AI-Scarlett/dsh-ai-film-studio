@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {planProduction} from '../src/production/plan.mjs'
-import {opticsErrors} from '../src/production/optics.mjs'
+import {opticsErrors,photographyOmissions} from '../src/production/optics.mjs'
 import {parseSource} from '../src/production/source.mjs'
 
 const text=['【角色1：旅客】','蓝外衣。','【角色2：店主】','灰外衣。','【场景A：店门】','两扇木门。','镜头 01：问路','参考资产：[角色1]+[场景A]','景别与运镜：侧面中景。','人物对话：旅客：“有人吗？”','动作：旅客敲门。','镜头 02：回应','参考资产：[角色2]+[场景A]','景别与运镜：门缝近景。','人物对话：无对白','动作：门缝由窄变宽，店主探头。'].join('\n')
-const optics={focal_length:'50mm',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',shot_size:'近景',framing_must_include:['门框','手'],camera_motion:{primary:'固定'}}
+const optics={camera_facing:'门缝',composition:'门框居中',focus_target:'门框',depth_of_field:'中等景深',lighting:'侧窗光',color_temperature:'5200K',focal_length:'50mm',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',shot_size:'近景',framing_must_include:['门框','手'],camera_motion:{primary:'固定'}}
 const locks=['C001','C002'].map((id,i)=>({axis_id:'entrance',camera_side:'A',camera_anchor:'店外左门柱前方两米',camera_facing:'门缝',cut_type:i?'reframe':'reestablish',transition_reason:'以敲门声接门缝特写',match_in:i?'门闭合':'旅客站定',match_out:i?'门开一线':'门闭合',positions:[{character_id:id,screen_side:i?'right':'left',facing:i?'外侧':'内侧',gaze_target:'门缝'}],reference_ids:[id,'L001'],door:{id:'front',active_leaf:'right',hinge_side:'right',swing:'inward',actor_id:id,actor_side:i?'inside':'outside',view_side:'outside',motion:i?'pull':'hold',from:'closed',to:i?'ajar':'closed'},optics}))
 
 test('production does not certify an unplanned door; AI proposal, operator adoption and invalidation are separate',async()=>{
@@ -65,7 +65,7 @@ test('a labelled ambience transition does not insert a visual cut or conceal one
    assert.equal(directsCut(text),true,text)
 })
 test('explicit still hold following a move and unambiguous aperture notes do not imply conflicting optics',()=>{
- const row={...optics,camera_anchor:'桌角A侧前方',spatial_lock:{camera_side:'A',axis_id:'desk'},aperture:'f/4。',camera_motion:{primary:'缓慢推进',path:'推进至门边停稳，随后保持固定。'}}
+ const row={...optics,camera_anchor:'桌角A侧前方',spatial_lock:{camera_side:'A',axis_id:'desk'},aperture:'f/4。',camera_motion:{primary:'缓慢推进',start_framing:'门框全景',speed:'缓慢',end_framing:'门缝近景',path:'推进至门边停稳，随后保持固定。'}}
  for(const aperture of ['f/4。','f/11，配合门口暖光补足曝光。'])assert.deepEqual(opticsErrors({...row,aperture}),[])
  for(const aperture of ['f/4；切换f/8','f/0。','f/11，待定'])assert.match(opticsErrors({...row,aperture}).join(''),/光圈/)
  assert.match(opticsErrors({...row,camera_motion:{primary:'固定机位',path:'向前推进'}}).join(''),/固定机位/)
@@ -107,4 +107,17 @@ test('framing compiles complete pose and gaze clauses without adding a second pr
  const person={character_id:'爷爷',screen_side:'right',facing:'与小乐并肩，身体朝巷心',gaze_target:'从饭盒移向小乐'}
  const lock={axis_id:'巷口',camera_anchor:'门口',camera_facing:'巷心',reference_ids:[],positions:[person],match_in:'入画',match_out:'静止'}
  assert.equal(describeLock(lock,undefined,{positionsOnly:true}),'爷爷在画右，与小乐并肩，身体朝巷心，从饭盒移向小乐')
+})
+
+test('style, audio, substrings and template placeholders do not complete missing camera choices',()=>{
+ const camera={...optics,camera_anchor:'窗沿左端'}
+ for(const extra of [{focal_length:'微距'},{focal_length:'35mm胶片'},{focus_target:'待补'},{depth_of_field:'景深和清晰范围'},{camera_facing:'同上'},{camera:'推近',camera_motion:{primary:'static'}},{camera_motion:{primary:'缓推',path:'见备注'}}]){
+   assert.ok(opticsErrors({...camera,...extra}).length,JSON.stringify(extra))
+ }
+ assert.deepEqual(opticsErrors({...camera,focal_length:'100mm微距'}),[])
+ const lens={focal_length:'35mm',aperture:'f/4',depth_of_field:'门口清晰'}
+ for(const text of ['135mm，f/40。“35mm，f/4，门口清晰。”','35mm胶片。影调风格：35mm，f/4，门口清晰。','overall_soundscape: 35mm, f/4 门口清晰']){
+   assert.equal(photographyOmissions(text,lens).length,3)
+ }
+ assert.deepEqual(photographyOmissions('35mm，f/4，门口清晰。',lens),[])
 })

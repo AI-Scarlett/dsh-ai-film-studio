@@ -15,7 +15,7 @@ const door={id:'d',active_leaf:'single',hinge_side:'left',actor_side:'outside',v
 const lock={axis_id:'corridor',camera_side:'A',camera_anchor:'窗框右边',camera_facing:'朝走廊',positions:[{character_id:'Alice',screen_side:'right',facing:'inside',gaze_target:'门把手'}],reference_ids:['Alice','Room'],cut_type:'match',match_in:'手触门把',match_out:'门开一线',door}
 const shot={shot_id:'s',scene_id:'Room',beat_id:'B1',character_ids:['Alice'],action:'推开木门',spatial_lock:lock}
 const project={project_id:'p',name:'scene',brief:'Alice enters.',screenplays:[{version:1,body:'Alice enters.'}],analysis_reports:[{beats:[{beat_id:'B1',summary:'enter'}]}],shots:[shot]}
-const camera={shot_id:'s',spatial_lock:lock,composition:'门框',lighting:'日光',camera_motion:{primary:'static',relation:'simultaneous'},focal_length:'85mm',aperture:'f/2.0',camera_height:'1米',camera_angle:'平视',framing_must_include:['脸部','门把手']}
+const camera={shot_id:'s',spatial_lock:lock,composition:'门框',lighting:'日光',camera_motion:{primary:'static',relation:'simultaneous'},focal_length:'85mm',shot_size:'近景',focus_target:'门把手',depth_of_field:'浅景深',color_temperature:'5300K',aperture:'f/2.0',camera_height:'1米',camera_angle:'平视',framing_must_include:['脸部','门把手']}
 const model={provider:'mock',model:'model'}
 async function tempStore(t){
   const dataDir=await mkdtemp(join(tmpdir(),'dsh-crew-trace-test-'))

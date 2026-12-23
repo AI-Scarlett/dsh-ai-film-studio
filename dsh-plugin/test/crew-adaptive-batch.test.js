@@ -80,7 +80,7 @@ test('upstream repair preserves only an intact director prefix, with adjacent sh
 test('automatic photography scopes a director revision to the changed shot and neighbours',async t=>{
   const {project,store,call}=await kit(t,7);await seed(store,project,4)
   const requested=[]
-  const complete=async req=>{const ids=idsOf(req);requested.push(...ids);return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})}
+  const complete=async req=>{const ids=idsOf(req);requested.push(...ids);return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',shot_size:'中景',focus_target:'眼睛',depth_of_field:'浅景深',lighting:'侧窗光',color_temperature:'5100K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})}
   await call(complete,{autoDraft:true,roleId:'05'});assert.equal(requested.length,7);requested.length=0
   await call(async()=>JSON.stringify({shots:[{...row('V3'),action:'缓慢转身'}]}),{autoDraft:true,context_scope:{shot_ids:['V3']}})
   const {output}=await call(complete,{autoDraft:true,roleId:'05'})
@@ -221,7 +221,7 @@ test('05 does not see late final text; unchanged auto-draft content rebinds depe
   const complete=async req=>{
     assert.doesNotMatch(req.prompt,/DO_NOT_FORWARD/u)
     const ids=idsOf(req);performed.push(...ids)
-    return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})
+    return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',shot_size:'中景',focus_target:'眼睛',depth_of_field:'浅景深',lighting:'侧窗光',color_temperature:'5100K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})
   }
   const initial=(await call(complete,options)).output;performed.length=0
   project.final_segments=project.shots.map(s=>({shot_id:s.shot_id,compiled_prompt:'DO_NOT_FORWARD'}))

@@ -236,3 +236,38 @@ test('landmark light conflicts require mapped viewpoint, explicit direction, and
  assert.match(check('延续画左前上方的巷口自然散射光'),/画右/u)
  for(const input of [['巷口自然柔光从画右侧照入'],['巷口自然柔光从画左反射到墙面'],['从人物左侧照入'],[light,'巷口在西侧'],[light,undefined,'B'],[light,undefined,'A','背向店门'],[light,'巷口在画右，巷口在画左。']])assert.equal(check(...input),undefined)
 })
+
+test('locked moving shot survives in the actual Seedance and H3 clipboard text exactly once',()=>{
+  for(const vendor of ['seedance25@vercel-gateway','minimax-h3@api']){
+    const input=sample(),cam=input.records[4].data.shot_camera_specs[0]
+    input.options.vendor=vendor
+    cam.camera_motion={primary:'缓慢推近',start_framing:'木箱与桌沿同框',speed:'前慢后稳',path:'箱底触桌时沿光轴前移',end_framing:'停在锁扣特写'}
+    const result=previewCrewArchive(input)
+    assert.deepEqual(result.issues.filter(i=>i.severity==='error'),[])
+    const prompt=parsePack(result.markdown)[0].prompt
+    assert.equal(prompt,result.clips[0].prompt)
+    const camera=vendor.startsWith('minimax')?prompt.split('\n').find(line=>line.startsWith('summary:')):prompt
+    for(const v of ['50mm','f/8','中景','工作台靠窗一角','台面正中','离台面一米','垂直俯拍','手指与木箱同框','箱盖锁扣',cam.depth_of_field,'北窗冷光','6500K',...Object.values(cam.camera_motion)]){
+      assert.ok(camera?.includes(v),vendor+' '+v)
+      assert.equal(prompt.split(v).length,2,v)
+    }
+    for(const word of ['50mm','箱盖锁扣',cam.depth_of_field,...Object.values(cam.camera_motion)]){
+      const revised=previewCrewArchive({...input,finalPrompts:{K1:prompt.replace(word,'略')}})
+      assert.ok(revised.issues.some(i=>i.code==='final_rejected'),word)
+      assert.equal(revised.clips[0].prompt,prompt)
+    }
+  }
+})
+
+test('incomplete photography is assigned to 05 even for a single shot, fixed framing needs no made-up path',()=>{
+  for(const key of ['focal_length','aperture','shot_size','focus_target','depth_of_field','camera_height','camera_angle','composition','framing_must_include','lighting','color_temperature','camera_motion','start_framing','speed','path','end_framing']){
+    const input=sample(),cam=input.records[4].data.shot_camera_specs[0]
+    cam.camera_motion={primary:'缓慢推近',start_framing:'木箱与桌沿同框',speed:'前慢后稳',path:'触桌后沿光轴前移',end_framing:'停在锁扣特写'}
+    delete (key in cam?cam:cam.camera_motion)[key]
+    const {issues}=previewCrewArchive(input)
+    assert.ok(issues.some(i=>i.code==='optics' && i.severity==='error' && i.responsible_agent==='05'),key)
+  }
+  const input=sample()
+  input.records[4].data.shot_camera_specs[0].camera_motion={primary:'固定机位',speed:'无'}
+  assert.deepEqual(previewCrewArchive(input).issues.filter(i=>i.severity==='error'),[])
+})

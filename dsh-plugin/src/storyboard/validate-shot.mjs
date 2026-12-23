@@ -2,6 +2,7 @@
  * Single unified shot validation entry shared by engine.mjs,
  * video-prompt-compiler.mjs, and delivery-gate.mjs.
  */
+import {opticsErrors,shotOptics} from '../production/optics.mjs'
 import { validateIntentSlots } from "./intent-rules.mjs"
 import { validateShotIR, countActions } from "./shot-contract.mjs"
 
@@ -125,6 +126,7 @@ export function validateShotForDelivery(shot = {}, {
   })
 
   if (require15Fields) {
+    errors.push(...opticsErrors(shotOptics(shot)))
     for (const field of fieldCheck) if (field.required && !field.present) errors.push(`镜头字段缺失：${field.key}`)
   }
 

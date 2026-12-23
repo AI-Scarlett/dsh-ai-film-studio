@@ -1,6 +1,8 @@
 import { POSTURES,MOVES } from "./intent-rules.mjs"
 import { dialogueText, voiceOverPrefix } from './audio-policy.mjs'
 import { PHYSICAL_FIELDS } from "../rules-config.mjs"
+import {movementOf} from './staging.mjs'
+import {shotOptics,cameraInstructions} from '../production/optics.mjs'
 import {describeLock} from '../production/spatial-fields.mjs'
 import {
   resolveDialogueMode,
@@ -45,6 +47,15 @@ const lexicon = {
   right_to_left:"从右向左", left_to_right:"从左向右", clockwise:"顺时针", counterclockwise:"逆时针",
   slow_motion:"慢动作", fast_motion:"快速动作", stillness:"静止状态", environment_motion:"环境动态",
 }
+// Use the same localized motion for assembly, export and rewrite checks.
+export function deliveryOptics(shot,lang){
+  const o=shotOptics(shot), m=o.camera_motion || {}
+  const local=k=>lang==='zh'?MOVES[k] || k:k
+  const descriptive=shot.camera && shot.camera!==m.primary && movementOf(shot.camera) && movementOf(shot.camera)===movementOf(m.primary)
+  const primary=descriptive?shot.camera:local(m.primary)
+  return {...o,camera_motion:{...m,primary,secondary:local(m.secondary),speed:translateSkeletonField('speed',m.speed,lang)}}
+}
+
 export function resolver(shot,assets,lang) {
   const labels = new Map()
   for (const row of [...(assets.characters || []),...(assets.scenes || []),...(assets.props || []),...(shot.cast || []),...(shot.subjects || []),...(shot.reference_images || []),...(shot.prop_states || [])]) {
@@ -215,7 +226,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     }
     // 正负向词隔离：正向只写构图与主体数量，防分身/镜像移至 negative_prompt
     if (zh) {
-      if (humanSubjects.length === 1 && humanSubjects.includes(subject)) locks.push(`单人画面，焦点落在${label}身上`)
+      if (humanSubjects.length === 1 && humanSubjects.includes(subject)) locks.push(`单人画面，仅${label}入镜`)
       negativeLocks.push("不出现分身、镜像或重复主体")
     } else {
       locks.push(humanSubjects.length === 1 ? `Single subject framing of ${label}` : `Exactly ${subject.count} instance${subject.count===1?"":"s"} of ${label}`)
@@ -259,11 +270,10 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     const motion = anchor?.includes(detail) || landing.startsWith(detail) ? '' : detail
     return p.t+" "+phrase([anchor,motion,...contacts,p.contact_relation,p.interaction_order,motion.includes(landing) ? '' : landing])
   })
-  const motion=shot.camera_motion || {}
-  const move=key=>zh ? MOVES[key] : key
-  const camera=phrase([shot.shot_size,shot.angle || shot.camera_angle,shot.composition,shot.focal_length,shot.depth_of_field,
-    ...(shot.spatial_lock?[shot.aperture,shot.camera_height,shot.framing_must_include,describeLock(shot.spatial_lock,render)]:[]),
-    shot.camera || move(motion.primary),motion.secondary && (motion.relation==="sequential" ? (zh?"随后":"then ") : (zh?"同时":"while "))+move(motion.secondary),motion.stabilizer,translateSkeletonField("speed", motion.speed, capability.lang)])
+  const optics=deliveryOptics(shot,capability.lang),motion=optics.camera_motion
+  const camera=phrase([cameraInstructions(optics,{},capability.lang),
+    shot.spatial_lock?describeLock(shot.spatial_lock,render,{omitCamera:true}):null,
+    motion.secondary && (motion.relation==="sequential" ? (zh?"随后":"then ") : (zh?"同时":"while "))+motion.secondary,motion.stabilizer])
 
   // 规范 r2v / MiniMax H3 口型绑定与语速本地化
   let speech = ""
@@ -308,12 +318,12 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
   const frameContinuity = resolveFrameContinuity(shot, { prevShot: options.prevShot || null, lang: capability.lang, modality: options.modality || "" })
   const sections={
     frame_start:options.deliveryKind === 'prompt_text' ? '' : frameContinuity.start_frame_cue,
-    scene:sanitize(join([...(typeof shot.global_env_lock==="object" ? ["location","time","weather","layout","fixed_objects","lighting","description","environment"].filter(k=>k!=='lighting' || !shot.lighting).map(k=>shot.global_env_lock?.[k]) : [shot.global_env_lock]),shot.image_description,shot.lighting])),
+    scene:sanitize(join([...(typeof shot.global_env_lock==="object" ? ["location","time","weather","layout","fixed_objects","lighting","description","environment"].filter(k=>k!=='lighting' || !shot.lighting).map(k=>shot.global_env_lock?.[k]) : [shot.global_env_lock]),shot.image_description,shot.lighting?.fill_light])),
+    camera:sanitize(camera),
     tone_style:toneStyleClause,
     subjects:sanitize(join([...defs,shot.costume_anchors,shot.prop_anchors])),
     start:sanitize(describeState(shot.start_state,render,zh,null,closeFraming,assets,errors,render(shot.image_description))),
     action:sanitize(join([...(phases.length ? phases : actions),transfer])),
-    camera:sanitize(camera),
     performance:sanitize(join([shot.expression,...(Array.isArray(shot.performance) ? shot.performance.map(p=>[p.character_id,p.start_pose,p.micro_timeline,p.end_pose,p.vocal_direction]) : [shot.performance])])),
     speech,sound:silent ? (zh?"静音":"Silent") : render(shot.sfx),music:silent ? "" : render(shot.music),
     end:sanitize(describeState(shot.end_state,render,zh,shot.start_state,closeFraming,assets,errors)), locks:join(locks),
@@ -325,8 +335,8 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
   }
   const template=capability.prompt_template
   const body = template==="h3_six_section" ? [
-    "subject_definitions: "+(s.subjects || (zh?'以本镜描述中的主体为准':'Use the subjects described in this shot')),"summary: "+join([s.frame_start,s.scene,s.tone_style]),"retention_analysis: "+(s.locks || (zh?'保持空间布局与光线连续':'Maintain layout and lighting continuity')),
-    "detailed_description: "+join([s.start,s.action,s.camera,s.performance,s.end]),
+    "subject_definitions: "+(s.subjects || (zh?'以本镜描述中的主体为准':'Use the subjects described in this shot')),"summary: "+join([s.frame_start,s.scene,s.camera,s.tone_style]),"retention_analysis: "+(s.locks || (zh?'保持空间布局与光线连续':'Maintain layout and lighting continuity')),
+    "detailed_description: "+join([s.start,s.action,s.performance,s.end]),
     "overall_soundscape: "+([s.speech,s.sound].filter(Boolean).join(separator) || 'none'),"non_diegetic_music: "+(s.music || "none"),
   ].join("\n") : [...new Set(Object.values(sections).filter(Boolean))].join(separator)
   return {body,sections,render,actions,negativeLocks:[...new Set(negativeLocks)],toneStyle:toneStyleValue,frameContinuity}

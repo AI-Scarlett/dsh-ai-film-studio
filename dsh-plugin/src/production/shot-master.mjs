@@ -98,6 +98,7 @@ export function cameraPathForTake(path,clip){
 export function masterCamera(clip){
   const lock=clip.spatial?.lock
   const camera=pick({...lock?.optics,...clip.shotIR?.camera},opticalFields)
+  if(!camera.shot_size && lock?.optics?.shot_size)camera.shot_size=lock.optics.shot_size
   if(lock?.optics?.camera_motion?.primary)camera.camera_motion=structuredClone(lock.optics.camera_motion)
   if(camera.camera_motion?.path)camera.camera_motion.path=cameraPathForTake(camera.camera_motion.path,clip)
   return {...camera,...pick({...clip.shotIR?.camera,...lock},['camera_anchor','camera_facing'])}
@@ -306,7 +307,9 @@ export function masterBlocking(master,clip){
 export function masterCameraText(master,clip,lang){
   const lock=clip.spatial?.lock, optics=master.camera
   const lens=cameraProse(optics,lang)
-  if(!safeLock(lock))return distinct([lens,flat(optics.composition),flat(optics.lighting),!lens && clip.spatial?.camera]).join('；')
-  const positions=masterBlocking(master,clip)
-  return distinct([lens,positions,flat(optics.composition),flat(optics.lighting)]).join(lang==='en'?'; ':'；')
+  const positions=safeLock(lock)?masterBlocking(master,clip):!lens && clip.spatial?.camera
+  // English instructions already include composition and the key light.
+  const extra=lang==='en'?[flat(optics.lighting?.fill_light)]:[flat(optics.composition),
+    flat(typeof optics.lighting==='object'?{...optics.lighting,color_temperature:undefined}:optics.lighting)]
+  return distinct([lens,positions,...extra]).join(lang==='en'?'; ':'；')
 }

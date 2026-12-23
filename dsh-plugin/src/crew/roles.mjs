@@ -159,9 +159,8 @@ function identityCard(row,role,targets,order){
 
 function compactPlan(row,role,kind){
   if(kind==='camera_plan'){
-    const cam=fields(row,['shot_id','shot_size','focus_target','framing_must_include','camera_angle','camera_height','focal_length','depth_of_field','composition'])
-    if(role==='10')Object.assign(cam,fields(row,['lighting','aperture']))
-    if(row.camera_motion)cam.camera_motion=fields(row.camera_motion,['primary','path'])
+    const cam=fields(row,['shot_id','camera_anchor','camera_facing','shot_size','focus_target','focus_point','framing_must_include','camera_angle','camera_height','focal_length','aperture','depth_of_field','composition','color_temperature','white_balance','light_source','lighting'])
+    if(row.camera_motion)cam.camera_motion=fields(row.camera_motion,['primary','start_framing','speed','path','end_framing'])
     return cam
   }
   const actor=fields(row,['shot_id','character_id','start_pose','end_pose','listening_response'])
@@ -181,7 +180,7 @@ function reviewSegment(row){
     // Only the actual final text is reviewed. The master is a comparison key,
     // not a second candidate or a full replay of every production decision.
     result.shot_master=fields(master,['id','scene_id','duration_sec','reference_ids'])
-    if(master.camera)result.shot_master.camera=fields(master.camera,['shot_size','focus_target','depth_of_field','framing_must_include'])
+    if(master.camera)result.shot_master.camera=compactPlan(master.camera,'12','camera_plan')
     if(master.sound)result.shot_master.sound=fields(master.sound,['mode','speaker','sourceMode','speechRoute','musicRoute','sfxRoute'])
     if(master.cut)result.shot_master.cut=fields(master.cut,['type','in','out'])
     if(master.door)result.shot_master.door=fields(master.door,['id','active_leaf','hinge_side','swing','view_side','actor_id','actor_side','motion','from','to'])

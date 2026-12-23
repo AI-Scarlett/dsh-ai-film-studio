@@ -42,7 +42,7 @@ test('MiniMax H3 restores omitted summary style before review, retaining voice a
   assert.equal(text.split('影调风格：').length,2)
   assert.match(text,/^summary: .*影调风格：自然光纪实。$/mu)
 })
-const candidate='Fixed eye-level medium shot. Lin stands beside the desk in soft overhead light, raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
+const candidate='A fixed medium shot, static at eye level beside the desk, 1.5m high, toward Lin. Lens: 50mm at f/4, moderate depth of field, focus on Lin\'s eyes. Lin stands beside a desk, door visible in the background. Keep her face in frame. In soft white overhead light at 5000K, Lin raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
 
 test('Prompt text protects dialogue, hides rig fields and honors explicit dubbing',()=>{
   const shot=spoken()
@@ -85,7 +85,7 @@ test('English translation is not ready until independently reviewed; replay re-a
   assert.equal(rebuilt.prompt_rewrite_applied,true)
   assert.deepEqual(rebuilt.request,{})
   assert.equal(resolvePromptRewrite({...board.shots[0],selected_vendor_profile:vendor},'sora2@openai','t2v'),null)
-  for (const patch of [{dialogue:'回来！'},{source_version:5},{duration_sec:6},{lighting:'rim light'}]) {
+  for (const patch of [{dialogue:'回来！'},{source_version:5},{duration_sec:6},{lighting:'rim light'},{focus_target:'the door'},{focal_length:'85mm'},{depth_of_field:'deep focus'}]) {
     const [stale]=compileProjectPrompts({...board,shots:[{...board.shots[0],...patch}]},vendor,opts)
     assert.notEqual(stale.prompt_rewrite_applied,true)
   }
@@ -112,4 +112,19 @@ test('Failed or missing independent review never installs a candidate; concurren
   const racing={completeJson:async()=>{store.getProject().title='concurrent';return {rewrites:[]}}}
   await assert.rejects(()=>rewriteStoryboardPrompts({bridge:racing,store,projectId:'demo',...opts}),{code:'REWRITE_SOURCE_CHANGED'})
   assert.equal(store.getProject().title,'concurrent')
+})
+
+test('standalone camera design is checked before delivery, keeps resolved IDs and movement direction',()=>{
+  const shot=validShotIR({focus_target:"C1's eyes",camera:'slow push',camera_motion:{
+    primary:'slow_push',relation:'simultaneous',start_framing:'desk and door',speed:'steady',path:'towards Lin as she lifts her hand',end_framing:'close on Lin'}})
+  const result=compileShotPrompt(shot,opts)
+  assert.equal(result.status,'success',JSON.stringify(result.errors))
+  for(const term of ["Lin's eyes",'50mm','f/4','Start on desk and door','slow push','steady','towards Lin','End on close on Lin']){
+    assert.ok(result.compiled_prompt.includes(term),term)
+  }
+  for(const patch of [{focus_target:''},{depth_of_field:''},{camera_motion:{...shot.camera_motion,end_framing:''}}]){
+    const invalid=compileShotPrompt({...shot,...patch},opts)
+    assert.equal(invalid.status,'failed')
+    assert.match(invalid.errors.join(' '),/focus_target|depth_of_field|end_framing/)
+  }
 })

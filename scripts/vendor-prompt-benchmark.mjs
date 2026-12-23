@@ -65,6 +65,11 @@ function demo(profile, mode, index) {
     ai_mode: mode, duration_sec: duration, aspect_ratio: '16:9', intent: zh ? '展示道具的位置变化' : 'Establish the new prop position',
     image_description: `${place}${zh ? '，' : ': '}${image}`, action: zh ? `${name}用${part}${verb}${object}` : `${name} ${verb} the ${object} with ${part}`, expression, lighting: light, tone_style: tone,
     shot_size: zh ? '中近景' : 'medium close-up', angle: zh ? '平视' : 'eye level', camera: zh ? '固定机位' : 'static camera',
+    focal_length: ['50mm','40mm','55mm'][index], aperture: 'f/5.6', camera_height: '1.5m',
+    camera_anchor: (zh ? ['窗框左侧','幕布前沿','长椅左端'] : ['left of the window','at the curtain edge','left end of the bench'])[index],
+    camera_facing: name, focus_target: zh ? name+'的眼睛' : name+"'s eyes", framing_must_include: [object],
+    depth_of_field: zh ? '面部与道具清晰，背景稍虚' : 'Face and prop sharp, soft background',
+    color_temperature: ['6200K','3200K','4000K'][index],
     camera_motion: { primary: 'static', relation: 'simultaneous' }, composition: zh ? '正面构图，面部与持物的手都在画内' : 'Face and working hand both in frame',
     subjects: [{ id: 'C1', asset_id: 'C1', count: 1, name, posture: 'standing', support, contact_points: contacts }],
     refs: refImages.map(r => r.asset_id), character_ids: ['C1'], prop_ids: ['PROP_01'], reference_images: refImages,
@@ -87,6 +92,13 @@ export function inspectText({ profile, mode, shot, anchors, segment, markdown })
   if (!markdown.includes('```text\n' + body + '\n```') || !markdown.includes(profile.id)) errors.push('交付文件缺同一正文或模型标识')
   if (segment.vendor_id !== profile.id || segment.mode !== mode || segment.duration_sec !== shot.duration_sec) errors.push('模型、模态或时长改变')
   for (const word of anchors) if (!body.includes(word)) errors.push(`遗漏动作事实：${word}`)
+  for (const key of ['shot_size','angle','focal_length','aperture','camera_anchor','camera_height','focus_target','depth_of_field','color_temperature','composition','lighting']) {
+    if (!body.includes(shot[key])) errors.push('遗漏分镜摄影设计 ' + key)
+  }
+  for(const choice of [shot.focal_length,shot.aperture,shot.focus_target,shot.depth_of_field,shot.camera]){
+    if(body.split(choice).length!==2)errors.push('摄影指令缺失或重复 '+choice)
+  }
+  if (/\b(?:true|false|undefined|null)\b/u.test(body)) errors.push('正文泄漏程序值')
   if (shot.dialogue && body.split(shot.dialogue).length !== 2) errors.push('对白缺失或重复')
   if (shot.sfx && !body.includes(shot.sfx)) errors.push('环境声丢失')
   if (!profile.supports_audio && /开口说道|voice-over|speaks with|“[^”]+”|"[^"]+"/iu.test(body)) errors.push('静音画面出现对白')

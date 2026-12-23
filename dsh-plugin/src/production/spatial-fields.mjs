@@ -17,7 +17,7 @@ function crossing(who,facing,position,lock){
   if(!supports(lock.match_in,start) || !supports(lock.match_out,end))return
   return [who+'起幅在画'+start,facing,'收幅在画'+end].join('，')
 }
-export function describeLock(lock,resolve=id=>id,{positionsOnly=false}={}){
+export function describeLock(lock,resolve=id=>id,{positionsOnly=false,omitCamera=false}={}){
   if(!safeLock(lock))return ''
   const door=lock.door
   const positions=lock.positions.map(p=>{
@@ -32,5 +32,5 @@ export function describeLock(lock,resolve=id=>id,{positionsOnly=false}={}){
     return [path || who+'在画'+side[p.screen_side],!path && facing && (pose.test(facing)?facing:'身体朝'+facing),
       gaze && !/^(?:未交代|未知|未说明|未指定|不适用|未提供|未注明)[。.]?$/u.test(gaze.trim()) && (looking.test(gaze)?gaze:'视线落向'+gaze)].filter(Boolean).join('，')
   })
-  return [!positionsOnly && `机位${lock.camera_anchor}，朝${lock.camera_facing}`,...positions,door && `以门外朝内为准，摄影机在门${side[door.view_side]}，${side[door.active_leaf]}扇、${side[door.hinge_side]}铰链、${side[door.swing]}开；${resolve(door.actor_id)}在门${side[door.actor_side]}${side[door.motion]}，门${door.from===door.to?'保持'+side[door.from]:side[door.from]+'至'+side[door.to]}`,!positionsOnly && `起幅${lock.match_in}，收幅${lock.match_out}`].filter(Boolean).join('；')
+  return [!positionsOnly && !omitCamera && `机位${lock.camera_anchor}，朝${lock.camera_facing}`,...positions,door && `以门外朝内为准，摄影机在门${side[door.view_side]}，${side[door.active_leaf]}扇、${side[door.hinge_side]}铰链、${side[door.swing]}开；${resolve(door.actor_id)}在门${side[door.actor_side]}${side[door.motion]}，门${door.from===door.to?'保持'+side[door.from]:side[door.from]+'至'+side[door.to]}`,!positionsOnly && `起幅${lock.match_in}，收幅${lock.match_out}`].filter(Boolean).join('；')
 }

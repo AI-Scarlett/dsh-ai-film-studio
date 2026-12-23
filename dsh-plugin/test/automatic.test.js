@@ -37,7 +37,7 @@ function fixture({reject=false}={}){
     '01':{scene_blocks:[{scene_block_id:'s',scene_name:'钟表店',event_ids:['E001','E002'],action_and_dialogue:[{type:'action',content:'小夏抬起头。'},{type:'dialogue',speaker:'小夏',line:'慢慢来。'}]}]},'02':{overall_score:95,issues:[]},
    '03':{characters:[{character_id:'C001',name:'小夏',voice_profile:{timbre:'清亮',speaking_rate:'慢速'}}]},
    '04':{shots:each(i=>({...common(i),narrative_purpose:'抬头',shot_size_intent:'近景',action:'小夏抬头',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'工作台左角前方',camera_facing:'小夏',cut_type:i?'match':'reestablish',match_in:i?'抬起头':'低头',match_out:i?'望向右侧':'抬起头',positions:[{character_id:'C001',screen_side:'left',facing:'右',gaze_target:'工作台'}],reference_ids:['C001']}}))},
-   '05':{shot_camera_specs:each(()=>({focal_length:'50mm',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',composition:'人物居左',framing_must_include:['小夏'],camera_motion:{primary:'static'},lighting:{key_light:'左窗'}}))},
+   '05':{shot_camera_specs:each(()=>({focal_length:'50mm',shot_size:'近景',focus_target:'小夏眼睛',depth_of_field:'浅景深',color_temperature:'5200K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',composition:'人物居左',framing_must_include:['小夏'],camera_motion:{primary:'static'},lighting:{key_light:'左窗'}}))},
    '06':{shot_performances:each(()=>({character_id:'C001',start_pose:'低头',end_pose:'抬头',vocal_direction:'柔和',micro_timeline:[{time:'0-4s',action:'抬起头'}]}))},
    '07':{character_visual_assets:[{character_id:'C001',base_reference_sheet_spec:{prompt_zh:'短发小夏',prompt_en:'short hair',consistency_anchor_prompt:'短发'}}]},'08':{scenes:[]},'09':{props:[],costumes:[]},
    '10':{image_tasks:each(()=>({task_type:'ASSET',prompt:'手部',target_model:'通用',aspect_ratio:'16:9',reference_slots:[{asset_id:'C001'}]}))},

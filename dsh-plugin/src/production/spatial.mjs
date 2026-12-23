@@ -4,7 +4,7 @@ import {ROLES} from '../crew/roles.mjs'
 import {roleBrief} from '../crew/judgement.mjs'
 import {safeLock,describeLock} from './spatial-fields.mjs'
 export {safeLock} from './spatial-fields.mjs'
-import {opticsErrors,opticsSlate} from './optics.mjs'
+import {opticsErrors,opticsSlate,photographyBrief,cameraAnchorError,cameraFacingError,motionDraft} from './optics.mjs'
 import {contentHash} from '../production-spec.mjs'
 
 const list=v=>Array.isArray(v)?v:[]
@@ -64,7 +64,7 @@ export function planSpatial(source,clips,edits={},approved=new Map()) {
     const fail=(message,code='spatial_unresolved',role='04')=>{issues.push({severity:'error',code,clipId:c.id,responsible_agent:role,message});s.blocked=true}
     if(lock){
       if(!safeLock(lock)){fail('空间交付结构无效');s.lock=null;continue}
-      for(const msg of inspect(clips,i,lock,source))fail(msg,'spatial_conflict',/光圈|焦段|拍摄|机位|运镜|入画/.test(msg)?'05':'04')
+      for(const msg of inspect(clips,i,lock,source))fail(msg,'spatial_conflict',/光圈|焦段|拍摄角度|机位高度|运镜|入画|对焦|景深|构图|景别|色温|光源|移动摄影|起幅|落幅|环绕/.test(msg)?'05':'04')
       if(upstream && (edit.camera || edit.transition || edit.spatialLock))fail('正式项目已锁定摄影交付，请退回原岗位修改')
       s.camera=`${lock.camera_anchor}，朝${lock.camera_facing}`
       s.transition=[cut[lock.cut_type],lock.transition_reason].filter(Boolean).join('：')
@@ -85,7 +85,7 @@ export function planSpatial(source,clips,edits={},approved=new Map()) {
     }
     if(raw?.optics && !lock){
       const o=raw.optics
-      const proposed={...o,camera_height:o.camera_anchor?.match(/眼平高度|眼平|约\s*\d+\s*(?:cm|厘米)|齐腰|贴地/u)?.[0],camera_angle:o.camera_anchor?.match(/平视|仰拍|俯拍|侧拍|垂直俯拍/u)?.[0]}
+      const proposed={...o,camera_height:o.camera_height || o.camera_anchor?.match(/眼平高度|眼平|约\s*\d+\s*(?:cm|厘米)|齐腰|贴地/u)?.[0],camera_angle:o.camera_angle || o.camera_anchor?.match(/平视|仰拍|俯拍|侧拍|垂直俯拍/u)?.[0]}
       for(const problem of opticsErrors(proposed))fail(problem,'camera_incomplete','05')
     }
     s.slate=opticsSlate(lock?.optics || raw?.optics,lock || {camera_anchor:camera})
@@ -112,10 +112,10 @@ export async function proposeSpatial(source,clips,ids,{bridge,selection,signal},
         let proposal=data
         if(bridge.stageReview && ['04','05'].includes(role)){
           const key=role==='04'?'spatial_lock':'optics'
-          const checked=await reviewStage({bridge,selection,signal,stage:'spatial_'+role,role_id:role,source:input,draft:data,
+          const checked=await reviewStage({bridge,selection,signal,stage:'spatial_'+role,role_id:role,source:input,draft:role==='05' && data.optics?{...data,optics:motionDraft([data.optics])[0]}:data,
             instructions:task+' 只修本岗提案，不得修改审核结果。',
             allowPatch:path=>path[0]===key,
-            validate:v=>role==='04'?(safeLock(v?.spatial_lock)?[]:['导演缺少完整空间决定']):(!v?.optics?['摄影缺少光学参数']:[])})
+            validate:v=>role==='04'?(safeLock(v?.spatial_lock)?[cameraAnchorError(v),cameraFacingError(v)].filter(Boolean):['导演缺少完整空间决定']):opticsErrors(v?.optics || {},{checkAnchor:false})})
           proposal=checked.draft;entry.stage_review=checked.report
         }
         signal?.throwIfAborted();entry.status='returned';entry.outputHash=contentHash(proposal);return proposal
@@ -125,7 +125,7 @@ export async function proposeSpatial(source,clips,ids,{bridge,selection,signal},
       const director=await ask('04','返回 {spatial_lock}，只为指定片段决定轴线、相对实物的机位、屏幕左右与朝向、视线、起落接点。按前镜末态继承；门以外看内定义左右，施力人、推拉、铰链、开度及避让须可实现。摄影机换位不代表上传尾帧。未给定的选择在transition_reason标明待核。',facts)
       if(!safeLock(director?.spatial_lock))throw new Error('导演缺少完整空间决定')
       const art=await ask('08','校验同一空间中门、窗、道具与人物布置是否能从指定位置拍到，操作人、门扇扫掠区及铰链是否符合场景，复用已存在的资产。返回 {passed:boolean,issues:[]}，有冲突不得通过。',{...facts,lock:director.spatial_lock})
-      const lens=await ask('05','返回 {optics:{focal_length,aperture,camera_height,camera_angle,shot_size,framing_must_include,camera_motion:{primary,path}},issues:[]}。给出全画幅等效焦段或微距、光圈、相对高度、机位角度、景别、入画范围、运镜路径。不能推翻导演决定，有冲突列issues。',{...facts,lock:director.spatial_lock,art})
+      const lens=await ask('05','返回 {optics:{...},issues:[]}。'+photographyBrief+' 不能推翻导演决定，有冲突列issues。',{...facts,lock:director.spatial_lock,art})
       const lock={...director.spatial_lock,optics:lens?.optics}
       const checks=inspect(clips.map((row,j)=>j<i && row.spatialProposal && !row.spatialProposalIssues?.length?{...row,spatial:{...row.spatial,lock:row.spatialProposal}}:row),i,lock,source)
       if(art?.passed!==true || !Array.isArray(art?.issues) || art.issues.length)checks.push('08场景交付未通过：'+list(art?.issues).join('；'))
@@ -177,7 +177,7 @@ export function spatialReceipts(shots,outputs,ready,problems={},issues=[]){
     }
     const lock=directors.get(id)?.spatial_lock
     if(ready.has('04') && !safeLock(lock))defects.push({message:'缺少可核验的导演空间锁'})
-    if(ready.has('05'))for(const message of opticsErrors(cameras.get(id),{checkAnchor:false}))defects.push({message})
+    if(ready.has('05'))for(const message of opticsErrors(cameras.get(id),{checkAnchor:false,shotSize:directors.get(id)?.shot_size_intent}))defects.push({message})
     if(task.door && ready.has('08') && lock?.door){
       const topology=scenes.get(shot.scene_id)?.spatial_topology_locked
       if(!list(topology?.doors).some(d=>['id','active_leaf','hinge_side','swing'].every(k=>d?.[k]===lock.door[k])))defects.push({message:'门扇与场景拓扑缺失或冲突'})

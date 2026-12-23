@@ -184,7 +184,12 @@ test("production export requires real role records, manual decisions and an inde
   const data=[
     {screenplay_text:project.screenplays[0].body},{overall_score:95,issues:[]},{characters:[{character_id:"C1",name:"Lin"}]},
     {shots:[{...shot,shot_size_intent:shot.shot_size,narrative_purpose:"reveal the door"}]},
-    {shot_camera_specs:[{...row,camera_motion:shot.camera_motion,composition:shot.composition,lighting:shot.lighting,camera_angle:shot.angle}]},
+    {shot_camera_specs:[{
+      ...row,camera_motion:shot.camera_motion,composition:shot.composition,lighting:shot.lighting,camera_angle:shot.angle,
+      shot_size:shot.shot_size,camera_anchor:shot.camera_anchor,camera_facing:shot.camera_facing,camera_height:shot.camera_height,
+      focal_length:shot.focal_length,aperture:shot.aperture,focus_target:shot.focus_target,depth_of_field:shot.depth_of_field,
+      framing_must_include:shot.framing_must_include,color_temperature:shot.color_temperature,
+    }]},
     {shot_performances:[{...row,character_id:"C1",start_pose:"upright",micro_timeline:["raises hand"]}]},
     {character_visual_assets:[{character_id:"C1",visual_dna_locked:{hair:"black hair"}}]},
     {scenes:[{scene_id:"SCENE_01",location:"study"}]},{costumes:[],props:[]},

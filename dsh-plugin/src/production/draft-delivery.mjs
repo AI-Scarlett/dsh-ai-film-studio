@@ -1,4 +1,5 @@
 import {voiceCarryovers} from './oii-evidence.mjs'
+import {opticsErrors,opticsSlate} from './optics.mjs'
 // Read-only artifact projections. A checkpoint is not an approved role version.
 const list=x=>Array.isArray(x)?x:[]
 const text=x=>typeof x==='string'?x.trim():''
@@ -45,7 +46,7 @@ export function screenplayText(s){
 }
 // Publish a legible stage artifact independently of the final package.
 // Never expose the inherited merge base as a new version during a revision.
-function shotDocument(s,id,key,title,labels){
+function currentRows(s,id,key){
   const output=s.outputs?.[id],plan=list(s.preflight?.shots)
   if(!plan.length || s.retainedPrevious || s.partial?.[id] || s.checkpoints?.[id] ||
     s.pendingRepair?.[id] || output?.generation_status!=='completed' || output.scope_partial ||
@@ -53,6 +54,14 @@ function shotDocument(s,id,key,title,labels){
     Object.entries(output.dependencies||{}).some(([k,v])=>s.outputs?.[k]?.version!==v))return
   const rows=list(output.data?.[key]),byId=new Map(rows.map(row=>[row?.shot_id,row]))
   if(plan.length!==rows.length || byId.size!==plan.length || new Set(plan.map(c=>c.id)).size!==plan.length)return
+  if(plan.every(c=>byId.has(c.id)))return byId
+}
+function shotDocument(s,id,key,title,labels){
+  const byId=currentRows(s,id,key)
+  if(!byId)return
+  const output=s.outputs[id],plan=s.preflight.shots
+  const dp=id==='04' && s.outputs['05']
+  const cameras=dp && dp.dependencies?.['04']===output.version && currentRows(s,'05','shot_camera_specs')
   const lines=['# '+(text(s.preflight.source?.title)||'未命名')+' · '+title,
     '> '+id+' 岗 v'+output.version+' · '+plan.length+' 镜 · 岗位草稿，未经人工批准 · '+s.runId]
   for(const c of plan){
@@ -69,6 +78,15 @@ function shotDocument(s,id,key,title,labels){
       const v=field==='dialogue'?text(c.dialogue):text(r[field])
       if(v)lines.push('**'+name+'**　'+(field==='dialogue' && c.speaker?c.speaker+'　':'')+v)
     }
+    if(id==='04'){
+      const row=cameras && cameras.get(c.id)
+      const lens=row && {...row,shot_size:row.shot_size || r.shot_size_intent,spatial_lock:r.spatial_lock}
+      if(!lens || opticsErrors(lens,{shotSize:r.shot_size_intent}).length){
+        lines.push('> 摄影设计待补或待复核，暂不可作为完整分镜投喂。')
+      }else{
+        lines.push('**摄影设计 · 05 岗 v'+dp.version+'**',opticsSlate(lens,r.spatial_lock).split('\n').map(v=>'- '+v).join('\n'))
+      }
+    }
   }
   return lines.join('\n\n')+'\n'
 }
@@ -81,7 +99,7 @@ export function draftArtifacts(s){
   }
   const md=screenplayText(s)
   if(md)rows.push({id:'screenplay-md',name:'可读剧本（草稿）',data:md})
-  const board=shotDocument(s,'04','shots','分镜',[['action','画面'],['dialogue','对白'],['shot_size_intent','景别'],['camera','镜头'],['prop_handoff','持物衔接'],['edit_cue','剪辑点'],['sfx','声音']])
+  const board=shotDocument(s,'04','shots','分镜',[['narrative_purpose','叙事目的'],['action','画面'],['dialogue','对白'],['shot_size_intent','导演景别意图'],['camera','导演运镜意图'],['prop_handoff','持物衔接'],['edit_cue','剪辑点'],['sfx','声音']])
   if(board)rows.push({id:'storyboard-md',name:'可读分镜（草稿）',data:board})
   const images=shotDocument(s,'10','image_tasks','逐镜图像提示词',[['task_type','任务类型'],['prompt','正向提示词'],['negative_prompt','负向提示词']])
   if(images)rows.push({id:'keyframes-md',name:'逐镜图像提示词（草稿）',data:images})

@@ -7,7 +7,7 @@ const describe = value => typeof value === "object" ? JSON.stringify(value) : va
 const clean = id => String(id || "").replace(/^@/,"")
 const directorFields = ["event_id","event_ids","scene_id","beat_id","scene_block_id","narrative_purpose","blocking_summary","duration_sec","character_ids",
   "prop_ids","subjects","action","actions","action_phases","handoff","start_state","end_state","dialogue","audio_mood","editing_transition","spatial_lock"]
-const cameraFields = ["composition","focal_length","aperture","camera_height","camera_angle","framing_must_include","depth_of_field","lighting","camera_motion"]
+const cameraFields = ["camera_anchor","camera_facing","composition","focal_length","aperture","camera_height","camera_angle","framing_must_include","focus_target","focus_point","depth_of_field","color_temperature","white_balance","light_source","lighting","camera_motion"]
 export function inheritProject(project, records = {}, source = project) {
   const ready = currentRoles(source,records)
   const issues = []
@@ -59,6 +59,7 @@ export function inheritProject(project, records = {}, source = project) {
     if (director.dialogue && typeof director.dialogue === "object") {
       assign("dialogue_speaker",director.dialogue.speaker,"04","dialogue.speaker")
     }
+    if(!director.shot_size_intent)assign("shot_size",camera.shot_size,"05")
     if (camera.shot_size && director.shot_size_intent && camera.shot_size !== director.shot_size_intent) conflict(id+" 05 景别与 04 冲突")
     for (const field of cameraFields) assign(field,camera[field],"05")
     assign("camera",camera.camera_motion?.primary,"05","camera_motion.primary")

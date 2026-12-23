@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from 'node:util'
-import { opticsErrors } from '../production/optics.mjs'
+import { opticsErrors,photographyBrief } from '../production/optics.mjs'
 
 // The door's physical left is always seen looking in from outside. Camera
 // reversals never swap the credited hinge or an actor's anatomical hands.
@@ -40,7 +40,7 @@ function needs(shots,index) {
 }
 const jobFields={
   '04':'shots[].spatial_lock 规划机位侧与地标（不是镜头参数）、每人屏幕侧/身体朝向/视线对象、动作接点及实际可见参考 ID。',
-  '05':'shot_camera_specs[].spatial_lock 继承04全部空间字段；同级字段提供 focal_length（如85mm或微距）、aperture（如f/2.0）、camera_height、camera_angle、framing_must_include、camera_motion.primary。反打≠越轴；人物背对镜头时不能同时拍其正脸。',
+  '05':'shot_camera_specs[].spatial_lock 继承04全部空间字段。'+photographyBrief+'反打≠越轴；人物背对镜头时不能同时拍其正脸。',
   '06':'shot_performances[].spatial_lock 继承04。微动作对准本人的 gaze_target；眼神先落、手触实物后运动，不镜像左右手。',
   '08':'scenes[].spatial_topology_locked 含稳定参照地标和 doors[]；逐门扇继承04的 id、active_leaf、hinge_side、swing，外部看向内部为固定参照。',
   '10':'image_tasks[].spatial_lock 继承04，不把视线方向换成相机朝向。reference_slots[].asset_id 绑定本镜参考，背面/侧面/反面参考要匹配机位；无关素材不挂。',
@@ -50,7 +50,7 @@ const jobFields={
 export function spatialContract(roleId) {
   if (!jobFields[roleId]) return null
   return {version:1,assignment:jobFields[roleId],
-    scope:'相邻同场、多人、平开门交互或有上游空间锁时必填。只记录确实入画/使用的参考；未提供依据则列待核问题，不能杜撰资产或默认通过。总片长是预算提示，超出可建议调整或增补镜头，不得删戏、改对白或挤压动作。',
+    scope:'每镜交付机位参照物、朝向和完整摄影设计。空间锁在相邻同场、多人、平开门交互或有上游空间锁时必填。只记录确实入画/使用的参考；未提供依据则列待核问题，不能杜撰资产或默认通过。总片长是预算提示，超出可建议调整或增补镜头，不得删戏、改对白或挤压动作。',
     spatial_lock:{axis_id:'稳定的动作轴或人物连线ID',camera_side:'A|B|neutral',camera_anchor:'相对于固定建筑/桌角的机位',camera_facing:'镜头朝向的实物或人物',cut_type:'match|reframe|reestablish',match_in:'接续前镜的可见落点',match_out:'本镜末态',positions:[{character_id:'人物ID',screen_side:'left|center|right|offscreen',facing:'身体朝向',gaze_target:'视线对象'}],reference_ids:['本镜必要的资产ID，无挂图填空数组']},
     cut:'同场match保持同一轴与侧别，match_in逐字继承前镜match_out。改变构图用reframe，改变轴或越轴用reestablish，附transition_reason与可见过渡。',
     door:'仅平开门交互加 spatial_lock.door={id,active_leaf:left|right|single,hinge_side:left|right,swing:inward|outward,view_side:inside|outside,actor_id,actor_side:inside|outside,motion:push|pull|hold,from:closed|ajar|open,to:closed|ajar|open}。左右固定以门外朝门内为准。绕固定铰链转动，不平移。手先触自由边/把手，避让扫掠区后过门，动作完成才松手。未转动（敲门）用hold。'
@@ -133,10 +133,10 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       if(list(original.event_ids).some(e=>!list(row?.event_ids).includes(e))) report('event_loss','原始剧情事件未继承','event_ids')
     }
     const relevant=!!original.spatial_task || needs(timeline,i) || needs(base,i)
-    if (!relevant) continue
     if(roleId==='05') for(const row of rows.filter(r=>sid(r)===id)) {
-      for(const message of opticsErrors(row)) report('optics',message,'shot_camera_specs')
+      for(const message of opticsErrors({...row,spatial_lock:lock || row.spatial_lock},{shotSize:s.shot_size_intent})) report('optics',message,'shot_camera_specs')
     }
+    if (!relevant) continue
     if (!lock || typeof lock!=='object') {report('missing_lock','缺少导演空间锁','spatial_lock','04');continue}
     if(roleId==='04') {
       const names=[...new Set([...actors(s),...actors(original)])]

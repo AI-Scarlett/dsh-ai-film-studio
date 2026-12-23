@@ -82,7 +82,7 @@ test('redraw: cannot change source, refs or vendor metadata',async()=>{
 
 test('rewrite: fix only failed text and require a separate fidelity review',async()=>{
   const shot=validShotIR({tone_style:'cool natural light',dialogue:'Lin：别走！',dialogue_speaker:'Lin',voice_profile:{timbre:'soft',speaking_rate:'slow'}})
-  const candidate='Fixed eye-level medium shot. Lin stands beside the desk in soft overhead light, raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
+  const candidate='A fixed medium shot, static at eye level beside the desk, 1.5m high, toward Lin. Lens: 50mm at f/4, moderate depth of field, focus on Lin\'s eyes. Lin stands beside a desk, door visible in the background. Keep her face in frame. In soft white overhead light at 5000K, Lin raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
   for (const passed of [true,false]) {
     const project={id:'demo',shots:[shot],assets:{},meta:{aspect_ratio:'16:9'}}
     const bridge=bridgeFor(async ({label,prompt})=>{
@@ -94,4 +94,25 @@ test('rewrite: fix only failed text and require a separate fidelity review',asyn
     assert.equal(result.succeeded,Number(passed),JSON.stringify(result.results[0].errors))
     assert.equal(result.results[0].prompt,passed?candidate:'')
   }
+})
+
+test('breakdown requires photography before prompts and can repair a completely absent movement object',async()=>{
+  const draft=validShotIR({script_anchor:'林抬手指向门。'})
+  delete draft.depth_of_field;delete draft.camera_motion
+  const doc=await decomposeScreenplay(bridgeFor(async ({label,prompt})=>{
+    if(label.startsWith('生产约束检查'))return {summary:'已查',findings:[]}
+    if(!label.startsWith('智能复核'))return {shots:[draft]}
+    const {errors}=JSON.parse(prompt)
+    if(!errors.length)return pass
+    assert.match(errors.join(' '),/depth_of_field/);assert.match(errors.join(' '),/camera_motion.primary/)
+    return {decision:'repair',issues:errors,patches:[
+      ...repair(['shots',0,'depth_of_field'],'desk and face in focus').patches,
+      ...repair(['shots',0,'camera_motion','primary'],'static').patches,
+      ...repair(['shots',0,'camera_motion','relation'],'simultaneous').patches,
+    ]}
+  }),{model,body:script,external_draft:true,modalities:['t2v'],vendors:[vendor]})
+  assert.equal(doc.stage_reviews[0].attempts,2)
+  assert.equal(doc.shots[0].depth_of_field,'desk and face in focus')
+  assert.equal(doc.shots[0].camera_motion.primary,'static')
+  assert.equal(doc.shots[0].focus_target,draft.focus_target)
 })

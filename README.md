@@ -10,6 +10,8 @@
 
 从拉片或故事概要开始时，流程为 **故事创作（含人物小传）→ 剧本 → 分镜 → 提示词包**。故事可以直接创作，也可在已生成的正文上按要求改写。模型同次交付正文和本版人物小传，故事圣经保留两者。编剧、改稿和剧本复核读取同一版本。已经有剧本或锁定分镜的项目仍可沿用原入口。
 
+**分镜阶段完成摄影设计。** 导演确定景别、机位和朝向，摄影指导逐镜确定焦距、光圈、机高、角度、构图、入画范围、对焦主体、景深、光源、色温和运镜。移动镜头还要写明起幅、速度、路径和落幅。全自动模式会调模型补修并复核。可读分镜和最终投喂正文使用同镜同版的摄影设计。
+
 在故事下展开「人物小传」可看人物的成长和职业环境、外形、内在反差、关系、取舍、可表演的行为与原句。原稿没有交代的背景可留白。改写后重新核对人物和引文，编辑过的正文不能复用旧小传。小传不计入剧情时长。
 
 在「生产统筹」使用默认的「全自动草稿」时，插件自行完成读稿、编剧、分镜、提示词和复核。有明确动作依据的插入特写可以拆片。未锁定时码的草稿优先在同场相邻镜头间调配时间。逐镜原稿时码完整且允许调整时，可再调剂全片对白余量。闪回、画外转手和多人对白的动作位置由插件调模型判读和复核，程序逐项检查证据与时长。若仍容纳不下台词与动作，保留原话并提示片长偏差。严格控时、锁定时长和已有手工编辑会限制自动调整。
@@ -52,11 +54,11 @@
 
 自动草稿（`film_prepare_materials` 的 `stage:auto`）：程序和模型独立读稿、按场景分批、复用未变化的镜头，支持断点恢复与返工前后对照。默认不设累计字符硬上限，显式预算仍生效。仅生成文本，使用模型可能产生费用。
 
-**当前构建 0.18.5** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.5) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.5/dsh-ai-film-studio-0.18.5.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.5/dsh-ai-film-studio-0.18.5.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.5/release/0.18.5/manifest.json) · MIT License
+**当前构建 0.18.6** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.6) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.6/dsh-ai-film-studio-0.18.6.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.6/dsh-ai-film-studio-0.18.6.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.6/release/0.18.6/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.5 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.5 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.6 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.6 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

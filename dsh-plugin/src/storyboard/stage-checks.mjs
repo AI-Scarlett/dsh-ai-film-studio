@@ -1,10 +1,12 @@
 import {anchorMatches} from '../source-contract.mjs'
 import { reviewStage } from '../stage-review.mjs'
 import { normalizeAssets } from './engine.mjs'
+import {boardOpticsFields,boardOpticsBrief,motionDraft,shotOptics,opticsErrors} from '../production/optics.mjs'
 
 const text = value => typeof value === 'string' && !!value.trim()
 const rowField = (path, fields) => path[0] === 'shots' && Number.isInteger(path[1]) && fields.includes(path[2])
-const cinemaFields = ['shot_size','angle','camera','composition','image_description','action','expression','lighting','sfx','transition','emotion','language_reason','narrative_purpose','blocking_summary']
+const cinemaFields = [...boardOpticsFields,'shot_size','angle','camera','composition','image_description','action','expression','lighting','sfx','transition','emotion','language_reason','narrative_purpose','blocking_summary']
+const motionPatch=(path,value)=>path.length===4 && path[2]==='camera_motion' && ['primary','relation','start_framing','end_framing','speed','path'].includes(path[3]) && text(value)
 
 export function collectTickets(reports){
   return reports.flatMap(report=>(report?.tickets || []).map(ticket=>({...ticket,stage:report.stage,chunk:report.chunk})))
@@ -61,12 +63,13 @@ function physicalDetail(path,current,value){
 // Review the same chunk that will be bound and checkpointed. Do not expose the
 // upstream screenplay, relay, frame bindings or approved identifiers to patches.
 export async function reviewBreakdown({bridge,selection,signal,source,draft,target}) {
-  return reviewStage({bridge,selection,signal,source,draft,stage:'breakdown',
-    instructions:'只审本段剧本。逐镜检查原文覆盖、对白、节拍、连续性、摄影和时长；保留场次、身份和对白。仅修镜头表现、起止状态、缺失的原文锚点及场景 opening_anchor，不得重排镜头。',
+  return reviewStage({bridge,selection,signal,source,draft:{...draft,shots:motionDraft(draft.shots)},stage:'breakdown',
+    instructions:boardOpticsBrief+'只审本段剧本。逐镜检查原文覆盖、对白、节拍、连续性、摄影和时长；保留场次、身份和对白。仅修镜头表现、起止状态、缺失的原文锚点及场景 opening_anchor，不得重排镜头。',
     validate(value) {
       const errors=[]
       if (!Array.isArray(value.shots) || !value.shots.length) return ['缺少本段镜头']
       for (const [i,shot] of value.shots.entries()) {
+        for(const problem of opticsErrors(shotOptics(shot || {})))errors.push(`shots[${i}] ${problem}`)
         for (const key of ['camera','action','shot_size','angle','composition','image_description','expression','lighting','start_state','end_state']) {
           const field=shot?.[key]
           if (!text(field) && !(key.endsWith('_state') && field && typeof field==='object' && Object.keys(field).length)) errors.push(`shots[${i}].${key} 缺失`)
@@ -85,6 +88,7 @@ export async function reviewBreakdown({bridge,selection,signal,source,draft,targ
         return path.length===4 && ['time','location','core_state'].includes(sub) && text(value)
       }
       if (kind!=='shots')return false
+      if(motionPatch(path,value))return true
       if (path.length!==3) return physicalDetail(path,current,value)
       if (key==='duration_sec') return target.allowed_durations.includes(value)
       if (key==='script_anchor') return !anchorMatches(source.chunk,current.shots[index]) && text(value) && anchorMatches(source.chunk,{...current.shots[index],script_anchor:value})
@@ -132,17 +136,17 @@ export async function reviewShots({bridge,selection,signal,source,raw,compile,pl
     if (!cache.has(draft)) cache.set(draft,compile(structuredClone(draft.shots)))
     return cache.get(draft)
   }
-  const result=await reviewStage({bridge,selection,signal,stage:'video_prompts',draft:{shots:raw},
+  const result=await reviewStage({bridge,selection,signal,stage:'video_prompts',draft:{shots:motionDraft(raw)},
     source:current=>({brief:source,outputs:compiled(current).shots.map(shot=>({
       shot_id:shot.shot_id,prompts:shot.prompts,
       pending_translations:shot.compilation_reports.filter(row=>row.requires_translation).map(({vendor_id,modality,translation_draft})=>({vendor_id,modality,translation_draft})),
     }))}),
-    instructions:'逐镜比较已编译的厂商正文与剧本/固定清单，检查动作、姿态、接触、光影与前镜连续性。只修 shots 的镜头表现及动作阶段、主体支撑和姿态等叶字段。不得改对白、事件、ID、时长、引用、厂商、模态、固定清单或直接写成稿。待独立翻译的正文按原语言审核。',
+    instructions:boardOpticsBrief+'逐镜比较已编译的厂商正文与剧本/固定清单，检查动作、姿态、接触、光影与前镜连续性。只修 shots 的镜头表现及动作阶段、主体支撑和姿态等叶字段。不得改对白、事件、ID、时长、引用、厂商、模态、固定清单或直接写成稿。待独立翻译的正文按原语言审核。',
     validate(current) {
       const {shots}=compiled(current)
       if (!shots.length) return ['没有可用分镜']
       return shots.flatMap((shot,i)=>{
-        const errors=[...shot.missing_fields,...shot.ir_missing_fields]
+        const errors=[...shot.missing_fields,...shot.ir_missing_fields,...opticsErrors(shotOptics(shot))]
         for (const report of shot.compilation_reports) {
           if (report.status!=='success' && !report.requires_translation) errors.push(...(report.errors?.length?report.errors:['厂商编译失败']))
         }
@@ -153,6 +157,9 @@ export async function reviewShots({bridge,selection,signal,source,raw,compile,pl
       if (!text(value) || !rowField(path,[...cinemaFields,'start_state','end_state','action_phases','subjects','actions','camera_motion','facial_orientation'])) return false
       const key=path[2]
       if (plan && ['action','camera'].includes(key)) return false
+      const fixed=plan?.[path[1]]?.[key]
+      if(fixed && ([...boardOpticsFields,'shot_size','angle','lighting','composition'].includes(key) || key==='camera_motion' && fixed[path[3]]))return false
+      if(motionPatch(path,value))return true
       if (path.length>3 && ['start_state','end_state'].includes(key))return physicalDetail(path,current,value)
       if (path.length===3) return !['subjects','actions','action_phases','camera_motion'].includes(key)
       const leaf=typeof path.at(-1)==='number'?path.at(-2):path.at(-1)

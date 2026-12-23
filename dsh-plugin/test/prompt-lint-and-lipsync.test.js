@@ -34,6 +34,7 @@ function zhShot(overrides = {}) {
     duration_sec: 8,
     shot_size: "近景",
     angle: "微俯视",
+    camera_anchor:"柜台内沿",camera_facing:"小禾正面",camera_height:"1.4m",focus_target:"小禾的眼睛",depth_of_field:"浅景深",framing_must_include:["面部"],
     camera: "固定机位",
     camera_motion: { primary: "static", relation: "simultaneous" },
     composition: "人物居中偏右，胸部以上清晰构图",
@@ -526,7 +527,7 @@ test("Layer 4: rewriteStoryboardPrompts stores an accepted LLM rewrite and keeps
   }
   let saved = null
   const store = { getProject: (id) => (id === "board_rw" ? saved || project : null), saveProject: async (next) => { saved = next; return next } }
-  const polished = `0-4s 小禾站在柜台前抬起右手指向门外，镜头固定。4-8s 小禾维持手势，眼眶微红，以清脆童声、正常语速开口说道：“${shot.dialogue}”影调风格：冷色胶片。`
+  const polished = `50mm，f/4，机位在柜台内沿，朝小禾正面，机高1.4m，微俯视近景，固定机位，人物居中偏右，胸部以上清晰构图，浅景深，对焦小禾的眼睛，5000K，灰白阴天自然散射光，面部柔和受光。0-4s 小禾站在柜台前抬起右手指向门外，镜头固定。4-8s 小禾维持手势，眼眶微红，以清脆童声、正常语速开口说道：“${shot.dialogue}”影调风格：冷色胶片。`
   const bridge = { completeJson: async ({label}) => label.startsWith('提示词守恒复审') ? {reviews:[{shot_id:'S_RW',passed:true,issues:[]}]} : { rewrites: [{ shot_id: "S_RW", prompt: polished }] } }
   const result = await rewriteStoryboardPrompts({ bridge, store, projectId: "board_rw", vendor: "happywan@replicate", modality: "t2v", selection: { provider: "p", model: "m" }, shotIds: ["S_RW"] })
   assert.equal(result.succeeded, 1, JSON.stringify(result.results.map((r) => r.errors)))
