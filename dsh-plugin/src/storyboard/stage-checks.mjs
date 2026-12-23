@@ -111,7 +111,7 @@ export async function reviewAssets({bridge,selection,signal,source,payload,locke
     })
   }
   return reviewStage({bridge,selection,signal,source,draft,stage:'assets',
-    instructions:'只检查当前批静态资产，按剧本与档案核对中英文同义、人物独立锚点、场景空间和空镜、道具单件与材质比例。不改名称、身份、数量、已锁定内容或引用。仅改 prompt、prompt_en、anchors 的单项、background_mode、lighting_tag。',
+    instructions:'只检查当前批静态资产，按剧本与档案核对中英文同义、人物独立锚点、场景空间和空镜、道具单件与材质比例。单人在中文 prompt 写明年龄感，未具名多人背景群演无年龄依据时保留未指定，禁止虚构。仍须核验锚点、服装与英文材质。不改名称、身份、数量、已锁定内容或引用。仅改 prompt、prompt_en、anchors 的单项、background_mode、lighting_tag。',
     validate(value) {
       const result=normalizeAssets(value,locked,{known,worldDefaults})
       return kinds.flatMap(kind=>result[kind].flatMap((row,i)=>row.prompt_quality.issues.map(issue=>`${kind}[${i}] ${row.name}: ${issue}`)))

@@ -109,6 +109,18 @@ export function resolveToken(config = {}, env = process.env) {
   }
 }
 
+// A local Film Studio preference overrides only this plugin's fallback.
+// Explicit per-job selections still take precedence and resume keeps its model.
+export function studioTextModel(dir){
+  let raw
+  try{raw=readFileSync(join(dir,'text-model.json'),'utf8')}
+  catch(e){if(e.code==='ENOENT')return;throw e}
+  const row=JSON.parse(raw)
+  if(![row?.provider,row?.model].every(s=>typeof s==='string' && s.length>0 && s.length<180 && !/[\s\0]/u.test(s)))
+    throw new Error('影视工作室 text-model.json 须指定 provider 和 model')
+  return {provider:row.provider,model:row.model}
+}
+
 export function apply(ctx, config = {}) {
   // Standalone is the default: projects live in the plugin's own data dir and
   // no second process or token is required. Remote gateways are opt-in.
@@ -288,6 +300,7 @@ export function apply(ctx, config = {}) {
   }
   // Virtual crew: 12 role definitions + per-project structured outputs. It
   // shares the Host LLM bridge but stores separately from the storyboard lab.
+  const studioDefault=studioTextModel(sharedStoreDir)
   const automatic=createAutomaticService({dir:join(sharedStoreDir,'automatic'),readProject:readProjectSnapshot,preferences:config.productionDefaults})
   let crewStore
   let crewReady
@@ -420,7 +433,7 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_prepare_materials",
-    "独立前置资料生产。stage:auto 自动草稿，action:start/resume/status/cancel/artifact，text 原稿、selection:{provider,model}、options，续跑传 runId。只查状态或按 artifactId、offset、limit 读产物，不生成媒体、不审批。也兼容 stage:story/screenplay/breakdown/plan/assets/prompts。",
+    "独立前置资料生产。stage:auto 自动草稿，action:start/resume/status/cancel/artifact，text 原稿、selection:{provider,model}、options，续跑传 runId。options.storyMode 默认 auto，原稿重建故事用 faithful，拉片仅改指定元素时另填 options.adaptationBrief，保留原作核心、钩子、叙事节奏与回收并允许精简对白用 original，定稿直通用 direct。targetSec 为秒数。只查状态或按 artifactId、offset、limit 读产物，不生成媒体、不审批。也兼容 stage:story/screenplay/breakdown/plan/assets/prompts。",
     async (bridge, request) => {
       if(request.stage!=='auto')return prepareMaterials({bridge,request,store:storyboardStore,rules:storyboardRules,generateStoryboard})
       // Local installations may receive an explicitly staged UTF-8 document.
@@ -588,7 +601,7 @@ export function apply(ctx, config = {}) {
         selectionShots: args.selectionShots || args.shotsModel || args.shots_model,
         maxShotsPerScene: Number(config.maxShotsPerScene ?? 24),
         audit: {
-          selection: args.meta?.constraintModel || (() => aiCtxDefaultModel?.currentSelection?.()),
+          selection: args.meta?.constraintModel || (() => studioDefault || aiCtxDefaultModel?.currentSelection?.()),
           save: async ({ stage, text, audit }) => productionAuditStore.save({
             projectId: args.meta?.filmProjectId || args.meta?.projectId || "",
             audit,
@@ -751,7 +764,7 @@ export function apply(ctx, config = {}) {
     const bridge = new LlmBridge(
       {
         llm: aiCtx.llm,
-        defaultSelection: () => aiCtx.get("agentDefaultModel")?.currentSelection(),
+        defaultSelection: () => studioDefault || aiCtx.get("agentDefaultModel")?.currentSelection(),
         usageStore: storyboardStore,
         usageReady: storyboardReady,
       },
@@ -787,7 +800,7 @@ export function apply(ctx, config = {}) {
           store: storyboardStore,
           ready: storyboardReady,
           audit: {
-            selection: () => aiCtx.get("agentDefaultModel")?.currentSelection(),
+            selection: () => studioDefault || aiCtx.get("agentDefaultModel")?.currentSelection(),
             save: async ({ stage, text, audit, projectId, sourceType = "auto", sourceId = "" }) => productionAuditStore.save({
               projectId,
               audit,

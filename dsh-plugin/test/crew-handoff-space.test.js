@@ -16,8 +16,8 @@ function setup(){
 
 test('static door descriptions do not request invented geometry; operations still require it',()=>{
   const check=action=>spatialFindings('04',{shots:[{...dir,action}]},[shot]).map(f=>f.code)
-  for(const text of ['远景拍向玻璃大门','望向敞开的黑色铁艺大门','拍摄关着的木门'])assert.deepEqual(check(text),[])
-  for(const text of ['敲击木门','手掌拍着木门','手掌拍向木门','镜头拍向玻璃门，女孩推开玻璃门','拉开木门，背景为推拉门'])assert.ok(check(text).includes('door_geometry'))
+  for(const text of ['远景拍向玻璃大门','望向敞开的黑色铁艺大门','拍摄关着的木门','老秦转身回店，不碰门扇。','背影落在店门内侧，不操作门扇。','他没有开门','他不敢敲门','小乐从敞开的保温箱里取出两盒热饭，开心地捧着跑到门外','推着车走到门边','离开后跑到门口'])assert.deepEqual(check(text),[])
+  for(const text of ['敲击木门','手掌拍着木门','手掌拍向木门','镜头拍向玻璃门，女孩推开玻璃门','拉开木门，背景为推拉门','没有开门但敲了门','开心地推开木门','走到门前再关门','不碰门扇，爷爷推开木门'])assert.ok(check(text).includes('door_geometry'))
 })
 
 test('local refs are not a cast list; visibility and unauthorized offscreen references return one actionable ticket',()=>{
@@ -69,4 +69,26 @@ test('reestablish is not a substitute for visible transition evidence',()=>{
   assert.equal(autoDraftReadiness(project,outputs).problems['04'][0].code,'missing_transition')
   next.spatial_lock.transition_reason='镜头沿桌角移动，经过正面中性机位后落在窗侧。'
   assert.ok(autoDraftReadiness(project,outputs).ready.has('04'))
+})
+
+test('a scoped director rewrite must meet the untouched next shot before merge',async()=>{
+  const {reviewCrewBatch}=await import('../src/crew/semantic-review.mjs')
+  const next={...dir,shot_id:'s2'}
+  const draft={shots:[{...dir,spatial_lock:{...lock,camera_side:'A'}}]}
+  const role=ROLES.find(r=>r.id==='04')
+  let calls=0
+  const bridge={stageReview:true,completeJson:async({prompt})=>{
+    const {errors}=JSON.parse(prompt)
+    if(!calls++){
+      assert.ok(errors.some(e=>e.includes('只读后镜') && e.includes('s2')))
+      return {decision:'repair',issues:['须衔接后镜'],patches:[{path:['shots',0,'spatial_lock','camera_side'],basis:'source',value:'B'}]}
+    }
+    assert.deepEqual(errors,[])
+    return {decision:'pass',issues:[],patches:[]}
+  }}
+  const r=await reviewCrewBatch({bridge,role,draft,batch:[shot],autoDraft:true,selection:{provider:'fixture',model:'offline'},
+    vendor:'seedance25@vercel-gateway',checkShot:()=>[],directorEdges:[{id:'s1',next}]})
+  assert.equal(r.draft.shots[0].spatial_lock.camera_side,'B')
+  assert.equal(next.spatial_lock.axis_id,'line')
+  assert.equal(calls,2)
 })

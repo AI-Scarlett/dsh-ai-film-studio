@@ -13,6 +13,24 @@ const ledger=()=>({rows:[],recordMetric(metric){this.rows.push(metric)},summariz
     total_tokens:m.tokens_used ?? m.estimated_tokens,total_cost_usd:m.observed_cost_usd ?? m.estimated_cost_usd,unknown_cost_runs:Number(m.cost_status==='unknown')}))
 }})
 
+test('streaming retains separate provider token totals even when finish only repeats total',async()=>{
+  const store=ledger()
+  let calls=0
+  const bridge=make(async function*(options){
+    calls++
+    assert.equal(options.maxTokens,8192)
+    yield {type:'text-delta',text:'收到'}
+    yield {type:'usage',usage:{prompt_tokens:100,completion_tokens:10250,total_tokens:10350}}
+    yield {type:'finish',reason:{kind:'stop'},usage:{totalTokens:10350}}
+  },store)
+  assert.equal(await bridge.complete({prompt:'试读',maxTokens:8192}),'收到')
+  assert.equal(calls,1)
+  assert.equal(store.rows[0].tokens_used,10350)
+  assert.equal(store.rows[0].observed_input_tokens,100)
+  assert.equal(store.rows[0].observed_output_tokens,10250)
+  assert.equal(store.rows[0].max_output_tokens,8192)
+  assert.equal(store.rows[0].excess_output_tokens,2058)
+})
 test('default still accounts for usage without an implicit 500k ceiling or repeated budget queries',async()=>{
   const store=ledger()
   store.summarizeMetrics=()=>assert.fail('unlimited call need not request a total')
@@ -143,4 +161,25 @@ test('caller abort wins, detaches listeners, records one failure and releases al
   assert.equal(getEventListeners(controller.signal,'abort').length,0)
   for(const map of [bridge.reservedChars,bridge.reservedTokens,bridge.reservedCosts,bridge.reservedDailyTokens,bridge.reservedDailyCosts]) assert.equal(map.size,0)
   assert.equal(store.rows.length,1);assert.equal(store.rows[0].error_code,'LLM_ABORTED')
+})
+
+test('safe rejection evidence survives the bridge while partial work and unknown 502s stay blocked',async()=>{
+  const {recoveryClass}=await import('../src/production/recovery.mjs')
+  for(const [meta,expected] of [
+    [{details:{accepted:false,retryAfter:'2'}},'transient'],
+    [{cause:{safeToRetry:true},response:{headers:new Headers({'retry-after':'2'})}},'transient'],
+    [{safeToRetry:true,cause:{partial_output:true}},'uncertain'],
+    [{accepted:false,response:{usage:{total_tokens:1}}},'uncertain'],
+    [{safe_to_retry:true,details:{accepted:true}},'uncertain'],
+    [{safeToRetry:true,cause:{safeToRetry:false}},'uncertain'],
+    [{},'uncertain']
+  ]){
+    const llm=make(async function*(){throw Object.assign(new Error('private-value'),{status:502,...meta})})
+    await assert.rejects(llm.complete({prompt:'x'}),e=>{
+      assert.equal(recoveryClass(e),expected)
+      if(expected==='transient')assert.equal(e.details.retry_after_ms,2000)
+      assert.doesNotMatch(JSON.stringify(e),/private-value/i)
+      return true
+    })
+  }
 })

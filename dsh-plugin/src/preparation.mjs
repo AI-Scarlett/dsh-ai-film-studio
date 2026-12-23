@@ -192,10 +192,10 @@ async function prepareDraft({bridge,rules,store,generateStoryboard,request,signa
     if(!body) throw bad('上游正文不能为空')
     const args={title,model:selection,signal,checkpointStore:store,forceRefresh:request.forceRefresh,world_defaults:meta.world_defaults,genre:meta.genre,duration:meta.duration,requirement:meta.requirement}
     if(stage==='story' && request.readableStory===true){
-      const draft=await writeStorySynopsis(bridge,{...args,readableStory:true,seed:body,episodeCount:meta.episode_count,content_type:meta.content_type})
+      const draft=await writeStorySynopsis(bridge,{...args,mode:request.mode,story:source,readableStory:true,seed:body,episodeCount:meta.episode_count,content_type:meta.content_type})
       return {...base,...draft,markdown:'# '+draft.title+'\n\n'+draft.body}
     }
-    const result=stage==='story'?await writeCompleteStory(bridge,{...args,synopsis:body,preserve_story:request.preserve_story===true}):await writeScreenplay(bridge,{...args,story:source,story_body:body,synopsis:body})
+    const result=stage==='story'?await writeCompleteStory(bridge,{...args,story:source,synopsis:body,preserve_story:request.preserve_story===true}):await writeScreenplay(bridge,{...args,story:source,story_body:body,synopsis:body})
     const appendix=result.asset_bible?'\n\n## 全剧资产圣经与时间线\n\n```json\n'+JSON.stringify(result.asset_bible,null,2)+'\n```':''
     return {...base,...result,status:result.delivery_blocked || result.visual_errors.length?'blocked':'draft',issues:[...result.visual_errors,...(result.speech_errors||[]),...(result.world_errors||[])],markdown:`# ${result.title || title}\n\n${result.body}${appendix}`}
   }

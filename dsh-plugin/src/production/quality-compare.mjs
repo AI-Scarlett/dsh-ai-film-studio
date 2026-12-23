@@ -29,6 +29,14 @@ function evidence(c,prev,fingerprint) {
   if(quote.length>=8 && c.prompt.includes(quote))return 'quote'
   return 'unlinked'
 }
+// Only the two dispatch limits may change on a budget-only resume.
+// Timing, locks, vendor, approval and reference settings remain significant.
+export function creativeSettings(options) {
+  const settings={...options}
+  delete settings.maxRequests
+  delete settings.maxRepairPasses
+  return settings
+}
 function snapshot(draft={}) {
   const clips=list(draft.clips), ids=clips.map(idOf), unique=new Set(ids), rows=new Map()
   const globals=[],errors=new Map(),assets=new Map()
@@ -46,7 +54,7 @@ function snapshot(draft={}) {
   for(const c of [coverage.dialogues || coverage,coverage.events]){
     if(c && (c.verified===false || c.total>0 && c.covered!==c.total || [c.missing,c.changed,c.duplicates].some(a=>list(a).length)))globals.push('incomplete_coverage')
   }
-  const sourceHash=hash([draft.project_id,draft.source,draft.options])
+  const sourceHash=hash([draft.project_id,draft.source,creativeSettings(draft.options)])
   const locks=hash([sourceHash,draft.voices,draft.musicTimeline,
     list(draft.roleEvidence).filter(x=>['01','03','07','08','09'].includes(x.role)).map(x=>[x.role,x.sceneBlocks,x.relations,x.costumes])])
   const globalFacts=hash([locks,[...assets].sort(([a],[b])=>a.localeCompare(b))])

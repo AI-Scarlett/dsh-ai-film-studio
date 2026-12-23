@@ -1,5 +1,6 @@
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {supportsNativeAudio} from '../storyboard/audio-policy.mjs'
+import {speechWindow} from './speech-clock.mjs'
 
 const text = v => typeof v === 'string' ? v.trim() : ''
 const list = v => Array.isArray(v) ? v : []
@@ -77,14 +78,16 @@ export function voiceWindows(clips,tracks){
   const free=tracks.map(t=>t.dialogue?null:[t.startSec,t.endSec])
   for(const [i,t] of tracks.entries()){
     const c=clips[i],need=c.clocks?.spokenSec
-    if(!t.dialogue || c.editSec==null || !(need>c.editSec))continue
-    const deficitSec=round(need-c.editSec)
+    const window=speechWindow(c)
+    const availableSec=window?round(window.endSec-window.startSec):window===null?0:c.editSec
+    if(!t.dialogue || availableSec==null || !(need>availableSec))continue
+    const deficitSec=round(need-availableSec)
     const takeSec=Number(c.durationSec)
-    t.speechReview={needSec:need,availableSec:c.editSec,status:'需试读',deficitSec,
+    t.speechReview={needSec:need,availableSec,status:'需试读',deficitSec,
       strategy:t.sourceMode==='on_screen'?'动作与开口同步，保留完整口型和句尾，试读后核算剪辑点。':'核对画外音入点、尾音与前后发声窗口。',
       // A longer generated take is not spare time on the edit timeline.
       nextStep:takeSec>=need?'若试读超窗，提交同场剪辑重排，不直接延长成片。':'若试读超窗，退回时长规划拆镜，禁止截词或强行加速。'}
-    if(t.speechRoute!=='post'||t.sourceMode!=='voice_over'||!scene(c))continue
+    if(t.speechRoute!=='post'||t.sourceMode!=='voice_over'||!scene(c)||availableSec!==c.editSec)continue
     const adjacent=j=>free[j] && scene(clips[j])===scene(c)
     const before=adjacent(i-1)&&free[i-1][1]===t.startSec?round(t.startSec-free[i-1][0]):0
     const after=adjacent(i+1)&&free[i+1][0]===t.endSec?round(free[i+1][1]-t.endSec):0

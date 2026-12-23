@@ -23,6 +23,8 @@ function replaceExactlyOnce(source, marker, replacement, label) {
 
 const lf = value => value.replace(/\r\n/g,"\n")
 let output = lf(readFileSync(templatePath, "utf8"))
+const catalog = JSON.parse(readFileSync(resolve(root, "dsh-plugin/src/knowledge/casebook.json"), "utf8"))
+output = replaceExactlyOnce(output, "/*__METHOD_CATALOG__*/null", JSON.stringify(catalog).replaceAll("<", "\\u003c"), "method catalog")
 output = replaceExactlyOnce(output,"    /*__DELIVERY_CENTER__*/",lf(readFileSync(resolve(sourceDir,"delivery-center.js"),"utf8")).trimEnd(),"delivery center")
 output = replaceExactlyOnce(output, "__CLIENT_VERSION__", packageVersion, "client version")
 const copySource = readFileSync(copyPath, "utf8").replace(/^([ \t]*)export\s+/gmu, "$1")

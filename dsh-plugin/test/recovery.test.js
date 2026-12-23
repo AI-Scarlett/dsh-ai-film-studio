@@ -114,3 +114,15 @@ test('provider retry headers become a numeric floor, not raw metadata; nested bi
   await assert.rejects(withRecovery(()=>bridge.complete({prompt:'test'}),ctx),e=>e.details.retryable===false && e.recoveryStop)
   assert.equal(count,2);assert.deepEqual(ctx.delays,[3000]);assert.ok(!JSON.stringify(ctx.events).includes('private'))
 })
+
+test('real host bridge keeps a provider job id out of error JSON but available to local resume',async()=>{
+  const {rememberTask}=await import('../src/production/recovery.mjs')
+  const bridge=make(async function*(){yield {type:'finish',reason:{kind:'error',failure:{status:503,task_id:'private-72'}}}})
+  await assert.rejects(bridge.complete({prompt:'x'}),error=>{
+    assert.doesNotMatch(JSON.stringify(error),/private-72/)
+    const state={}
+    assert.equal(rememberTask(state,error,null,{inputHash:'x'}),true)
+    assert.equal(state.pendingTasks.x.id,'private-72')
+    return true
+  })
+})

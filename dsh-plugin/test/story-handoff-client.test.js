@@ -4,7 +4,7 @@ import vm from 'node:vm'
 import {readFileSync} from 'node:fs'
 
 const bundle=readFileSync(new URL('../src/client.js',import.meta.url),'utf8')
-const card=bundle.slice(bundle.indexOf('function AiWriterCard('),bundle.indexOf('function inspectImageHeader('))
+const card=bundle.slice(bundle.indexOf('function bioText('),bundle.indexOf('function projectStory('))+bundle.slice(bundle.indexOf('function AiWriterCard('),bundle.indexOf('function inspectImageHeader('))
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 const text='小禾在车站拾到一张旧车票。'
 // Run the actual built card's hooks and click handlers against isolated jobs.
@@ -44,7 +44,7 @@ function desk(){
       if(kind==='film_create_project')return {project_id:'p'}
       if(kind==='film_update_project')data={...data,...structuredClone(body)}
       if(kind==='film_get_project'){
-        data.story_development.handoff.screenwriter={b:2,a:1}
+        if(data.story_development.handoff)data.story_development.handoff.screenwriter={b:2,a:1}
         return data
       }
     },
@@ -110,4 +110,26 @@ test('readback mismatch halts before the writer request',async()=>{
   d.sandbox.apiCall=async(...args)=>args[0]==='film_get_project'?{}:read(...args)
   await d.click('ai.generate')
   assert.equal(d.calls.some(x=>x[0]==='writer'),false)
+})
+
+test('the writer saves and reads the exact paired preview before create, and only rewrites use the previous cast',async()=>{
+ const d=desk()
+ const start=d.sandbox.startAiJob
+ d.sandbox.startAiJob=async (kind,payload)=>{
+   const job=await start(kind,payload)
+   if(kind==='synopsis')Object.assign(d.jobs.get(kind).result,{character_bios:[{name:'小禾',tier:'A',inner:'犹豫'}],bio_version:'pair-1'})
+   return job
+ }
+ d.paint();d.input('ai.synopsisPlaceholder','车票')
+ await d.click('ai.storyGenerate')
+ await d.click('ai.storyGenerate')
+ assert.equal(d.calls.at(-1)[1].story.bio_version,'pair-1')
+ d.input('ai.synopsisPlaceholder','另一个结局')
+ await d.click('ai.storyGenerate')
+ assert.equal(d.calls.at(-1)[1].story,undefined)
+ d.input('projects.namePlaceholder','车站')
+ await d.click('ai.generate')
+ assert.deepEqual(d.calls.slice(-5).map(r=>r[0]),['film_create_project','film_update_project','film_get_project','choose','writer'])
+ assert.equal(d.calls.at(-1)[1].story.character_bios[0].name,'小禾')
+ assert.equal(d.calls.at(-1)[1].preserve_story,true)
 })

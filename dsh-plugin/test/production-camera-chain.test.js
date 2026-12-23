@@ -51,3 +51,60 @@ test('photography catches conflicting labels, vague sides and unsupported rotati
  assert.equal(source.shots[0].optics.aperture,'f/2.8');assert.equal(source.dialogues.length,0)
  assert.ok(source.issues.some(i=>i.message.includes('重复分镜')))
 })
+
+import {directsCut} from '../src/production/audit.mjs'
+test('a labelled ambience transition does not insert a visual cut or conceal one',()=>{
+ const audio='环境音：夜巷声切至店内餐具轻响。'
+ assert.equal(directsCut(audio),false)
+ const bridge='环境音：保留窗口低环境声；老秦轻声近听；收口后再切至回溯场景声。'
+ assert.equal(directsCut(bridge),false)
+ assert.equal(directsCut(bridge.replace('回溯场景声','窗外近景')),true)
+ assert.equal(directsCut(bridge+'收口后再切至厨房。'),true)
+ assert.equal(directsCut('overall_soundscape: 走廊脚步声切到车流声'),false)
+ for(const text of [audio+'随后切至门边。','画面切到街上。'+audio,'环境音：脚步声切至厨房近景和水声。','环境音：脚步声切到走廊。','脚步声切至店内餐具轻响。'])
+   assert.equal(directsCut(text),true,text)
+})
+test('explicit still hold following a move and unambiguous aperture notes do not imply conflicting optics',()=>{
+ const row={...optics,camera_anchor:'桌角A侧前方',spatial_lock:{camera_side:'A',axis_id:'desk'},aperture:'f/4。',camera_motion:{primary:'缓慢推进',path:'推进至门边停稳，随后保持固定。'}}
+ for(const aperture of ['f/4。','f/11，配合门口暖光补足曝光。'])assert.deepEqual(opticsErrors({...row,aperture}),[])
+ for(const aperture of ['f/4；切换f/8','f/0。','f/11，待定'])assert.match(opticsErrors({...row,aperture}).join(''),/光圈/)
+ assert.match(opticsErrors({...row,camera_motion:{primary:'固定机位',path:'向前推进'}}).join(''),/固定机位/)
+ assert.match(opticsErrors({...row,spatial_lock:{camera_side:'B',axis_id:'desk'}}).join(''),/侧拍/)
+ assert.ok(!directsCut('不提前切到桌面，不另切物件特写'))
+ assert.ok(directsCut('不提前切到桌面，抬手后切至近景'))
+})
+
+import {cropContinuityErrors} from '../src/production/optics.mjs'
+test('an explicit fixed crop shares measured height and tilt, not every reverse cut or shared axis',()=>{
+ const shot={shot_id:'CLIP_012',spatial_lock:{camera_anchor:'舞台侧面，沿CLIP_011单反光轴',cut_type:'reframe'}}
+ const first={...optics,shot_id:'CLIP_011',camera_height:'镜头中心距地面约1.25米',camera_angle:'距柜台3.5米，光轴向下约18°'}
+ const next={...optics,shot_id:'CLIP_012',camera_height:'距地面约1.22米，保持前镜高度',camera_angle:'沿上一镜约17°俯角'}
+ const check=(c=next,s=shot,prev=first)=>cropContinuityErrors(s,c,prev)
+ assert.equal(check().length,2)
+ assert.deepEqual(check({...next,camera_height:'距地面125厘米，保持前镜高度',camera_angle:'约18°俯角'}),[])
+ assert.deepEqual(check(next,{...shot,spatial_lock:{camera_anchor:'同一轴线反打'}}),[])
+ assert.deepEqual(check(next,shot,{...first,shot_id:'CLIP_010'}),[])
+ assert.deepEqual(check({...next,camera_motion:{primary:'缓推'}}),[])
+ assert.deepEqual(check({...next,camera_height:'距台面1米，保持该高度',camera_angle:'先12°俯角再15°俯角'}),[])
+})
+
+test('a tracked crossing cannot compile its landing as a static starting position',async()=>{
+ const {describeLock}=await import('../src/production/spatial-fields.mjs')
+ const person={character_id:'C1',screen_side:'right',facing:'由画左向右行进，停步后朝店门',gaze_target:'看向店门'}
+ const lock={axis_id:'门前',camera_anchor:'巷口',camera_facing:'店门',reference_ids:['C1'],positions:[person],
+   match_in:'爷爷从画左沿外墙走来，店门在画右前方。',match_out:'爷爷在画面中部偏右停稳。'}
+ const render=()=>describeLock(lock,x=>x==='C1'?'爷爷':x,{positionsOnly:true})
+ assert.match(render(),/爷爷起幅在画左，由画左向右行进/u)
+ assert.match(render(),/收幅在画右/u)
+ assert.doesNotMatch(render(),/爷爷在画右|身体朝由/u)
+ person.facing='目光由画左向右移动'
+ assert.match(render(),/爷爷在画右/u)
+ assert.doesNotMatch(render(),/起幅在画左/u)
+})
+
+test('framing compiles complete pose and gaze clauses without adding a second predicate',async()=>{
+ const {describeLock}=await import('../src/production/spatial-fields.mjs')
+ const person={character_id:'爷爷',screen_side:'right',facing:'与小乐并肩，身体朝巷心',gaze_target:'从饭盒移向小乐'}
+ const lock={axis_id:'巷口',camera_anchor:'门口',camera_facing:'巷心',reference_ids:[],positions:[person],match_in:'入画',match_out:'静止'}
+ assert.equal(describeLock(lock,undefined,{positionsOnly:true}),'爷爷在画右，与小乐并肩，身体朝巷心，从饭盒移向小乐')
+})

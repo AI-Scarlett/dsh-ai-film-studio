@@ -56,7 +56,7 @@ test('only known names and identifiers establish a shot identity',()=>{
 
 test('first readable story uses just prose and a review and enforces the user constraints',async()=>{
   const labels=[]
-  const story={title:'末班车',body:'末班车快开了。她本来打算一走了之，却发现父亲的药还在自己的包里。她冲下车，把药递给父亲。车开走了。',ending:'车开走了。',events:['下车送药']}
+  const story={title:'末班车',character_bios:[{name:'女儿',tier:'A',portrait:'背包藏药',inner:'想走又不放心',relationships:'惦记父亲',choice:'放弃坐车',behavior:'下车送药',evidence:'她冲下车'},{name:'父亲',tier:'C',behavior:'收药',evidence:'把药递给父亲'}],body:'末班车快开了。她本来打算一走了之，却发现父亲的药还在自己的包里。她冲下车，把药递给父亲。车开走了。',ending:'车开走了。',events:['下车送药']}
   const bridge={current,stageReview:true,completeJson:async req=>{
     labels.push(req.label)
     assert.match(req.prompt,/保留父亲/)
@@ -222,7 +222,7 @@ test('confirmed story text survives archive-only work even if the model writes r
     labels.push(req.label)
     if(req.label.startsWith('智能复核'))return pass
     assert.equal(JSON.parse(req.prompt).body,body)
-    return {body:'模型改写了结局。',asset_bible:bible}
+    return {body:'模型改写了结局。',character_bios:[{name:'林夏',tier:'B',choice:'赶车',behavior:'提箱登车',evidence:'她提起皮箱'}],asset_bible:bible}
   }}
   const result=await writeCompleteStory(bridge,{synopsis:body,preserve_story:true,require_asset_bible:true})
   assert.equal(result.body,body)

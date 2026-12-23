@@ -4,9 +4,34 @@ import {runCrewRole} from '../src/crew/runner.mjs'
 import {reviewCrewBatch} from '../src/crew/semantic-review.mjs'
 import {ROLES} from '../src/crew/roles.mjs'
 import {crewSnapshot} from '../src/production/run-store.mjs'
+import {gripConflicts} from '../src/crew/grip-continuity.mjs'
 
 const selection={provider:'test',model:'pinned'}
 const pass={decision:'pass',patches:[],issues:[]}
+test('a recurring grip across a cutaway is corrected and rechecked in the director batch',async()=>{
+ const cast=[{id:'C1',name:'邻居大娘'}]
+ const row=(shot_id,prop_handoff)=>({shot_id,scene_id:'L1',prop_handoff,spatial_lock:{
+   positions:[{character_id:'C1',screen_side:'left'}]}})
+ const a=row('A','菜篮仍由大娘右手拎在近景下缘之外，左手保持空闲')
+ const insert={shot_id:'B',scene_id:'L2',action:'其他人重心移到双脚，站稳。'}
+ const b=row('C','大娘左手持续拎着原有菜篮，右手空闲，不发生交接。')
+ assert.equal(gripConflicts([a,insert,b],cast)[0].previousId,'A')
+ for(const changed of [{...insert,action:'大娘把菜篮换到左手'},undefined,{...insert,action:'次日天亮'}])
+   assert.deepEqual(gripConflicts([a,changed,b],cast),[])
+ assert.deepEqual(gripConflicts([a,b],[...cast,{id:'C2',name:'楼下大娘'}]),[])
+ assert.deepEqual(gripConflicts([a,{...b,scene_id:'L2'}],cast),[])
+ const bridge={stageReview:true,completeJson:async req=>{
+   const p=JSON.parse(req.prompt)
+   if(!p.errors.length)return pass
+   assert.match(p.errors.join(''),/菜篮.*左手.*A的右手/)
+   return {decision:'repair',issues:p.errors,patches:[{path:['shots',0,'prop_handoff'],basis:'source',value:'大娘右手持续拎着菜篮，左手空闲。'}]}
+ }}
+ const r=await reviewCrewBatch({role:ROLES.find(r=>r.id==='04'),selection,bridge,autoDraft:true,cast,
+   vendor:'seedance25@vercel-gateway',batch:[{shot_id:'C'}],draft:{shots:[b]},gripHistory:[a,insert],checkShot:()=>[]})
+ assert.equal(r.report.attempts,2)
+ assert.equal(r.report.status,'passed')
+ assert.match(r.draft.shots[0].prop_handoff,/大娘右手/)
+})
 const notice=(decision,owner,code,message)=>({decision,issues:[message],patches:[],tickets:[{message,owner,code,shot_ids:['CLIP_001']}]})
 function fixture(){
  const source={oii:true,characters:[],scenes:[{id:'L1',name:'路边'}],props:[{id:'P1',name:'旧照片'}],dialogues:[],shots:[]}
@@ -60,4 +85,69 @@ test('upstream tickets leave the role intact; no draft written',async()=>{
  project.auto_draft=false;project.shots=[{shot_id:'CLIP_001',action:'取出'}];project.beats=[{beat_id:'B1'}]
  await assert.rejects(runCrewRole({project,store,bridge,roleId:'04',model:selection,skip_upstream_reason:'test'}),e=>e.code==='STAGE_REVIEW_BLOCKED'&&e.report.tickets[0].owner==='01')
  assert.equal(state.history.length,0)
+})
+
+test('during generation a real match cut or location change must be fixed by the director before other roles run',async()=>{
+ const previousDirector={shot_id:'K1',scene_id:'L1',spatial_lock:{axis_id:'A',camera_side:'A',match_out:'抬头'}}
+ for(const moving of [true,false]){
+   const row={shot_id:'K2',scene_id:moving?'L2':'L1',spatial_lock:{axis_id:'A',camera_side:'A',cut_type:'match',match_in:'低头',transition_reason:'转入过道，重新交代走位'}}
+   const bridge={stageReview:true,completeJson:async req=>{
+     const p=JSON.parse(req.prompt)
+     if(!p.errors.length)return pass
+     assert.match(p.errors.join(''),moving?/切换场景/:/接点不一致/)
+     return {decision:'repair',issues:p.errors,patches:[{basis:'source',path:['shots',0,'spatial_lock',moving?'cut_type':'match_in'],value:moving?'reestablish':'抬头'}]}
+   }}
+   const {report}=await reviewCrewBatch({role:ROLES.find(r=>r.id==='04'),selection,bridge,autoDraft:true,batch:[row],draft:{shots:[row]},previousDirector,vendor:'seedance25@vercel-gateway',checkShot:()=>[]})
+   assert.equal(report.status,'passed')
+   assert.equal(report.attempts,2)
+ }
+})
+
+test('a vague side is repaired on the director anchor before photography starts',async()=>{
+ const row={shot_id:'K2',scene_id:'L1',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'桌边，店主侧前方与肩膀平齐'}}
+ const anchor='桌边A侧，店主右侧前方与肩膀平齐'
+ const bridge={stageReview:true,completeJson:async req=>{
+   const p=JSON.parse(req.prompt)
+   if(!p.errors.length)return pass
+   assert.match(p.errors.join(''),/K2 spatial_lock\.camera_anchor.*侧拍/)
+   return {decision:'repair',issues:p.errors,patches:[{basis:'source',path:['shots',0,'spatial_lock','camera_anchor'],value:anchor}]}
+ }}
+ const {draft,report}=await reviewCrewBatch({role:ROLES.find(r=>r.id==='04'),selection,bridge,autoDraft:true,batch:[row],draft:{shots:[row]},vendor:'minimax-h3@api',checkShot:()=>[]})
+ assert.equal(report.status,'passed')
+ assert.equal(report.attempts,2)
+ assert.equal(draft.shots[0].spatial_lock.camera_anchor,anchor)
+})
+
+test('05 sees measured crop conflicts before delivery, including across a batch edge',async()=>{
+ const prev={shot_id:'CLIP_007',camera_motion:{primary:'固定'},camera_angle:'向下约18°',camera_height:'距地面1.25米'}
+ const row={shot_id:'CLIP_008',focal_length:'50mm',aperture:'f/4',framing_must_include:['手'],camera_motion:{primary:'固定'},camera_angle:'约17°俯角',camera_height:'距地面1.22米，保持前镜高度'}
+ const shot={shot_id:row.shot_id,spatial_lock:{camera_anchor:'门口，沿CLIP_007光轴'}}
+ const bridge={stageReview:true,completeJson:async req=>{
+   const p=JSON.parse(req.prompt)
+   if(!p.errors.length)return pass
+   assert.equal(p.errors.length,2)
+   return {decision:'repair',issues:p.errors,patches:['camera_height','camera_angle'].map(k=>({basis:'source',path:['shot_camera_specs',0,k],value:prev[k]}))}
+ }}
+ const {draft,report}=await reviewCrewBatch({role:ROLES.find(r=>r.id==='05'),selection,bridge,autoDraft:true,batch:[shot],draft:{shot_camera_specs:[row]},vendor:'minimax-h3@api',checkShot:()=>[],previousCamera:prev})
+ assert.equal(report.status,'passed')
+ assert.equal(report.attempts,2)
+ assert.equal(draft.shot_camera_specs[0].camera_height,prev.camera_height)
+ assert.equal(draft.shot_camera_specs[0].camera_angle,prev.camera_angle)
+})
+
+test('the director must reconcile a visible speaker against the assigned source, not its own position list',async()=>{
+ const original={shot_id:'K2',scene_id:'L1',character_ids:['C1'],dialogue_mode:'on_screen',dialogue_character_id:'C1',dialogue:'好。',spatial_task:{owners:['04','05']}}
+ const lock={axis_id:'desk',camera_side:'A',camera_anchor:'柜台左前角',camera_facing:'柜台',cut_type:'reestablish',match_in:'静立',match_out:'点头',reference_ids:[],
+   positions:[{character_id:'C1',screen_side:'offscreen',facing:'柜台',gaze_target:'桌面'}]}
+ const bridge={stageReview:true,completeJson:async req=>{
+   const p=JSON.parse(req.prompt)
+   if(!p.errors.length)return pass
+   assert.match(p.errors.join(''),/on_screen.*offscreen/)
+   return {decision:'repair',issues:p.errors,patches:[{basis:'source',path:['shots',0,'spatial_lock','positions',0,'screen_side'],value:'left'}]}
+ }}
+ const {draft,report}=await reviewCrewBatch({role:ROLES.find(r=>r.id==='04'),selection,bridge,autoDraft:true,batch:[original],
+   draft:{shots:[{shot_id:'K2',dialogue:'好。',spatial_lock:lock}]},vendor:'minimax-h3@api',checkShot:()=>[]})
+ assert.equal(report.attempts,2)
+ assert.equal(draft.shots[0].spatial_lock.positions[0].screen_side,'left')
+ assert.equal(lock.positions[0].screen_side,'offscreen')
 })

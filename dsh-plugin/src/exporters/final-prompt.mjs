@@ -2,6 +2,7 @@ import { resolveFrameContinuity, resolveToneStyle } from "../storyboard/prompt-l
 import { checkPromptLimit, promptDialectFor } from "../storyboard/prompt-dialect.mjs"
 import {readStyle} from '../storyboard/style-lock.mjs'
 import {cameraInstructions} from '../production/optics.mjs'
+import {hasShotMarker} from '../production/voice-cues.mjs'
 
 /** 描述性槽位供手动插帧；有原生编号或命名语法时使用模型的标记。 */
 export const PROMPT_PACK_SLOT = Object.freeze({
@@ -356,7 +357,20 @@ export function formatDeliveryPrompt({
  * 语言、时间轴、六段式、编号参考语法、提示词上限。
  */
 function timelineErrors(text, duration, bracket) {
-  const ranges = [...text.matchAll(rangePattern)]
+  let ranges = [...text.matchAll(rangePattern)]
+  // An explicit full-length header may contain timed Chinese camera cues.
+  // Keep validating their order and bounds without counting them as cuts.
+  if(!bracket && ranges.length>1 && /^0(?:\.0+)?-\d+(?:\.\d+)?s$/u.test(ranges[0][0]) && Number(ranges[0][2])===Number(duration)){
+    let end=0
+    const inline=ranges.slice(1).every(r=>{
+      const start=Number(r[1]),stop=Number(r[2])
+      if(!r[0].includes('至') || !r[0].endsWith('秒') || start<end || stop<=start || stop>Number(duration) ||
+        !/[\p{L}]/u.test(text.slice(r.index+r[0].length,r.index+r[0].length+16)))return false
+      end=stop
+      return true
+    })
+    if(inline)ranges=ranges.slice(0,1)
+  }
   if (!ranges.length) return ["该厂商时间轴必填：正文缺带秒单位的连续时间码"]
   const errors = []
   let last = 0
@@ -410,12 +424,12 @@ export function lintPromptPackSegment(segment = {}) {
     if (dialect.named_references) for (const token of text.match(/@[\w-]+/gu) || []) if (!known.has(token)) errors.push(`未绑定的命名槽位 ${token}`)
     if (/@（(?:人物参考图|资产参考图|character reference image|asset reference image)）/u.test(text)) errors.push("不得混用描述槽位和厂商编号/命名语法")
   } else {
-    if (/@Image\d+|@Video\d+|<Picture\s*\d+>|(?<![（])图\d+/u.test(text)) errors.push("投喂正文仍含厂商编号式参考图写法（图1/@Image1/<Picture 1>）")
+    if (/@Image\d+|@Video\d+|<Picture\s*\d+>|(?<![（])图\d+/u.test(text.replace(/构图(?=\d+(?:\.\d+)?秒)/gu," "))) errors.push("投喂正文仍含厂商编号式参考图写法（图1/@Image1/<Picture 1>）")
     if ((segment.reference_list || []).length && !/@（(?:人物参考图|资产参考图|character reference image|asset reference image)）/u.test(text)) errors.push("投喂正文缺少人物/资产参考图槽位标记")
   }
   if (segment.mode === "t2v" && (/@（[^）]+）|@(?:image|video|audio|element)\d+|\[(?:image|video|audio)\s*\d+\]/iu.test(text) || refs.length)) errors.push("文生视频不应引用未上传的图片或帧")
   if (timelineRequired) errors.push(...timelineErrors(text.split(/(?:影调风格|Tone & Style)[：:]/u)[0], segment.duration_sec, dialect.timeline_style === "bracket"))
-  if (/\b(?:char|scene|prop|CHAR|SCENE|PROP|BG|VOICE)_[A-Za-z0-9_]+|\bshot_id\b|\baction_id\b/u.test(text)) errors.push("投喂正文含内部 ID 或字段名")
+  if (hasShotMarker(text) || /\b(?:char|scene|prop|CHAR|SCENE|PROP|BG|VOICE)_[A-Za-z0-9_]+|\bshot_id\b|\baction_id\b/u.test(text)) errors.push("投喂正文含内部 ID 或字段名")
   if (continuity.mode === "continue_prev_end_frame" && !(multiline ? text.includes(`detailed_description: ${slots.previous_end_frame}`) : text.startsWith(slots.previous_end_frame))) errors.push("承接上一镜的镜头正文必须以 @（上一镜尾帧） 开头")
   if (continuity.mode === "start_end_frames" && (!text.includes(slots.start_frame) || !text.includes(slots.end_frame))) errors.push("首尾帧插值镜头须同时出现 @（首帧静帧） 与 @（尾帧静帧）")
   for (const match of text.matchAll(/@（[^）]*）/gu)) {

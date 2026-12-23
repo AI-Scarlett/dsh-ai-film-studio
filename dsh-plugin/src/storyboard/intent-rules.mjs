@@ -1,3 +1,5 @@
+import { actionLimit, countActions, stagePerformance } from "./staging.mjs"
+export { actionLimit }
 import { referenceErrors,deriveReferenceRole } from "./reference-policy.mjs"
 import {
   DIALOGUE_MODES,
@@ -20,9 +22,10 @@ import {
 export const ACTION_KEYS = ["action_id","actor_id","verb","body_part","target_id","source_position","target_position","state_before","state_after"]
 export const POSTURES = {standing:"站立",sitting:"坐姿",crouching:"蹲姿",lying:"躺卧",walking:"行走",running:"跑动"}
 export const MOVES = {push:"推近",slow_push:"缓慢推近",fast_push:"快速推近",pull:"缓慢拉远",pan:"水平摇摄",tilt:"垂直摇摄",track:"横向移动",handheld_track:"手持跟拍",follow:"跟拍",orbit:"环绕",crane:"升降",aerial:"航拍",drone:"无人机航拍",slider:"滑轨移动",dolly:"轨道车移动",zoom:"变焦",rack_focus:"焦点转移",static:"固定机位"}
-export const actionLimit = seconds => seconds>0 && seconds<=3 ? 1 : seconds>0 && seconds<=5 ? 2 : 3
 export const slotRules = () => [
   "只填镜头数据，禁止写最终提示词。actions 非空，每条逐项填写 "+ACTION_KEYS.join("、")+"，标识须引用已登记人物或物体。2–3秒最多1个主动作，4–5秒最多2个，6–8秒最多3个。静景用环境动态作为主体。",
+  "先选一个观众要看清的变化，按起态、受力或移动、到位、看清结果安排时间。取放和交接留出手与物件接触的时间，伸手至接稳是一个过程。对白、眼神、呼吸可与相容动作同步，吞咽与开口分时。预留约0.25秒起幅、0.35–0.5秒落幅。主动作配额是上限，不为填满秒数添动作。",
+  "固定机位优先拍口型与精细交接。需要跟随走位时同向跟拍，人物到达先停稳再交接。反应推近先看到触发再动，停在眼神落点。一个主运动，写清起点、终点与可见范围。空间或注意力目标变化时在稳定落点换镜。",
   "subjects 每项填 asset_id、name、count、posture、support 和 contact_points。人体姿态限 "+Object.keys(POSTURES).join("/")+"。环境主体标明 kind=environment。",
   "camera_motion 必填 primary、relation（simultaneous/sequential），可选 secondary、stabilizer，主次运镜限 "+Object.keys(MOVES).join("/")+"，固定与移动互斥。起落状态写明位置、朝向、姿态、持物，禁止写不变或如前。",
   "有台词提供 dialogue_mode（on_screen/voice_over/none）、dialogue_speaker、voice_profile.timbre、voice_profile.speaking_rate；on_screen 口型镜头限特写/近景/中近景且正面/3/4前侧、禁止切镜与手脚空镜；面部近景/特写不得描写腰部以下，手脚或道具特写须明确主体，局部上摇须写清起点和落点；仰头禁用仰视、低头禁用俯视；台词最低时长=1.5s+ceil(字数/语速)。无台词 native_audio=false。"
@@ -42,7 +45,16 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
   const sceneText = text([shot.action,shot.image_description,shot.environment_motion])
   if (/静止不动|静止|没有动作|无主要动作|完全不动|stillness|motionless/iu.test(sceneText)
     && !text(shot.environment_motion)) errors.push("静止镜头必须补充 environment_motion，不能只写主体不动")
-  if (actions.length>actionLimit(durationSec)) errors.push("超出本镜时长动作预算，须拆镜")
+  const windowSec=Math.min(Number(shot.edit_sec??durationSec),Number(durationSec))
+  if(shot.edit_sec!=null && (!Number.isFinite(shot.edit_sec) || shot.edit_sec<=0 || shot.edit_sec>durationSec))errors.push('取用时长须为正数，且不能超过生成时长')
+  const limit=Math.min(actionLimit(windowSec),capability?.max_actions??3)
+  if(countActions(shot)>limit)errors.push("超出本镜时长动作预算，须拆镜")
+  if(windowSec>0 && !isSpecialDuration){
+    const verbs=actions.map(a=>a?.verb||a?.motion||'').join('，')
+    const options={windowSec,sequential:shot.camera_motion?.relation==='sequential',sourceMove:shot.camera_motion?.primary || shot.camera,framing:shot.shot_size,locked:true}
+    const seconds=Math.max(...[shot.action,verbs].map(action=>stagePerformance({...options,action}).minimumSec))
+    if(seconds>windowSec)errors.push('动作与运镜含起落幅预计至少需 '+seconds+' 秒，取用 '+windowSec+' 秒，先简化运镜或按落点拆镜')
+  }
   const seen=new Set()
   for (const [i,a] of actions.entries()) {
     if (!a || typeof a!=="object") {errors.push("actions["+i+"] 须是结构化动作");continue}

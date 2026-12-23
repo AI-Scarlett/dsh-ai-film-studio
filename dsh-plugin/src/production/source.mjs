@@ -1,6 +1,8 @@
 // Deterministic intake. Line numbers always refer to the original document;
 // scene directions, production notes and reference prompts are not speech.
 import {parseOii} from './oii-source.mjs'
+import {plainEvidence,sceneLocation} from './screenplay.mjs'
+import {familyEvidence} from './plain-cast.mjs'
 const id = (prefix, n) => prefix + String(n).padStart(3, '0')
 const uniq = a => [...new Set(a.filter(Boolean))]
 const clean = value => String(value ?? '').trim().replace(/^(?:#{1,6}\s*|[⚬●○•△▲◆►>-]\s*|\*\s+)+/u,'').replace(/\*\*/gu,'').trim()
@@ -76,11 +78,12 @@ function heading(value) {
 }
 
 /** Parse source evidence without interpreting quoted examples as screenplay lines. */
-export function parseSource(text,options={}) {
+export function parseSource(text,options={},corrections=[]) {
   const lines=String(text ?? '').replace(/^\uFEFF/u,'').split(/\r\n?|\n/u)
   const doc={title:clean(options.title),type:'empty',sections:[],acts:[],dialogues:[],events:[],shots:[],characters:[],scenes:[],props:[],toneStyle:'',musicBrief:'',voiceBrief:'',sfxBrief:'',targetSec:null,intent:intentFor(options),issues:[],evidence:{}}
-  if(parseOii(doc,lines,{clean,speech}))return doc
-  const explicit=lines.some(raw=>heading(clean(raw))==='screenplay')
+  if(parseOii(doc,lines,{clean,speech,corrections}))return doc
+  const exported=lines.slice(0,5).some(raw=>/^>\s*(?:编剧草稿 v\d+|未完成断点).*未经人工批准/u.test(raw)) && lines.some(r=>/^##\s+\S+　/u.test(r))
+  const explicit=exported || lines.some(raw=>heading(clean(raw))==='screenplay')
   const promptPack=lines.some(raw=>/^\*\*(?:投喂正文|待修复草稿)/u.test(raw.trim()))
   const inlineScript=!promptPack && lines.some(raw=>heading(clean(raw))==='storyboard') && lines.some(raw=>{
     const f=clean(raw).match(shotField)
@@ -93,7 +96,7 @@ export function parseSource(text,options={}) {
     doc[key]=value
     doc.evidence[key]={line,text:lines[line-1]}
   }
-  let section,act=null,asset,shot,currentField,episode,scene
+  let section,act=null,asset,shot,currentField,episode,scene,card
   const open=(type,line,title)=>{
     if (section) section.endLine=line-1
     section={type,title,line,startLine:line,endLine:lines.length}
@@ -118,11 +121,24 @@ export function parseSource(text,options={}) {
   for (const [index,raw] of lines.entries()) {
     const line=index+1, value=clean(raw)
     if (!value || /^```|^[-=_]{3,}$/u.test(value)) continue
+    if(exported){
+      if(/^#\s/u.test(raw)){field('title',value,line);continue}
+      if(/^##\s+(?:衔接提案|画外道具动作)/u.test(raw))break
+      const block=raw.match(/^##\s+(\S+)　(.*)$/u)
+      if(block){
+        open('screenplay',line,value)
+        scene={number:(doc.scriptScenes?.length||0)+1,line,fields:[]}
+        ;(doc.scriptScenes??=[]).push(scene)
+        if(/^(?:内景|外景)[\s｜|·]/u.test(block[2]))sceneLocation(doc,register,scene,block[2],line)
+        continue
+      }
+      if(!scene || /^>/u.test(raw) || /^音效[:：]/u.test(value))continue
+    }
     const episodeTitle=value.match(/^第([一二三四五六七八九十\d]+)集(?:\s+|[：:]|(?=《))?(.*)$/u)
     if(episodeTitle && heading(value)==='screenplay'){
       episode={number:number(episodeTitle[1]),title:episodeTitle[2],line,scenes:[]};(doc.episodes??=[]).push(episode);scene=null
     }
-    const sceneTitle=value.match(/^第([一二三四五六七八九十\d]+)场(?:\s.*)?$/u)
+    const sceneTitle=value.match(/^第([一二三四五六七八九十\d]+)场(?:[\s：:｜|·].*)?$/u)
     if(sceneTitle){
       scene={number:number(sceneTitle[1]),line,fields:[],episode:episode?.number};(doc.scriptScenes??=[]).push(scene);episode?.scenes.push(scene.number)
     }
@@ -130,15 +146,21 @@ export function parseSource(text,options={}) {
     if(per && !scene)doc.episodeRangeSec=per.slice(1,3).map(v=>Number(v)*(per[3]==='分钟'?60:1))
     const aspect=value.match(/^画幅[:：]\s*(\d+[:：]\d+)/u)
     if(aspect && !scene)doc.aspectRatio=aspect[1].replace('：',':')
-    const title=value.match(/^(?:片名(?:参考)?|标题|剧名|项目名称)\s*[：:]\s*(.+)$/u)
+    const title=value.match(/^(?:片名(?:参考)?|标题|剧名|剧本名|项目名称)\s*[：:]\s*(.+)$/u)
     if (title || /^《[^》]+》$/u.test(value)) {
       const choices=[...(title?.[1] || value).matchAll(/《([^》]+)》/gu)].map(x=>x[1])
       field('title',choices[0] || title?.[1],line)
       if (choices.length>1 && !options.title) issue('warning','存在多个备选片名，请确认：'+choices.join(' / '),line)
       continue
     }
-    if (/^(?:(?:目标|总|预计|成片|目标成片)?时长\s*[:：]|(?:原片|成片|全片)(?:全长|时长)\s*[:：]?)/u.test(value) && !shot) {
-      field('targetSec',seconds(value.split(/[，,。；;]/u)[0]),line);continue
+    if (/^(?:(?:目标|总|预计总?|成片|目标成片)?时长\s*[:：]|(?:原片|成片|全片)(?:全长|时长)\s*[:：]?)/u.test(value) && !shot) {
+      const span=value.split(/[（(，,。；;]/u)[0].split(/[-–—至~～]/u).map(seconds)
+      if(scene && /^时长/u.test(value))scene.durationSec=span[0]
+      else if(span.length===2 && span[0]>0 && span[1]>=span[0]){
+        doc.durationRangeSec=span
+        field('targetSec',span[1],line)
+      }else field('targetSec',span.at(-1),line)
+      continue
     }
     const style=value.match(/^(?:通用画风后缀|影调风格|全局影调|视觉基调|全局视觉风格|画风|风格)\s*[:：]\s*(.+)$/u)
     if (style && !shot) { field('toneStyle',style[1],line);continue }
@@ -243,19 +265,33 @@ export function parseSource(text,options={}) {
       const field=value.match(/^(场景|时间|内外景|状态锁|情绪标注|音效提示|结尾钩子|场景描述|人物动作)[:：]\s*(.+)$/u)
       if(field){
         scene.fields.push({key:field[1],value:field[2],line})
-        if(field[1]==='场景' && episode && !scene.locationId){
+        if(field[1]==='场景' && !episode && !scene.locationId){
+          sceneLocation(doc,register,scene,field[2],line)
+          // Preserve the original setting event and its evidence index.
+        }else if(field[1]==='场景' && episode && !scene.locationId){
           const name=field[2].replace(/^(?:内景|外景)\s+/u,'')
           const previous=doc.scriptScenes.at(-2)
           const reused=/^同一(?:路段|地点|场景|空间)$/u.test(name)?doc.scenes.find(s=>s.id===previous?.locationId):doc.scenes.find(s=>s.name===name)
           scene.locationId=(reused||register('scenes',name,line,field[2])).id
         }
-        if(!['场景描述','人物动作'].includes(field[1]))continue
+        if(!['场景描述','人物动作'].includes(field[1]) && !(field[1]==='场景' && !episode))continue
       }
       if(/^[（(]无(?:台词|对白).*?[）)]$/.test(value)){scene.silent=true;continue}
     }
-    const say=speech(value)
+    const cardHeader=value.match(/^(片尾[^：:]{0,24}(?:字卡|金句卡|字幕卡)|片尾字幕|画内文字)\s*[：:]\s*(.*)$/u)
+    const follow=card && !card.text && card.line===line-1 && !cardHeader && (/^\s*>/u.test(raw) || !speech(value))
+    const say=cardHeader || follow || exported && !/^\*\*[^*]+\*\*/u.test(raw.trim())?null:speech(value)
     const event={id:id('E',doc.events.length+1),text:value,line,act,direction:say?.direction || '',dialogueIds:[],dependsOn:doc.events.length?[doc.events.at(-1).id]:[]}
     if(scene)Object.assign(event,{scriptScene:scene.number,episode:episode?.number,locationId:scene.locationId})
+    if(scene && !episode)event.sceneLine=scene.line
+    if(cardHeader || follow){
+      if(cardHeader){
+        card={label:cardHeader[1],line,text:cardHeader[2],eventIds:[]}
+        ;(doc.postTasks??=[]).push(card)
+      }else card.text=value
+      card.eventIds.push(event.id)
+      event.post=true
+    }
     doc.events.push(event)
     if (say) registerLine(say,line,event)
   }
@@ -295,6 +331,12 @@ export function parseSource(text,options={}) {
     if (matches.length>1) {issue('warning',`${d.id} 说话人对应多个角色，需确认`,d.line);continue}
     const character=matches[0] || register('characters',d.speaker,d.line)
     character.aliases=uniq([...character.aliases,d.speaker]);d.characterId=character.id
+  }
+  for(const task of doc.postTasks||[])if(!task.text)issue('error','字卡缺少正文，请核对原稿',task.line)
+  plainEvidence(doc,lines,clean,register)
+  if(!doc.episodes && !doc.shots.length && doc.scriptScenes)for(const event of doc.events){
+    const family=familyEvidence(doc,event)
+    if(family)event.family=family
   }
   if (section && section.type==='screenplay' && !doc.events.length) issue('warning','检测到剧本标题但没有正文，请补充原稿',section.line)
   const hasScript=doc.dialogues.length || doc.acts.length || doc.events.length

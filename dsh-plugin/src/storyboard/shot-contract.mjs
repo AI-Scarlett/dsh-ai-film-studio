@@ -1,3 +1,5 @@
+import { countActions } from "./staging.mjs"
+export { countActions }
 import { MOVES } from "./intent-rules.mjs"
 import { isVoiceOver } from './audio-policy.mjs'
 import { PHYSICAL_FIELDS, HANDOFF_ORDER } from "../rules-config.mjs"
@@ -79,8 +81,6 @@ export const CAMERA_MOVEMENTS = Object.freeze([
 
 const STABILIZER_PATTERN = /(手持|稳定器|斯坦尼康|handheld|steadicam|gimbal)/iu
 
-const UNPUNCTUATED_ACTION_VERBS = /(走到|放在|起身|站起|坐下|拿起|放下|端起|推开|拉开|关上|打开|转身|回头|低头|抬头|走开|走进|走出|走向|跑向|伸手|递给|接过|收起|掀开|按住|扶住|拍下|举起|指向|挥手|点头|摇头|拥抱|推倒|拔出|刺向|跳跃|弯腰|跪下|躺下|放进|取出|推到|展开)/gu
-
 function textOf(value) {
   if (Array.isArray(value)) return value.map(textOf).join(" ")
   if (value && typeof value === "object") return Object.values(value).map(textOf).join(" ")
@@ -111,17 +111,6 @@ export function describeAction(action) {
     ...[...PHYSICAL_FIELDS,"direction","contact_points","interaction_order"].filter(key => action[key] != null).map(key => key+"="+textOf(action[key])),
   ].filter(Boolean)
   return parts.join(" ").trim()
-}
-
-export function countActions(shot = {}) {
-  if (Array.isArray(shot?.actions) && shot.actions.length > 0) {
-    return shot.actions.length
-  }
-  const raw = String(shot?.action || "").trim()
-  if (!raw) return 0
-  const segments = raw.split(/[，,、；;。]|然后|接着|随后|并且/u).map((item) => item.trim()).filter(Boolean)
-  const verbMatches = raw.match(UNPUNCTUATED_ACTION_VERBS) || []
-  return Math.max(segments.length, verbMatches.length)
 }
 
 export function validateCameraMotion(shot = {}) {

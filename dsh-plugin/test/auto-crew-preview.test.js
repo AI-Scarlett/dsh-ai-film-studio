@@ -7,6 +7,14 @@ const ids=['CLIP_001','CLIP_002']
 const each=fn=>ids.map((shot_id,i)=>({shot_id,...fn(i)}))
 const role=(role_id,data)=>({role_id,role_name:'测试岗'+role_id,version:1,run_id:'test-'+role_id,model:'fake/model',status:'DRAFT',data})
 const turn='慢慢来。'
+test('missing comparison partner does not mask a real change to a delivered line',()=>{
+  const input=makeInput()
+  input.records=input.records.filter(r=>r.role_id!=='11')
+  input.deferMissing=true
+  assert.ok(!previewCrewArchive(input).issues.some(i=>i.code==='dialogue_changed'))
+  input.records.find(r=>r.role_id==='04').data.shots[0].dialogue='删改'
+  assert.ok(previewCrewArchive(input).issues.some(i=>i.code==='dialogue_changed' && i.responsible_agent==='04'))
+})
 test('only the single copied block is needed for optics, blocking, sound and listening; editorial intent stays outside',()=>{
   const input=makeInput(),get=id=>input.records.find(r=>r.role_id===id).data
   Object.assign(get('04').shots[0],{narrative_purpose:'延迟线索揭晓',reaction:'同伴侧耳听',trigger:'上一拍响铃',sfx:'铜铃低鸣'})
@@ -119,4 +127,64 @@ test('review of the raw plan does not count as evidence of the delivered text',(
   const x=previewCrewArchive(input)
   assert.equal(x.clips[0].draftState,'blocked');assert.equal(x.clips[1].reviewState,'model_reviewed')
   assert.match(x.markdown,/review_evidence/)
+})
+
+test('bilingual prop validation allows only the matching literal denomination',()=>{
+  function rejected(en,zh='银色硬币，面额“5角”'){
+    const input=makeInput()
+    input.records.find(r=>r.role_id==='09').data.props[0].reference_sheet_spec={prompt_zh:zh,prompt_en:en}
+    return previewCrewArchive(input).issues.some(i=>i.code==='asset_bilingual')
+  }
+  assert.equal(rejected('Coin, legible denomination “5角”, plain white background.'),false)
+  for(const en of ['Coin, denomination “1元”.','Coin, denomination 5角.','Coin, denomination “5角”, 白底.','Coin with “5角”.'])assert.ok(rejected(en))
+  assert.ok(rejected('Coin, denomination “5角”.','硬币标有“15角”'))
+  assert.ok(rejected('Coin, denomination “白色背景”.','硬币，“白色背景”'))
+})
+
+test('sound cues resolve only a verified adjacent ID, leaving dialogue and original rows intact',()=>{
+ const input=makeInput()
+ const cues=['低微金属声接至CLIP_002','承接 CLIP_001 的齿轮声']
+ for(const [i,c] of input.plannedClips.entries())c.audio.sfx=cues[i]
+ const p=previewCrewArchive(input)
+ assert.equal(p.clips[0].audio.sfx,'低微金属声接至下一镜')
+ assert.equal(p.clips[1].audio.sfx,'承接上一镜的齿轮声')
+ assert.deepEqual(input.plannedClips.map(c=>c.audio.sfx),cues)
+ assert.ok(!p.clips.some(c=>c.prompt.includes('CLIP_')))
+ assert.equal(p.clips[0].dialogue,turn)
+ assert.deepEqual(p.issues.filter(i=>i.severity==='error'),[])
+ input.plannedClips[0].audio.sfx='低微金属声接至CLIP_099；“接至CLIP_002”'
+ assert.equal(previewCrewArchive(input).clips[0].audio.sfx,input.plannedClips[0].audio.sfx)
+})
+
+test('a precise photographic angle does not override a vague director anchor on resumed drafts',()=>{
+  const input=makeInput(),get=id=>input.records.find(r=>r.role_id===id).data
+  const lock=get('04').shots[0].spatial_lock
+  lock.camera_anchor='工作台边，小夏侧前方与肩膀平齐'
+  const camera=get('05').shot_camera_specs[0]
+  camera.camera_angle='摄影机在小夏右侧前方，约60度'
+  camera.aperture='f/0'
+  const issues=()=>previewCrewArchive(input).issues.filter(i=>i.clipId===ids[0] && ['optics','camera_anchor'].includes(i.code)).map(i=>[i.code,i.responsible_agent])
+  assert.deepEqual(issues(),[['camera_anchor','04'],['optics','05']])
+  lock.camera_anchor='工作台边A侧，小夏侧前方与肩膀平齐'
+  assert.deepEqual(issues(),[['optics','05']])
+  camera.aperture='f/4'
+  assert.deepEqual(issues(),[])
+})
+
+test('a photographed scene notice needs the same literal in both descriptions and the source',()=>{
+ const input=makeInput()
+ const pair=input.records.find(r=>r.role_id==='08').data.scenes[0].image_prompts
+ input.source.events[1].text='白纸写着〈店铺转让 有意者电联〉。'
+ pair.prompt='白纸黑字「店铺转让 有意者电联」'
+ pair.prompt_en='White notice bearing the Chinese text “店铺转让 有意者电联”.'
+ const invalid=()=>previewCrewArchive(input).issues.some(i=>i.code==='asset_bilingual')
+ assert.equal(invalid(),false)
+ pair.prompt_en+=' 禁止出现人物'
+ assert.equal(invalid(),true)
+ pair.prompt_en='Notice with the words “店铺转让 有意者电联”.'
+ pair.prompt='门上告示'
+ assert.equal(invalid(),true)
+ pair.prompt='白纸写着“店铺转让 有意者电联”'
+ input.source.events[1].text='白纸写着〈今日休息〉。'
+ assert.equal(invalid(),true)
 })

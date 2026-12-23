@@ -83,3 +83,62 @@ test('explicit music ranges are not equalized; offscreen dub proposals never mov
   if(ok)assert.equal(tracks[1].speechReview.proposal.endSec,2.4)
  }
 })
+
+test('annotated cast entry is normalized only for a uniquely evidenced actor, without resubmitting the other shots',async()=>{
+ const {project,data}=fixture(19),state={history:[],outputs:{},trace:[],checkpoints:{},partial:{}}
+ const first=data.scene_blocks[0]
+ first.characters=['顾言（手部入画、画外音）']
+ first.visible_ids=project.writer_source.shots[0].oii.castIds=['C1']
+ const calls=[]
+ const bridge={stageReview:true,complete:async({prompt})=>{
+   const ids=prompt.match(/本批只交 ([^，]+)/u)[1].split('、');calls.push(ids)
+   return JSON.stringify({scene_blocks:data.scene_blocks.filter(b=>ids.includes(b.scene_block_id))})
+ },completeJson:async()=>({decision:'pass',issues:[],patches:[]})}
+ const {output}=await runCrewRole({bridge,project,store:crewSnapshot(state,()=>{}),roleId:'01',model:{provider:'fixture',model:'offline'},autoDraft:true,skip_upstream_reason:'test'})
+ assert.equal(calls.length,2)
+ assert.deepEqual(output.data.scene_blocks[0].characters,['C1'])
+ assert.deepEqual(output.data.scene_blocks[0].action_and_dialogue,first.action_and_dialogue)
+ assert.ok(output.stage_reviewed)
+ assert.equal(first.characters[0],'顾言（手部入画、画外音）')
+})
+
+test('one invalid roster is repaired in an isolated request before the complete batch is reviewed',async()=>{
+ for(const forged of [false,true]){
+  const {project,data}=fixture(3),state={history:[],outputs:{},trace:[],checkpoints:{},partial:{}}
+  data.scene_blocks[1].characters=['未登记人物']
+  let generations=0,requests=0,reviewed=0
+  const bridge={stageReview:true,complete:async()=>{generations++;return JSON.stringify(data)},completeJson:async req=>{
+    const p=JSON.parse(req.prompt)
+    if(p.stage==='crew_writer_roster'){
+      requests++
+      assert.deepEqual(p.rows.map(r=>r.id),['S2'])
+      assert.ok(!req.prompt.includes('车门打开'))
+      assert.equal(req.maxTokens,1024)
+      return {rows:[{id:'S2',characters:['C1'],...(forged?{beat_result:'越权'}:{})}]}
+    }
+    assert.equal(p.stage,'crew_screenwriter')
+    assert.equal(p.draft.scene_blocks.length,3)
+    assert.deepEqual(p.draft.scene_blocks[1].characters,['C1'])
+    reviewed++
+    return {decision:'pass',issues:[],patches:[]}
+  }}
+  const {output}=await runCrewRole({bridge,project,store:crewSnapshot(state,()=>{}),roleId:'01',model:{provider:'fixture',model:'offline'},autoDraft:true,skip_upstream_reason:'test'})
+  assert.equal(generations,1)
+  assert.equal(requests,forged?2:1)
+  assert.equal(reviewed,forged?0:1)
+  assert.equal(state.history.length,forged?0:1)
+  if(!forged){
+   assert.ok(output.stage_reviewed)
+   assert.deepEqual(output.data.scene_blocks[1].action_and_dialogue,data.scene_blocks[1].action_and_dialogue)
+  }
+ }
+})
+
+test('dense timed events split for output headroom without changing the boundaries for existing shot checkpoints',async()=>{
+ const {writerSpans}=await import('../src/crew/writer-contract.mjs')
+ const timed=Array.from({length:16},(_,i)=>({shotId:'S'+i,text:'说'.repeat(100),dialogueIds:['D'+i]}))
+ assert.deepEqual(writerSpans(timed,true,8192),[[0,12],[12,16]])
+ assert.deepEqual(writerSpans(timed,false,8192),[[0,16]])
+ assert.deepEqual(writerSpans(timed.map(({shotId,...r})=>r),true,8192),[[0,16]])
+ assert.deepEqual(writerSpans(timed.slice(0,2),true,1000),[[0,1],[1,2]])
+})

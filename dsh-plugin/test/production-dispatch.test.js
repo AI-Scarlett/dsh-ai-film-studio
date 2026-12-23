@@ -34,18 +34,23 @@ test('per-role metering reconciles calls, tokens, failures, missing costs and ze
 })
 
 const req={runId:'dispatch-review-123',text:'《钟铺》\n第一场 内 钟表店 日\n小夏抬起头。\n小夏：“慢慢来。”',selection:{provider:'fixture',model:'offline'}}
-async function dispatchCase({repeat=false,unknown=false,checkpoint=false,warning=false}={}){
+async function dispatchCase({repeat=false,unknown=false,checkpoint=false,warning=false,binding=false,badCategory=false}={}){
  const store=createRunStore(':memory:'),calls=[]
  const bridge={stageReview:true,completeJson:async({role_id:id,label,prompt,onUsage})=>{
    onUsage?.({input_chars:1,output_chars:1,observed_tokens:2})
    if(label.startsWith('智能复核')){
+     if(id==='04' && binding){
+       const message='CLIP_001 的 character_ids 和 refs 漏 C001'
+       return {decision:'route',issues:[message],patches:[],tickets:[{owner:'02',code:'missing_asset',message,shot_ids:['CLIP_001']}]}
+     }
      if(id==='04' && warning){
        const message='语速偏快，建议试读对白'
        return {decision:'warn',issues:[message],patches:[],tickets:[{owner:'04',code:'speech_window',message,shot_ids:['CLIP_001']}]}
      }
      if(id==='04' && (repeat||calls.filter(k=>k==='04').length===1)){
        const message='左手与右手的道具关系矛盾'
-       return {decision:'route',issues:[message],patches:[],tickets:[{owner:'01',code:'continuity',message,shot_ids:[unknown?'CLIP_090':'CLIP_001']}]}
+       const code=badCategory&&!JSON.parse(prompt).correction?'unexpected':'continuity'
+       return {decision:'route',issues:[message],patches:[],tickets:[{owner:'01',code,message,shot_ids:[unknown?'CLIP_090':'CLIP_001']}]}
      }
      return {decision:'pass',issues:[],patches:[]}
    }
@@ -70,6 +75,19 @@ test('director ticket reruns writer and invalidates its dependents, original app
  assert.equal(state.tickets.length,1,JSON.stringify([result.progress,calls]));assert.equal(state.tickets[0].stage,'review_dispatch');assert.equal(result.status,'paused');assert.equal(result.approved,false)
  assert.equal(state.outputs['01'].version,2);assert.equal(state.outputs['02'].dependencies['01'],2);assert.equal(calls.filter(x=>x==='04').length,1)
 })
+test('an unsupported binding stops once and counts only real errors in the report',async()=>{
+ const {state,result,calls}=await dispatchCase({binding:true})
+ assert.equal(result.status,'blocked')
+ assert.equal(calls.filter(id=>id==='02').length,1);assert.equal(calls.filter(id=>id==='04').length,1)
+ assert.equal(state.tickets.length,0);assert.equal(result.summary.first_blocker,'04')
+ assert.ok(result.summary.skipped_roles.includes('12'))
+ assert.equal(result.summary.fallback_clips,2);assert.equal(result.summary.reviewed_clips,0)
+ assert.equal(result.summary.copyable_clips,0)
+ assert.match(result.error,/CLIP_001/)
+ assert.deepEqual(result.issues.filter(i=>i.severity==='error').map(i=>i.code),['unwritable_route'])
+ assert.match(result.markdown,/阻断 1 ｜/)
+ assert.doesNotMatch(result.markdown,/missing_delivery|dialogue_changed/)
+})
 test('identical repeated review ticket does not trigger a third paid attempt',async()=>{
  const {state,result,calls}=await dispatchCase({repeat:true})
  assert.equal(result.status,'blocked');assert.equal(state.tickets.length,1,JSON.stringify([result.progress,calls]));assert.ok(result.issues.some(i=>i.code==='repeat_repair'));assert.equal(calls.filter(x=>x==='01').length,2)
@@ -81,4 +99,80 @@ test('advisory from the director is visible but does not start rework',async()=>
  const {result,state}=await dispatchCase({warning:true,checkpoint:true})
  assert.equal(result.status,'paused',JSON.stringify(result.progress));assert.equal(state.tickets.length,0)
  assert.equal(state.outputs['04'].stage_reviewed,true);assert.ok(result.issues.some(i=>i.code==='speech_window'&&i.review_origin==='04'&&i.severity==='warning'))
+})
+
+import {resolveReviewOwner} from '../src/production/dispatch.mjs'
+test('quoted, compiled evidence identifies a contributing role only when the video action did not author it',()=>{
+ const shot_id='S1',cue='老陈将铜壶放在窗台上松手',tempo='全句约每秒3字'
+ const project={final_segments:[{shot_id,compiled_prompt:cue+'。'+tempo+'，每秒约4字。'}]}
+ const outputs={'11':{data:{shots:[{shot_id,action_sequence:{start:'转头'}}]}},
+   '04':{generation_status:'completed',data:{shots:[{shot_id,prop_handoff:cue}]}},
+   '06':{generation_status:'completed',data:{shot_performances:[{shot_id,vocal_direction:tempo}]}}}
+ const owner=(message,shot_ids=[shot_id])=>resolveReviewOwner({owner:'11',code:'handoff',message,shot_ids},project,outputs).owner
+ assert.equal(owner('重复追加“'+cue+'”'),'04')
+ assert.equal(owner('语速冲突“'+tempo+'”'),'06')
+ assert.equal(owner('语速冲突“全句约每秒2字”'),'11')
+ assert.equal(owner('重复追加“'+cue+'”',['S1','S2']),'11')
+ outputs['11'].data.shots[0].action_sequence.start=cue
+ assert.equal(owner('重复追加“'+cue+'”'),'11')
+})
+
+test('corrected upstream ticket is dispatched once and failed fields survive storage without ticket text',async()=>{
+ const {state,calls}=await dispatchCase({badCategory:true,checkpoint:true})
+ const entries=state.trace.filter(e=>e.kind==='ticket_rejected')
+ assert.equal(entries.length,1)
+ assert.equal(entries[0].field,'tickets[0].code')
+ assert.equal(entries[0].code,'category')
+ assert.equal(entries[0].round,1)
+ assert.equal(entries[0].message,undefined)
+ assert.equal(state.tickets.length,1)
+ assert.equal(calls.filter(id=>id==='04').length,1)
+})
+
+test('missing token receipts are counted separately from reported zero and failed requests',()=>{
+ const total={requests:0,failed:0,inputChars:0,outputChars:0,observedTokens:0,observedCostUsd:null}
+ for(const report of [{observed_tokens:0},{token_count_status:'observed',tokens_used:4},{token_count_status:'estimated',tokens_used:300},{}]){
+   const m=meterAttempt(total,{role_id:'00',label:'状态复核'},'completeJson')
+   m.record(report)
+   if(!Object.keys(report).length)m.fail()
+ }
+ assert.equal(total.requests,4)
+ assert.equal(total.observedTokens,4)
+ assert.equal(total.failed,1)
+ assert.equal(total.missingTokenReports,2)
+ assert.equal(total.byRole['00'].review.missingTokenReports,2)
+})
+
+test('a timing-only resume base requires an exact previous source including the shot order and all non-clock fields',async()=>{
+ const {timingBase}=await import('../src/production/timing-repair.mjs')
+ const {sourceKey}=await import('../src/crew/workflow.mjs')
+ const role={id:'04'}
+ const shots=['X','Y'].map((shot_id,i)=>({shot_id,action:'抬头',duration_sec:4,edit_sec:2,edit_start_sec:2*i,edit_end_sec:2*i+2,staging:{windowSec:2}}))
+ const project={shots,writer_source:{}}
+ const clocks=shots.map(r=>({id:r.shot_id,durationSec:4,editSec:r.edit_sec,startSec:r.edit_start_sec,endSec:r.edit_end_sec,staging:r.staging}))
+ const key=sourceKey(project,role)
+ const s={approvalMode:'automatic',adaptive:true,outputs:{'04':{source_key:key,status:'DRAFT',stage_reviewed:true}},options:{}}
+ shots[1]={...shots[1],edit_sec:3,edit_end_sec:5,staging:{windowSec:3}}
+ assert.deepEqual(timingBase(s,project,role,clocks),{key,changed:['Y']})
+ assert.equal(timingBase(s,project,role,[...clocks].reverse()),undefined)
+ assert.equal(timingBase({...s,options:{lockedDuration:true}},project,role,clocks),undefined)
+ assert.equal(timingBase(s,{...project,brief:'新资料'},role,clocks),undefined)
+ shots[0].action='低头'
+ assert.equal(timingBase(s,project,role,clocks),undefined)
+})
+
+test('timing cannot change locked, edited, repeated, unrelated or ambiguous shots',async()=>{
+  const {timingRequest,timingFits}=await import('../src/production/timing-repair.mjs')
+  const s={approvalMode:'automatic',adaptive:true,cutVersion:5,outputs:{},options:{},tickets:[]}
+  const c={id:'CLIP_001',masterId:'M1',action:'他赶至柜台',durationSec:4,editSec:1.5,staging:{timeline:[],windowSec:1.5}}
+  const t={owner:'02',code:'timing',message:'要求100秒',severity:'error',shot_ids:[c.id]}
+  const plan={source:{},clips:[c],issues:[]}
+  const ask=(changes={},tickets=[t],action='他走到柜台')=>timingRequest({...s,...changes},plan,tickets,new Map([[c.id,action]]))
+  const result=ask()
+  assert.equal(result[0].minimumSec,2.8)
+  for(const opt of [{strictDuration:true},{lockedDuration:true},{mode:'timed'},{locks:{shotDuration:true}},{locks:{camera:true}},{durationBudget:'5s'}])assert.equal(ask({options:opt}),undefined)
+  for(const change of [{sourceProject:'foo'},{approvalMode:'checkpoints'},{edits:{CLIP_001:{}}},{outputs:{'04':{status:'LOCKED'}}},{outputs:{'05':{field_decisions:{x:{action:'lock'}}}}},{tickets:[{stage:'timing_check',keys:[result[0].key]}]}])assert.equal(ask(change),undefined)
+  for(const invalid of [{owner:'03'},{severity:'warning'},{code:'asset'},{shot_ids:[]},{shot_ids:['CLIP_099']}])assert.equal(ask({},[t,{...t,...invalid}]),undefined)
+  assert.equal(ask({},[t],'他没有走到柜台'),undefined)
+  assert.equal(timingFits(result,plan,{}),false)
 })

@@ -1,3 +1,4 @@
+import {banknoteMention} from './oii-evidence.mjs'
 import {assetSheet} from '../storyboard/asset-sheet.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {scriptCounts} from '../prop-counts.mjs'
@@ -86,6 +87,9 @@ function inventory(source,issue) {
         // A two-bowl arrangement is one grouped reference, not a single
         // bowl repeated as two standalone props or multiplied by the views.
         if (row.bowls && row.quantity>1) row.prompt=row.prompt.replace('单件道具三视图', '成组道具三视图').replace('每格仅同一物件',`每格均为同一组${row.quantity}只碗，不增减`)
+        else if(source.scriptScenes && !source.episodes && raw.quantity && (raw.quantity>1 || raw.unit==='双')){
+          row.prompt=row.prompt.replace('单件道具三视图','成组道具三视图').replace('每格仅同一物件','每格均为同一组'+raw.quantity+raw.unit+row.name+'，不增减')
+        }
         if (raw.quantity!=null && (!Number.isSafeInteger(raw.quantity) || raw.quantity<0 || (count.quantity!=null && count.quantity!==raw.quantity))) issue('error',`${row.name}：资产数量不合法或与原文冲突`)
       }
     }
@@ -106,23 +110,49 @@ function actorIn(text,actors) {
 // Inferred holders change only on positive physical cues, never a quoted offer,
 // refusal, a camera cut or another person's simultaneous contact.
 function holderAfter(row, text, actors, speaker) {
-  const verb=/(?:接过|接住|攥住|攥紧|握住|抱起|抱进|抓紧|提着|提起|拿起|掏出|取出|拖着|拎着|捧着|推着|推出|持有|手持|装好)/gu
+  const verb=/(?:接过|接住|攥住|攥紧|握住|抱起|抱进|抓紧|提着|提起|拿起|掏出|取出|拿出|抽出|拎出|捧出|拖着|拎着|拎起|捧着|推着|推出|持有|手持|装好)/gu
   let owner=null
   for (const m of text.matchAll(verb)) {
     const last=text.slice(0,m.index).split(/[；。]/u).at(-1)
     if (/(?:没有|未|不肯|拒绝|不敢|没能|尚未|不)$/u.test(last)) continue
     const clause=text.slice(m.index).split(/[；。]/u)[0]
-    if (!mentions(row,clause) && !(row.cash && /(?:红票|钱|\d+元|百元)/u.test(clause)) && !mentions(row,last.slice(-12))) continue
+    // The location in 从箱里取出饭盒 is not the object being lifted.
+    // Ignore it for subsequent verbs in the same sentence as well, without
+    // erasing a prior grip or a later, explicit pickup of the container.
+    const origin=/[从自][^，,。；]{1,24}?(?:里面|里|内|中)(?=(?:轻轻|小心地|缓缓)?(?:取出|掏出|拿出|抽出|拎出|捧出))/gu
+    const before=text.slice(0,m.index+m[0].length).split(/[；。]/u).at(-1).replace(origin,'').slice(0,-m[0].length)
+    const object=clause.replace(origin,'')
+    if (!mentions(row,object) && !(row.cash && /(?:红票|钱|\d+元|百元)/u.test(object)) && !mentions(row,before.slice(-12))) continue
+    // In "甲朝拎着包的乙喊", the relative clause modifies 乙. Never
+    // substitute the speaker if the modified actor cannot be identified.
+    if(/(?:朝着?|向|对着?|冲着?|看着|望着)$/u.test(last) && /着$/u.test(m[0])){
+      const part=clause.split(/[，,]/u)[0]
+      const candidates=actors.filter(a=>a.aliases.some(n=>n.length>=2 && part.includes('的'+n) &&
+        mentions(row,part.slice(0,part.indexOf('的'+n)))))
+      if(candidates.length===1)owner=candidates[0]
+      continue
+    }
+    // "从乙手里" describes the origin. The preceding subject receives it.
+    if(/^接/u.test(m[0])){
+      const origin=last.match(/从([^，,；。]{1,20}?)手(?:中|里|上)(?:轻轻|缓缓|小心地)?$/u)
+      if(origin){
+        const from=actorIn(origin[1],actors),subject=last.slice(0,origin.index)
+        const to=actorIn(subject,actors)
+        if(from && to && from!==to && !/(?:拒绝|尚未|没有|不肯|不敢|没能|未|不)[，,]?$/u.test(subject))owner=to
+        continue
+      }
+    }
     owner=actorIn(last.split(/[，,]/u).at(-1),actors) || actorIn(last,actors) || speaker || owner
   }
   return owner
 }
 
-export function planAssets(source={},clips=[],options={}) {
+export function planAssets(source={},clips=[],options={},continuity=new Map()) {
   const issues=[],timeline=[],bindings=Object.create(null)
   const issue=(severity,message,clipId=null)=>issues.push({severity,message,clipId})
   const assets=inventory(source,issue), base=[...assets.values()]
   const actors=base.filter(a=>a.kind==='character'), props=base.filter(a=>a.kind==='prop')
+  const cash=props.filter(a=>a.cash)
   const places=base.filter(a=>a.kind==='scene')
   const gateLayouts=new Map()
   for (const clip of list(clips)) {
@@ -191,10 +221,25 @@ export function planAssets(source={},clips=[],options={}) {
     for (const a of base) {
       if (hidden.has(a.id) || (requested.length && a.kind==='character')) continue
       if (location && a.kind==='scene' && a.id!==location.id) continue
-      if (mentions(a,text) || a.cash && /(?:递|接|攥|掏).{0,10}(?:钱|百元|元|红票)/u.test(text)) {
+      // Do not re-add all denominations through aliases such as “纸币”.
+      // Explicit reference IDs are already bound above.
+      const note=a.cash && cash.length>1?banknoteMention(a.name,text):null
+      if (note ?? (mentions(a,text) || a.cash && /(?:递|接|攥|掏).{0,10}(?:钱|百元|元|红票)/u.test(text))) {
         if (requested.length && !refs.has(a.id) && a.kind==='prop') warn(`原镜挂图清单缺少动作涉及的道具：${a.name}，已关联登记资产，请核对可见性`)
         refs.add(a.id)
       }
+    }
+    if(clip.continuingActor && !spatial.lock && !requested.length && !hidden.has(clip.continuingActor) &&
+      actors.some(a=>a.id===clip.continuingActor))refs.add(clip.continuingActor)
+    const additions=continuity.get(clip.id)
+    if(additions && !spatial.lock){
+      for(const row of additions){
+        if(hidden.has(row.id) || !assets.has(row.id))continue
+        refs.add(row.id)
+        if(Number.isInteger(row.visibleQuantity) && row.visibleQuantity>0 &&
+          row.visibleQuantity===assets.get(row.id).quantity)visibleCount.set(row.id,row.visibleQuantity)
+      }
+      spatial.people=unique([...list(spatial.people),...additions.filter(r=>refs.has(r.id)&&assets.get(r.id).kind==='character').map(r=>r.id)])
     }
     const family=text.match(/一家([二两三四五六七八九\d])口/u)
     if (family) {
@@ -240,15 +285,17 @@ export function planAssets(source={},clips=[],options={}) {
       const evidence=explicitStates.get(p.id)
       if (evidence) refs.add(p.id)
       if (!refs.has(p.id)) continue
-      const count=countOf(p,text)
+      const count=countOf(p,clip.sceneLine?text.replace(/\s+/gu,''):text)
+      // A close-up of one member of a pair cannot change the ledger unit.
+      const partOfPair=s.unit==='双' && ['个','只'].includes(count.unit) && count.quantity<=s.quantity*2 && !/总计|仅剩|只剩|剩下/u.test(text)
       if (evidence?.start_quantity!=null && s.quantity!=null && s.quantity!==evidence.start_quantity) fail(`${p.name}起始数量与上一片段不一致`)
       const oneBowl=p.bowls && s.quantity>1 && count.quantity===1 && !/共|总计|剩下|只剩|总数/u.test(text)
-      const total=evidence?.quantity ?? evidence?.end_quantity ?? (oneBowl ? undefined : count.quantity)
+      const total=evidence?.quantity ?? evidence?.end_quantity ?? (oneBowl || partOfPair ? undefined : count.quantity)
       if ((total!=null && !/仅见|可见|其中|特写|局部/u.test(text)) || evidence?.quantity!=null || evidence?.end_quantity!=null) {
         if (!Number.isSafeInteger(total) || total<0 || (s.quantity!=null && total!==s.quantity && !(evidence?.quantity_reason && clip.eventIds?.includes(evidence.event_id)))) fail(`${p.name}数量冲突：${s.quantity ?? '未知'}→${total}，需对应剧情事件及原因`)
         else {s.quantity=total;s.unit=s.unit || count.unit || ''}
       }
-      const visible=evidence?.visible_quantity ?? (/仅见|可见|其中|特写|局部/u.test(text)?count.quantity:null)
+      const visible=evidence?.visible_quantity ?? (!partOfPair && /仅见|可见|其中|特写|局部/u.test(text)?count.quantity:null)
       if (visible!=null) {
         if (!Number.isSafeInteger(visible) || visible<0 || s.quantity!=null && visible>s.quantity) fail(`${p.name}可见数量与总数冲突`)
         else visibleCount.set(p.id,visible)
@@ -259,6 +306,20 @@ export function planAssets(source={},clips=[],options={}) {
         if (evidence.holder && !explicit) fail(`${p.name}持有人未登记：${evidence.holder}`)
         else {s.holderId=explicit?.id || null;s.holder=explicit?.name || null}
       } else if (owner && !(p.bowls && s.quantity>1)) {s.holderId=owner.id;s.holder=owner.name}
+      const carried=additions?.find(r=>r.id===p.id && r.continuing && r.previous===clips[index-1]?.id)
+      if(carried && !evidence && !spatial.lock && !owner && (!before.holderId || before.holderId===carried.holder) &&
+        refs.has(carried.holder) && !hidden.has(carried.holder) && actors.some(a=>a.id===carried.holder)){
+        s.holderId=carried.holder;s.holder=assets.get(carried.holder).name
+      }
+      const release=additions?.find(r=>r.id===p.id && r.release)
+      const received=additions?.find(r=>r.id===p.id && r.from && r.holder && !r.release)
+      if(received && !evidence && !spatial.lock && !owner && before.holderId===received.from &&
+        refs.has(received.holder) && !hidden.has(received.holder) && actors.some(a=>a.id===received.holder)){
+        s.holderId=received.holder;s.holder=assets.get(received.holder).name
+      }
+      if(release && !evidence && !spatial.lock && before.holderId===release.holder){
+        s.holderId=null;s.holder=null
+      }
       if (p.pail && !evidence && /(?:提上|放到|放上|搁在|放在|放回).{0,8}(?:木桌|桌上|桌面)|桶底落/u.test(text)) {s.holderId=null;s.holder=null}
       if (isShoeShot && /鞋/u.test(p.name) && clothed.size===1) {
         s.holderId=[...clothed][0];s.holder=assets.get(s.holderId).name;s.state='穿着'
@@ -293,7 +354,7 @@ export function planAssets(source={},clips=[],options={}) {
         const variant=derived(`${p.id}:${phase}`,`${name}（${label}）`,'variant',`${name}，${label}，保持同一材质、颜色和尺寸。${phase==='sealed'?'内部不可见，禁止提前展示内容物。':phase==='opening'?'从封口开始解开，打开后才显露内容物。':'沿用揭示后的内容物。'}`,{parentId:p.id,state:label})
         s.variantId=variant.id
       }
-      if (before.state!==s.state || before.holderId!==s.holderId || before.quantity!==s.quantity) changes.push({id:p.id,from:before,to:{...s},reason:evidence?.quantity_reason || text})
+      if (before.state!==s.state || before.holderId!==s.holderId || before.quantity!==s.quantity) changes.push({id:p.id,from:before,to:{...s},reason:evidence?.quantity_reason || release?.action || received?.action || text})
     }
     const states=[...state.values()].map(s=>({...s,name:assets.get(s.variantId)?.name || s.name,visible:refs.has(s.id) && visibleCount.get(s.id)!==0,visibleQuantity:visibleCount.get(s.id) ?? null}))
     for (const id of clothed) states.push({id,name:assets.get(id).name,state:'穿鞋',visible:refs.has(id)})
@@ -307,6 +368,7 @@ export function planAssets(source={},clips=[],options={}) {
       return assets.get(state.get(id)?.variantId || id)
     })
     const people=chosen.filter(a=>a.kind==='character')
+    if(clip.sceneLine && !spatial.lock)spatial.people=unique([...people.map(a=>a.id),...(clip.modality==='t2v'?[clip.family?.id]:[])])
     const compose=(kind,componentIds,label)=>{
       const stateKey=JSON.stringify([kind,componentIds.slice().sort(),spatial.layout,spatial.doorState,text])
       if(!composites.has(stateKey)) composites.set(stateKey,derived(`${kind}:${clip.id}:${componentIds.length}`,label,kind,
@@ -318,7 +380,7 @@ export function planAssets(source={},clips=[],options={}) {
     const first=mode==='i2v' || (!options.modality && !noImages && isShoeShot && (!vendor || vendor.modes.includes('i2v')))
     let selected=chosen
     const framing=`${text} ${spatial.camera || ''}`
-    const groupVisible = /同框|并排|围坐|合影|全家|一家|众人|站位|三人|四人|五人/u.test(framing)
+    const groupVisible = /同框|并排|围坐|合影|全家|一家|众人|站位|三人|四人|五人/u.test(framing) || !!clip.family && refs.has(clip.family.id) && /相拥|拥抱/u.test(text)
     const close=/特写|单人近景|面部近景|局部|手部/u.test(framing) || clip.mode==='on_screen' || isShoeShot
     // A group reference list describes the whole director shot. Do not infer a
     // wide ensemble layout from a single actor's reaction or a prop insert.

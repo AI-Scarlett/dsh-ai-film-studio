@@ -1,13 +1,17 @@
+import {bindCamera} from '../storyboard/staging.mjs'
+import {voiceCues,hasShotMarker} from './voice-cues.mjs'
+import {readStyle} from '../storyboard/style-lock.mjs'
 // Read-only recovery from archived crew outputs. Never promotes or saves a role.
 import {ROLES} from '../crew/roles.mjs'
 import {unwrapDelivery} from '../crew/judgement.mjs'
 import {renderClip,nonSpeech} from './render.mjs'
+import {missingPropReferences,shotVisualState,foreignSlots} from '../crew/reference-coverage.mjs'
 import {actionFromCrew,soundForShot,masterBlocking} from './shot-master.mjs'
 import {planMarkdown} from './report.mjs'
 import {auditDelivery,parsePack} from './audit.mjs'
 import {contentHash} from '../production-spec.mjs'
 import {describeLock,safeLock} from './spatial-fields.mjs'
-import {opticsSlate,opticsErrors} from './optics.mjs'
+import {opticsSlate,opticsErrors,cameraAnchorError,lightSourceConflict} from './optics.mjs'
 import {spatialFindings} from '../crew/spatial.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {checkPromptLimit,promptLimitIssues} from '../storyboard/prompt-dialect.mjs'
@@ -161,6 +165,17 @@ function indexAuto(records,add,options) {
   return {group,roleData,execution,evidence}
 }
 
+// An inscription is a photographed detail, not bilingual prose. Only a
+// literal in the Chinese asset AND the source action can survive in English.
+function sceneInstructions(en,zh,source){
+  const quoted=(text,mark)=>[['“','”'],['「','」'],['〈','〉'],['《','》'],['"','"']].some(([l,r])=>text.includes(l+mark+r))
+  return en.replace(/[“"]([^”"\n]{1,48})[”"]/gu,(all,mark,offset)=>{
+    if(!/(?:text|characters|lettering|inscription|sign reads|notice reads|words)\s*[:：]?\s*$/iu.test(en.slice(0,offset)) ||
+      !quoted(zh,mark))return all
+    return list(source.events).some(e=>typeof e.text==='string' && /写着|字样|黑字|告示|标牌|招牌|牌匾|广告|文字|白纸/u.test(e.text) &&
+      quoted(e.text,mark))?'':all
+  })
+}
 function autoAssets(index,source,add) {
   const assets=new Map(),actors=index.group('03','characters','character_id')
   for(const [role,key,field,kind,spec,collection] of [['07','character_visual_assets','character_id','character','base_reference_sheet_spec','characters'],['08','scenes','scene_id','scene','image_prompts','scenes'],['09','props','prop_id','prop','reference_sheet_spec','props']]) {
@@ -168,7 +183,16 @@ function autoAssets(index,source,add) {
       const pair=v[spec] || {},owner=actors.get(id)?.[0]?.value,original=list(source[collection]).find(x=>x.id===id)
       const name=clean(owner?.name || v.scene_name || v.name || original?.name || id)
       const zh=safeText(pair.prompt_zh || pair.prompt || v.prompt_zh || v.prompt || (typeof pair==='string'?pair:'')),en=safeText(pair.prompt_en || pair.english_prompt || v.prompt_en)
-      const instructions=kind==='prop'?en.replace(/[“"]([^”"\n]{1,32})[”"]/gu,(all,mark)=>zh.includes(mark) && /lettering|print|label|inscription|characters/iu.test(en)?'':all):en
+      const instructions=kind==='prop'?en.replace(/[“"]([^”"\n]{1,32})[”"]/gu,(all,mark,offset)=>{
+        if(!zh.includes(mark))return all
+        // A quoted face value can be part of the photographed object.
+        // Require the identical, delimited amount in the Chinese description.
+        if(/\bdenomination(?: of)?\s*$/iu.test(en.slice(0,offset))){
+          return /^\d+(?:\.\d+)?[元角分]$/u.test(mark) &&
+            [...zh.matchAll(/[“"]([^”"\n]{1,32})[”"]/gu)].some(m=>m[1]===mark)?'':all
+        }
+        return /lettering|print|label|inscription|characters/iu.test(en)?'':all
+      }):kind==='scene'?sceneInstructions(en,zh,source):en
       if(!zh || !en || !/[a-z]/iu.test(instructions) || /\p{Script=Han}/u.test(instructions))add('',`${stamp} ${id} 双语资产不完整`,'asset_bilingual','error',role)
       if(assets.has(id)){add('',`${id} 跨资产重复登记`,'asset_duplicate','error',role);continue}
       const anchors=unique([safeText(pair.consistency_anchor_prompt),...list(v.anchors).map(safeText),safeText(v.visual_dna_locked?.hair),safeText(pair.base_attire)])
@@ -192,7 +216,9 @@ function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue){
   for(const [role,row] of [['05',cam],['11',v],...img.map(x=>['10',x]),...performances.map(x=>['06',x])]) {
     if(row.spatial_lock && !isDeepStrictEqual(lock,row.spatial_lock))issue(`${role} 与导演空间锁冲突`,'spatial_conflict',role)
   }
-  for(const msg of opticsErrors({...optics,spatial_lock:lock}))issue(msg,'optics','05')
+  const anchor=cameraAnchorError({spatial_lock:lock})
+  if(anchor)issue('spatial_lock.camera_anchor：'+anchor,'camera_anchor',dir.spatial_lock?'04':cam.spatial_lock?'05':'04')
+  for(const msg of opticsErrors(optics,{checkAnchor:false}))issue(msg,'optics','05')
   const lens={...optics,camera_motion:{...optics.camera_motion,primary:movement}}
   delete lens.spatial_lock
   const continuity=describeLock(lock,resolve)
@@ -201,16 +227,30 @@ function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue){
   return {...spatial,lock:{...lock,optics:lens},slate:opticsSlate(lens,lock),continuity:frame,layout:safeText(dir.blocking_summary)}
 }
 
-function validateFinal(c,text,source,options) {
+function translatedStyle(c,text){
+  return c.dialect?.lang==='en' && /\p{Script=Han}/u.test(c.toneStyle) ? readStyle(text) : c.toneStyle
+}
+
+export function validateFinal(c,text,source,options) {
   if(typeof text!=='string' || !text.trim() || text.length>24000 || /```|\0/u.test(text))return ['成文为空、超长或含嵌套代码块']
   const profile=capabilityFor(options.vendor)
   if(!profile || !c.dialect)return ['目标模型不可用']
   const check=lintPromptPackSegment({mode:c.modality,duration_sec:c.durationSec,compiled_prompt:text,reference_list:c.referenceList,prompt_dialect:c.dialect,prompt_measure:checkPromptLimit(text,profile,c.modality),tone_style:c.toneStyle})
   const errors=[...check.errors],visual=bodyText(text)
   if(c.audio.speechRoute==='native' && !text.includes(c.dialogue))errors.push('原声对白缺失或变更')
+  if(c.dialect.lang==='en'){
+    const before=c.originalPrompt||c.prompt
+    const fixed=/"[^"\n]*"|@（[^）]+）|Reference \d+|Off-screen voice of|On-screen dialogue with synchronized lips by|\d+(?:\.\d+)? characters per second|\d+(?:\.\d+)?mm|f\/\d+(?:\.\d+)?|\d+(?:\.\d+)?/gu
+    if(!isDeepStrictEqual(before.match(fixed),text.match(fixed)))errors.push('原声、参考顺序、摄影参数或时间数值被改动')
+    const window=before.match(/Complete the beat.*?then hold the final pose/u)?.[0]
+    if(window && !text.includes(window))errors.push('取用窗口或收势指令丢失')
+  }
   if(c.dialect.lang==='zh'){
     const o=c.shotMaster?.camera || c.spatial?.lock?.optics || {}
-    for(const field of [o.focal_length,o.aperture,o.camera_height,o.camera_angle,o.shot_size,o.focus_target,o.depth_of_field,o.camera_motion?.primary,o.camera_motion?.path,...list(o.framing_must_include),o.camera_anchor,o.camera_facing,o.color_temperature,o.light_source,o.composition,safeText(o.lighting)])if(typeof field==='string' && field && !visual.replace(/35\s*mm\s*胶片/giu,'胶片').includes(nonSpeech(field,c.dialogue)))errors.push('摄影参数或空间接点丢失：'+field)
+    // The model may separate key and fill with sentence punctuation. Keep
+    // every lighting instruction verbatim, without requiring the join token.
+    const lights=o.lighting && typeof o.lighting==='object'?Object.values(o.lighting).map(safeText):[safeText(o.lighting)]
+    for(const field of [o.focal_length,o.aperture,o.camera_height,o.camera_angle,o.shot_size,o.focus_target,o.depth_of_field,o.camera_motion?.primary,o.camera_motion?.path,...list(o.framing_must_include),o.camera_anchor,o.camera_facing,o.color_temperature,o.light_source,o.composition,...lights])if(typeof field==='string' && field && !visual.replace(/35\s*mm\s*胶片/giu,'胶片').includes(nonSpeech(field,c.dialogue)))errors.push('摄影参数或空间接点丢失：'+field)
     if(c.shotMaster)for(const phrase of masterBlocking(c.shotMaster,c).split('；'))if(phrase && !visual.includes(nonSpeech(phrase,c.dialogue)))errors.push('人物朝向或物理接点丢失：'+phrase)
     if(c.audio.speechRoute==='native')for(const s of [c.speaker,c.audio.timbre,c.audio.accent,c.audio.tone])if(s && !visual.includes(nonSpeech(s,c.dialogue)))errors.push(`发声设定丢失：${s}`)
   }
@@ -222,7 +262,7 @@ function validateFinal(c,text,source,options) {
     if(r.prompt_name && !visual.slice(offset).trimStart().replace(/^<Subject \d+>\s*/u,'').startsWith(r.prompt_name))errors.push(`素材身份与引用不符：${r.name}`)
   }
   const scoped={...source,events:[],targetSec:null,dialogues:c.dialogueIds.map(id=>({id,text:c.dialogue,speaker:c.speaker}))}
-  const review=auditDelivery(scoped,[{...c,prompt:text,eventIds:[],startSec:0,endSec:c.editSec ?? c.durationSec}],{vendor:options.vendor})
+  const review=auditDelivery(scoped,[{...c,prompt:text,toneStyle:translatedStyle(c,text),eventIds:[],startSec:0,endSec:c.editSec ?? c.durationSec}],{vendor:options.vendor})
   return unique([...errors,...review.issues.filter(i=>i.severity==='error').map(i=>i.message)])
 }
 
@@ -241,12 +281,13 @@ function checkReview(c,review,previous,allowUnreviewed,add){
   return failed?'rework':!linked || !compared.includes(id) || previous && !compared.includes(previous.id)?'unverified':'model_reviewed'
 }
 
-function autoPreview({records=[],source={},order,options={},notes=[],plannedClips=[],plannedAssets=[],musicTimeline=[],finalPrompts={}}) {
+function autoPreview({records=[],source={},order,options={},notes=[],plannedClips=[],plannedAssets=[],musicTimeline=[],finalPrompts={},deferMissing=false}) {
   const opts={vendor:'seedance25@vercel-gateway',modality:'ref_video',aspect_ratio:'16:9',referenceStyle:'manual',...options}
   const issues=list(notes).map(x=>object(x)?x:{severity:'warning',message:String(x)})
   const add=(clipId,message,code='missing_delivery',severity='error',responsible_agent='')=>issues.push({severity,code,clipId,message,responsible_agent})
   const index=indexAuto(records,add,opts), {assets,actors}=autoAssets(index,source,add)
   const visualPlan=new Map(list(plannedAssets).filter(a=>a?.id).map(a=>[a.id,a]))
+  const propRecords=[...index.group('09','props','prop_id').values()].flatMap(entries=>entries.map(e=>e.value))
   const owners=new Map()
   for(const [collection,role] of [['characters','07'],['scenes','08'],['props','09']]){
     for(const asset of list(source[collection]))if(asset?.id)owners.set(asset.id,role)
@@ -270,6 +311,9 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
   const clips=[],masters=new Map(),tracks=[]
   let totalSec=0
   const rowsFor=(role,id)=>(grouped[role].get(id)||[]).map(x=>x.value)
+  const writers=list(records).filter(r=>r?.role_id==='11')
+  const reviewedVideo=writers.length===1 && writers[0].auto_draft===true &&
+    writers[0].generation_status==='completed' && writers[0].stage_reviewed===true
   const directors=keys.map(id=>rowsFor('04',id)[0] || {shot_id:id})
   try {
     for(const f of spatialFindings('04',{shots:directors},directors))add(f.shot_id,f.message,f.code,'error','04')
@@ -284,13 +328,17 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       if(!rows.length && role!=='12')err(`缺少${role}交付，仅保留可恢复部分`,'missing_delivery',role)
     }
     const dir=rowsFor('04',id)[0]||{},cam=rowsFor('05',id)[0]||{},performances=rowsFor('06',id),images=rowsFor('10',id),v=rowsFor('11',id)[0]||{},review=rowsFor('12',id)[0]
+    const lighting=lightSourceConflict(dir,cam,assets.get(dir.scene_id)?.spatial_topology_locked)
+    if(lighting)err(lighting,'optics','05')
     const dur=Number(plannedClip.durationSec ?? dir.duration_sec ?? v.duration_sec)
     const durationSec=Number.isSafeInteger(dur)&&dur>0?dur:0
-    if(!durationSec || Number(dir.duration_sec)!==durationSec || Number(v.duration_sec)!==durationSec)err('计划、04及11的时长缺失或不一致','duration_mismatch','04')
+    const compareDirector=!deferMissing || evidence['04'].length
+    const compareVideo=!deferMissing || evidence['11'].length
+    if(!durationSec || compareDirector && Number(dir.duration_sec)!==durationSec || compareVideo && Number(v.duration_sec)!==durationSec)err('计划、04及11的时长缺失或不一致','duration_mismatch','04')
     const dialogueIds=list(plannedClip.dialogueIds),eventIds=list(plannedClip.eventIds),original=lines.get(dialogueIds[0])
     const dialogue=plannedClip.dialogue ?? line(v.dialogue), speaker=plannedClip.speaker || original?.speaker || resolve(v.dialogue_speaker || v.dialogue?.speaker)
     const mode=plannedClip.mode || original?.mode || (dialogue?'on_screen':'none')
-    if(dialogue!==line(v.dialogue) || dialogue!==line(dir.dialogue))err('04或11号台词与本片分配不一致，预览使用计划片段，须重审','dialogue_changed','11')
+    if(compareVideo && dialogue!==line(v.dialogue) || compareDirector && dialogue!==line(dir.dialogue))err('04或11号台词与本片分配不一致，预览使用计划片段，须重审','dialogue_changed',compareVideo && dialogue!==line(v.dialogue)?'11':'04')
     for(const [role,row] of [['04',dir],['11',v]]) {
       const actor=clean(row.dialogue_speaker || row.dialogue?.speaker)
       if(actor && actor!==original?.characterId && resolve(actor)!==speaker)err(`${role}说话人与原文不符`,'speaker_changed',role)
@@ -301,7 +349,19 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     if(modality!=='t2v' && (!slots.length || slots.includes('')))err('10号挂图为空或有空槽位','reference_gap','10')
     if(modality!=='t2v' && slots.length && !isDeepStrictEqual(slots,proposedRefs))err('11号引用与10号槽位不一致，预览保留10号顺序','reference_gap','11')
     const refIds=modality==='t2v'?[]:unique(slots)
+    if(plannedClip.family && modality!=='t2v' && evidence['10'].length &&
+      !refIds.some(r=>r===plannedClip.family.id || list(visualPlan.get(r)?.componentIds).includes(plannedClip.family.id))){
+      err('现场亲属互动缺少出镜资产 '+plannedClip.family.id,'reference_gap','10')
+    }
     if(modality!=='t2v' && refIds.length!==slots.filter(Boolean).length)err('10号挂图槽位重复，预览仅保留首次引用，须核对槽位序号','reference_duplicate','10')
+    const plannedView={shot_id:id,ai_mode:modality,refs:plannedClip.bindings,visual_specs:plannedClip.bindings,visual_state:plannedClip.visualState}
+    const prev=clips.at(-1)
+    const sameCut=prev?.cutPlan && prev.masterId===plannedClip.masterId && prev.cutPlan.part+1===plannedClip.cutPlan?.part
+    const foreign=foreignSlots(plannedView,dir,refIds)
+    if(foreign.length)err('10号槽位包含本镜未指定的素材 '+foreign.join('、'),'reference_gap','10')
+    const visualState=shotVisualState(plannedView,dir,propRecords,sameCut?prev.id:undefined)
+    const omitted=missingPropReferences({...plannedView,visual_state:visualState},propRecords,refIds)
+    if(omitted.length)err('10号槽位漏掉预排可见且有本镜道具记录的 '+omitted.join('、'),'reference_gap','10')
     const missing=new Set()
     const missingRef=assetId=>{
       if(missing.has(assetId))return
@@ -338,18 +398,30 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     const track=plannedClip.audio || {}
     const audio={...track,clipId:id,dialogue,speaker,mode:track.mode||mode,sourceMode:mode,speechRoute:track.speechRoute || (!dialogue?'none':['post','silent_for_dubbing'].includes(opts.audioMode)?'post':'native'),tone:usable(act?.vocal_direction) || track.tone || '',timbre:usable(voice.timbre) || track.timbre || '',rate:track.rate || usable(voice.speaking_rate),musicRoute:track.musicRoute||'post',sfxRoute:track.sfxRoute||'none',startSec:totalSec,endSec:totalSec+durationSec}
     if(!audio.sfx && opts.audioMode==='native_sync' && usable(dir.sfx)){audio.sfx=dir.sfx;audio.sfxRoute='native'}
-    Object.assign(audio,soundForShot(audio))
-    const seq=v.action_sequence || {},{beats,action}=actionFromCrew(dir,v,performances,plannedClip,resolve)
+    Object.assign(audio,soundForShot(audio,{previous:clips.at(-1)?.id,next:keys[clips.length+1]}))
+    Object.assign(audio,voiceCues(audio,source.events,eventIds))
+    if(audio.speechRoute==='native' && dialogue){
+      if(hasShotMarker(audio.timbre) && usable(voice.timbre))err('角色 voice_profile.timbre 含原镜编号，仅保留跨镜稳定音色，逐镜情绪由表演岗处理','sound_reference','03')
+      if(hasShotMarker(audio.tone) && usable(act?.vocal_direction))err('表演 vocal_direction 含镜号，保留本镜语调与气口，去除编号','sound_reference','06')
+    }
+    if(!track.sfx && audio.sfxRoute==='native' && /\bCLIP_\d+/u.test(audio.sfx)){
+      err('导演 sfx 含无法绑定的跨镜编号，请按实际声源改为自然语言，保留环境声与对白衔接','sound_reference','04')
+    }
+    const seq=v.action_sequence || {},{beats,action}=actionFromCrew(dir,v,performances,plannedClip,resolve,source.characters,{previous:prev?.id,next:keys[clips.length+1],reviewedVideo})
     if(!beats.length)err('11号缺动作过程，备稿只引用导演或计划资料','action_missing','11')
     if(v.duration_sec && [seq['起势'] || seq.start,seq['物理过程'] || seq.process,seq['落点'] || seq.end].some(t=>!safeText(t)))err('11号缺起势、过程或落点','action_incomplete','11')
     if(!action || /待确认|待核|待审/u.test(action))err('动作缺失或仍需确认','action_unresolved','11')
     const masterId=plannedClip.masterId || id
     const clip={id,masterId,sourceShotId:plannedClip.sourceShotId || '',eventIds,dialogueIds,dialogue,speaker,mode,action,audio,bindings,durationSec,startSec:totalSec,endSec:totalSec+durationSec,
-      title:plannedClip.title || safeText(dir.narrative_purpose || dir.action) || id,minSec:plannedClip.minSec,visualState:list(plannedClip.visualState),modality,vendor:opts.vendor,evidence,
+      ...(plannedClip.staging?{staging:bindCamera(plannedClip.staging,cam.camera_motion)}:{}),
+      ...(plannedClip.cutPlan?{cutPlan:plannedClip.cutPlan,camera:plannedClip.camera}:{}),
+      ...(plannedClip.family?{family:plannedClip.family}:{}),
+      title:plannedClip.title || safeText(dir.narrative_purpose || dir.action) || id,minSec:plannedClip.minSec,visualState,modality,vendor:opts.vendor,evidence,
       review:review || null,performances,images,sourceKind:beats.length?'crew':'plan_fallback',startState:dir.start_state || null,endState:dir.end_state || null}
     if(plannedClip.editSec!=null){
       const {editSec,startSec,endSec,clocks}=plannedClip
-      Object.assign(clip,{editSec,startSec,endSec,clocks})
+      Object.assign(clip,{editSec,startSec,endSec,clocks:plannedClip.staging?.cameraOption && clip.staging.camera.primary!=='static'?
+        {...clocks,cameraSec:clip.staging.camera.endSec}:clocks})
       Object.assign(audio,{startSec,endSec})
     }
     totalSec=clip.endSec
@@ -375,7 +447,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
         const candidate=finalPrompts[id]
         const problems=validateFinal(clip,candidate,source,opts)
         if(problems.length)err(`成文未采用，保留本地草稿：${problems.join('；')}`,'final_rejected','11')
-        else {clip.originalPrompt=clip.prompt;clip.prompt=candidate.trim();clip.finalApplied=true}
+        else {clip.originalPrompt=clip.prompt;clip.toneStyle=translatedStyle(clip,candidate);clip.prompt=candidate.trim();clip.finalApplied=true}
       }
       for(const problem of extra)if(!clip.finalApplied || !['format','translation_required'].includes(problem.code))issues.push(problem)
     }catch(error){

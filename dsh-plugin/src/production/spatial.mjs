@@ -1,4 +1,4 @@
-import {spatialContract,spatialFindings} from '../crew/spatial.mjs'
+import {spatialContract,spatialFindings,doorEvidence} from '../crew/spatial.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {ROLES} from '../crew/roles.mjs'
 import {roleBrief} from '../crew/judgement.mjs'
@@ -10,7 +10,7 @@ import {contentHash} from '../production-spec.mjs'
 const list=v=>Array.isArray(v)?v:[]
 const side={left:'左',right:'右',center:'中央',offscreen:'画外',single:'单',inside:'内',outside:'外',inward:'向内',outward:'向外',hold:'保持',push:'推',pull:'拉',closed:'闭合',ajar:'留缝',open:'敞开'}
 const cut={match:'同轴接动作',reframe:'同场换机位',reestablish:'重新建立空间'}
-const hinged=t=>!/(卷帘|滑门|移门|推拉门|旋转门|sliding door)/iu.test(t) && /敲.{0,5}门|门缝|门扇|门板|门闩|开门|关门|推门|拉门|门.{0,4}(?:打开|开启)|(?:opens?|closes?|knocks?).{0,12}(?:door|gate)/iu.test(t.replace(/车门(?:自动)?(?:打开|关闭|开启)/gu,''))
+const hinged=t=>!/(卷帘|滑门|移门|推拉门|旋转门|sliding door)/iu.test(t) && /敲.{0,5}门|门缝|门扇|门板|门闩|开门|关门|推门|拉门|门.{0,4}(?:打开|开启)|(?:opens?|closes?|knocks?).{0,12}(?:door|gate)/iu.test(doorEvidence(t).replace(/车门(?:自动)?(?:打开|关闭|开启)/gu,''))
 function shot(c,lock=c.spatial.lock){return {shot_id:c.id,scene_id:c.spatial.sceneId,character_ids:c.spatial.people,action:c.action,spatial_lock:lock}}
 function inspect(clips,idx,lock,source){
   const c=clips[idx],s=c.spatial
@@ -49,7 +49,7 @@ export function planSpatial(source,clips,edits={},approved=new Map()) {
   const axes=new Map()
   for (const [i,c] of clips.entries()) {
     const raw=source.shots.find(s=>s.id===c.sourceShotId),edit=edits[c.id] || {},prev=clips[i-1]?.spatial
-    const scene=source.scenes.find(s=>c.refs.includes(s.id))
+    const scene=source.scenes.find(s=>s.id===c.locationId) || source.scenes.find(s=>c.refs.includes(s.id))
     const sceneId=scene?.id || (raw?.act===clips[i-1]?.act?prev?.sceneId:'') || ''
     const people=source.characters.filter(a=>c.refs.includes(a.id)).map(a=>a.id)
     const camera=c.camera || ''
@@ -147,3 +147,45 @@ export function executionOf(result){
     return local(role.id,role.name,calls.length || count?'partial':'not_run',calls.length?`分镜会审返回 ${done}/${calls.length}；仅提案，非正式交付`:count?`单片成文复审 ${count}/${clips.length}，非正式交付`:'本轮未执行该剧组岗位；本地规则不计为调用')
   })]
 }
+
+// Preflight requests are assignments, never evidence that the work is done.
+export function spatialTasks(plan){
+  const tasks=new Map()
+  const codes=new Set(['spatial_unresolved','spatial_pending','camera_incomplete'])
+  const clips=new Map(plan.clips.map((c,i)=>[c.id,{c,previous:plan.clips[i-1]?.id}]))
+  for(const issue of plan.issues||[]){
+    if(!codes.has(issue.code) || !clips.has(issue.clipId))continue
+    const {c,previous}=clips.get(issue.clipId)
+    if(c.spatial?.origin==='approved' || c.spatial?.origin==='confirmed')continue
+    const door=c.spatial?.hinged===true
+    const task=tasks.get(c.id)||{previous,owners:door?['04','05','08']:['04','05'],door,checks:[]}
+    if(!task.checks.includes(issue.message))task.checks.push(issue.message)
+    tasks.set(c.id,task)
+  }
+  return tasks
+}
+
+export function spatialReceipts(shots,outputs,ready,problems={},issues=[]){
+  const directors=new Map(list(outputs['04']?.data?.shots).map(s=>[s.shot_id,s]))
+  const cameras=new Map(list(outputs['05']?.data?.shot_camera_specs).map(s=>[s.shot_id,s]))
+  const scenes=new Map(list(outputs['08']?.data?.scenes).map(s=>[s.scene_id,s]))
+  return shots.filter(s=>s.spatial_task).map(shot=>{
+    const id=shot.shot_id,task=shot.spatial_task
+    const defects=task.owners.flatMap(owner=>(problems[owner]||[]).filter(i=>i.shot_id===id))
+    for(const issue of issues){
+      if(issue.severity==='error' && issue.clipId===id && task.owners.includes(issue.responsible_agent))defects.push(issue)
+    }
+    const lock=directors.get(id)?.spatial_lock
+    if(ready.has('04') && !safeLock(lock))defects.push({message:'缺少可核验的导演空间锁'})
+    if(ready.has('05'))for(const message of opticsErrors(cameras.get(id),{checkAnchor:false}))defects.push({message})
+    if(task.door && ready.has('08') && lock?.door){
+      const topology=scenes.get(shot.scene_id)?.spatial_topology_locked
+      if(!list(topology?.doors).some(d=>['id','active_leaf','hinge_side','swing'].every(k=>d?.[k]===lock.door[k])))defects.push({message:'门扇与场景拓扑缺失或冲突'})
+    }
+    const pending=task.owners.filter(owner=>!ready.has(owner) || outputs[owner]?.generation_status!=='completed' || outputs[owner]?.stage_reviewed!==true)
+    return {id,task,pending,defects:distinctMessages(defects),
+      status:defects.length?'conflict':pending.length?'pending':'checked',
+      versions:Object.fromEntries(task.owners.filter(k=>ready.has(k)).map(k=>[k,outputs[k]?.version]))}
+  })
+}
+const distinctMessages=rows=>[...new Set(rows.map(i=>i.message))]

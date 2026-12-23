@@ -1,4 +1,5 @@
 import {roleBrief} from '../crew/judgement.mjs'
+import {groupName} from '../production/oii-evidence.mjs'
 import {visualIssues} from './visual-world.mjs'
 import {lockShots} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
@@ -41,6 +42,7 @@ import {
  */
 import { deriveReferenceRole } from "./reference-policy.mjs"
 export { deriveReferenceRole, inspectReferenceAsset } from "./reference-policy.mjs"
+import { countActions } from "./staging.mjs"
 import { slotRules, actionLimit as durationActionLimit } from "./intent-rules.mjs"
 import { REQUIRED_DELIVERY_SHOT_FIELDS, validateShotForDelivery } from "./validate-shot.mjs"
 
@@ -535,7 +537,7 @@ ${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 每个角色必须
 ${learnedBlock(learned)}
 
 ━━━━ 资产设定铁律 ━━━━
-1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，固定服装和发型、明确年龄体型，不带剧情道具，views 只写 ["front","side","back"]，至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。
+1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，固定服装和发型、明确年龄体型，不带剧情道具，views 只写 ["front","side","back"]，至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。仅未具名的多人背景群演，原稿未指定年龄时在中文 prompt 明示多人、年龄未指定，prompt_en 同义，不补造年龄分布。
 ${environmentSheetRules(axes.aspect.id)}
 4. 每个角色/场景/道具的关键特征词必须固定，供跨镜头复用；同一实体在不同批次里锚点不能漂移。
 5. 已锁定资产不要重复生成；拆解已识别的实体必须逐一输出，名称一致。
@@ -551,13 +553,14 @@ ${environmentSheetRules(axes.aspect.id)}
 }
 
 /** Asset stage prompt: script slice to visual asset setting prompts. */
-export function buildAssetPrompt({ rules, meta, learned, scene, existing, known, crewBrief = '', languageBrief = '' }) {
+export function buildAssetPrompt({ rules, meta, learned, scene, existing, known, crewBrief = '', languageBrief = '', scoped = false }) {
   const axes = resolveAxes(rules, meta)
   const worldBrief = formatWorldDefaultsBrief(axes.worldDefaults)
   const knownSection = known == null
     ? ''
     : `
 【剧本拆解已识别的实体（必须逐一输出，名称保持一致）】
+${scoped?'本批只交付下表中的资产，其余类别返回空数组。其他资产仅用于核实上下文，不得重复生成。':''}
 ${knownEntitiesBlock(normalizeKnownAssets(known), axes.worldDefaults)}
 
 以上实体必须逐一出现在输出 JSON 的对应数组里，name 与上表完全一致，不得改名、不得遗漏；已锁定资产不要重复输出。中文 prompt、英文 prompt_en 同步覆盖关键视觉特征。
@@ -1057,7 +1060,13 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
     const sheet = assetSheet('character', {...raw,...profile,world_defaults:worldDefaults})
     const promptIssues = validateAssetPrompt({prompt:promptZh, prompt_en:promptEn}, 'character')
     if (missingAnchors) promptIssues.push('缺少三个独立角色锚点')
-    if (!/岁|年幼|幼童|少年|青年|中年|老人|老年|儿童|女孩|男孩/u.test(promptZh)) promptIssues.push('人物缺年龄感')
+    const age=/\d+\s*岁|[一二三四五六七八九十百两几多]+岁|年幼|幼童|少年|青年|中年|老人|老年|儿童|女孩|男孩/u
+    const group=groupName(name.replace(/(路人|行人|群演)群$/u,'$1')) &&
+      /多人|人群|一群|一众|几名|数名|群体|人物组|群像|群众|群$/u.test(name) &&
+      /多人|人群|一群|一众|几名|数名|群体|人物组|群像/u.test(name+' '+promptZh) &&
+      !/单人|单独一人|一名路人|一位路人/u.test(promptZh) &&
+      !age.test(knownChar?.description||'') && !knownChar?.age && !raw.age
+    if (!age.test(promptZh) && !group) promptIssues.push('人物缺年龄感')
     if (!/发|眼|眉|鼻|脸|颧|胡|肤|瞳|头/u.test(promptZh) || !/衣|服|袍|裙|衫|背心|外套|夹克|裤|西装|大褂|披风|装束/u.test(promptZh)) promptIssues.push('人物缺面部或服饰特征')
     if (!hasAnatomy) promptIssues.push('prompt_en missing ethnicity/anatomy anchors')
     if (!hasAttire) promptIssues.push('prompt_en missing cultural attire anchor')
@@ -1072,6 +1081,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       cultural_style: profile.cultural_style,
       anchors,
       missing_anchors: missingAnchors,
+      ...(group && !age.test(promptZh)?{age_status:'unspecified_group'}:{}),
       prompt_quality: { valid: promptIssues.length === 0, word_count: englishWordCount, issues: promptIssues, deliverable: false },
       ...sheet.fields,
       prompt: promptIssues.length ? "" : sheet.apply(promptZh),
@@ -1205,10 +1215,11 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     if (!Array.isArray(raw?.subjects) || !raw.subjects.length) irMissing.push('subjects')
     const subjects = Array.isArray(raw?.subjects) ? raw.subjects : []
     if (subjects.some((subject) => !Number.isInteger(subject?.count) || subject.count < 1)) irMissing.push('subjects[].count')
-    const actionLimit = durationActionLimit(duration)
-    if (actions.length > actionLimit) {
+    const actionLimit = Math.min(axes.budget.maxActions,durationActionLimit(Math.min(raw?.edit_sec??duration,duration)))
+    const coreActions=countActions({action,actions})
+    if (coreActions > actionLimit) {
       irMissing.push(`actions>${actionLimit}`)
-      notices.push(`第${shotOffset + index + 1}镜写了 ${actions.length} 个动作，当前时长档最多 ${actionLimit} 个；须拆镜`)
+      notices.push(`第${shotOffset + index + 1}镜写了 ${coreActions} 个动作，当前时长档最多 ${actionLimit} 个；须拆镜`)
     }
     const shotId = shotOffset + index + 1
     if (timing.over_budget) {
@@ -1338,6 +1349,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       source_artifact_ids: Array.isArray(raw?.source_artifact_ids) ? raw.source_artifact_ids.map(String) : [],
       time_range: special ? "" : `${stamp(cursor)} - ${stamp(cursor + duration)}`,
       duration_sec: duration,
+      ...(raw?.edit_sec!=null?{edit_sec:raw.edit_sec}:{}),
       connect_prev: Boolean(raw?.connect_prev),
       ref_mapping: refMapping,
       refs,
@@ -1586,7 +1598,7 @@ function decodeStamp(value) {
 export function splitScenes(script, target = 1600) {
   const text = String(script ?? '').replace(/\r\n/g, '\n').trim()
   if (!text) return []
-  const header = /^\s*(?:第\s*[0-9一二三四五六七八九十百零]+\s*[场幕集]|[【\[]\s*(?:场景|场次|SCENE)\s*[0-9一二三四五六七八九十]*\s*[】\]]|(?:INT|EXT)\.|场景\s*[0-9一二三四五六七八九十]+)/i
+  const header = /^\s*(?:#{1,6}\s*)?(?:第\s*[0-9一二三四五六七八九十百零]+\s*[场幕集]|[【\[]\s*(?:场景|场次|SCENE)\s*[0-9一二三四五六七八九十]*\s*[】\]]|(?:INT|EXT)\.|场景\s*[0-9一二三四五六七八九十]+)/i
   const lines = text.split('\n')
   const hasHeaders = lines.some((line) => header.test(line))
 
@@ -1601,8 +1613,8 @@ export function splitScenes(script, target = 1600) {
     }
     for (const line of lines) {
       if (header.test(line)) {
-        flush()
-        title = line.trim().replace(/^[【\[]|[】\]]$/g, '').slice(0, 40) || '未命名场次'
+        if(title!=='开场' || !/^\s*#/u.test(line))flush()
+        title = line.trim().replace(/^#{1,6}\s*|^[【\[]|[】\]]$/g, '').slice(0, 40) || '未命名场次'
         buffer.push(line)
       } else {
         buffer.push(line)

@@ -18,7 +18,7 @@ test('two-shot independent draft: read first, preserve prose and reuse confirmed
 
 async function runFixture(quick){
   const requests=[]
-  const story={title:'归船',body:'守塔人岑岚每天守着铜铃。雾散了，她在海面上看到了熟悉的白帆。她举起铃铛。船回来了。',ending:'船回来了。'}
+  const story={title:'归船',character_bios:[{name:'岑岚',tier:'A',portrait:'短发',background:'守灯塔',inner:'担心船不归',relationships:'牵挂船员',choice:'守候归船',behavior:'以铜铃报平安',evidence:'她举起铃铛'}],body:'守塔人岑岚每天守着铜铃。雾散了，她在海面上看到了熟悉的白帆。她举起铃铛。船回来了。',ending:'船回来了。'}
   const script='项目信息：归船\n故事梗概：岑岚守灯塔。\n人物设定：岑岚，守塔人。\n故事大纲：岑岚见归船。\n第一场\n【状态锁】时间：早上；地点：灯塔值班室；天气：晴；服装：岑岚=蓝外套；手持物：岑岚=铜铃\n场景描述：灯塔值班室。\n动作：岑岚举起铜铃。\n岑岚：船回来了。'
   if(quick)story.body='清晨她以为渔船再也回不来了。'+story.body
   story.asset_bible=profileFixture()
@@ -30,7 +30,7 @@ async function runFixture(quick){
   Object.assign(props[0],{name:'铜铃',size:'8×5cm',material:'黄铜',shape:'圆口',position:'岑岚右手'})
   Object.assign(props[0].en,{name:'Bell',material:'brass',shape:'round rim',position:'Cen Lan right hand'})
   story.asset_bible.timeline=[{id:'T01',date:'1998-05-01',scene:'灯塔值班室',characters:['岑岚'],props:['铜铃'],changes:[]}]
-  const bridge={current,stageReview:true,complete:async({prompt})=>{assert.ok(prompt.includes(story.body));assert.match(prompt,/168cm/);return script.replace('第一场','第一场\n【时间点】T01｜1998-05-01｜春季｜灯塔值班室')},completeJson:async({label})=>{
+  const bridge={current,stageReview:true,complete:async({prompt})=>{assert.ok(prompt.includes(story.body));assert.match(prompt,/以铜铃报平安/);assert.match(prompt,/168cm/);return script.replace('第一场','第一场\n【时间点】T01｜1998-05-01｜春季｜灯塔值班室')},completeJson:async({label})=>{
     if(label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
     if(label.startsWith('故事首稿')) return {...story,asset_bible:undefined,events:['举起铜铃','船回来了']}
     if(label.startsWith('故事档案')) return {asset_bible:story.asset_bible}
@@ -62,6 +62,7 @@ async function runFixture(quick){
       assert.equal(requests.length,2)
       data=await prepareMaterials({bridge,request:{stage,input:first,meta,preserve_story:true}})
       assert.equal(data.body,first.body)
+      assert.equal(data.bio_version,first.bio_version)
     }else data=await run(bridge,stage,typeof data==='string'?data:JSON.stringify(data))
     if(stage==='assets') {assert.equal(data.assets.props[0].id,'PROP_01');assert.equal(data.asset_source,'confirmed_bible')}
     assert.ok(data.markdown,stage)

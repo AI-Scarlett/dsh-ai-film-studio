@@ -86,3 +86,15 @@ test('production and preproduction share the reviewed body across Markdown/JSON/
     assert.ok(gate.hard_failures.some(row=>row.includes('最终正文与审核版本不一致')))
   } finally {await removeTempDir(root,{recursive:true,force:true})}
 })
+
+test('full-length range and inline motion cues retain strict bounds and ordering',()=>{
+ const check=body=>lintPromptPackSegment({compiled_prompt:'0-4s 镜头跟移，'+body+'。影调风格：自然。',duration_sec:4,prompt_dialect:{timeline_required:true}}).ok
+ assert.ok(check('0至1.2秒起身，1.2至4秒走出'))
+ for(const bad of ['0至5秒起身','0至3秒走，2至4秒停','2至1秒低头','0-4s 重新计时'])assert.equal(check(bad),false,bad)
+})
+
+test('framing hold durations are not asset numbers and do not mask nearby slots',()=>{
+  const check=s=>lintPromptPackSegment({compiled_prompt:'0-4s 保持原构图0.35秒'+s+'。影调风格：自然。',duration_sec:4,prompt_dialect:{timeline_required:true}}).ok
+  assert.equal(check(''),true)
+  for(const v of ['，参照图1','，图0.2秒','，构图3','，@Image1','，<Picture 1>','，@（自造槽位）'])assert.equal(check(v),false,v)
+})

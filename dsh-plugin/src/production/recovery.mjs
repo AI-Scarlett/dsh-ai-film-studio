@@ -25,12 +25,31 @@ const refused = new Set(['LLM_RATE_LIMITED','RATE_LIMITED','TOO_MANY_REQUESTS','
 const preconnect = new Set(['EAI_AGAIN','ECONNREFUSED','ENETUNREACH','EHOSTUNREACH','UND_ERR_CONNECT_TIMEOUT'])
 const ambiguous = new Set(['LLM_CALL_FAILED','LLM_FAILED','LLM_TIMEOUT','LLM_IDLE_TIMEOUT','ECONNRESET','ETIMEDOUT','EPIPE','UND_ERR_SOCKET','NETWORK_ERROR','FETCH_FAILED','BAD_GATEWAY','GATEWAY_TIMEOUT'])
 const telemetryCode=code=>refused.has(code)||preconnect.has(code)||ambiguous.has(code)||code==='OK'||code==='CIRCUIT_OPEN' ? code : 'CALL_FAILED'
-const possibleWork=r=>r.retryable===false || r.safeToRetry===false || r.safe_to_retry===false ||
+// Transport request ids and local trace ids do not identify paid jobs.
+const providerTasks=new WeakMap()
+export function bindTask(error,failure){
+  const value=[failure,failure?.details,failure?.cause,failure?.response,failure?.cause?.response].map(taskId).find(Boolean)
+  if(value)providerTasks.set(error,value)
+  return error
+}
+const taskId=r=>providerTasks.get(r)||r?.prediction_id || r?.task_id || r?.predictionId || r?.taskId
+export const possibleWork=r=>!!taskId(r) || r.retryable===false || r.safeToRetry===false || r.safe_to_retry===false ||
   r.accepted===true || r.requestAccepted || r.partial || r.partial_output || r.partialOutput ||
-  r.rawOutput || r.generated || r.output || r.outputText || r.text || r.raw || r.output_chars>0 || r.outputChars>0 ||
+  r.rawOutput || r.generated || r.output || r.outputText || typeof r.text==='string' && r.text || r.raw || r.output_chars>0 || r.outputChars>0 ||
   r.billed || r.charged || r.mayHaveBilled || r.billing_uncertain || r.billingUnknown || r.maybeCharged ||
   r.billingRisk || r.billing_risk || r.observed_cost_usd>0 || r.cost_usd>0 || r.tokens_used>0 || r.observed_tokens>0 || r.output_tokens>0 ||
-  r.usage?.totalTokens>0 || r.usage?.total_tokens>0 || r.usage?.output_tokens>0 || r.usage?.outputTokens>0
+  r.usage?.cost_usd>0 || r.usage?.costUsd>0 || r.usage?.totalTokens>0 || r.usage?.total_tokens>0 || r.usage?.output_tokens>0 || r.usage?.outputTokens>0
+
+// An explicit input-size rejection permits a smaller request, never a blind
+// replay. Check provider metadata and metering before the batcher sees it.
+export function contextRejected(error,metric){
+  if(error?.recoveryStop || error?.name==='AbortError')return false
+  const rows=[error,error?.details,error?.cause,error?.response,metric].filter(Boolean)
+  const codes=rows.flatMap(r=>[r.code,r.provider_code,r.error_code]).filter(Boolean).map(cleanCode)
+  const statuses=rows.flatMap(r=>[r.status,r.statusCode,r.status_code,r.http_status]).map(Number).filter(n=>n>=400)
+  if(rows.some(possibleWork) || codes.some(c=>terminal.test(c)) || statuses.some(n=>![400,413,422].includes(n)))return false
+  return statuses.includes(413) || codes.some(c=>['CONTEXT_LENGTH_EXCEEDED','LLM_CONTEXT_LENGTH','LLM_CONTEXT_LIMIT'].includes(c))
+}
 
 export function recoveryClass(error, metric) {
   const rows=[error,error?.details,error?.cause,error?.response,metric].filter(Boolean)
@@ -48,11 +67,44 @@ export function recoveryClass(error, metric) {
   return 'other'
 }
 
-function stop(error){
+export function taskPending(){
+  return Object.assign(new Error('提供方已返回任务编号，尚未查明原任务结果，已保留断点并停止重复提交'),{code:'PROVIDER_TASK_PENDING',recoveryStop:true})
+}
+export function rememberTask(state,error,metric,request){
+  const value=[error,error?.details,error?.response,error?.cause,metric].map(taskId).find(Boolean)
+  if(!value)return false
+  const id=(typeof value==='string'||Number.isSafeInteger(value)) && /^[\w.:-]{1,180}$/u.test(String(value))?String(value):null
+  ;(state.pendingTasks??={})[request.inputHash]={...request,id,since:new Date().toISOString()}
+  return true
+}
+// A host may supply a read-only lookup returning the original bridge result.
+// No polling by generation, no new task on timeouts, unknowns or billed failures.
+export async function recoverTasks(state,bridge,signal,persist){
+  for(const task of Object.values(state.pendingTasks||{})){
+    signal?.throwIfAborted()
+    if(!task.id || typeof bridge.lookupTask!=='function')throw taskPending()
+    let answer
+    try{answer=await bridge.lookupTask({id:task.id,selection:state.selection,method:task.method,signal})}
+    catch{signal?.throwIfAborted();throw taskPending()}
+    if(answer?.id!==task.id)throw taskPending()
+    const ok=answer.status==='succeeded' && (task.method==='complete'?typeof answer.result==='string':
+      answer.result && typeof answer.result==='object')
+    if(ok)(state.recoveredTasks??={})[task.inputHash]={result:answer.result,stage:task.stage,label:task.label}
+    else if(answer.status!=='failed'||answer.safeToRetry!==true||answer.billed!==false || possibleWork(answer))throw taskPending()
+    delete state.pendingTasks[task.inputHash]
+    state.trace.push({kind:'task_lookup',stage:task.stage,inputHash:task.inputHash,status:answer.status,at:new Date().toISOString()})
+    persist()
+  }
+}
+
+function stop(error,reason){
   // Preserve the original code, class, cause, and object. The outer batcher
   // must not turn a transport retry into another split/repost cycle.
   if(error && typeof error==='object' && Object.isExtensible(error)){
-    try { Object.defineProperty(error,'recoveryStop',{value:true,configurable:true}) } catch { /* immutable provider errors */ }
+    try {
+      Object.defineProperty(error,'recoveryStop',{value:true,configurable:true})
+      Object.defineProperty(error,'recoveryReason',{value:reason,configurable:true})
+    } catch { /* immutable provider errors */ }
   }
   return error
 }
@@ -126,11 +178,12 @@ export async function withRecovery(fn, options={}) {
         if(signal?.aborted)throw stop(error)
         let metric
         try {metric=getUsage?.(attempt)}catch {throw stop(error)}
+        if(options.allowContextSplit && contextRejected(error,metric))throw error
         const reason=recoveryClass(error,metric),code=cleanCode(error?.code)
         if(reason==='other')throw error // validation/format handling belongs to the caller
         if(reason!=='transient'){
           await notify('stop',attempt,code)
-          throw stop(error)
+          throw stop(error,reason)
         }
         previous=error
         state.lastCode=telemetryCode(code)
@@ -143,7 +196,7 @@ export async function withRecovery(fn, options={}) {
         }
         if(probe || attempt===attempts || after>limit){
           await notify('stop',attempt,code)
-          throw stop(error)
+          throw stop(error,reason)
         }
         if(!state.openUntil){
           const ms=Math.max(after,backoff)

@@ -1,3 +1,4 @@
+import {possibleWork,bindTask} from './production/recovery.mjs'
 import { AsyncLocalStorage } from "node:async_hooks"
 
 // A UTF-8 byte count is a conservative upper bound for token counts in
@@ -69,6 +70,17 @@ function providerTextFailure(text) {
   if (!/antigravity|no longer supported|download and install the latest|version.*(not supported|outdated)|insufficient balance|余额不足|invalid api key|unauthorized|rate limit|too many requests|model.*(not found|not available|unavailable|does not exist)|no such model|context length|content policy|safety|blocked by/i.test(value)) {
     return null
   }
+  // A Gate 0 rule such as AI_SAFETY_VIOLATION can appear in a short
+  // successful JSON response. Only inspect the error in a provider envelope.
+  // Keep plain-text notices and actual stream failures actionable.
+  const payload=stripThinkingTags(value).replace(/^```(?:json)?\s*|\s*```$/gi,'').trim()
+  if (/^[{[]/.test(payload)) {
+    try {
+      const parsed=JSON.parse(payload)
+      if (parsed.error) return classifyProviderFailure(typeof parsed.error==='string'?{message:parsed.error}:parsed.error)
+      if (!parsed.message || Object.keys(parsed).some(k=>!['message','code','status','type'].includes(k))) return null
+    } catch { /* classify notices with a non-JSON payload below */ }
+  }
   return classifyProviderFailure({ message: value })
 }
 
@@ -76,26 +88,42 @@ function providerTextFailure(text) {
 // generated text or reasoning through the recovery state or an error card.
 function recoveryEvidence(failure) {
   const result={}
-  const status=Number(failure?.status ?? failure?.statusCode ?? failure?.response?.status)
-  if(Number.isInteger(status) && status>=400 && status<=599)result.status=status
-  const code=String(failure?.code ?? failure?.cause?.code ?? '').toUpperCase()
-  if(/^(?:EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|SERVICE_UNAVAILABLE|TEMPORARILY_UNAVAILABLE|OVERLOADED_ERROR|PROVIDER_OVERLOADED)$/u.test(code))result.provider_code=code
-  const after=Number(failure?.retryAfterMs ?? failure?.retry_after_ms)
-  if(Number.isSafeInteger(after) && after>0)result.retry_after_ms=after
-  // Retry-After on an HTTP response is in seconds or an absolute HTTP date.
-  // Retain only the delay, not the response headers themselves.
-  try {
-    const headers=failure?.response?.headers ?? failure?.headers
-    const retry=headers?.get?.('retry-after') ?? headers?.['retry-after'] ?? headers?.['Retry-After']
-    if(retry!=null){
-      const ms=/^\d+$/u.test(String(retry))?Number(retry)*1000:Date.parse(String(retry))-Date.now()
-      if(Number.isSafeInteger(ms) && ms>0)result.retry_after_ms=Math.max(result.retry_after_ms||0,ms)
+  const rows=[failure,failure?.details,failure?.cause,failure?.response,failure?.cause?.response].filter(Boolean)
+  for(const row of rows){
+    const status=Number(row.status ?? row.statusCode ?? row.status_code)
+    if(Number.isInteger(status) && status>=400 && status<=599){
+      if(result.status && result.status!==status)result.retryable=false
+      result.status??=status
     }
-  }catch { /* malformed transport metadata must not replace the provider error */ }
-  if(failure?.dispatched===false || failure?.not_dispatched===true)result.not_dispatched=true
-  const risk=failure?.details || {}
-  if([failure,risk].some(f=>f?.retryable===false || f?.accepted===true || f?.billed || f?.charged || f?.billing_uncertain || f?.partial || f?.partialOutput || f?.output_chars>0 || f?.usage?.total_tokens>0 || f?.usage?.totalTokens>0 || f?.usage?.cost_usd>0))result.retryable=false
+    const code=String(row.code || '').toUpperCase()
+    if(/^(?:EAI_AGAIN|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|SERVICE_UNAVAILABLE|TEMPORARILY_UNAVAILABLE|OVERLOADED_ERROR|PROVIDER_OVERLOADED)$/u.test(code))result.provider_code=code
+    const after=Number(row.retryAfterMs ?? row.retry_after_ms)
+    if(Number.isSafeInteger(after) && after>0)result.retry_after_ms=Math.max(after,result.retry_after_ms||0)
+    // Retry-After is in seconds or an HTTP date. Retain only the delay.
+    try {
+      const headers=row.headers
+      const retry=headers?.get?.('retry-after') ?? headers?.['retry-after'] ?? headers?.['Retry-After'] ?? row.retryAfter ?? row.retry_after
+      if(retry!=null){
+        const ms=/^\d+(?:\.\d+)?$/u.test(String(retry))?Math.ceil(Number(retry)*1000):Date.parse(String(retry))-Date.now()
+        if(Number.isSafeInteger(ms) && ms>0)result.retry_after_ms=Math.max(result.retry_after_ms||0,ms)
+      }
+    }catch { /* malformed transport metadata must not replace the error */ }
+    if(row.dispatched===false || row.not_dispatched===true)result.not_dispatched=true
+    if(row.accepted===false || row.safeToRetry===true || row.safe_to_retry===true)result.safe_to_retry=true
+    if(possibleWork(row))result.retryable=false
+  }
+  if(result.retryable===false)delete result.safe_to_retry
   return Object.keys(result).length ? result : undefined
+}
+
+// Never serialize unfinished output in error.details, task receipts or logs.
+// Only an explicit transport interruption can offer text for a fresh,
+// independently metered reconstruction. No retry of an uncertain request.
+const interrupted=new WeakMap()
+export function takeInterruptedJson(error){
+  const text=interrupted.get(error)
+  interrupted.delete(error)
+  return text
 }
 
 /** Error raised for one failed model call, carrying a stable machine code. */
@@ -659,7 +687,12 @@ export class LlmBridge {
           if (text || (chunk.type==='reasoning-delta' && (chunk.text || chunk.delta)) || chunk.type==='tool-call') generated=true
           const usage = chunk.usage || chunk.totalUsage || chunk.response?.usage
           const totalTokens = Number(usage?.totalTokens ?? usage?.total_tokens ?? usage?.totalTokenCount ?? NaN)
-          if (Number.isFinite(totalTokens) && totalTokens >= 0) providerUsage = { totalTokens, tokenizerId: String(usage?.tokenizer || usage?.provider || route.provider) }
+          if (Number.isFinite(totalTokens) && totalTokens >= 0) {
+            const input=usage.inputTokens ?? usage.input_tokens ?? usage.prompt_tokens ?? usage.promptTokenCount
+            const output=usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens ?? usage.candidatesTokenCount
+            providerUsage={...(providerUsage?.totalTokens===totalTokens?providerUsage:{}),totalTokens, tokenizerId: String(usage?.tokenizer || usage?.provider || route.provider),
+              ...(Number.isSafeInteger(input)&&input>=0?{input}:{}),...(Number.isSafeInteger(output)&&output>=0?{output}:{})}
+          }
           const cost=usage?.cost_usd ?? usage?.costUsd
           if(Number.isFinite(cost) && cost>=0) observedCost=cost
           if (chunk.type === "finish") {
@@ -673,11 +706,16 @@ export class LlmBridge {
           throw new LlmBridgeError(`${request.label ?? "生成"} 已取消`, "LLM_ABORTED")
         }
         const friendly = classifyProviderFailure(error)
-        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code,recoveryEvidence(error))
+        const reported=new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`,friendly.code,recoveryEvidence(error))
+        if(request.json && friendly.code==='LLM_CALL_FAILED' && text.trim().startsWith('{') &&
+           text.length<=32000 && !error?.status && !error?.statusCode &&
+           /stream (?:disconnected before completion|closed before response\.completed|ended without finish)|premature close|UND_ERR_SOCKET/iu.test(String(error?.message||'')+' '+String(error?.code||'')))
+          interrupted.set(reported,text)
+        throw bindTask(reported,error)
       }
       if (failure) {
         const friendly = classifyProviderFailure(failure)
-        throw new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code,recoveryEvidence(failure))
+        throw bindTask(new LlmBridgeError(`${request.label ?? "生成"} 失败：${friendly.message}`, friendly.code,recoveryEvidence(failure)),failure)
       }
       if (!text.trim()) throw new LlmBridgeError(`${request.label ?? "生成"} 没有返回文本`, "LLM_EMPTY")
       const plainFailure = providerTextFailure(text)
@@ -725,6 +763,10 @@ export class LlmBridge {
           shot_id: String(request.shot_id || context.shot_id || ''),
           input_chars: inputChars,
           output_chars: text.length,
+          ...(providerUsage?.input!=null?{observed_input_tokens:providerUsage.input}:{}),
+          ...(providerUsage?.output!=null?{observed_output_tokens:providerUsage.output}:{}),
+          ...(options.maxTokens?{max_output_tokens:options.maxTokens}:{}),
+          ...(providerUsage?.output>options.maxTokens?{excess_output_tokens:providerUsage.output-options.maxTokens}:{}),
           elapsed_ms: Date.now() - startedAt,
           retries: Number.isSafeInteger(request.retries) && request.retries>0 ? request.retries : 0,
           ...(providerUsage ? { tokens_used: providerUsage.totalTokens, token_count_status: "observed", tokenizer_id: providerUsage.tokenizerId } : estimatedTokens !== null ? {

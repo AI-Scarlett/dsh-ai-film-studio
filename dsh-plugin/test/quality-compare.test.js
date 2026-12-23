@@ -77,3 +77,19 @@ test('missing or duplicate IDs, global blockers, and incomplete coverage are sep
   assert.equal(compareDrafts(invalid,draft([false,false,true])).recommendPrevious,false)
   assert.equal(compareDrafts({clips:[]},{clips:[]}).recommendPrevious,false)
 })
+
+test('raising call limits alone leaves prior comparisons intact without hiding new shot facts',()=>{
+  const a=draft([true,true,true])
+  a.options={vendor:'minimax-h3@api',maxRequests:54,maxRepairPasses:2,locks:{camera:false}}
+  const b=structuredClone(a)
+  Object.assign(b.options,{maxRequests:84,maxRepairPasses:4})
+  const copy=structuredClone([a,b])
+  const r=compareDrafts(a,b)
+  assert.deepEqual([a,b],copy)
+  assert.equal(r.summary.sameSource,true)
+  assert.ok(r.rows.every(x=>x.sameFacts && !x.requiresReview))
+  b.clips[0].spatial.lock.camera_anchor='店主右前方'
+  assert.deepEqual(compareDrafts(a,b).rows.map(x=>x.requiresReview),[true,false,false])
+  b.options.locks.camera=true
+  assert.ok(compareDrafts(a,b).rows.every(x=>x.requiresReview))
+})

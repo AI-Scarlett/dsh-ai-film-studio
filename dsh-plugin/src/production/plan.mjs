@@ -1,6 +1,8 @@
 // Draft-only orchestration. No project, approval or media writes. The same
 // path serves the project workspace, independent desk and offline acceptance.
 import {parseSource} from './source.mjs'
+import {addressChoice} from './screenplay.mjs'
+import {plainFrames} from './plain-cast.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {buildMaster,planClips} from './planner.mjs'
 import {planAssets} from './assets.mjs'
@@ -34,7 +36,7 @@ function input({text,pack='',options={},edits={},polishIds=[]}) {
   const opts=resolveProductionOptions({options})
   const profile=capabilityFor(opts.vendor)
   if(opts.title) requireInput(cap(opts.title,200),'标题过长')
-  opts.strictDuration=opts.lockedDuration===true || ['timed','strict_time'].includes(opts.mode)
+  opts.strictDuration=opts.strictDuration===true || opts.lockedDuration===true || ['timed','strict_time'].includes(opts.mode)
   return {text,pack,opts,profile,edits,polishIds:[...new Set(polishIds)]}
 }
 
@@ -129,7 +131,7 @@ export async function planProduction(request,ctx={}) {
     projectMatch=(project.screenplays?.at(-1)?.body || project.brief || '').trim()===text.trim() && !Object.keys(opts.dialogueChanges || {}).length
     handoffs=crewProgress(ctx.crewStore,project).map(r=>({id:r.role_id,name:r.role_name,status:r.status,current:r.current && projectMatch && !r.coverage_issues.length,detail:`${!projectMatch?'原稿不匹配':r.coverage_issues.length?'交付存在问题：'+r.coverage_issues[0]:r.current?'对应当前项目版本':'缺批准或上游已变化'}；已记录调用 ${r.call_count} 次；版本 ${r.version??'—'}。只读对照，不等于本次统筹已执行。`}))
   }
-  const source=parseSource(text,opts)
+  const source=parseSource(text,opts,ctx.intakeCorrections)
   // Per-turn approval must still match the exact speaker and source text.
   const changes=[]
   if(opts.dialogueChanges!=null) {
@@ -145,6 +147,21 @@ export async function planProduction(request,ctx={}) {
       line.text=change.after.trim()
     }
   }
+  for(const d of source.dialogues){
+    if(d.originalText)continue
+    const choice=addressChoice(source,d)
+    if(!choice)continue
+    if(choice.unresolved){
+      source.issues.push({severity:'error',line:d.line,code:'address_unresolved',message:d.id+' 称呼有多个读法，原稿无法唯一确定受话者，禁止双读'})
+      continue
+    }
+    const e=source.events.find(r=>r.id===d.eventId)
+    ;(source.spokenChoices??=[]).push({id:d.id,line:d.line,original:d.text,...choice})
+    source.issues.push({severity:'warning',line:d.line,code:'spoken_choice',message:d.id+' '+choice.reason})
+    d.originalText=d.text
+    e.text=e.text.replace(d.text,()=>choice.spoken)
+    d.text=choice.spoken
+  }
   if(opts.voiceProfiles!=null) {
     requireInput(record(opts.voiceProfiles),'声音档案必须按角色编号设置')
     for(const [id,profile] of Object.entries(opts.voiceProfiles)) {
@@ -155,10 +172,11 @@ export async function planProduction(request,ctx={}) {
   }
   requireInput(source.events.length<=600 && source.shots.length<=600 && source.characters.length+source.props.length+source.scenes.length<=500,'材料过长，请按集拆分后再试')
   const lines=text.split(/\r\n?|\n/u)
+  for(const change of source.spokenChoices||[])lines[change.line-1]=lines[change.line-1].replace(change.original,()=>change.spoken)
   for(const change of changes) lines[change.line-1]=lines[change.line-1].replace(change.before,()=>change.after)
   const screenplay=source.sections.filter(s=>s.type==='screenplay').map(s=>lines.slice(s.startLine-1,s.endLine).join('\n')).join('\n').trim()
   const master=buildMaster(source,opts)
-  const plan=planClips(source,master,opts)
+  const plan=planClips(source,master,opts,ctx.adaptive===true && !request.projectId && !Object.keys(edits).length && !pack.trim(),ctx.cutVersion??5,ctx.motion)
   const clips=plan.clips
   requireInput(clips.length<=800,'生成片段过多，请按集拆分')
   const issues=[...source.issues,...sourceVendorIssues(text,opts.vendor),...plan.issues.filter(i=>i.code!=='target_duration')]
@@ -186,10 +204,16 @@ export async function planProduction(request,ctx={}) {
     if(c.editSec==null){c.startSec=cursor;c.endSec=cursor+=c.durationSec}
   }
   issues.push(...planSpatial(source,clips,edits))
+  const plain=plainFrames(source,clips)
+  for(const c of clips){
+    if(edits[c.id] || c.spatial.lock)continue
+    const family=plain.get(c.id)?.family
+    if(family && !c.spatial.offscreenIds.includes(family.id))c.family=family
+  }
   if(request.projectId && !projectMatch)issues.push(warning('当前稿与已保存项目不一致，禁止沿用旧审批。',null,'project_changed'))
   if(spatialIds.length) requireInput(ctx.bridge?.completeJson && ctx.selection,'请先选择可用的会审模型')
   const spatialCalls=await proposeSpatial(source,clips,clips.filter(c=>spatialIds.includes(c.id)).map(c=>c.id),ctx,issues)
-  const {assets,timeline,bindings,issues:assetIssues}=planAssets(source,clips,opts)
+  const {assets,timeline,bindings,issues:assetIssues}=planAssets(source,clips,opts,ctx.continuity)
   const {voices,tracks,musicTimeline,issues:audioIssues}=planAudio(source,clips,opts)
   issues.push(...assetIssues,...audioIssues)
   const locks=source.intent.locks
@@ -199,6 +223,9 @@ export async function planProduction(request,ctx={}) {
   for(const [i,c] of clips.entries()) {
     ctx.signal?.throwIfAborted()
     c.bindings=bindings[c.id] || []; c.audio=tracks[i]; c.visualState=timeline[i]?.states.filter(s=>s.visible) || []
+    if(c.family && ['ref_video','multi_ref'].includes(c.modality) && !c.bindings.some(b=>b.id===c.family.id || b.componentIds?.includes(c.family.id))){
+      issues.push(fault(c.id+' 第'+c.actionLine+'行亲属动作缺少出镜资产 '+c.family.id+'，请核对读稿、编剧出镜和站位证据',c.id,'cast_binding'))
+    }
     if(c.spatial.lock && !c.spatial.blocked && ['ref_video','multi_ref'].includes(c.modality)) {
       const bound=new Set(c.bindings.flatMap(b=>[b.id,b.parentId,...(b.componentIds||[])]))
       for(const id of c.spatial.lock.reference_ids) if(!bound.has(id)) {
@@ -231,13 +258,15 @@ export async function planProduction(request,ctx={}) {
       if (!c.polished) issues.push(warning('译文与原稿的语义一致性需复审',c.id,'translation_review'))
     }
     issues.push(...renderIssues.filter(x=>x.code!=='format' && !(x.code==='translation_required' && (c.edited || c.polished))))
-    issues.push(...checkFinal(c,profile))
+    const pendingTranslation=!c.edited && !c.polished && renderIssues.some(i=>i.code==='translation_required')
+    issues.push(...checkFinal(c,profile).filter(i=>!(pendingTranslation && i.message.startsWith('英文厂商指令中仍有中文'))))
     c.fingerprint=contentHash(c.prompt)
   }
   const audit=auditDelivery(source,clips,opts)
   issues.push(...promptLimitIssues(clips,profile),...audit.issues)
   const unique=[...new Map(issues.map(v=>[JSON.stringify([v.severity,v.clipId,v.dialogueId,v.message]),v])).values()]
   const result={source,screenplay,revision,changes,master,clips,totalSec:audit.totalSec,generationSec:audit.generationSec,assets,timeline,voices,tracks,musicTimeline,originalAudit,spatialCalls,handoffs,
+    ...(plan.sceneBudgets?{speechBudget:plan.speechBudget,sceneBudgets:plan.sceneBudgets}:{}),
     coverage:audit.coverage,issues:unique,options:opts,status:unique.some(v=>v.severity==='error')?'blocked':'draft',approved:false}
   result.execution=executionOf(result)
   result.markdown=planMarkdown(result)

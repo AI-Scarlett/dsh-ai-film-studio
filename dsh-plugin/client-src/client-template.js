@@ -121,6 +121,10 @@ window.__ModuleLoader__.load({
       return match ? match[1].replace(/\n{3,}/g, "\n\n").trim() : ""
     }
 
+    function bioText(rows,t) {
+      const keys=["background","portrait","inner","relationships","choice","behavior","evidence"]
+      return (Array.isArray(rows)?rows:[]).map(row=>[row.name+" · "+row.tier,...keys.filter(k=>row[k]).map(k=>t(`bio.${k}`)+"  "+row[k])].join("\n")).join("\n\n")
+    }
     /** Project story: saved brief first, then the latest screenplay's synopsis. */
     function projectStory(project) {
       if (!project) return ""
@@ -697,6 +701,7 @@ window.__ModuleLoader__.load({
       const [title, setTitle] = useState("")
       const [synopsis, setSynopsis] = useState("")
       const [readableBody,setReadableBody] = useState("")
+      const [storyDraft,setStoryDraft]=useState(null)
       const [storyMode, setStoryMode] = useState("use")
       const [storyBusy, setStoryBusy] = useState(false)
       const [audience,setAudience] = useState("")
@@ -736,7 +741,10 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         // A selected project's story is the working synopsis. Filling it after
         // creation is how a project started empty gets its first screenplay.
-        setReadableBody("")
+        const saved=project?.story_development
+        const preview=saved?.status==="STORY_DRAFT" && (saved.input?.logline_idea??saved.bible?.body)===project?.brief?.trim()?saved.bible:null
+        setStoryDraft(preview)
+        setReadableBody(preview?.body||"")
         setAudience(project?.story_development?.input?.target_audience || "")
         setPlatform(project?.story_development?.input?.target_platform || "")
         setContentType(project?.story_development?.input?.content_type || "")
@@ -763,8 +771,8 @@ window.__ModuleLoader__.load({
         setDuration(project?.story_development?.input?.duration || "90-120 秒")
         setEpisodeCount(String(project?.story_development?.input?.episode_count || 1))
         setNarrative(project?.narrative_design || null)
-        setStoryDevelopment(project?.story_development || null)
-        setSynopsis(projectStory(project))
+        setStoryDevelopment(preview?null:project?.story_development || null)
+        setSynopsis(preview?.body||projectStory(project))
         setStoryMode("use")
       }, [projectId])
 
@@ -908,9 +916,23 @@ window.__ModuleLoader__.load({
         return verifyDevelopment(id,development,brief)
       }
       const genreLabelForStory=(rules?.genres || []).find(item=>item.id===genre)?.zh || genre.trim()
-      const currentDevelopment=storyDevelopment || project?.story_development
+      const currentDevelopment=storyDevelopment || (project?.story_development?.status==="STORY_DRAFT"?null:project?.story_development)
+      const linkedStory=storyDraft?.body===synopsis.trim() && storyDraft?.bio_version?storyDraft:undefined
+      const draftRecord=()=>!currentDevelopment && linkedStory?{story_development:{status:"STORY_DRAFT",bible:linkedStory}}:{}
+      const saveDraftPair=async id=>{
+        await apiCall("film_update_project",{project_id:id},{brief:linkedStory.body,...draftRecord()})
+        const saved=await apiCall("film_get_project",{project_id:id})
+        if(saved?.brief!==linkedStory.body || canonical(saved?.story_development)!==canonical(draftRecord().story_development))
+          throw new Error("故事正文与人物小传保存后回读不一致，已停止编剧。")
+      }
       const initial=currentDevelopment?.input
+      const developed=currentDevelopment?.bible
+      const authoredBody=developed?.story_body || ["act_1_setup","act_2_escalation","act_3_twist","act_4_climax","act_5_resolution"]
+        .map(k=>developed?.five_act_narrative?.[k]||"").join("\n").trim()
+      const priorDraft=linkedStory || (currentDevelopment?.status==="COMPLETED" && developed?.bio_version &&
+        initial?.logline_idea===synopsis.trim() && authoredBody?{body:authoredBody,character_bios:developed.character_bios,bio_version:developed.bio_version}:undefined)
       const outdated=Boolean(currentDevelopment && (currentDevelopment.status!=="COMPLETED" || !initial ||
+        (linkedStory && linkedStory.bio_version!==developed?.bio_version) ||
         initial.logline_idea!==synopsis.trim() || (initial.requirement||"")!==requirement.trim() ||
         initial.duration!==duration.trim() || initial.episode_count!==(Number(episodeCount)||1) ||
         (initial.target_audience||"短剧观众")!==(audience.trim()||"短剧观众") ||
@@ -954,6 +976,7 @@ window.__ModuleLoader__.load({
             }
           }
           if(writing){
+            setStoryDraft(next.bio_version?{body:next.body,character_bios:next.character_bios,bio_version:next.bio_version}:null)
             setReadableBody(next.body || "")
             setSynopsis(next.synopsis)
             setStoryDevelopment(null)
@@ -1016,7 +1039,7 @@ window.__ModuleLoader__.load({
             readableStory:true,project_id:projectId,
             world_defaults: cleanWorld(writerWorld),
             mode: storyMode,
-            seed,
+            seed:storyMode!=="use" && priorDraft?priorDraft.body:seed,story:storyMode!=="use"?priorDraft:linkedStory,
             genre: genreLabel,
             target_audience:audience.trim(), target_platform:platform.trim(), content_type:contentType.trim(),
             episodeCount: Number(episodeCount) || undefined,
@@ -1041,7 +1064,7 @@ window.__ModuleLoader__.load({
             requirement:requirement.trim(),
             world_defaults: cleanWorld(writerWorld),
             project_id: projectId,
-            logline_idea: seed,
+            logline_idea: seed,story:linkedStory,
             genre: genreLabel,
             target_audience:audience.trim(), target_platform:platform.trim(), content_type:contentType.trim(),
             episode_count: Number(episodeCount) || 1,
@@ -1091,7 +1114,8 @@ window.__ModuleLoader__.load({
           } else {
             const previous = cleanWorld(project?.world_defaults)
             const patch = {}
-            if (synopsis.trim() && synopsis.trim() !== (project?.brief || "")) patch.brief = synopsis.trim()
+            if (synopsis.trim() && synopsis.trim() !== (project?.brief || "") &&
+                (!linkedStory || project?.story_development?.bible?.bio_version!==linkedStory.bio_version)) patch.brief = synopsis.trim()
             if (WORLD_FIELDS.some(key => worldDefaults[key] !== previous[key])) patch.world_defaults = worldDefaults
             if (Object.keys(patch).length > 0) {
               await apiCall("film_update_project", { project_id: id }, patch)
@@ -1102,12 +1126,15 @@ window.__ModuleLoader__.load({
           }
           const genreLabel = (rules?.genres || []).find((item) => item.id === genre)?.zh || genre.trim()
           const confirmed=development && await (projectId?verifyDevelopment:saveDevelopment)(id,development,synopsis.trim())
+          if(!confirmed && linkedStory && readableBody===synopsis.trim() &&
+             project?.story_development?.bible?.bio_version!==linkedStory.bio_version)await saveDraftPair(id)
           if(!projectId)chooseProject(id)
           const started = await startAiJob("writer", {
             mode: "create",
             project_id: id,
             require_asset_bible: true,
             preserve_story: Boolean(readableBody && readableBody===synopsis.trim()),
+            story: !confirmed && readableBody===synopsis.trim()?linkedStory:undefined,
             title: (title.trim() || name.trim() || (project && project.name) || "未命名剧本"),
             synopsis: synopsis.trim(),
             genre: genreLabel,
@@ -1146,6 +1173,7 @@ window.__ModuleLoader__.load({
           if (!id) throw new Error(t("projects.created"))
           if(storyDevelopment?.status==="COMPLETED" && !outdated)
             await saveDevelopment(id,storyDevelopment,synopsis.trim())
+          else if(!currentDevelopment && linkedStory)await saveDraftPair(id)
           forgetStory()
           chooseProject(id)
           notify("ok", t("projects.created"))
@@ -1161,7 +1189,7 @@ window.__ModuleLoader__.load({
         setSavingStory(true)
         try {
           await apiCall("film_update_project", { project_id: projectId }, {
-            brief: synopsis,
+            brief: synopsis,...draftRecord(),
             world_defaults: cleanWorld(writerWorld),
           })
           await refresh({ silent: true })
@@ -1179,9 +1207,31 @@ window.__ModuleLoader__.load({
         const record = loadWriterJobRecord()
         if(record && record.projectId!==projectId)return
         const id=projectId
-        if (!id || (result.synopsis && result.synopsis.trim()!==synopsis.trim())) {
+        if (!id || (result.synopsis && result.synopsis.trim()!==synopsis.trim() && result.story_preview?.body!==synopsis.trim())) {
           notify("error","项目或故事已变化，未自动保存旧版剧本。")
           return
+        }
+        // The quick path can create the story inside the writer job. Preserve
+        // the user's brief and save the exact cast before saving the script.
+        if(result.story_preview){
+          try{
+            const pair=result.story_preview
+            let current=await apiCall("film_get_project",{project_id:id})
+            if(!current?.story_development && current?.brief?.trim()===result.synopsis){
+              const draft={status:"STORY_DRAFT",input:{logline_idea:result.synopsis},bible:pair}
+              await apiCall("film_update_project",{project_id:id},{expected_revision:current.revision,story_development:draft})
+              current=await apiCall("film_get_project",{project_id:id})
+            }
+            const stored=current?.story_development
+            if(stored?.status!=="STORY_DRAFT" || canonical(stored.bible)!==canonical(pair) ||
+              (stored.input?.logline_idea??pair.body)!==current.brief?.trim())throw new Error("项目故事版本已变化，未保存旧版剧本。")
+            setStoryDraft(pair)
+            setReadableBody(pair.body)
+            setSynopsis(pair.body)
+          }catch(failure){
+            setError(failure.message)
+            return
+          }
         }
         const approved = isScreenplayApproved(project, latestScreenplay(project))
         const saved = await request("save-ai-writer-init", "film_update_screenplay",
@@ -1279,9 +1329,11 @@ window.__ModuleLoader__.load({
               onClick: () => setStoryMode(mode),
             }, t(mode === "use" ? "ai.storyUse" : mode === "change" ? "ai.storyChange" : "ai.storyRewrite"))),
             h(Btn, { disabled: generating || storyBusy || storyDevelopmentBusy || !synopsis.trim() || !writerSelection, onClick: remixStory }, storyBusy ? t("ai.storyWorking") : t("ai.storyGenerate"))),
-          synopsis.trim() && !currentDevelopment ? h("label",{className:"fs-row"},
+          synopsis.trim() && !currentDevelopment && !linkedStory ? h("label",{className:"fs-row"},
             h("input",{type:"checkbox",checked:readableBody===synopsis.trim(),disabled:storyBusy || storyDevelopmentBusy || generating,
               onChange:e=>setReadableBody(e.target.checked?synopsis.trim():"")}),t("prepare.preserveStory")) : null,
+          (linkedStory || !outdated && currentDevelopment?.bible?.character_bios) &&
+            h("details",{className:"fs-details"},h("summary",null,t("storyDev.bios")),h(Pre,{value:bioText((!outdated && currentDevelopment?.bible?.character_bios)||linkedStory?.character_bios,t)})),
           storyMode !== "use"
             ? h("p", { className: "fs-muted" }, storyMode === "change" ? t("ai.storyChangeHint") : t("ai.storyRewriteHint"))
             : null,
@@ -1293,7 +1345,7 @@ window.__ModuleLoader__.load({
                 !outdated && currentDevelopment?.status === "COMPLETED" ? h(Badge, { tone: "ok" }, t("storyDev.locked")) : h(Badge, { tone: "warn" }, t("storyDev.pending"))),
               h(Btn, { disabled: generating || storyBusy || storyDevelopmentBusy || !synopsis.trim() || !writerSelection, onClick: () => developCurrentStory() }, storyDevelopmentBusy ? `${t("storyDev.working")}${storyStage ? ` · ${storyStage}` : ""}` : t("storyDev.run"))),
             h("p", { className: "fs-muted" }, outdated?"创作条件已变化或故事开发未通过，请先更新故事开发。":
-              readableBody && readableBody===synopsis.trim()?"正文已生成。可直接编剧，只补缺失档案，或先开发并核对分集节拍。":t("storyDev.hint")),
+              readableBody && readableBody===synopsis.trim()?t("storyDev.paired"):t("storyDev.hint")),
             h("div",{className:"fs-row"},...[["内容类型",contentType,setContentType],["目标平台",platform,setPlatform],["目标受众",audience,setAudience]].map(([label,value,set])=>
               h(Field,{key:label,label},h("input",{className:"fs-input",value,maxLength:100,onChange:e=>set(e.target.value)})))) ,
             storyDevelopment?.bible
@@ -2750,6 +2802,7 @@ window.__ModuleLoader__.load({
       if(!send.vendor && !state.explicit?.modality && display.vendor!==state.options.vendor && send.modality){delete send.modality;display.modality='auto'}
       return {send,display}
     }
+    const methodCatalog=/*__METHOD_CATALOG__*/null
     function AutoProduction({studio,state,patch,sourceText,linked,models,openCrew}) {
       const {project,modelCatalog,modelSettings,t}=studio
       const tr=k=>t('planning.'+k)
@@ -2764,6 +2817,11 @@ window.__ModuleLoader__.load({
       const [persistError,setPersistError]=useState(false)
       const [pending,setPending]=useState('')
       const [raise,setRaise]=useState('')
+      const [edit,setEdit]=useState({})
+      const [catalogOpen,setCatalogOpen]=useState(false)
+      const [methodQuery,setMethodQuery]=useState('')
+      const [methodStage,setMethodStage]=useState('')
+      const newRunId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
       const [downloadError,setDownloadError]=useState(false)
       const limits=draftLimits(options.maxRequests,options.maxRepairPasses)
       const lock=useRef(false),sequence=useRef(0)
@@ -2800,7 +2858,7 @@ window.__ModuleLoader__.load({
           let result=check(await postStoryboard('/production/auto',{...payload,action,runId:id}),id)
           if(stamp!==sequence.current)return
           setJob(result)
-          if(action==='status' && id!==runId) remember(id)
+          if(action==='revise' || action==='status' && id!==runId){remember(id);setEdit({})}
           if(result.status!=='running') {
             result=check(await postStoryboard('/production/auto',{action:'status',runId:id,includeDetails:true}),id)
             if(stamp===sequence.current)setJob({...result,detailsLoaded:true})
@@ -2810,6 +2868,12 @@ window.__ModuleLoader__.load({
             setJob(null);setError(err.message)
             const recent=savedAutoIds().filter(x=>x!==id);setIds(recent)
             try{localStorage.setItem(AUTO_IDS_KEY,JSON.stringify(recent))}catch{setPersistError(true)}
+          }else if(stamp===sequence.current && action==='revise'){
+            if(['PRODUCTION_INPUT','BAD_REQUEST','RUN_BUSY'].includes(err.code))setError(err.message)
+            else {
+              remember(id);setEdit({});setJob({runId:id})
+              setError([tr('autoUncertain'),err.message,id].join(' '))
+            }
           }else if(stamp===sequence.current)setError([tr('autoUncertain'),err.message].join(' '))
         } finally {
           if(stamp===sequence.current){lock.current=false;setPending('')}
@@ -2829,12 +2893,15 @@ window.__ModuleLoader__.load({
         const projectId=(fromProject || linked)?project?.project_id:undefined
         const opts=fromProject && !linked ? {} : projectId ? {...projectOpts.send} : planningPayload(state).options
         opts.approvalMode=mode
+        if(projectId)delete opts.storyMode
+        if(opts.storyMode==='faithful' && state.adaptationBrief?.trim())opts.adaptationBrief=state.adaptationBrief.trim()
+        else delete opts.adaptationBrief
         Object.assign(opts,limits)
         if(fromProject){
           opts.title=project.name
           if(!linked){delete opts.voiceProfiles; delete opts.dialogueChanges}
         }
-        const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
+        const id=newRunId()
         const edits=fromProject && !linked?{}:Object.fromEntries(Object.entries(state.edits||{}).filter(([,e])=>e?.sourceHash))
         return request('start',id,{text,options:opts,...(projectId && {projectId}),...(Object.keys(edits).length?{edits}:{}),selection:{provider:selection.provider,model:selection.model}})
       }
@@ -2855,22 +2922,89 @@ window.__ModuleLoader__.load({
       if(selected && !custom && !models.some(m=>m.key===selected))modelOptions.unshift([selected,selected])
       const resume=['blocked','paused','cancelled','failed'].includes(job?.status)
       const buttonsDisabled=!validModel || !idle || !limits
-      const screenplay=list(job?.artifacts).find(a=>a?.id==='screenplay-md' && typeof a.data==='string' && a.data.trim())
+      const story=list(job?.artifacts).find(a=>a.id==='story')?.data
+      const methods=list(list(job?.artifacts).find(a=>a.id==='case-methods')?.data?.entries)
+      const stages=[['','methodAll'],['read','methodRead'],['chronology','methodTime'],['story','methodStory'],
+        ['script','methodScript'],['shot','methodShot'],['prompt','methodPrompt'],['engineering','methodEngineering']].map(([value,key])=>[value,tr(key)])
+      const terms=methodQuery.trim().toLowerCase().split(/\s+/u).filter(Boolean)
+      const matches=catalogOpen?list(methodCatalog?.methods).filter(card=>{
+        if(methodStage==='engineering'?card.kind!=='engineering':methodStage && (!card.stages.includes(methodStage)||card.kind==='engineering'))return false
+        const text=[card.id,card.symptom,card.mechanism,card.check,...card.tags,card.loc,card.path,methodCatalog.sources[card.repo].repo].join(' ').toLowerCase()
+        return terms.every(term=>text.includes(term))
+      }):[]
+      const bible=list(job?.artifacts).find(a=>a.id==='story-bible')?.data
+      const storyResult=job?.summary?.story
+      const documentFor=id=>list(job?.artifacts).find(a=>a?.id===id && typeof a.data==='string' && a.data.trim())
+      const screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md')
+      const isPreview=job?.summary?.copyable_clips!=null && (!job.summary.copyable_clips || job.summary.copyable_clips!==job.summary.clips)
       const cap=job?.limits?.maxRequests
       const capped=resume && cap>0 && job?.usage?.requests>=cap
       const increase=draftLimits(raise)?.maxRequests
       const canResume=!error && (!capped || increase>job.usage.requests)
+      const revision=list(job?.artifacts).find(a=>a.id==='revision')?.data
+      const revisedField=revision?.result
+      const localPending=job?.revision?.mode==='local' && job.revision.pending
+      const revisions=()=>{
+        const choices=list(job.revisionTargets)
+        if(!choices.length || running)return null
+        const current=edit.runId===runId && edit.stamp===job.updatedAt?edit:{}
+        const role=choices.find(x=>x.id===current.id) || choices[0]
+        const fields=list(role.fields)
+        const local=fields.length>0 && current.mode!=='model'
+        const method=local?'local':'model'
+        const pick=fields.find(x=>x.token===current.token) || (local?fields[0]:null)
+        const shots=local?[]:[...new Set(fields.map(f=>f.shotId).filter(Boolean))]
+        const shotId=shots.find(id=>current.token==='shot/'+id)
+        const value=current.text??(local?pick.value:'')
+        const overLimit=cap>0 && job.usage?.requests>=cap
+        const change=values=>setEdit({runId,stamp:job.updatedAt,id:role.id,mode:method,...values})
+        const submit=()=>request('revise',newRunId(),{parentRunId:runId,expectedUpdatedAt:job.updatedAt,
+          roleId:role.id,roleVersion:role.version,mode:method,fieldToken:pick?.token,...(shotId?{shotId}:{}),instruction:value})
+        const label=local?'reviseText':'reviseInstruction'
+        return h('details',{className:'fs-item'},h('summary',null,tr('reviseStage')),
+          h('div',{className:'fs-col'},note(tr('reviseHint')),
+            row(field('reviseRole',role.id,id=>change({id,mode:'local'}),choices.map(r=>[r.id,r.id+' · '+r.name+' · v'+r.version])),
+              field('reviseMode',method,mode=>change({mode,token:pick?.token}),[...(fields.length?[['local',tr('reviseLocal')]]:[]),['model',tr('reviseModel')]])),
+            field('reviseField',shotId?current.token:pick?.token,token=>change({token}),[...(local?[]:[['',tr('reviseAll')]]),...shots.map(id=>['shot/'+id,id+' · '+tr('reviseShot')]),...fields.map(x=>[x.token,[x.label,x.field,x.value.slice(0,28)].join(' · ')])]),
+            pick && h('div',null,note(tr('revisePrior')),h(Pre,{value:pick.value})),
+            h(Field,{label:tr(label)},h('textarea',{'aria-label':tr(label),className:'fs-input',rows:5,maxLength:local?4000:1000,
+              value,disabled:!!pending,onChange:e=>change({token:shotId?current.token:pick?.token,text:e.target.value})})),
+            !local && overLimit && note(tr('reviseFull')),
+            button(local?'reviseSave':'reviseRun',submit,!job.updatedAt || !value.trim() || (local?value===pick.value:overLimit),true)))
+      }
       const resumeJob=()=>canResume && request('resume',runId,capped?{options:{maxRequests:increase}}:{})
       const stop=resume && (summary(job.stopReason) || summary(job.error) || summary(list(job.progress).find(p=>['failed','blocked'].includes(p.status) && p.detail)?.detail) || tr('run.'+job.status))
-      const usageLine=u=>[`${tr('autoRequests')} ${u?.requests??'—'}`,`Tokens ${u?.observedTokens??'—'}`,u?.observedCostUsd!=null && `USD ${u.observedCostUsd}`,u?.failed>0 && `${tr('autoFailures')} ${u.failed}`].filter(Boolean).join(' · ')
+      const usageLine=u=>[`${tr('autoRequests')} ${u?.requests??'—'}`,`Tokens ${u?.missingTokenReports>0 && u.missingTokenReports===u.requests?'—':u?.observedTokens??'—'}`,
+        (u?.observedInputTokens!=null || u?.observedOutputTokens!=null) && `${tr('autoTokenSplit')} ${u.observedInputTokens??'—'} / ${u.observedOutputTokens??'—'}`,
+        u?.missingTokenReports>0 && tr('autoMissingUsage')+' '+u.missingTokenReports,
+        u?.outputLimitExceeded>0 && tr('autoOverLimit')+' '+u.outputLimitExceeded,u?.observedCostUsd!=null && `USD ${u.observedCostUsd}`,u?.failed>0 && `${tr('autoFailures')} ${u.failed}`].filter(Boolean).join(' · ')
       const maxField=(label,value,onChange)=>h(Field,{label:tr(label)},h('input',{className:'fs-input',type:'text',inputMode:'numeric','aria-label':tr(label),value:value??'',disabled:!!pending || state.busy,placeholder:label==='autoMaxRequests'?tr('autoUnlimited'):undefined,onChange:e=>onChange(e.target.value)}))
       const settings=o=>[o.vendor,o.modality,o.aspect_ratio,tr(o.audioMode),tr(o.mode)].filter(Boolean).join(' · ')
       return h('section',{className:'fs-item fs-col','aria-label':tr('autoTitle')},
         h('strong',null,tr('autoTitle')),
+        methodCatalog && h('details',{onToggle:e=>setCatalogOpen(e.currentTarget.open)},
+          h('summary',null,tr('methodLibrary')+' · '+methodCatalog.methods.length),
+          catalogOpen && h('div',{className:'fs-col'},
+            note(tr('methodGuide')),
+            row(field('methodStage',methodStage,setMethodStage,stages),field('methodSearch',methodQuery,setMethodQuery)),
+            !matches.length && note(tr('methodNoResults')),
+            matches.map(card=>{
+              const src=methodCatalog.sources[card.repo]
+              return h('details',{className:'fs-item',key:card.id},
+                h('summary',null,card.symptom),
+                note([card.kind==='engineering'?tr('methodEngineering'):null,...card.tags,card.evidence].filter(Boolean).join(' · ')),h('p',null,card.mechanism),
+                h('strong',null,tr('methodCheck')),h('p',null,card.check),
+                note([src.repo+'@'+src.revision.slice(0,10),card.path,card.loc].join(' · ')))
+            }))),
         !job && field('approvalMode',mode,v=>patch({formalMode:v==='formal',...(v!=='formal' && {options:{...options,approvalMode:v}})}),['automatic','checkpoints','formal'].map(v=>[v,tr(v)])),
         !job && mode==='formal' && row(note(tr('formalHint')),button('goCrew',openCrew,!openCrew)),
         !job && mode!=='formal' && h('div',{className:'fs-col'},
           note(tr(mode==='checkpoints'?'checkpointHint':'automaticHint')),
+          !linked && field('storyMode',options.storyMode||'auto',v=>patch({options:{...options,storyMode:v}}),
+            ['auto','original','faithful','direct'].map(v=>[v,tr('storyMode.'+v)])),
+          !linked && options.storyMode==='faithful' && field('adaptationBrief',state.adaptationBrief||'',v=>patch({adaptationBrief:v})),
+          !linked && note(tr(options.storyMode==='direct'?'directHint':options.storyMode==='original'?'originalHint':options.storyMode==='faithful'?'faithfulHint':'autoStoryHint')),
+          !linked && field('targetSec',options.targetSec,v=>patch({options:{...options,targetSec:v}})),
           field('autoModel',selected,v=>patch({autoWriter:v}),[...modelOptions,['__other__',tr('autoCustom')]]),
           (custom || !selected) && row(field('autoProvider',state.autoProvider,v=>patch({autoWriter:'__other__',autoProvider:v})),field('autoModelId',state.autoModel,v=>patch({autoWriter:'__other__',autoModel:v}))),
           !validModel && note(tr('autoNoModel')),
@@ -2885,20 +3019,43 @@ window.__ModuleLoader__.load({
         job && h('div',{className:'fs-col'},
           row(h('strong',null,tr('autoRun')),h('code',null,runId),job.status && h(Badge,{tone:running?'neutral':job.status==='draft'?'ok':'warn'},tr('run.'+job.status))),
           note([selectionKey(job.selection),job.approvalMode && tr(job.approvalMode)].filter(Boolean).join(' · ')),note(tr('autoActive')),
+          storyResult && note([tr('storyMode.'+storyResult.mode),'Gate 0 '+tr(storyResult.gate0?'storyPass':'storyPending'),
+            tr('storyBeats')+' '+(storyResult.beats??'—'),tr('storyRevisions')+' '+storyResult.storyRevisions+' / '+storyResult.scriptRevisions].join(' · ')),
           job.summary && note([
+            job.summary.first_blocker && tr('autoFirstBlock')+' '+job.summary.first_blocker,
+            job.summary.skipped_roles?.length>0 && tr('autoSkipped')+' '+job.summary.skipped_roles.join(', '),
+            job.summary.fallback_clips>0 && tr('autoFallback')+' '+job.summary.fallback_clips,
             job.summary.dialogue_coverage!=null && tr('autoMatched')+' '+job.summary.dialogue_coverage+'%',
             job.summary.event_assignments!=null && tr('autoAssigned')+' '+job.summary.event_assignments+'/'+(job.coverage?.events?.total??'—'),
             tr('autoReviewed')+' '+(job.summary.reviewed_clips??0)+'/'+(job.summary.clips??0),
             tr('autoCopyable')+' '+(job.summary.copyable_clips??0),tr('autoUnapproved')
           ].filter(Boolean).join(' · ')),
           job.limits && note(`${tr('autoRequests')} ${job.usage?.requests??0} / ${cap || tr('autoUnlimited')} · ${tr('autoPasses')} ${job.limits.maxRepairPasses??4}`),
+          job.timing && h('div',{className:job.timing.deltaSec>0 || job.timing.riskCount>0?'fs-warn':''},[
+            tr('autoTiming')+' '+job.timing.totalSec+' / '+(job.timing.targetSec || '—'),
+            job.timing.deltaSec!=null && tr('autoTimingDelta')+' '+(job.timing.deltaSec>0?'+':'')+job.timing.deltaSec+'s',
+            tr('autoSpeechRisk')+' '+(job.timing.speechRisks??'—')
+          ].filter(Boolean).join(' · ')),
           stop && h('div',{className:'fs-warn',role:'status'},tr('autoStop')+': '+stop),
           capped && (job.usage.requests>=1000 ? note(tr('autoCeiling')) : maxField('autoRaise',raise,setRaise)),
           capped && raise && !canResume && !error && note(tr('autoRaiseInvalid')),
-          job.status==='paused' && note(tr('checkpointHint')),resume && note(tr('autoBoundary')),
-          row(button('autoCheck',()=>request('status',runId)),resume && button('autoResume',resumeJob,!canResume,true),
+          job.revision && row(note(job.revision.roleId+' · '+tr('reviseCost')+' '+job.revision.priorRequests),
+            !running && button('reviseParent',()=>request('status',job.revision.parentRunId))),
+          !running && revision && h('details',null,h('summary',null,tr('reviseDiff')),
+            note([revision.roleId,revision.label||list(revision.shotIds).join('、'),revision.field].filter(Boolean).join(' · ')),
+            revision.previous && h('div',null,note(tr('revisePrior')),h(Pre,{value:revision.previous})),
+            revision.mode==='model' && h('div',null,note(tr('reviseInstruction')),h(Pre,{value:revision.instruction})),
+            revisedField && h('div',null,note(tr('reviseAfter')),h(Pre,{value:revisedField})),
+            note(tr('reviseAffected')+' '+list(revision.invalidated).join(' · '))),
+          !running && job.reviewRevision && h('div',{className:'fs-item'},
+            note(job.reviewRevision.roleId+' · '+job.reviewRevision.shotIds.join('、')),
+            h(Pre,{value:job.reviewRevision.instruction}),
+            button('reviseTicket',()=>request('revise',newRunId(),job.reviewRevision),!idle || capped)),
+          !running && localPending && note(tr('reviseWait')),
+          job.status==='paused' && !localPending && note(tr('checkpointHint')),resume && note(tr('autoBoundary')),
+          row(button('autoCheck',()=>request('status',runId)),resume && button(localPending?'reviseReview':'autoResume',resumeJob,!canResume,true),
             running && button('autoCancel',()=>request('cancel',runId)),
-            !running && (job.status || error) && button('autoNew',()=>{setJob(null);setError('');setLookup('')})),
+            !running && (job.status || error) && button('autoNew',()=>{setJob(null);setEdit({});setError('');setLookup('')})),
           list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
             [item.id,item.name].filter(Boolean).join(' · '),h(Badge,null,item.status),item.detail && note(summary(item.detail))))),
           running && job.recovery?.openUntil>Date.now() && note(tr('autoCooldown')),
@@ -2913,10 +3070,23 @@ window.__ModuleLoader__.load({
             h('details',null,h('summary',null,tr('autoRaw')),h(Pre,{value:job.usage}))),
           list(job.issues).length>0 && h('details',null,h('summary',null,`${tr('autoIssues')} · ${job.issueCount??job.issues.length}${job.issueCount>job.issues.length?' · '+tr('autoPartial')+' '+job.issues.length:''}`),job.issues.map((item,i)=>h('p',{key:i},summary(item)))),
           job.detailsLoaded && h('div',{className:'fs-col'},
-            row(screenplay && button('autoScript',()=>exportData('screenplay',screenplay.data,true)),button('autoZip',exportZip)),
+            revisions(),
+            story?.character_bios?.length>0 && h("details",null,h("summary",null,t("storyDev.bios")+" · "+story.character_bios.length),h(Pre,{value:bioText(story.character_bios,t)})),
+            story && row(button('autoStory',()=>exportData('story','# '+story.title+'\n\n'+story.body,true)),
+              bible && button('autoBible',()=>exportData('story-bible',bible))),
+            row(screenplay && button('autoScript',()=>exportData('screenplay',screenplay.data,true)),
+              board && button('autoBoard',()=>exportData('storyboard',board.data,true)),
+              images && button('autoImages',()=>exportData('keyframes',images.data,true)),button('autoZip',exportZip)),
             downloadError && h('p',{role:'alert',className:'fs-warn'},t('prepare.downloadError')),
-            row(job.markdown && button('autoMarkdown',()=>exportData('prompts',job.markdown,true),false,true),button('autoAll',()=>exportData('run',job))),
+            row(job.markdown && button(isPreview?'autoPreview':'autoMarkdown',()=>exportData(isPreview?'preview':'prompts',job.markdown,true),false,!isPreview),button('autoAll',()=>exportData('run',job))),
             !job.markdown && note(tr('autoMissing')),
+            methods.length>0 && h('details',null,h('summary',null,tr('autoMethods')+' · '+methods.length),
+              note(tr('autoMethodHint')),methods.map(({id,edition,card,planning,diagnosis,open})=>
+                h('div',{className:'fs-item fs-col',key:edition+id},
+                  h('strong',null,card?.symptom||id),
+                  list(open).length>0 && note(tr('autoMethodOpen')+' · '+open.join(' / ')),
+                  card && h('div',null,card.mechanism,' ',card.check),
+                  note([tr('autoMethodPlan')+' '+planning,tr('autoMethodFix')+' '+diagnosis,card?.source?.repo,card?.loc].filter(Boolean).join(' · '))))),
             list(job.artifacts).length>0 && h('details',null,h('summary',null,`${tr('autoArtifacts')} · ${job.artifacts.length}`),job.artifacts.map((a,i)=>h('div',{key:i,className:'fs-row'},
               [a.id,a.name].filter(Boolean).join(' · '),button('autoDownload',()=>exportData(`${a.id}-${a.name}`,a)))))),
         ),
@@ -3333,7 +3503,7 @@ window.__ModuleLoader__.load({
         const keep=intent==="profile" && result?.readable_story
         patch({ busy: true, error: "", result: keep?result:null, handedOff: false })
         try {
-          const source = keep ? {body:result.body,title:result.title,stage:"story",meta:result.meta} : parseStageInput(input)
+          const source = keep ? {body:result.body,title:result.title,stage:"story",meta:result.meta,character_bios:result.character_bios,bio_version:result.bio_version} : parseStageInput(input)
           const meta = { delivery_kind: "prompt_text" }
           if(stage==="story"){
             if(state.requirement?.trim())meta.requirement=state.requirement.trim()
@@ -3418,6 +3588,7 @@ window.__ModuleLoader__.load({
               stage==="story" && !result?.readable_story && h(Btn,{disabled:busy||!input.trim(),onClick:()=>run("profile")},t("prepare.profileOnly")),
               h(Btn, { variant: stage==="story"?undefined:"primary", onClick: ()=>run(), disabled: busy || !input.trim() || (video && !modality) }, busy ? t("prepare.waiting") : t("prepare.run"))),
             error && h("p", { role: "alert", className: "fs-error" }, error))),
+        stage==="story" && result?.character_bios?.length>0 && h("details",{className:"fs-details"},h("summary",null,t("storyDev.bios")),h(Pre,{value:bioText(result.character_bios,t)})),
         reviewBible && h(BibleReview, { t, result, state, patch, save, submit: data => handoff("screenplay", data) }),
         result && h(Card, { title: reviewBible ? t("bible.original") : result.title || t("prepare.result") },
           h("div", { className: "fs-row" },

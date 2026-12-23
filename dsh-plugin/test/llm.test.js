@@ -175,3 +175,19 @@ test("the bridge error keeps its machine code", () => {
   assert.equal(error.code, "LLM_BAD_JSON")
   assert.equal(error.name, "LlmBridgeError")
 })
+
+test('short Gate0 reports are data, provider rejections still stop production',async()=>{
+  const report={checks:[{rule_id:'AI_SAFETY_VIOLATION',status:'PASS',evidence:['原话']}]}
+  let text=JSON.stringify(report)
+  const llm={async *stream(){
+    yield {type:'text-delta',text}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }}
+  const bridge=new LlmBridge({llm,defaultSelection:()=>({provider:'p',model:'m'})})
+  assert.deepEqual(await bridge.completeJson({prompt:'x'}),report)
+  text='\x60\x60\x60json\n'+JSON.stringify(report)+'\n\x60\x60\x60'
+  assert.deepEqual(await bridge.completeJson({prompt:'x'}),report)
+  for(text of ['blocked by safety policy','{"error":{"message":"content policy"}}','{"message":"safety rejection"}']){
+    await assert.rejects(()=>bridge.completeJson({prompt:'x'}),{code:'LLM_CONTENT_BLOCKED'})
+  }
+})

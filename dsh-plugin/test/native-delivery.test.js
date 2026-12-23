@@ -15,3 +15,26 @@ test('series intake separates notes from speech and plans per episode without ad
  const doc=parseSource(text);assert.equal(doc.episodes.length,2);assert.equal(doc.scriptScenes.length,2);assert.equal(doc.dialogues.length,1);assert.equal(doc.aspectRatio,'9:16');assert.equal(doc.scriptScenes[1].silent,true)
  const p=await planProduction({text,options:{vendor:'minimax-h3',aspect_ratio:'9:16'}});assert.ok(p.source.episodes.every(e=>e.plannedSec>=10&&e.plannedSec<=20));assert.equal(p.clips[0].spatial.hinged,false);assert.equal(p.coverage.dialogues.covered,1)
 })
+
+test('readable reviewed storyboard and image drafts survive a downstream stop without leaking stale inputs',async()=>{
+ const shots=[{id:'S',speaker:'甲',dialogue:'等一等',editSec:2,durationSec:4}]
+ const delivery=data=>({generation_status:'completed',version:1,stage_reviewed:true,data})
+ const state={runId:'test',preflight:{shots},status:'blocked',progress:['04','10'].map(id=>({id,status:'draft'})),outputs:{
+   '04':delivery({shots:[{shot_id:'S',action:'甲抬手',dialogue:'等一等',duration_sec:4}]}),
+   '10':{...delivery({image_tasks:[{shot_id:'S',prompt:'路口',negative_prompt:'无文字',reference_slots:[{asset_id:'L'},'C']}]}),dependencies:{'04':1}}
+ }}
+ const artifacts=draftArtifacts(state)
+ assert.deepEqual(artifacts.map(a=>a.id),['storyboard-md','keyframes-md'])
+ assert.match(artifacts[0].data,/未经人工批准.*\n[\s\S]*甲抬手[\s\S]*甲　等一等/)
+ assert.match(artifacts[1].data,/L → C[\s\S]*路口[\s\S]*无文字/)
+ const bytes=new TextDecoder().decode(await draftZip({runId:'test',artifacts}).arrayBuffer())
+ assert.match(bytes,/分镜草稿\.md/);assert.match(bytes,/逐镜图像提示词草稿\.md/)
+ assert.deepEqual(draftArtifacts({...state,retainedPrevious:true}),[])
+ state.outputs['04'].version=2
+ assert.deepEqual(draftArtifacts(state).map(a=>a.id),['storyboard-md'])
+ state.outputs['04'].stage_reviewed=false
+ assert.deepEqual(draftArtifacts(state),[])
+ state.outputs['04'].stage_reviewed=true
+ state.outputs['04'].data.shots[0].dialogue='别动'
+ assert.deepEqual(draftArtifacts(state),[])
+})

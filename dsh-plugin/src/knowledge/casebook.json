@@ -1,0 +1,1783 @@
+{
+  "version": 2,
+  "sources": [
+    {
+      "repo": "VanGong1999/skills",
+      "revision": "a32b12ec8db23ee34d319754ef6ebd36ca7054d0",
+      "license": "未标明"
+    },
+    {
+      "repo": "kylin-feng/seedance-short-drama-director",
+      "revision": "580f8f4cb4cb9ae964ad4c5f1dcc433a5ba4e45a",
+      "license": "NOASSERTION"
+    },
+    {
+      "repo": "bobosenses/haiyu-story",
+      "revision": "fb711c10fbb3da99ffc3eb951ec32265f88d5507",
+      "license": "CC0-1.0"
+    },
+    {
+      "repo": "fatedawn/ai-video-prompt-hub",
+      "revision": "86d6fa2d141a4fde730b87412951780641cfc267",
+      "license": "Apache-2.0"
+    },
+    {
+      "repo": "marsoyang1/awesome-seedance-prompts",
+      "revision": "9fa64c4b788d2a8d924984f7d2c3ad9be3ed2098",
+      "license": "未标明"
+    },
+    {
+      "repo": "xianyu110/awesome-minimax-h3-prompts",
+      "revision": "81cca704fb66808769c252f1401b247d4349a574",
+      "license": "MIT"
+    },
+    {
+      "repo": "douxt/aisv-share",
+      "revision": "ad83480cd7d792a78bdd58f69068470a00fdfecd",
+      "license": "NOASSERTION"
+    },
+    {
+      "repo": "iEdric/chinese-shortscript",
+      "revision": "45dabd597fbc3eb13e4005e6cd36b2a2a079bb14",
+      "license": "未标明"
+    },
+    {
+      "repo": "FizzEat/seedance-prompts-zh",
+      "revision": "86a32b17e99191fff56689c9e29e4b73343231f1",
+      "license": "NOASSERTION"
+    },
+    {
+      "repo": "nathanontheearth-spec/ben-cao-zhi-ling",
+      "revision": "524f4e97789d7d5d43b0b010eff3a3e2859d02f7",
+      "license": "未标明"
+    },
+    {
+      "repo": "HaoXuanAce/seedance-2.5-director",
+      "revision": "53e8ee50c86b45fe2b84d36a9bb512d42fdbaffb",
+      "license": "MIT"
+    },
+    {
+      "repo": "cclank/lanshu-awesome-ai-video-kit",
+      "revision": "f4c1bbd09800a0002a169465d14060e3b6a88f1e",
+      "license": "MIT"
+    },
+    {
+      "repo": "apimodels/awesome-seedance2.5-prompts",
+      "revision": "f4f7bd3eb9644b9c596c51fd9aac92652b2cca42",
+      "license": "MIT 代码，CC BY 4.0 整理部分，原词和媒体另计"
+    },
+    {
+      "repo": "zenstory-ai/drama-skills",
+      "revision": "76fc60bb0d5ec99464afea746955993dde8f8843",
+      "license": "MIT"
+    },
+    {
+      "repo": "Weeexiao/skills",
+      "revision": "476ed4ea0db88dc5ac010b9627e994c2f0f42ebc",
+      "license": "未标明"
+    },
+    {
+      "repo": "woyin2024/lengyi-shotlist",
+      "revision": "9023f1232c10e9f71cbaca618a7e911a52bb1509",
+      "license": "MIT"
+    },
+    {
+      "repo": "kunhai-88/hongguo-shortdrama-screenwriting-course",
+      "revision": "2765452d69ae244f26560128ba59426f78516427",
+      "license": "混合权利，课程原文归原作者"
+    },
+    {
+      "repo": "eternityspring/shuohao-skills",
+      "revision": "6b00bd69f472bc6b89863d390274e2d90424cba0",
+      "license": "Apache-2.0"
+    },
+    {
+      "repo": "zhanghao123vip/ai-manju-skills",
+      "revision": "77fb32a53a00ca7f455cba6a74ec1b05e1a63fb4",
+      "license": "MIT"
+    },
+    {
+      "repo": "lixiaoxiao9888-create/short-drama-factory",
+      "revision": "f679435ded588ae4739a05125fb7d36f86ed8bc9",
+      "license": "MIT"
+    },
+    {
+      "repo": "lixiaoxiao9888-create/short-drama-teardown",
+      "revision": "2da43cfadcddd8c7a1a2fefc91f0f6e6bc2fff7e",
+      "license": "未标明"
+    },
+    {
+      "repo": "icemoeee/ai-manju",
+      "revision": "ff73541f45a9e29f9b36e893d5e021a9cf59f9f9",
+      "license": "CC BY 4.0"
+    },
+    {
+      "repo": "021gink/short-drama-ai-skills",
+      "revision": "fa425ae2d17086a333b3184d485c347e2e405ac0",
+      "license": "未标明"
+    },
+    {
+      "repo": "someonerow-oss/ai-short-drama-prompts",
+      "revision": "67564659316ced085abf5c7264c08745411d1449",
+      "license": "CC BY 4.0 文档、模板和提示词"
+    },
+    {
+      "repo": "ofoxai/awesome-ai-video-prompts",
+      "revision": "2dde84092283734d21bed71d1c6468c4cc944a2a",
+      "license": "CC0-1.0"
+    },
+    {
+      "repo": "LearnPrompt/awesome-seedance",
+      "revision": "3d3255dabc385d840bbcae7328b0d659a621e8d6",
+      "license": "MIT 代码，CC BY 4.0 策展，原词和媒体另计"
+    },
+    {
+      "repo": "UnderleveledBuilder/awesome-short-drama-skills",
+      "revision": "cd638283495b52b02872c8d139fc2277ed1339a5",
+      "license": "CC0-1.0"
+    },
+    {
+      "repo": "icooldp/400-duanju-shuangdian",
+      "revision": "7807f40bb92363ef98b8cd64d5984cc6410c21f9",
+      "license": "GPL-3.0"
+    },
+    {
+      "repo": "YGtemple/video-skills-collection",
+      "revision": "06ea11b85506c56e26c513175d97a9f8b3406252",
+      "license": "MIT"
+    },
+    {
+      "repo": "0xsline/short-drama",
+      "revision": "8979a428c31a865421d661bdb606e24314b683a0",
+      "license": "MIT"
+    },
+    {
+      "repo": "AtlasCloudAI/awesome-seedance-2.5-prompts-skills",
+      "revision": "7dd56879dffdd6bb0ff9a42a5ccbfb8418b4310e",
+      "license": "CC BY 4.0"
+    }
+  ],
+  "methods": [
+    {
+      "id": "script-physical-hook",
+      "repo": 0,
+      "path": "短剧/我在八零年代当后妈》前10.docx",
+      "loc": "第1集1-1至1-2",
+      "stages": [
+        "story",
+        "script"
+      ],
+      "tags": [
+        "开场钩子",
+        "动作触发",
+        "信息压缩",
+        "身份建立",
+        "场面调度"
+      ],
+      "symptom": "开场先解释背景，观众尚未看到事件发生。",
+      "mechanism": "把核心异常变成可见动作，让旁观反应和后续选择在同一小段逐层确认处境。",
+      "check": "移除首个动作后若信息与期待不变，钩子可能只是装饰。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-challenge-to-payoff",
+      "repo": 0,
+      "path": "短剧/我在八零年代当后妈》前10.docx",
+      "loc": "第2集2-2至第3集3-1",
+      "stages": [
+        "read",
+        "story",
+        "script"
+      ],
+      "tags": [
+        "动作承诺",
+        "反差",
+        "当场兑现",
+        "喜剧节拍",
+        "角色立场"
+      ],
+      "symptom": "角色说出挑战后，场面转走或由旁白代替兑现。",
+      "mechanism": "让对手提出可执行的挑战，主角立刻按字面回应，再用旁人反应呈现关系变化。",
+      "check": "若删掉挑战动作，后续反应仍成立，则因果兑现不足。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-motive-bridge",
+      "repo": 0,
+      "path": "短剧/我在八零年代当后妈(表格剧情分析).docx",
+      "loc": "第4集情节分析行及对应第4集剧本",
+      "stages": [
+        "read",
+        "story",
+        "script"
+      ],
+      "tags": [
+        "人物动机",
+        "因果桥",
+        "转场",
+        "决策依据",
+        "故事保真"
+      ],
+      "symptom": "人物抵达新场景，却没有足够理由说明为何现在行动。",
+      "mechanism": "对照转场前的目标、可用选项和选择理由，保留能解释下一步的动作。",
+      "check": "遮住下一场地点后，若无法说清角色为何出发，动机桥仍缺。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-conflict-with-stakes",
+      "repo": 0,
+      "path": "短剧/我在八零年代当后妈》前10.docx",
+      "loc": "第4集4-3至第5集5-1",
+      "stages": [
+        "story",
+        "script"
+      ],
+      "tags": [
+        "场景目标",
+        "阻力",
+        "筹码",
+        "反转",
+        "关系冲突"
+      ],
+      "symptom": "冲突只剩互相指责，台词没有改变对方选择。",
+      "mechanism": "给双方明确目标和现实筹码，让主角识别阻力方的利益，再用可执行代价改变谈判位置。",
+      "check": "若删去筹码后对手仍会做同一决定，冲突未绑定利益。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-care-through-prop",
+      "repo": 0,
+      "path": "短剧/我在八零年代当后妈》前10.docx",
+      "loc": "第6集6-2",
+      "stages": [
+        "story",
+        "script",
+        "shot"
+      ],
+      "tags": [
+        "情感动作",
+        "信任建立",
+        "道具",
+        "角色反应",
+        "可拍性"
+      ],
+      "symptom": "亲近关系靠角色自述，观众看不到信任如何形成。",
+      "mechanism": "寻找已有的照料动作，让对方的试探、接受或回馈呈现情感变化。",
+      "check": "若回应角色没有任何可见变化，照料动作可能没有建立关系。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-escalation-by-consequence",
+      "repo": 0,
+      "path": "短剧/我在八零年代当后妈(表格剧情分析).docx",
+      "loc": "第9至10集结构设计与对应剧本",
+      "stages": [
+        "read",
+        "story",
+        "script"
+      ],
+      "tags": [
+        "递进",
+        "重复节拍",
+        "后果升级",
+        "冲突结构",
+        "事件链"
+      ],
+      "symptom": "同一争执重复出现，但双方处境与代价没有变化。",
+      "mechanism": "复用冲突时逐次改变证据、筹码或受影响对象，每次交锋都必须迫使下一步行动。",
+      "check": "若调换两次交锋顺序仍不影响结果，递进可能只是重复。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-object-callback",
+      "repo": 7,
+      "path": "农村短剧剧本/邻里之间.txt",
+      "loc": "场2至场9",
+      "stages": [
+        "read",
+        "chronology",
+        "story"
+      ],
+      "tags": [
+        "道具回收",
+        "因果链",
+        "闪回",
+        "解释变化",
+        "结尾回声"
+      ],
+      "symptom": "结尾重复主题，却没有回到前面建立的物件或疑问。",
+      "mechanism": "记录关键物件首次状态、再次出现的变化和最终用途，每次回返都应增加信息或改变解释。",
+      "check": "若结尾回收不依赖前文证据，或前文可删而结局不变，回声不成立。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-memory-trigger",
+      "repo": 7,
+      "path": "农村短剧剧本/邻里之间.txt",
+      "loc": "场3至场7",
+      "stages": [
+        "read",
+        "chronology",
+        "script"
+      ],
+      "tags": [
+        "时序",
+        "闪回触发",
+        "物件线索",
+        "情绪反应",
+        "信息揭示"
+      ],
+      "symptom": "闪回只是补资料，回到现实后角色状态没有变化。",
+      "mechanism": "核对触发回忆的线索、回忆解释的问题和返回当下的画面。原作未给切回点时保留留白。",
+      "check": "若拿掉闪回后角色仍能作出同一选择，时序段没有因果作用。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-silent-reaction",
+      "repo": 7,
+      "path": "农村短剧剧本/邻里之间.txt",
+      "loc": "场4相框段及相邻场次",
+      "stages": [
+        "script",
+        "shot"
+      ],
+      "tags": [
+        "表演动作",
+        "停顿",
+        "眼神",
+        "情绪转折",
+        "可拍性"
+      ],
+      "symptom": "角色直接说出感受，情绪层次和演员可执行动作缺失。",
+      "mechanism": "把情绪分成看见线索、停顿判断、触碰或回避、采取小动作四步，留出台词沉默的空间。",
+      "check": "若导演无法从文本指出演员何时看、停、做，动作提示仍抽象。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-handoff-state",
+      "repo": 7,
+      "path": "农村短剧剧本/手心手背.txt",
+      "loc": "第1至5场及后续教育选择段",
+      "stages": [
+        "chronology",
+        "story",
+        "script"
+      ],
+      "tags": [
+        "事件交接",
+        "意图结果",
+        "物件状态",
+        "人物选择",
+        "时序",
+        "物件归属"
+      ],
+      "symptom": "事件写了发起动作，却模糊对方是否接收或结果是否完成。",
+      "mechanism": "逐拍标记发起者意图、对方回应、物件或关系的实际状态，下一场只承接已经确认的结果。",
+      "check": "若把尝试改成已完成会改变后续，必须明确结果证据和交接时点。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-time-jump-cost",
+      "repo": 7,
+      "path": "农村短剧剧本/手心手背.txt",
+      "loc": "第42至48场",
+      "stages": [
+        "chronology",
+        "story",
+        "script"
+      ],
+      "tags": [
+        "时间跳跃",
+        "选择代价",
+        "连续性",
+        "阶段变化",
+        "首尾映照"
+      ],
+      "symptom": "字幕跳过时间，但人物关系和目标像从未经历时间。",
+      "mechanism": "跳时前留下未完成的选择，跳时后用外观、关系或物件状态呈现代价及变化。",
+      "check": "若只改字幕年份而不用改行动或关系，时间跳跃没有戏剧后果。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-delayed-family-reveal",
+      "repo": 7,
+      "path": "农村短剧剧本/非亲兄妹.txt",
+      "loc": "场1至场3",
+      "stages": [
+        "read",
+        "chronology",
+        "story"
+      ],
+      "tags": [
+        "信息揭示",
+        "场景门槛",
+        "对白铺垫",
+        "立场反转",
+        "关系事实"
+      ],
+      "symptom": "背景一次讲完，听者尚无问题，信息也不改变行动。",
+      "mechanism": "先由眼前分歧提出待解问题，再让关键人物到场，按反应顺序分段揭示关系事实。",
+      "check": "若揭示前后人物的目标和立场完全一致，信息没有驱动故事。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-visible-sacrifice",
+      "repo": 7,
+      "path": "农村短剧剧本/手心手背.txt",
+      "loc": "第42至46场",
+      "stages": [
+        "story",
+        "script",
+        "shot"
+      ],
+      "tags": [
+        "人物选择",
+        "可见代价",
+        "关系冲突",
+        "动作替代",
+        "场景收束"
+      ],
+      "symptom": "角色声称作出牺牲，但没有放弃什么或承担什么。",
+      "mechanism": "把价值冲突落在可执行选择上，并呈现选择放弃的利益、关系代价和他人反应。",
+      "check": "若改选另一边不会失去任何东西，选择缺少代价。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-uncertainty-ladder",
+      "repo": 9,
+      "path": "本草智灵-剧本全稿-v1.md",
+      "loc": "第1集85–123行；第4集439–500行",
+      "stages": [
+        "read",
+        "story",
+        "script"
+      ],
+      "tags": [
+        "信息揭示",
+        "证据等级",
+        "不确定性",
+        "人物决策",
+        "悬念"
+      ],
+      "symptom": "角色猜测被旁白或对话直接升级成确定事实。",
+      "mechanism": "区分观察、推断、备选解释和已验证结果，让人物明确缺口，再选择下一步验证动作。",
+      "check": "若证据级别改变仍不影响角色行动或风险，认知链可能没有写清。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-choice-in-object",
+      "repo": 9,
+      "path": "本草智灵-剧本全稿-v1.md",
+      "loc": "第5集570–600行",
+      "stages": [
+        "story",
+        "script",
+        "shot"
+      ],
+      "tags": [
+        "道德选择",
+        "动作可视化",
+        "停顿",
+        "决定成本",
+        "场面调度"
+      ],
+      "symptom": "价值选择靠宣言表达，观众看不到犹豫与转折。",
+      "mechanism": "让角色先进入可逆的行动，再停在具体细节上评估代价，最后执行或撤回并展示后果。",
+      "check": "若删去停顿与撤回动作，选择强度和观众理解均不变，决定尚未戏剧化。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "script-ending-object-echo",
+      "repo": 9,
+      "path": "本草智灵-剧本全稿-v1.md",
+      "loc": "第1集76–123行；第6集632行以后及末场",
+      "stages": [
+        "read",
+        "story",
+        "script"
+      ],
+      "tags": [
+        "结尾回收",
+        "道具状态",
+        "主题回声",
+        "首尾映照",
+        "人物关系"
+      ],
+      "symptom": "结尾主题句先行，前段物件和关系没有被重新解释。",
+      "mechanism": "首段建立可辨认物件及缺口，末段让同一物件承载已改变的关系状态，再决定是否需要主题台词。",
+      "check": "若末段物件可替换成任意道具而意思不变，首尾映照偏弱。",
+      "evidence": "剧本分析"
+    },
+    {
+      "id": "shot-voice-window",
+      "repo": 10,
+      "path": "references/audio-design.md",
+      "loc": "台词时长；声音连续性",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt",
+        "script"
+      ],
+      "tags": [
+        "发声窗口",
+        "口型",
+        "留白",
+        "台词预算",
+        "呼吸",
+        "反应"
+      ],
+      "symptom": "对白压满整镜，人物反应无处安放",
+      "mechanism": "先扣除不能开口的反应和收尾时段，逐句估算发声是否放得下，标清可见说话者与画外声源。",
+      "check": "按自然语速核对发声窗。若读不完，按授权重排或拆镜，不能删减锁定对白或挤占沉默。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-action-parallelism",
+      "repo": 10,
+      "path": "references/motion-physics.md",
+      "loc": "动作三态；接触与受力",
+      "stages": [
+        "chronology",
+        "shot"
+      ],
+      "tags": [
+        "动作先后",
+        "并行动作",
+        "起态",
+        "运动路径",
+        "落态",
+        "因果"
+      ],
+      "symptom": "多个动作挤在短镜里，先后关系含糊",
+      "mechanism": "列出动作前状态、运动路径和结果，只有确实同时发生的兼容动作才并行计时。",
+      "check": "逐帧复述后若无法判断哪一动作先完成，改排顺序或拆镜。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-object-handoff",
+      "repo": 10,
+      "path": "examples/short-drama.md",
+      "loc": "起始状态；连续性",
+      "stages": [
+        "read",
+        "chronology",
+        "shot"
+      ],
+      "tags": [
+        "手部交接",
+        "物件归属",
+        "左右手",
+        "画面位置",
+        "连续性"
+      ],
+      "symptom": "物件换手或落点在切镜后跳变",
+      "mechanism": "核对交出者、接收者、手别和物件位置。只有交接完成后才能改变归属，拒绝或悬而未决时延续原作状态。",
+      "check": "按镜次追踪物件持有人与位置，任一处无来源跳变即为连续性缺口。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-precision-action",
+      "repo": 1,
+      "path": "examples/03-live-action/03-storyboard.md",
+      "loc": "S15；对应04-prompts.md S15",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "精细动作",
+        "手部特写",
+        "单次操作",
+        "动作落点",
+        "失败降级"
+      ],
+      "symptom": "小物件操作在短镜里连续变形或跳步",
+      "mechanism": "逐一核对精细操作的先后和手部占用，优先稳定机位，在完成一个可见结果后再拆镜。",
+      "check": "回看是否能辨认起始物态、关键操作和完成物态，缺一项就降复杂度。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-move-motivation",
+      "repo": 10,
+      "path": "references/camera-language.md",
+      "loc": "常用运镜；高级技巧的可执行写法",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "运镜职责",
+        "固定机位",
+        "跟拍",
+        "推近",
+        "速度",
+        "停止点"
+      ],
+      "symptom": "运镜词堆叠，镜头运动没有明确对象",
+      "mechanism": "每镜只指定一种主运动，绑定主体或视线，并写清起点、方向、速度和停止点。",
+      "check": "画出机位路径仍有歧义，或运动目标未变化时，改为固定机位或重写动机。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-camera-before-contact",
+      "repo": 10,
+      "path": "references/motion-physics.md",
+      "loc": "接触与受力；相机也受物理约束",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "稳定机位",
+        "接触点",
+        "运镜停稳",
+        "受力反馈",
+        "动作空间"
+      ],
+      "symptom": "相机移动与交接或碰撞同时抢画面",
+      "mechanism": "让移动镜头先完成构图，到位后停稳，再完整展示接触点、受力结果和动作后的空间关系。",
+      "check": "手或物件接触时若主体被裁出、遮挡或镜头仍急移，先缩短运镜段。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-axis-continuity",
+      "repo": 10,
+      "path": "examples/short-drama.md",
+      "loc": "起始状态；连续性",
+      "stages": [
+        "read",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "轴线",
+        "左右站位",
+        "视线",
+        "反打",
+        "运动方向",
+        "空间关系"
+      ],
+      "symptom": "反打后人物左右或视线方向突然对换",
+      "mechanism": "先定摄影机所在轴侧、人物左右和视线，再让反打保持同侧，越轴时插入可见过渡。",
+      "check": "逐镜标出站位与视线箭头，若相邻镜无法匹配就调整机位或加过渡镜。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-reaction-before-reveal",
+      "repo": 1,
+      "path": "examples/03-live-action/03-storyboard.md",
+      "loc": "S19–S20；对应04-prompts.md S19–S20",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "反应镜",
+        "揭示顺序",
+        "观众视点",
+        "剪辑因果",
+        "情绪落点"
+      ],
+      "symptom": "揭示物先出现，人物反应失去触发关系",
+      "mechanism": "需要观众先读人物反应时先给反应，再切到触发物，若想先制造悬念，则反过来明确意图。",
+      "check": "仅凭画面顺序能否说清谁先看见什么，若情绪触发点不明确，重排镜次。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-internal-cut-contract",
+      "repo": 1,
+      "path": "examples/01-comic-drama/04-prompts.md",
+      "loc": "S01到S02；S04到S05；交付前自检",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "内切",
+        "生成组",
+        "子镜号",
+        "成片镜头",
+        "切点",
+        "时长映射"
+      ],
+      "symptom": "一次生成包含多个子镜，却被当成单镜核对",
+      "mechanism": "列出生成组覆盖的子镜、内部切点和各自职责，成片镜号仍逐条保留。",
+      "check": "展开组内镜次后若有无标注切换、缺号或重复职责，就拆组或补映射。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-one-take-path",
+      "repo": 10,
+      "path": "examples/one-take.md",
+      "loc": "0–30秒五段路径；风险与拆分方案",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "单镜到底",
+        "相机路径",
+        "遮挡",
+        "空间转换",
+        "连续速度",
+        "拆分方案"
+      ],
+      "symptom": "长镜头跨空间时位置或环境突然跳变",
+      "mechanism": "把路径分段并让每段从上段末态继续，利用实际门洞或遮挡过渡，不可实现时拆成可接续片段。",
+      "check": "只看上一段尾帧和下一段首帧，若位置、方向或光线无法衔接就改路径。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-duration-layers",
+      "repo": 1,
+      "path": "templates/04-prompts.md",
+      "loc": "生成时长说明；交付前自检",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt",
+        "script"
+      ],
+      "tags": [
+        "成片时长",
+        "生成时长",
+        "剪辑余量",
+        "短镜头",
+        "时间预算",
+        "时长对账"
+      ],
+      "symptom": "素材总生成秒数被误认为成片总长",
+      "mechanism": "分别记录子镜成片时间、生成组请求时间和剪辑余量，再按组映射求和。",
+      "check": "逐组比对子镜秒数和与生成秒数，余量有规则且总成片秒数独立对齐目标。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-duty-per-cut",
+      "repo": 2,
+      "path": "workflows/script-to-storyboard.md",
+      "loc": "从节拍拆镜；镜头表",
+      "stages": [
+        "script",
+        "shot"
+      ],
+      "tags": [
+        "镜头职责",
+        "新信息",
+        "动作目标",
+        "叙事节拍",
+        "可见证据"
+      ],
+      "symptom": "一个镜头塞入多个目标，观众不知道看哪里",
+      "mechanism": "给每镜指定一个主动作或一项新信息，同时发生的细节仅在服务同一落点时保留。",
+      "check": "遮住台词后若无法用一句话说出观众新看到什么，重拆镜头。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-speech-action-budget",
+      "repo": 2,
+      "path": "projects/别点那个链接/07-EP01-h3/镜头表.md",
+      "loc": "镜04、07、09、14、15、20",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt",
+        "script"
+      ],
+      "tags": [
+        "对白负载",
+        "朗读计时",
+        "手部动作",
+        "并行预算",
+        "停顿",
+        "拆镜"
+      ],
+      "symptom": "长句与复杂手部动作争用同一段时间",
+      "mechanism": "分别估对白朗读窗和动作落点，确定能否并行后再给停顿与反应留余量。",
+      "check": "带自然语速朗读并复演动作。若结尾抢拍或手部不可读，在授权时长内重排或拆镜，保留原话。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-audio-source-layer",
+      "repo": 2,
+      "path": "workflows/h3-ref2va.md",
+      "loc": "音频传法；台词在提示词里怎么写",
+      "stages": [
+        "read",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "声源",
+        "画内声",
+        "画外音",
+        "音色参考",
+        "声音层",
+        "嘴型"
+      ],
+      "symptom": "音色素材、画外台词和画内口型职责混在一起",
+      "mechanism": "区分音色参考、可复用波形和环境声，逐句标说话者及画内外状态，避免重复台词来源。",
+      "check": "试听每句能否定位声源，无可见说话者时检查嘴部是否保持非发声状态。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-end-state-match",
+      "repo": 10,
+      "path": "references/motion-physics.md",
+      "loc": "动作三态；多人互动",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "末态",
+        "下一镜起态",
+        "物件位置",
+        "站位",
+        "方向",
+        "接续"
+      ],
+      "symptom": "镜头动作看似完成，下一镜却从不同状态开始",
+      "mechanism": "把每镜末态写成下一镜起态的输入，包括人物姿势、物件位置、运动方向和接触结果。",
+      "check": "相邻镜首尾状态逐项对照，任一关键项无解释改变就补过渡或修正状态。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "shot-stable-insert",
+      "repo": 1,
+      "path": "examples/03-live-action/03-storyboard.md",
+      "loc": "S03、S09、S15；关键帧表说明",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "插入镜",
+        "局部特写",
+        "稳定构图",
+        "手部",
+        "道具",
+        "接触点"
+      ],
+      "symptom": "细节镜里脸、手和背景争夺画面，动作难辨",
+      "mechanism": "按信息目标选手部或道具局部构图，限制背景干扰，并让关键接触区域完整留在画内。",
+      "check": "缩到成片尺寸仍看不清动作结果或物件状态时，改景别或拆出结果镜。",
+      "evidence": "工作流样例"
+    },
+    {
+      "id": "prompt-time-beats",
+      "repo": 6,
+      "path": "01-method/02-提示词方法论.md",
+      "loc": "§2 时间轴是核心",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "时间轴",
+        "事件节拍",
+        "动作顺序",
+        "镜头执行",
+        "结尾状态"
+      ],
+      "symptom": "中间动作被跳过，结尾来不及落定",
+      "mechanism": "按可观察状态变化拆成少量事件，为每拍写触发、动作和收束状态，时间标法随目标模型适配。",
+      "check": "逐拍标记成片可见结果，检查漏拍、乱序和未完成动作是否集中在同一段。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-one-camera-driver",
+      "repo": 6,
+      "path": "01-method/01-镜头语法.md",
+      "loc": "§2 一镜一运镜",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "运镜",
+        "构图",
+        "单镜头",
+        "摄影机",
+        "指令冲突"
+      ],
+      "symptom": "镜头路线混成漂移或相机锁死",
+      "mechanism": "每镜指定一个主导运镜。需要新的机位时，标明触发动作并按档案拆为独立镜头。",
+      "check": "比对指令和画面运动，若出现未写机位或核心运动缺席，先删并行运镜做单变量重试。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-space-path-anchor",
+      "repo": 6,
+      "path": "01-method/01-镜头语法.md",
+      "loc": "§4 空间锚定、§5 动作链检查",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "空间锚点",
+        "画面坐标",
+        "位移路径",
+        "起点终点",
+        "可视化"
+      ],
+      "symptom": "主体位移方向含糊，落点或出画位置不稳定",
+      "mechanism": "用画面坐标和可见参照物表达起点、经过路径、终点，离场也写方向及遮挡或出框方式。",
+      "check": "逐帧标出主体中心与参照物，若路线无法从画面复原，说明空间描述仍不可执行。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-body-occupancy",
+      "repo": 6,
+      "path": "01-method/01-镜头语法.md",
+      "loc": "§5 动作链五项检查",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "身体占用",
+        "手部动作",
+        "道具",
+        "动作链",
+        "物理可行"
+      ],
+      "symptom": "人物同时执行互相占手的动作",
+      "mechanism": "逐拍清点双手、持物和支撑关系，安排动作时保留身体占用释放的先后条件。",
+      "check": "按关键帧逐项核对手、道具、支撑点，出现凭空换手或穿插时，重排动作前提再验证。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-force-response-pair",
+      "repo": 6,
+      "path": "01-method/04-失败模式库.md",
+      "loc": "§C 动作与物理",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "受力反馈",
+        "动作因果",
+        "碰撞",
+        "惯性",
+        "物理结果"
+      ],
+      "symptom": "动作发起了，但受力对象没有反馈",
+      "mechanism": "把每个接触事件写成双方反应：施力方向、受力位移或形变、余势及最终停留状态。",
+      "check": "静音观看接触前后帧，若力的方向或结果看不出来，拆分因果链并减少同时发生的动作。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-effect-life-cycle",
+      "repo": 6,
+      "path": "01-method/01-镜头语法.md",
+      "loc": "§6 特效怎么写、§5 特效去向闭环",
+      "stages": [
+        "chronology",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "特效过程",
+        "生成路径",
+        "空间附着",
+        "落点",
+        "状态闭环"
+      ],
+      "symptom": "特效像静态布景，碎片或能量无故消失",
+      "mechanism": "描述效果从何处出现、如何变化、依附或跟随谁，以及结束时落地、回弹或消散的去向。",
+      "check": "逐段检查效果起点和终点，暂停在事件后看残留物是否有可解释状态。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-diegetic-audio-map",
+      "repo": 5,
+      "path": "prompts/dialogue/echoes-of-a-midnight-call.md",
+      "loc": "Prompt / AUDIO",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "声源",
+        "环境底噪",
+        "对白",
+        "配乐",
+        "声画同步"
+      ],
+      "symptom": "对白被环境声盖住，声音与画面事件错位",
+      "mechanism": "将对白、现场动作声、环境底噪、非现场配乐分栏，按发生顺序标明声源、入点和是否持续。",
+      "check": "单独听音轨并对齐画面事件，无法定位声源或持续区间时，补来源描述并分别消融测试。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "prompt-reference-role-budget",
+      "repo": 3,
+      "path": "docs/分镜提示词手册.md",
+      "loc": "§1.2 角色锚点、§1.3 场景资产",
+      "stages": [
+        "read",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "参考素材",
+        "角色锚点",
+        "素材职责",
+        "身份一致",
+        "参考预算"
+      ],
+      "symptom": "身份特征串到其他主体，背景或姿态被错误继承",
+      "mechanism": "先给每份素材一个唯一控制目标，再写保留项与不继承项，将稳定身份信息集中到固定描述。",
+      "check": "逐图遮蔽或替换做对照，若多个属性同时漂移，检查职责重叠或参考信息互相冲突。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "prompt-frame-state-lockstep",
+      "repo": 6,
+      "path": "01-method/03-衔接方法论.md",
+      "loc": "§2 状态继承、§4 锁帧的三处同步",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "跨帧衔接",
+        "状态继承",
+        "首帧",
+        "动作承接",
+        "参考素材"
+      ],
+      "symptom": "首帧参考与正文开场要求互相矛盾",
+      "mechanism": "同时同步主体定义、上一镜末态和本镜第一拍，按参考图当前姿态写，不按预期姿态补写。",
+      "check": "把首帧单独与三处文字逐项对照，有冲突则先修设计或取消锁定，不先反复抽卡。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-continuity-three-ledgers",
+      "repo": 3,
+      "path": "docs/分镜提示词手册.md",
+      "loc": "§1.9 连贯性",
+      "stages": [
+        "story",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "连续性",
+        "身份状态",
+        "道具去向",
+        "光线继承",
+        "跨镜核对"
+      ],
+      "symptom": "人物、服装、道具或光线跨镜重置",
+      "mechanism": "维护跨镜不变项和变化项清单，新镜先承接上镜末态，再写明确的改变与离场。",
+      "check": "并排核对相邻镜头最后帧和首帧，统计未解释的身份、位置、数量或光线变化。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "prompt-positive-target-state",
+      "repo": 6,
+      "path": "01-method/04-失败模式库.md",
+      "loc": "§D 提示词语言",
+      "stages": [
+        "prompt"
+      ],
+      "tags": [
+        "正向描述",
+        "负面词",
+        "目标状态",
+        "触发词",
+        "语言反噬"
+      ],
+      "symptom": "越强调不要出现，目标物越容易生成",
+      "mechanism": "把局部禁令改写成可见的目标状态和环境条件，保留可验证的对象、方位与边界。",
+      "check": "只替换一条约束做对照，若目标状态仍失败，检查提示词其他位置是否重复激活禁用概念。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-timeline-integrity",
+      "repo": 4,
+      "path": "README.md",
+      "loc": "精选视频 / 分镜脚本表",
+      "stages": [
+        "chronology",
+        "shot"
+      ],
+      "tags": [
+        "时间连续",
+        "镜头切分",
+        "时长预算",
+        "事件顺序",
+        "结构审查"
+      ],
+      "symptom": "时间区间重叠、留白或与事件先后冲突",
+      "mechanism": "先列事件依赖，再给连续时间段，将每段终点作为下一段起点，允许按模型能力调整粒度。",
+      "check": "自动或手工检查重叠、倒序、无解释空档及总时长，再核实每个动作是否有足够呈现时间。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "prompt-cut-action-path",
+      "repo": 5,
+      "path": "prompts/camera/dynamic-urban-parkour-flow.md",
+      "loc": "SHOT BREAKDOWN / CAMERA",
+      "stages": [
+        "chronology",
+        "shot"
+      ],
+      "tags": [
+        "动作路线",
+        "景别变化",
+        "切镜点",
+        "摄影机跟随",
+        "落地收势"
+      ],
+      "symptom": "连续动作被切成空间不明的跳跃片段",
+      "mechanism": "按镜头段写动作目标和摄影机关系，每次切镜服务于状态或角度变化，最后交代落位与收势。",
+      "check": "隐藏台词重看动作路径，检查切点前后主体位置、运动方向和支撑状态是否能对接。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "prompt-dialogue-turn-taking",
+      "repo": 5,
+      "path": "prompts/dialogue/echoes-of-a-midnight-call.md",
+      "loc": "SHOT BREAKDOWN / AUDIO",
+      "stages": [
+        "read",
+        "story",
+        "script",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "对白轮次",
+        "说话者",
+        "反应镜头",
+        "音频时序",
+        "表演节拍"
+      ],
+      "symptom": "多方对白重叠，反应镜头像抢话或无人回应",
+      "mechanism": "按发声次序安排每句及反应拍，标出当前说话者、聆听者动作和停顿后状态。",
+      "check": "逐句对照口型与音轨时点，若同拍多人开口或反应早于触发，调整轮次和停顿。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "prompt-shot-template-portability",
+      "repo": 3,
+      "path": "docs/分镜提示词手册.md",
+      "loc": "§1 提示词九格框架、§2 按秒 vs 按镜头",
+      "stages": [
+        "script",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "提示词结构",
+        "模型适配",
+        "分镜字段",
+        "模板迁移",
+        "平台边界"
+      ],
+      "symptom": "照搬模板后字段失效或时间控制不响应",
+      "mechanism": "迁移主体、动作、摄影、空间、音频等职能，将平台特定的标签、时间格式和限制单独适配。",
+      "check": "先用同一短镜测试字段响应，逐项移除或替换格式，记录哪个字段改变了可观察结果。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "prompt-failure-classify-before-rewrite",
+      "repo": 6,
+      "path": "01-method/04-失败模式库.md",
+      "loc": "§G 评估与自动化、三个最贵的教训",
+      "stages": [
+        "prompt",
+        "shot"
+      ],
+      "tags": [
+        "故障反推",
+        "系统性失败",
+        "提示词返工",
+        "设计缺陷",
+        "停止规则"
+      ],
+      "symptom": "同因失败多轮重复，只有换措辞没有改善",
+      "mechanism": "按失败原因聚类，重复出现时暂停抽卡，检查设计前提、素材矛盾和工具能力，再决定是否重写。",
+      "check": "做一项针对性对照，若相同失败仍复现或不同措辞无差异，记录为设计或栈问题假设。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-checker-counterexamples",
+      "repo": 6,
+      "path": "01-method/05-提示词检查链.md",
+      "loc": "§4 检查器的有牙验证",
+      "stages": [
+        "script",
+        "prompt"
+      ],
+      "tags": [
+        "结构校验",
+        "反例测试",
+        "语义门禁",
+        "误报",
+        "检查器回归"
+      ],
+      "symptom": "提示词检查全通过，但生成结果仍明显失效",
+      "mechanism": "每项检查同时准备应通过样本与目标故障样本，核对拦截原因是否准确，再把结果纳入回归集。",
+      "check": "用已知正反例击穿检查器，若坏例未拦或报错归因不对，缩小规则声明范围。",
+      "evidence": "制作复盘"
+    },
+    {
+      "id": "prompt-audio-layer-separation",
+      "repo": 8,
+      "path": "第一批.md",
+      "loc": "手持 Vlog / DV 家庭录像、分秒分镜 / 多镜头叙事目录与示例",
+      "stages": [
+        "read",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "声音设计",
+        "现场声",
+        "动作声",
+        "对白",
+        "音乐层次"
+      ],
+      "symptom": "声音有描述，但无法判断对应哪个镜头事件",
+      "mechanism": "将声音条目绑定到镜头事件，并注明是现场声、动作声、对白还是配乐，避免声音标签脱离时间线。",
+      "check": "仅听音轨列出事件时间，再与画面核对，无法映射的声响需标成氛围层或删去。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "prompt-evidence-boundary",
+      "repo": 8,
+      "path": "第一批.md",
+      "loc": "目录说明 / 复测结论和稳定度分数的来源说明",
+      "stages": [
+        "read",
+        "prompt"
+      ],
+      "tags": [
+        "证据边界",
+        "复测记录",
+        "素材来源",
+        "归因校验",
+        "方法迁移"
+      ],
+      "symptom": "把案例库的复测标记误当成当前环境验证",
+      "mechanism": "记录提示词来源、复测者、模型和环境，迁移技巧前将他人报告、静态检查与本机复现分开标注。",
+      "check": "追问每个质量结论由谁、用什么环境验证，缺少独立证据时只作为待检验假设。",
+      "evidence": "提示词分析"
+    },
+    {
+      "id": "collection-anchor-controlled-model-compare",
+      "repo": 11,
+      "path": "prompts/cross-model/README.md",
+      "loc": "同一场景横向对照，JSON 的 core_anchor 与 by_model",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "模型迁移",
+        "跨模型对照",
+        "素材职责"
+      ],
+      "symptom": "换了模型之后连动作落点也变了。",
+      "mechanism": "固定主体、场景、事件和结束状态，只为目标模式重写镜头表达和素材槽。",
+      "check": "抽掉模型专用标记，两版是否仍描述同一个可见结果？",
+      "evidence": "对照矩阵或监控代码",
+      "kind": "creative",
+      "source_blob": "5f41a40e1d5ff2669b3929d629ef6ded6f38caf4"
+    },
+    {
+      "id": "collection-reconstruction-output-boundary",
+      "repo": 12,
+      "path": "README.md",
+      "loc": "Two kinds of prompt， reconstructed prompt limitations",
+      "stages": [
+        "read",
+        "prompt"
+      ],
+      "tags": [
+        "反推",
+        "来源证据",
+        "原文保真"
+      ],
+      "symptom": "反推稿被当成原始提示词引用。",
+      "mechanism": "分别标出已公开原词、观察到的结果和推测的写法。缺失的对白、参数与输入图保持未知。",
+      "check": "检查每个声称来自原作的字段能否回到发布者证据。",
+      "evidence": "来源声明及案例元数据",
+      "kind": "creative",
+      "source_blob": "3543a9b4e93de0e1fcce669922b41c5256cda7d3"
+    },
+    {
+      "id": "chain-15-asset-reference-boundary",
+      "repo": 13,
+      "path": "examples/creator-first/EP001/分镜.md",
+      "loc": "第3行及第18–34行，视觉设定.md第46–50行，视频提示词.md第3行起",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "参考素材",
+        "素材职责",
+        "后期叠字"
+      ],
+      "symptom": "资产索引里的每张图都被挂到视频上。",
+      "mechanism": "先列生成首帧用的素材，再列视频真正读取的首帧和身份参考。后期叠字单独交付。",
+      "check": "首帧已经承载场景布局时，视频输入能否去掉重复场景图且保留人物身份？",
+      "evidence": "单集五文档逐镜对照",
+      "kind": "creative",
+      "source_blob": "c94c68d88487108524b8476479718f792d294022"
+    },
+    {
+      "id": "chain-16-h3-mode-scope",
+      "repo": 14,
+      "path": "storyboard/minimax-h3-storyboard-director/SKILL.md",
+      "loc": "第55–65行，references/h3-ref2va-format.md「固定结构」与「工作流边界」",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "模式路由",
+        "素材职责",
+        "声源"
+      ],
+      "symptom": "首尾帧和多图任务沿用了全能参考格式。",
+      "mechanism": "先核实实际输入模式。多图按切点对齐，全能参考核对主体出场范围，声音明确仅借音色还是复用音轨。",
+      "check": "逐项对照当前模式的输入槽，移除无来源的素材声明。",
+      "evidence": "工作流说明",
+      "kind": "creative",
+      "source_blob": "81cbf1ee9cdebbc01dd93000bd8fa4a05d7dc74f"
+    },
+    {
+      "id": "chain-16-human-board-prompt-time",
+      "repo": 14,
+      "path": "storyboard/minimax-h3-storyboard-director/SKILL.md",
+      "loc": "第21行、第51–65行",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "时长对账",
+        "执行切点",
+        "内切"
+      ],
+      "symptom": "供人阅读的分镜省略时码，执行提示词也随之失去切点。",
+      "mechanism": "用同一镜号关联阅读稿和执行稿。执行稿按当前模式从子镜累加秒数恢复切点。",
+      "check": "调整一镜长度，核对后续切点和参考图对齐时刻能否同时更新。",
+      "evidence": "工作流说明",
+      "kind": "creative",
+      "source_blob": "81cbf1ee9cdebbc01dd93000bd8fa4a05d7dc74f"
+    },
+    {
+      "id": "chain-17-shot-count-duration-trap",
+      "repo": 15,
+      "path": "SKILL.md",
+      "loc": "第36–49行、第67–94行",
+      "stages": [
+        "shot"
+      ],
+      "tags": [
+        "时长对账",
+        "动作先后",
+        "镜头数量"
+      ],
+      "symptom": "按模板分完镜数才发现关键操作一闪而过。",
+      "mechanism": "先把需要看清的结果和必要反应占时列出，再在剩余时间安排过渡镜。保留快切只承担瞬时信息。",
+      "check": "删掉镜数指标后，哪些镜头仍必须存在才能看懂因果？",
+      "evidence": "规则容量反例",
+      "kind": "creative",
+      "source_blob": "e1c634540082dd4218bdae50da5688eb6d94d592"
+    },
+    {
+      "id": "drama-20-course-to-checklist",
+      "repo": 16,
+      "path": "lessons/lesson-05/article.md",
+      "loc": "第71-155行，开篇/中段/结尾节奏与拉片训练",
+      "stages": [
+        "story",
+        "script"
+      ],
+      "tags": [
+        "叙事节奏",
+        "中段推进",
+        "开场钩子"
+      ],
+      "symptom": "开头抓人，中段却反复解释同一件事。",
+      "mechanism": "按事件标出观众新知道了什么、角色因此改变了什么决定，再看下一段是否继续推进。",
+      "check": "删去一段后，若后续选择和观众理解都没变，这段承担的功能是什么？",
+      "evidence": "公开课程结构",
+      "kind": "creative",
+      "source_blob": "41e7d11cad61004cc02f82ecaa4ac36039331d1d"
+    },
+    {
+      "id": "chain-21-prompt-projection-ledger",
+      "repo": 17,
+      "path": "skills/novel-storyboard/references/storyboard-pass.md",
+      "loc": "第10–18行",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "参考素材",
+        "素材映射",
+        "出场镜次"
+      ],
+      "symptom": "分镜删掉道具，视频正文和附件仍引用它。",
+      "mechanism": "从最终画内人物和道具重新列出附件、主体编号和出场镜次，逐镜核对正文。",
+      "check": "删除某镜的一位人物后，其余镜头仍需的引用能否保留？",
+      "evidence": "分镜与上游样例对照",
+      "kind": "creative",
+      "source_blob": "242dc0747822f3682d4ed46a687ec0f4017c656a"
+    },
+    {
+      "id": "drama-23-global-local-packet",
+      "repo": 18,
+      "path": "skills/moshi-manju/SKILL.md",
+      "loc": "第86-123、149-164、250-269行，资产库、导演手册及连续性检查",
+      "stages": [
+        "script",
+        "shot"
+      ],
+      "tags": [
+        "局部修改",
+        "资产连续",
+        "物件归属"
+      ],
+      "symptom": "逐场重发整本设定，仍然漏掉本场已变化的状态。",
+      "mechanism": "本场只取涉及的固定设定、上一场末态和本场变化。局部修改后沿人物与道具引用回查。",
+      "check": "本场每项变化能否从上场交接或本场事件得到解释？",
+      "evidence": "类型化创作流程",
+      "kind": "creative",
+      "source_blob": "0dac520aabbde9d737d08e04dff8248cec9312a1"
+    },
+    {
+      "id": "drama-25-review-repair-firewall",
+      "repo": 19,
+      "path": "references/script-doctor-protocol.md",
+      "loc": "§一、§二、§五、§七，评审修复分离与意见核验",
+      "stages": [
+        "story",
+        "script"
+      ],
+      "tags": [
+        "重复返修",
+        "故障反推",
+        "故事保真"
+      ],
+      "symptom": "修复器照单全改，已经解决的问题重新出现。",
+      "mechanism": "对每条意见标明原句、所在版本、目标和保护项。先判是否仍成立，再只修改有证据的部分。",
+      "check": "原句已变或与锁定事实冲突时，能否拒绝这条过期意见并说明依据？",
+      "evidence": "评审修复协议",
+      "kind": "creative",
+      "source_blob": "ee15ad6019e65563a17845c390021c52e3723123"
+    },
+    {
+      "id": "drama-26-frame-evidence-transcript",
+      "repo": 20,
+      "path": "short-drama-teardown/SKILL.md",
+      "loc": "逐句中点硬绑定规程及四段式还原交付",
+      "stages": [
+        "read",
+        "chronology",
+        "script"
+      ],
+      "tags": [
+        "声源",
+        "画外音",
+        "对白轮次"
+      ],
+      "symptom": "只凭画面里的人物就把声音归给他。",
+      "mechanism": "保留每次发言的独立时码，取对应画面作线索，再结合声音和上下文判定声源。无帧时明确缺证。",
+      "check": "反打中只有听者出镜，发言人与画面人物还能区分吗？",
+      "evidence": "拉片规则及字幕代码",
+      "kind": "creative",
+      "source_blob": "2784465cfe50ee7613eb5698a594e4686fc6d266"
+    },
+    {
+      "id": "chain-27-asset-state-branch",
+      "repo": 21,
+      "path": "03_资产Bible与视觉提示词/资产命名与分级规则.md",
+      "loc": "第29–40行，00_新人上手/AI漫剧生产SOP.md第35–52行",
+      "stages": [
+        "script",
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "状态变体",
+        "闪回触发",
+        "资产连续"
+      ],
+      "symptom": "某场衣物沾泥，人物基础参考从此都带泥。",
+      "mechanism": "长期身份阶段使用稳定资产，临时痕迹在事件发生后作为状态变化，消失时也要有依据。",
+      "check": "插入事发前回忆，人物能否保持身份且没有事后痕迹？",
+      "evidence": "资产命名规则",
+      "kind": "creative",
+      "source_blob": "4b72c26234ffd70d52ab3bfe06145c106a3993ca"
+    },
+    {
+      "id": "chain-28-tail-frame-state-delta",
+      "repo": 22,
+      "path": "分镜/tail-frame-continuity.md",
+      "loc": "第21–48行",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "跨帧衔接",
+        "首帧",
+        "跳时"
+      ],
+      "symptom": "尾帧完全沿用，跳时后的角色被迫回到旧位置。",
+      "mechanism": "先区分连续动作、匹配剪辑和有意跳切，再写哪些状态继承、哪些由剧本允许变化。",
+      "check": "换地点后仍需保留什么，哪些位置或姿态必须改变？",
+      "evidence": "尾帧模板边界",
+      "kind": "creative",
+      "source_blob": "4fa2fcadd5b811bb2e488bdcb6a220dc1d6f526a"
+    },
+    {
+      "id": "collection-six-beat-budget-before-shots",
+      "repo": 23,
+      "path": "docs/01-短剧节奏与分镜结构.md",
+      "loc": "六段式节奏表，时长与镜数快速换算",
+      "stages": [
+        "story",
+        "script",
+        "shot"
+      ],
+      "tags": [
+        "结尾回收",
+        "时长对账",
+        "叙事节奏"
+      ],
+      "symptom": "按平均时长摊给每一场，结尾回收没有表演空间。",
+      "mechanism": "先为原稿要求的关键转折、情绪落点和结尾留时间，再分配铺垫与过渡。只安排原作存在的功能。",
+      "check": "独立短片已圆满收束时，能否保留这一结局并取消多余悬念？",
+      "evidence": "六段模板与分镜样例",
+      "kind": "creative",
+      "source_blob": "d80b6d93f980b6a7cb62c7cb460615ae09443ea8"
+    },
+    {
+      "id": "collection-case-evidence-packet",
+      "repo": 24,
+      "path": "CASE_TEMPLATE.md",
+      "loc": "Variant 1/2/3， 参数、费用、来源和输入素材字段",
+      "stages": [
+        "prompt"
+      ],
+      "tags": [
+        "素材职责",
+        "来源证据",
+        "参数缺失"
+      ],
+      "symptom": "有样片却无法知道复现依赖哪些输入。",
+      "mechanism": "按案例分别存公开参数、实际附件、外链和运行编号。未公开的字段保留未知。",
+      "check": "删除预览图后，能否仅凭记录说清哪些输入可以复现？",
+      "evidence": "案例模板",
+      "kind": "engineering",
+      "source_blob": "61ad81639fe6d6e4965fa2654831a2940d14e3f7"
+    },
+    {
+      "id": "collection-retest-isolate-variable",
+      "repo": 25,
+      "path": "agents/skills/seedance-production-workflow/references/qa-rubric.md",
+      "loc": "Video review rubric， 0/1 项的时间戳、输入归因和有界修复",
+      "stages": [
+        "shot",
+        "prompt"
+      ],
+      "tags": [
+        "故障反推",
+        "单项复测",
+        "成片时码"
+      ],
+      "symptom": "改完提示词看似变好，无法确定是哪项修改起效。",
+      "mechanism": "把可见异常绑到成片时间点，列出可能影响它的输入，每次尽量只动其中一个。",
+      "check": "在同一时间点回看，同时检查相邻镜头和声音是否退步。",
+      "evidence": "成片评价说明及复测字段",
+      "kind": "engineering",
+      "source_blob": "009033b6f3d6103317b6b7f747d9181b054b288d"
+    },
+    {
+      "id": "collection-model-doc-change-review-trigger",
+      "repo": 11,
+      "path": "scripts/monitor_models.py",
+      "loc": "normalize_content、monitor，监测结果只作复核线索",
+      "stages": [
+        "prompt"
+      ],
+      "tags": [
+        "模型档案",
+        "版本更正",
+        "能力复核"
+      ],
+      "symptom": "厂商网页变化后，旧参数被直接覆盖。",
+      "mechanism": "保存文档版本和变动位置，分别核实可用模式、账户权限和参数上限。",
+      "check": "只有页面排版变化时，档案和已有项目是否保持原状？",
+      "evidence": "对照矩阵或监控代码",
+      "kind": "engineering",
+      "source_blob": "9621a5ea8d5d881761721242f825a0bd3fb0a87d"
+    },
+    {
+      "id": "drama-18-blind-compare",
+      "repo": 26,
+      "path": "README.md",
+      "loc": "第1-3轮实测记录及局限段落（约第20-75行）",
+      "stages": [
+        "story",
+        "script"
+      ],
+      "tags": [
+        "盲评对照",
+        "评审分歧",
+        "证据"
+      ],
+      "symptom": "单个评审选出了更好的稿子，却说不清换序会怎样。",
+      "mechanism": "固定原任务、去掉可识别版本的标记，交换顺序复评。将稳定偏好、平票和反转分别记账。",
+      "check": "若换序改判，有没有直接指向原文矛盾的证据支持重写？",
+      "evidence": "盲评记录复算",
+      "kind": "engineering",
+      "source_blob": "7fa1347b545ad365dd5bda60d50707dd5c33155b"
+    },
+    {
+      "id": "drama-19-hypothesis-counterexample",
+      "repo": 27,
+      "path": "verified.md",
+      "loc": "V1/V2/V3验证说明及淘汰汇总（第1-5、151-末段）",
+      "stages": [
+        "story",
+        "script"
+      ],
+      "tags": [
+        "反例校验",
+        "适用条件",
+        "来源证据"
+      ],
+      "symptom": "同一套路反复转载，被计作多份成功证据。",
+      "mechanism": "先找独立来源和反例，再写明方法预测的具体可见变化及失效条件。",
+      "check": "换到无对抗的温情短片时，能否正确停用打脸套路？",
+      "evidence": "方法筛选说明",
+      "kind": "engineering",
+      "source_blob": "cc53c4a484ab7a9356c646fbc11815f2b37ce5ca"
+    },
+    {
+      "id": "chain-21-upstream-snapshot-provenance",
+      "repo": 17,
+      "path": "skills/novel-staging/references/test-fixtures/upstream/README.md",
+      "loc": "输入快照与输出 fixture 说明段",
+      "stages": [
+        "read",
+        "script",
+        "shot"
+      ],
+      "tags": [
+        "上游快照",
+        "局部修改",
+        "版本更正"
+      ],
+      "symptom": "旧分镜可以打开，却无法确认对应哪一版剧本。",
+      "mechanism": "将测试输入和生产源分开，记录实际读取的上游版本与各环节依赖。",
+      "check": "改动源稿一处，哪些引用旧版本的下游结果应该失效？",
+      "evidence": "分镜与上游样例对照",
+      "kind": "engineering",
+      "source_blob": "36ef991dbc08a53cb0a3306bca6d0c4c3fe0e9bf"
+    },
+    {
+      "id": "chain-22-superseded-rule-audit",
+      "repo": 28,
+      "path": "skills/ai-drama-master-suite/references/18-lessons-learned-remake.md",
+      "loc": "第17–36行与第87–92行更正注释",
+      "stages": [
+        "prompt"
+      ],
+      "tags": [
+        "版本更正",
+        "经验冲突",
+        "故障反推"
+      ],
+      "symptom": "同一案例的旧做法和后续纠正同时被召回。",
+      "mechanism": "把更正关联到原记录，检索默认展示当前适用版本，旧版只用于回放。",
+      "check": "只看检索首条时，是否还会重复作者已纠正的操作？",
+      "evidence": "同一文档内修订记录",
+      "kind": "engineering",
+      "source_blob": "407fe27fe08a65a7e31e8628697cd6b225af4a1c"
+    },
+    {
+      "id": "drama-24-resume-by-stage",
+      "repo": 29,
+      "path": "SKILL.md",
+      "loc": "创作状态追踪及命令定义 /start 至 /export",
+      "stages": [
+        "read",
+        "story",
+        "script"
+      ],
+      "tags": [
+        "阶段状态",
+        "局部修改",
+        "续作恢复"
+      ],
+      "symptom": "任务恢复后加载了过期场次，重复生成通过的部分。",
+      "mechanism": "记录最后通过的单元、输入版本和使用参数，恢复时只复用依赖未变的单元。",
+      "check": "修改中间一场后，检查未受影响的前场是否再次请求模型。",
+      "evidence": "阶段状态约定",
+      "kind": "engineering",
+      "source_blob": "485e41c700ee342f20a116d002762b45fcc11191"
+    },
+    {
+      "id": "collection-resume-prediction-not-resubmit",
+      "repo": 30,
+      "path": "skills/seedance-2-5-skill/references/execution-adapters.md",
+      "loc": "Bundled runner contract， resumePredictionIds， terminal failure states",
+      "stages": [
+        "prompt"
+      ],
+      "tags": [
+        "任务恢复",
+        "重复提交",
+        "故障反推"
+      ],
+      "symptom": "请求已被接收，查询超时后再次创建付费任务。",
+      "mechanism": "把运行编号和任务阶段绑定。恢复时先查询原任务，明确失败后再按重试规则决定下一步。",
+      "check": "模拟提交成功后断线，恢复查询是否仍然只有一次创建？",
+      "evidence": "接口文档及静态代码",
+      "kind": "engineering",
+      "source_blob": "5b564273e1cae9660809dce3a35f9f1f4315ae47"
+    },
+    {
+      "id": "collection-live-capability-before-generation",
+      "repo": 30,
+      "path": "skills/seedance-2-5-skill/references/capabilities.md",
+      "loc": "Capability snapshot， provider and account availability notes",
+      "stages": [
+        "prompt"
+      ],
+      "tags": [
+        "模型档案",
+        "素材职责",
+        "输入限制"
+      ],
+      "symptom": "同名模型换入口后，仍沿用上一平台的限制。",
+      "mechanism": "按实际入口核对模型、时长、输入类型和可用权限，单列未核实参数。",
+      "check": "换一个不支持相同素材类型的入口，旧参数能否被识别为待核？",
+      "evidence": "接口文档及静态代码",
+      "kind": "engineering",
+      "source_blob": "a4229dbb0fa06daeed3879553f3f431887b4abc2"
+    }
+  ]
+}

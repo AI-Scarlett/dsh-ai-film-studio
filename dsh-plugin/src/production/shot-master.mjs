@@ -3,6 +3,7 @@
 import {resolveToneStyle} from '../storyboard/prompt-linter.mjs'
 import {describeLock,safeLock} from './spatial-fields.mjs'
 import {cameraProse} from './optics.mjs'
+import {fitsEdit} from './speech-clock.mjs'
 
 const list=x=>Array.isArray(x)?x:[]
 const text=x=>typeof x==='string'||typeof x==='number'?String(x).replace(/\s+/gu,' ').replace(/```/gu,'′′′').trim().replace(/[。；，,;]+$/u,''):''
@@ -57,9 +58,26 @@ export function shotStyle(global,camera={},lang='zh'){
 
 // A description can mention live music, so strip only score cues not intended
 // for the location track. Keep stage dialogue and actual instrument noises.
-export function soundForShot(track){
+// A numeric schedule is authoritative for the full utterance. Strip only
+// complete rate clauses, never a local beat, a range or quoted dialogue.
+export function scheduledTone(tone,rate){
+  if(typeof tone!=='string' || !Number.isFinite(Number(rate)) || Number(rate)<=0)return tone
+  return tone.replace(/(?:“[^”]*”|「[^」]*」|"[^"]*")|(?:^|(?<=[，,。；;]))\s*(?:(?:整体|全句|全段|平均|总体)(?:语速)?|语速)?(?:约|为|控制在)?每秒约?\s*\d+(?:\.\d+)?\s*字(?:左右)?\s*(?:[，,。；;]|$)/gu,
+    s=>/^[“「"]/u.test(s)?s:'').replace(/[，,]\s*$/u,'')
+}
+
+export function soundForShot(track,{previous,next}={}){
+  if(track.tone)track={...track,tone:scheduledTone(track.tone,track.rate)}
   if(typeof track.sfx!=='string' || track.sfxRoute!=='native')return track
-  const fx=distinct(track.sfx.split(/[。；，;]|(?<=声)(?:与|和)(?=轻音乐|[低深轻]?沉?钢琴|弦乐|配乐)/u).filter(s=>{
+  // Resolve only explicit adjacent sound bridges. Dialogue, quotations,
+  // nonadjacent references and the original director notes stay untouched.
+  const sound=track.sfx.replace(/“[^”]*”|「[^」]*」|"[^"]*"|(延续至|延续到|接至|接到|跨至|延至|承接|延续自?|接续自?|接自|沿用|上接|继续沿用|延用|下接|衔接至|切至|切到|切入|切|进入|留给|持续至|持续到|过渡到|过渡至)\s*(CLIP_\d+)\b(?:[ \t]+(?=的))?/gu,
+    (match,cue,id)=>{
+      if(!id)return match
+      const forward=/[至到]$|^(?:下接|切入?|进入|留给)$/u.test(cue)
+      return id===(forward?next:previous)?cue+(forward?'下一镜':'上一镜'):match
+    })
+  const fx=distinct(sound.split(/[。；，;]|(?<=声)(?:与|和)(?=轻音乐|[低深轻]?沉?钢琴|弦乐|配乐)/u).filter(s=>{
     if(!s || /^(?:[\p{Script=Han}]{0,5})(?:对白同期声|对白声|原声对白|台词声)$/u.test(s))return false
     if(/现场|演奏|琴键|琴弦|弹奏|收音机|街头|乐手|唱片机|电视机/u.test(s))return true
     if(track.music && s===track.music)return false
@@ -68,10 +86,20 @@ export function soundForShot(track){
   return {...track,sfx:fx,sfxRoute:fx?'native':'none'}
 }
 
+// Only drop a redundant hold when the renderer emits the same window.
+// Keep changed durations, new movement, negations and all position details.
+export function cameraPathForTake(path,clip){
+  const {editSec,durationSec}=clip
+  if(typeof path!=='string' || !(editSec>0 && editSec<durationSec) || !fitsEdit(clip))return path
+  return path.replace(/([，；,;])(?:素材余(?:量|段)|余下(\d+(?:\.\d+)?)秒)(?:继续保持|原位留稳|(?:保持|延续)(?:收势|收幅|原位|原姿态|原构图|原姿势|末态))(?=[。，；,;]|$)/gu,
+    (full,_,length)=>length!=null && Math.abs(Number(length)+editSec-durationSec)>0.0005?full:'')
+}
+
 export function masterCamera(clip){
   const lock=clip.spatial?.lock
   const camera=pick({...lock?.optics,...clip.shotIR?.camera},opticalFields)
   if(lock?.optics?.camera_motion?.primary)camera.camera_motion=structuredClone(lock.optics.camera_motion)
+  if(camera.camera_motion?.path)camera.camera_motion.path=cameraPathForTake(camera.camera_motion.path,clip)
   return {...camera,...pick({...clip.shotIR?.camera,...lock},['camera_anchor','camera_facing'])}
 }
 
@@ -103,14 +131,106 @@ function uniqueAction(cues){
   }
   return result.join('；')
 }
+// Director and action writer may describe one continuous operation at
+// different granularity. Only elide an ordered, fully witnessed sequence
+// with a single visible owner. Preserve the original evidence in 04.
+function coveredOperation(body,handoff,actor){
+  if(!actor || !body.includes(actor))return false
+  const normalize=line=>line.replace(/^[左右]掌(?=回|托)/u,s=>s[0]+'手')
+    .replace(/^([左右]手)回(?:到并托住|到|托)/u,'$1回托')
+    .replace(/接稳后$/u,'接稳')
+    .replace(/^双手(?:共同|一起)/u,'双手')
+    .replace(/^([左右]手食指)(?:停在|放在)快门(?:按钮)?上(?:而|但)?不(?:下压|按下)$/u,'$1就位但不按快门')
+  const cues=handoff.split(/[，,]/u).map(normalize)
+  if(cues.length<2 || !/^[左右]手.+接稳$/u.test(cues[0]) || !/^双手/u.test(cues[1]))return false
+  const lines=body.split(/[，,。；;]/u).map(line=>normalize(line.startsWith(actor)?line.slice(actor.length):line))
+  const at=lines.indexOf(cues[0])
+  if(at<0)return false
+  let cursor=at+1
+  for(const cue of cues.slice(1)){
+    // A fully specified destination may occur as a later landing pose.
+    // Never strip object names, hand changes or a negative condition.
+    const [move,goal,...extra]=cue.split('至')
+    if(extra.length || !move)return false
+    const index=lines.findIndex((line,i)=>i>=cursor && (line===cue ||
+      /^双手(?:举机|举起.+|抬起.+|托起.+)$/u.test(move) && line.startsWith(move+'至') && (!goal || lines.slice(i+1).includes(goal))))
+    if(index<0 || lines.slice(cursor,index).some(s=>/递|交换|松手|放下|接过|移交|交给|转交|换手|再次|重新/u.test(s)))return false
+    cursor=index+1
+  }
+  return true
+}
+// Match a single named actor's ordered hand movements. Do not drop an
+// unmatched transfer, a negation, or a cue involving a different hand.
+function coversHandoff(body,handoff,actors,owner){
+  const normalize=s=>s.replace(/把(?=.{1,12}(?:放|搁|交|递))/gu,'将')
+    .replace(/松开(?:手)?(?=[，,。；;]|$)/gu,'松手').replace(/上(?=松手)/gu,'后')
+    .replace(/空着双手/gu,'双手空着').replace(/([左右]手)、(?=再)/gu,'$1')
+    .replace(/确认(?:车身|物体)?不(?:再)?(?:倾动|晃动|动)后/gu,'确认稳固后')
+    .replace(/空手(?:走|跑|移|迈步)?到(?:画[左右])?/gu,'空手到')
+  const covers=(line,cue)=>{
+    if(line===cue)return true
+    if(cue==='双手空着上前')return /^双手空着(?:大步)?(?:跨|走|迈)(?:入|向|到)[^，,]{0,10}前/u.test(line)
+    // The same support may be more specific in the filmed placement.
+    const at=cue.match(/^(.{2,24}(?:靠稳|放稳|搁稳))(在)?(.{1,8}(?:旁|上|边))$/u)
+    return !!at && line.startsWith(at[1]) && line.endsWith(at[3]) &&
+      /^(?:在)?[\p{Script=Han}]{0,5}$/u.test(line.slice(at[1].length,-at[3].length)) && !/不|未|另|换|改|没/u.test(line)
+  }
+  // In a semicolon-separated list the second clause may start directly
+  // with a hand. Match the entire sequence under the same explicit subject.
+  if(owner && /^[左右双]手/u.test(handoff)){
+    const ordered=s=>normalize(s).replace(/([左右双]手)先(?=把|将)/gu,'$1')
+      .replace(/收进随身衣袋/gu,'收进衣袋').replace(/,/gu,'，')
+    const sequence=ordered(handoff),count=sequence.split('，').length
+    if(count>=2 && !/没|不|未|无|别|禁止/u.test(sequence)){
+      for(const part of ordered(body).split(/[。；;]/u)){
+        const clauses=part.split('，')
+        for(const [index,clause] of clauses.entries()){
+          if(!clause.startsWith(owner))continue
+          const span=clauses.slice(index,index+count).join('，')
+          if(span.slice(owner.length).replace(/^(?:说话|开口|回答|反问|转身)时/u,'')===sequence)return true
+        }
+      }
+    }
+  }
+  const actor=actors.find(n=>handoff.startsWith(n))
+  if(!actor)return false
+  const cues=normalize(handoff.slice(actor.length)).split(/[，,]/u)
+  if(!/^(?:左|右|双)手/u.test(cues[0]) || cues.some(c=>!c))return false
+  const lines=normalize(body).split(/[，,。；;]/u)
+  let seen=0,active=false
+  for(let line of lines){
+    line=line.replace(/^(?:画[左中右]|画面[左中右]侧?)?(?:前景|后景|背景)?/u,'')
+    const who=actors.find(n=>line.startsWith(n))
+    if(who){
+      active=who===actor
+      if(!active && !/^空手到/u.test(cues[seen]))seen=0
+      line=line.slice(who.length)
+    }
+    if(!active)continue
+    const cue=cues[seen]
+    if(covers(line,cue)){
+      if(++seen===cues.length)return true
+    }else if(seen && /^空手到/u.test(cue) && !who)active=false
+    else if(seen && /手|递|接|取|提|握|放|交/u.test(line))seen=0
+  }
+  return false
+}
 // Only 11 authors the narrative. A missing sequence is a visibly marked
 // fallback, never attributed to 11. Supplement rather than concatenate every
 // actor's full timeline and the previous camera's framing.
-export function actionFromCrew(dir,v,performances,plan,resolve){
+export function actionFromCrew(dir,v,performances,plan,resolve,cast=[],neighbors={}){
   const seq=v.action_sequence || {}
   const beats=distinct([seq['起势']||seq.start,seq['物理过程']||seq.process,seq['变化']||seq.change,seq['落点']||seq.end].map(flat))
   const hide=new Set(list(dir.spatial_lock?.positions).filter(p=>p?.screen_side==='offscreen').map(p=>p.character_id))
   const body=beats.length?beats.join('，'):flat(dir.action || plan.action)
+  // A reviewed three-beat take was already written against the director's
+  // prop_handoff. Appending that ledger after the landing replays transfers
+  // and even offscreen actions from earlier scenes. The final reviewer gets
+  // both sources separately. Keep the legacy supplementation for fragments.
+  if(neighbors.reviewedVideo && plan?.staging && beats.length>=3 &&
+    [seq.起势||seq.start,seq.物理过程||seq.process,seq.落点||seq.end].every(v=>text(v))){
+    return {action:body.replace(/@?[CLP]\d{3}(?!\d)/gu,id=>resolve(id)),beats}
+  }
   const cues=[body]
   const detailed=beats.length>=3 && beats.some(s=>/[，；。]/u.test(s))
   const reaction=supplementary(dir.reaction)[0]
@@ -127,10 +247,33 @@ export function actionFromCrew(dir,v,performances,plan,resolve){
     if(!actor || detail.includes(actor))cues.push(detail)
     else if(/^(?:微|略|轻|缓|目光|眼|视线|头|手|嘴|唇|眉|点头|停|抬|低|看|望|转|侧|闭|凝|皱|吸|呼|松|伸|收|垂|抓|捏|动作|肩|身)/u.test(detail))cues.push(`${actor}${detail}`)
   }
-  for(const handoff of supplementary(dir.prop_handoff)){
+  const parts=text(dir.prop_handoff).split(/([。；;])/u)
+  const actors=dir.prop_handoff?distinct([...list(dir.spatial_lock?.positions),...performances].flatMap(p=>{
+    const member=p?.character_id && list(cast).find(c=>c.id===p.character_id)
+    return p?.character_id?[resolve(p.character_id),...list(member?.aliases).filter(n=>n.length>=2)]:[]
+  })).sort((a,b)=>b.length-a.length):[]
+  const visible=[...new Set([...list(dir.spatial_lock?.positions),...performances]
+    .map(r=>r?.character_id).filter(id=>id && !hide.has(id)))]
+  const solo=plan?.staging && detailed && visible.length===1?
+    [resolve(visible[0]),...list(list(cast).find(c=>c.id===visible[0])?.aliases)]
+      .find(name=>name?.length>=2 && body.includes(name)):null
+  for(let i=0;i<parts.length;i+=2){
+    let handoff=supplementary(parts[i].trim())[0]
+    if(!handoff)continue
+    // An explicit next-shot cue stays in the director's record, not
+    // after the current closing pose. Never strip mixed or unknown cues.
+    const future=handoff.match(/^[^，,：:。；;]{1,24}留给\s*(CLIP_\d+)$/u)
+    if(future && future[1]===neighbors.next && !/不|未|勿|禁止|避免|CLIP_.*CLIP_/u.test(handoff))continue
+    handoff=handoff.replace(/^承接\s*(CLIP_\d+)(?=[，,])/u,(all,id)=>id===neighbors.previous?'承接上一镜':all)
+    // A continuity proposal is review evidence, not an extra beat after the
+    // video writer's closing pose. Keep it in the director's review input.
+    if(/^\s*(?:【衔接提案】|(?:按|根据|依照)?衔接提案\s*[，,：:])/u.test(handoff))continue
     if(!physical.test(handoff) || /无(?:交接|转移)|不交接|不转交/u.test(handoff))continue
-    if(detailed && physical.test(body) && !/(?:接稳|松手|放下|放到|归还|腾出|交还|留在|不背|空手|在地面|不在身上)/u.test(handoff))continue
-    cues.push(handoff)
+    if(detailed && physical.test(body) && !/(?:接稳|接过|递给|交给|撤[左右]手|松手|放下|放到|归还|腾出|交还|留在|不背|空手|在地面|不在身上)/u.test(handoff))continue
+    const previous=/^[；;]$/u.test(parts[i-1])?parts[i-2].trim():''
+    const names=actors.filter(n=>previous.includes(n))
+    const owner=names.length===1 && previous.startsWith(names[0])?names[0]:null
+    if(!coversHandoff(body,handoff,actors,owner) && !coveredOperation(body,handoff,solo))cues.push(handoff)
   }
   return {action:uniqueAction(cues).replace(/@?[CLP]\d{3}(?!\d)/gu,id=>resolve(id)),beats}
 }

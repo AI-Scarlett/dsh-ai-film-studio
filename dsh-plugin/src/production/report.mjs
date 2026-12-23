@@ -1,4 +1,6 @@
 import {renderPromptPackMarkdown} from '../exporters/prompt-pack-markdown.mjs'
+import {videoSlots} from './attachment-plan.mjs'
+import {speechWindow} from './speech-clock.mjs'
 
 const list = value => Array.isArray(value) ? value : []
 const inline = value => String(value ?? '').replace(/[\r\n]+/gu,' ').replaceAll('`','′').replaceAll('<','‹').replaceAll('>','›')
@@ -17,7 +19,7 @@ const kindName = {character:'人物',scene:'场景',prop:'道具',detail:'局部
 function manifest(c) {
   if (c.modality==='t2v') return []
   const frames=['i2v','start_end'].includes(c.modality)
-  const rows=frames ? list(c.bindings) : list(c.referenceList)
+  const rows=videoSlots(c)
   return rows.map((ref,i)=>{
     const label=frames ? (i===0?'@（首帧静帧）':'@（尾帧静帧）') :
       [ref.subject && c.dialect?.multiline ? `<Subject ${ref.subject}>` : '',ref.slot].filter(Boolean).join(' / ')
@@ -96,6 +98,7 @@ function evidence(result,visual,errors) {
       `- 片段待审 ${clips.filter(c=>c.draftState==='pending').length}；片段阻断 ${clips.filter(c=>c.draftState==='blocked').length}；借用导演或计划动作备稿 ${clips.filter(c=>c.sourceKind==='plan_fallback').length}。总片长包含待修复片段。`,
     ]:[`- 已记录单片 AI 成文及复审 ${polished}/${clips.length} ｜ 手工修改 ${clips.filter(c=>c.edited).length} 片。未记录的步骤不计为通过。`]),
     ...issues.map(i=>`- ${i.severity==='error'?'阻断':'提醒'} ${join([i.code,i.clipId,i.dialogueId,i.responsible_agent && `责任岗 ${i.responsible_agent}`,i.line && `L${i.line}`])}：${inline(i.message)}`),
+    ...list(source.spokenChoices).map(d=>'- 草稿读法 '+d.id+' · '+inline(d.reason)+' · 原话 '+inline(d.original)),
     ...list(result.changes).map(d=>`- 已确认修订 ${d.id} · 第 ${d.line} 行：${inline(d.before)} → ${inline(d.after)}`),
     ...(originalAudit ? ['','### 旧包复核（与当前稿分开）',`- 原句匹配 ${ratio(originalAudit.coverage?.dialogues)} ｜ ${originalAudit.totalSec} 秒`,
       ...list(originalAudit.issues).map(i=>`- ${join([i.severity,i.code,i.clipId,i.dialogueId,i.message])}`)] : []),
@@ -145,6 +148,18 @@ export function planMarkdown(result) {
     const post=audio.speechRoute==='post' && audio.dialogue
     const story=c.shotIR?.director || {}
     const sourceIds=join([c.masterId,c.sourceShotId,list(c.eventIds).join('/'),list(c.dialogueIds).join('/')])
+    for(const task of list(source.postTasks)){
+      const anchor=clips.findLast(row=>list(row.eventIds).includes(task.eventIds[0]))
+      if(anchor===c)editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,prompt:'仅后期制作，禁止朗读。'+inline(task.label)+'：'+inline(task.text)})
+    }
+    if(c.cutPlan)editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,
+      prompt:inline(`${c.sourceShotId||c.masterId} 第${c.cutPlan.part}/${c.cutPlan.total}片（${c.cutPlan.reason}） ${c.camera||''} ${c.dialogueIds.join('/')||'无对白'}${c.cutPlan.voiceSlice?(c.cutPlan.voiceSlice[0]?' 续接倒数':' 引导口令'):''}`)})
+    if(c.staging){
+      const {timeline,camera,speech,settleSec}=c.staging
+      const beats=timeline.map(b=>b.startSec+'–'+b.endSec+'秒 '+b.cue).join(' → ')
+      editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,
+        prompt:inline(join(['调度预排',beats || '保持当前表演与环境动态',camera.label+' '+camera.startSec+'–'+camera.endSec+'秒',camera.reason,camera.frame,speech && '发声估时 '+speech.startSec+'–'+speech.endSec+'秒','落幅余量 '+settleSec+' 秒']))})
+    }
     const cut=story.edit_cue || spatial.transition
     if(sourceCuts.has(c.sourceShotId) && clips[i-1]?.sourceShotId!==c.sourceShotId){
       editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,prompt:'原镜剪辑参考（非镜内指令）：'+inline(sourceCuts.get(c.sourceShotId).join('；'))})
@@ -160,7 +175,7 @@ export function planMarkdown(result) {
     const title=inline(c.title).trim()
     const shortTitle=title && title.length<=32 && !c.prompt?.includes(title) && !(audio.dialogue && title.includes(audio.dialogue)) ? title : c.id
     return {group_index:i+1,segments:[{shot_id:c.id,title:shortTitle,duration_sec:c.durationSec,scene:inline(scene),vendor_id:vendor,mode:c.modality,
-      time_range:`${clock(c.startSec)}-${clock(c.endSec)}`,edit_sec:c.editSec,
+      time_range:`${clock(c.startSec)}-${clock(c.endSec)}`,edit_sec:c.editSec,speech_window:speechWindow(c),
       dialogue_mode:audio.sourceMode || c.mode,prompt_dialect:c.dialect,compiled_prompt:c.prompt,
       production_note:{reference_list:bindings.map(r=>r.label),start_mode:start,source_ids:sourceIds,
         post_dialogue:post?[audio.speaker,audio.dialogue]:null,
@@ -170,10 +185,11 @@ export function planMarkdown(result) {
   })
   const visual=visualAssets(result,used,aspect)
   const tone=inline(source.toneStyle || clips[0]?.toneStyle || '未指定').replace(/[。.]$/u,'')
+  const transcript=issues.some(i=>i.code==='spoken_choice')?'草稿读法':list(result.changes).length?'已确认修订稿':'原句'
   const pack={schema_version:'dsh-prompt-pack/1.2',title:`《${inline(source.title)}》分镜提示词包`,draft:true,scope:'preproduction',
     header:{generator:'film-studio · 生产统筹',genre:inline(options.genre || '未指定'),world_defaults:source.world_defaults,visual_tone:tone,tone_style:tone,vendor_profile:options.vendor,aspect_ratio:aspect},
     vendor_constraints:[...constraints.values()],assets:visual.assets,video_prompt_groups:groups,
-    reading_notes:[`${master.length} 个导演镜头 → ${clips.length} 个片段 ｜ ${clock(totalSec)}（${totalSec} 秒） ｜ ${list(result.changes).length?'已确认修订稿':'原句'}拼接匹配 ${ratio(coverage.dialogues)} ｜ 事件分配 ${ratio(coverage.events)}。分配只核对引用，语义与正式审批须另行核验。`,
+    reading_notes:[`${master.length} 个导演镜头 → ${clips.length} 个片段 ｜ ${clock(totalSec)}（${totalSec} 秒） ｜ ${transcript}拼接匹配 ${ratio(coverage.dialogues)} ｜ 事件分配 ${ratio(coverage.events)}。分配只核对引用，语义与正式审批须另行核验。`,
       ...(clips.some(c=>c.editSec!=null)?[`成片时间轴 ${totalSec} 秒，生成素材合计 ${result.generationSec} 秒。时间范围按成片计；同镜多段按动作和发声估分，余量留作剪辑，不得直接截断对白。`]:[]),
       `主资产 ${visual.masters} 项；镜头清单直接挂图 ${used.size} 项（跨片去重）；可选衍生 ${visual.optional} 项。主资产也可能直接挂图。仅为文字规划，未核验图片、配音、实拍或审批。`,
       options.referenceStyle==='manual'?'手动挂图：按 @ 标记与本镜清单逐项选图，不能把描述式标签当作网关参数。':'按本镜挂图清单和对应厂商语法绑定素材，参考序号逐镜重新计算。'],

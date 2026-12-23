@@ -1,3 +1,10 @@
+import {voice,OII_VOICE_PAD,oiiSpeechSeconds} from './speech-clock.mjs'
+export {OII_VOICE_PAD,oiiSpeechSeconds}
+import {stageDialogue,speechAction} from './dialogue-staging.mjs'
+import {motionEvidence,timingKey} from './motion-review.mjs'
+import {stagePerformance,cameraOption,planGroups,movementOf,moveIndex,detailOnly} from '../storyboard/staging.mjs'
+import {complexCuts,hold,matchReaction} from './complex-cuts.mjs'
+import {adaptEdit,canAdapt,insertCut,trimSpeechGaps} from './auto-edit.mjs'
 import { capabilityFor } from '../storyboard/vendor-capabilities.mjs'
 import { vendorAllowedDurations } from '../storyboard/engine.mjs'
 import { supportsNativeAudio } from '../storyboard/audio-policy.mjs'
@@ -61,6 +68,10 @@ export function buildMaster(source, options={}) {
   }
   const master=[]
   for (const e of events) {
+    if(e.post){
+      if(master.length)master.at(-1).eventIds.push(e.id)
+      continue
+    }
     const dialogueIds=unique([...list(e.dialogueIds),...list(lineIds.get(e.id))])
     const spoken=dialogueIds.map(id=>byId.get(id)).filter(Boolean)
     const d=spoken[0]
@@ -75,23 +86,37 @@ export function buildMaster(source, options={}) {
         parts:stageShot(source,embedded,spoken)})
       continue
     }
-    let action=performance(e.direction || d?.direction || e.text,spoken)
+    let action=performance(e.action || e.direction || d?.direction || e.text,spoken)
     if (d?.mode==='voice_over') action=''
     else if (d?.speaker && !action.startsWith(d.speaker)) action=d.speaker+action
     const ref = referenceFor(e,shots,`${action} ${spoken.map(row=>row.text).join(' ')}`)
     const title = e.title || action.split(/[，。；]/u)[0].slice(0,32) || ref?.title || d?.speaker || `镜头 ${master.length+1}`
     const prev=master.at(-1)
+    const sameScene=prev && prev.act===e.act && prev.sceneLine===e.sceneLine
+    const locks=source.intent?.locks
+    // A numbered performance immediately followed by its speaker is one
+    // image with sound. Retain both event IDs and the original line cue.
+    if(e.sceneLine && sameScene && prev.camera && !prev.dialogueIds.length &&
+      !prev.sourceShotId && !shots.length && !locks?.shotCount && !locks?.shotDuration && !locks?.camera &&
+      d?.mode==='on_screen' && spoken.length===1 && prev.action.includes(d.speaker) && !/说完|转场|切至|切到|切换|画外/u.test(d.direction||'') &&
+      !/切至|转场|切换到|说完后|说完才|之后才|随后才|画外|离场/u.test(prev.action)){
+      prev.eventIds.push(e.id)
+      prev.dialogueIds.push(...dialogueIds)
+      continue
+    }
+    if(e.sceneLine && d?.mode==='on_screen' && action===d.speaker)action+='开口说话'
     // Narration belongs to the current image, not to a new speaking face.
-    if (d?.mode==='voice_over' && prev && prev.act===e.act && !prev.dialogueIds.length) {
+    if (d?.mode==='voice_over' && sameScene && !prev.dialogueIds.length) {
       if (e.id) prev.eventIds.push(e.id)
       prev.dialogueIds.push(...dialogueIds)
       prev.setting=false
       continue
     }
     const setting=/^场景[：:]/u.test(e.text) && !dialogueIds.length
-    const combined=prev?.setting && !setting && prev.act===e.act
+    const combined=prev?.setting && !setting && sameScene
     if (combined) master.pop()
-    master.push({id:idFor('M',master.length),title,action,act:e.act,line:e.line,setting,environment:combined ? prev.action : '',eventIds:unique([...(combined ? prev.eventIds : []),e.id]),dialogueIds,
+    master.push({id:idFor('M',master.length),title,action,act:e.act,line:e.line,setting,environment:combined && !e.locationId ? prev.action : '',eventIds:unique([...(combined ? prev.eventIds : []),e.id]),dialogueIds,
+      ...(e.sceneLine?{sceneLine:e.sceneLine,scriptScene:e.scriptScene,locationId:e.locationId,camera:e.camera}:{}),
       dependsOn:combined ? prev.dependsOn : [...list(e.dependsOn)],sourceShotId:ref?.id || '',refs:unique([...list(e.refs),...list(ref?.refs)]),
       toneStyle:source.toneStyle || '',sourceDurationSec:ref ? Math.max(0,ref.endSec-ref.startSec) || 0 : 0})
   }
@@ -105,12 +130,12 @@ const trimBeat=s=>String(s || '').replace(/^[，、。；：,;\s]+|[，、。；
 // line itself fits. Only use the alternate video prose as a fallback, never
 // concatenate two descriptions of the same performance.
 function stageShot(source,shot,spoken) {
-  const action=trimBeat(shot.action)
+  const staged=trimBeat(shot.action)
     .replace(/说到[“「"][^”」"]+[”」"](?:时)?[，,]?/gu,'')
     .replace(/一听[“「"][^”」"]+[”」"]字/gu,'闻言')
     .replace(/[“”「」"]/gu,'')
     .replace(/(?:最后|随后|然后)?切回[^。；：]*镜头(?:（[^）]*）)?[：:]/gu,'；')
-    .replace(/(?:镜头)?切(?:换至|换到|至|到)/gu,'；')
+  const action=staged.replace(/(?:画面|镜头)?切(?:换至|换到|至|到)/gu,'；')
   const places=shot.refs.filter(id=>list(source.scenes).some(s=>s.id===id))
   const cameras=String(shot.camera || '').split(cameraCut).map(s=>trimBeat(s).replace(/^(?:先拍|先)/u,'').replace(/正反打[。]?/gu,''))
   const changesPlace=places.length>1 && cameras.length>1
@@ -119,14 +144,43 @@ function stageShot(source,shot,spoken) {
     const camera=cameras[index] || (cameras.length===1 && !/切回/u.test(shot.action) ? cameras[0] : '')
     const refs=shot.refs.filter(id=>!changesPlace || !places.includes(id) || id===places[Math.min(index,places.length-1)])
     const clean=trimBeat(text).replace(/^(随后|接着|此时)/u,'')
-    const visual=performance(clean || line?.direction || shot.title,spoken)
-    parts.push({action:visual,camera,refs,dialogueIds:line?[line.id]:[],sfx:parts.length?undefined:shot.sfx,music:shot.music})
+    const visual=performance(clean || (shot.oii && line?'':line?.direction || shot.title),spoken)
+    const speechOnly=shot.oii && line && !visual
+    parts.push({action:speechOnly?speechAction(line):visual,...(speechOnly?{speechOnly:true}:{}),camera,refs,dialogueIds:line?[line.id]:[],sfx:parts.length?undefined:shot.sfx,music:shot.music})
+  }
+  // An explicit two-size cut is a separate clip, not an instruction to
+  // inject a cut inside a single take. Keep the source duration and line once.
+  const framing=shot.oii && staged.match(/^(中全景|全景|远景|中景|近景|特写)切(?:至|到)?([^，,。；]{0,5}(?:全景|近景|中景|特写))[，,：:](.+)$/u)
+  if(framing && spoken.length<=1){
+    const [,opening,landing,body]=framing
+    const [first,...rest]=body.split(/[，,]/u)
+    if(rest.length){
+      const startsSpeaking=/开口|说话|说道|喊道|问道|哭诉|泣诉/u.test(first)
+      add(first,startsSpeaking?spoken[0]:null)
+      add(rest.join('，'),startsSpeaking?null:spoken[0],1)
+      const [initial,final]=String(shot.oii.size||'').split(/\s*→\s*/u)
+      parts[0].camera=final?initial:opening
+      parts[1].camera=[landing,final,shot.oii.movement,shot.oii.lens].filter(Boolean).join('；')
+      return parts
+    }
   }
   // A change of speaker is a stronger boundary than a descriptive semicolon.
   // When available, partition by explicit names instead of reusing a whole
   // group on each reaction or manufacturing another speaker's action.
   const beats=action.split(spoken.length>1 || places.length>1 ? /[；;。]/u : /[；;]/u).map(trimBeat).filter(Boolean)
   if (spoken.length>1) {
+    // In a reverse shot the visible actor can react to a later offscreen
+    // question. Preserve the cue with the response, not the opening line.
+    if(shot.oii && spoken.length===2 && spoken[0].mode==='on_screen' &&
+      spoken[1].mode==='voice_over' && /[？?]\s*$/u.test(spoken[1].text) &&
+      !changesPlace && cameras.length===1 && beats.length===1){
+      const cut=beats[0].split(/[，,](?=听(?:到|完)[^，,。；]{0,14}(?:追问|问话|提问|问句|询问)(?:之)?后[，,])/u)
+      if(cut.length===2 && cut.every(Boolean)){
+        add(cut[0],spoken[0])
+        add(cut[1],spoken[1])
+        return parts
+      }
+    }
     let offset=0
     const starts=spoken.map((d,i)=>{
       if(!i) return 0
@@ -158,53 +212,19 @@ function stageShot(source,shot,spoken) {
   return parts
 }
 
-// Clock the spoken form of numbers without changing the verbatim transcript.
-function numberUnits(value) {
-  if (value.length>4 || value.startsWith('0')) return value.length
-  let units=0, zero=false
-  for (const [i,digit] of [...value].entries()) {
-    if (digit==='0') {zero=true;continue}
-    if (zero) {units++;zero=false}
-    if (!(i===0 && value.length===2 && digit==='1')) units++
-    if (i<value.length-1) units++
-  }
-  return units
-}
-
-// Source-timed takes already have explicit in/out points. Reserve one shared
-// half-second handle for the voice and motion, not two rounded-up handles.
-export const OII_VOICE_PAD=0.5
-export function oiiSpeechSeconds(line){
-  return voice(line,true).measure(String(line.text || ''))
-}
-function voice(line,timed=false) {
-  const slow=/小女孩|小男孩|儿童|童声|哭腔|哽咽|抽噎|颤抖|慢速|放慢|结巴/u.test(`${line.speaker} ${line.direction}`)
-  const rate=slow ? 3 : 3.8
-  const bufferSec=timed?OII_VOICE_PAD:1.5
-  const spokenSeconds=text=>{
-    let units=0, pauses=0, english=0
-    for (const token of text.match(/\d+|[a-z]+(?:['’][a-z]+)*|…+|./giu) || []) {
-      if (/^\d/u.test(token)) units+=numberUnits(token)
-      else if (/\p{Script=Han}/u.test(token)) units++
-      else if (/^[a-z]/iu.test(token)) english++
-      else if (token.startsWith('…')) pauses+=0.5
-      else if (/[，、；,;：:]/u.test(token)) pauses+=0.12
-      else if (/[。！？!?]/u.test(token)) pauses+=0.2
-    }
-    // Short punctuation can fit within the ordinary breath allowance.
-    return units/rate+english/(slow?2.2:2.8)+Math.max(0,pauses-0.5)
-  }
-  const precision=timed?1000:1
-  return {rate,bufferSec,measure:text=>Math.ceil(spokenSeconds(text)*precision)/precision}
-}
-
-function splitSpeech(text,clock,max) {
+function splitSpeech(text,clock,max,preferSentences=false) {
   const tokens=text.match(/(?:\d+(?:\.\d+)?|[a-z]+(?:['’][a-z]+)*|\S|\s)[\s。！？，；：、…!?.,:;”」）]*/giu) || []
   const parts=[]
   let pending=''
   for (const token of tokens) {
     if (pending && clock.measure(pending+token)+clock.bufferSec>max) {
-      const boundary = [...pending.matchAll(/[。！？，；、…!?.,;\s]+/gu)].at(-1)
+      const boundaries=[...pending.matchAll(/[。！？，；、…!?.,;\s]+/gu)]
+      // A sentence end is usually a better handoff than the last comma
+      // of the next phrase. Avoid cutting on the decimal point in a number.
+      const strong=preferSentences && boundaries.findLast(b=>/[。！？；…!?;]/u.test(b[0]) &&
+        clock.measure(pending.slice(0,b.index+b[0].length))>=(max-clock.bufferSec)*0.6)
+      const boundary=strong || (preferSentences?boundaries.findLast(b=>!(/^\.$/u.test(b[0]) &&
+        /\d/u.test(pending[b.index-1]||'') && /\d/u.test(pending[b.index+1]||''))):boundaries.at(-1))
       const at = boundary ? boundary.index+boundary[0].length : 0
       const split = at>pending.length/4 && clock.measure(pending.slice(at)+token)+clock.bufferSec<=max ? at : pending.length
       parts.push(pending.slice(0,split))
@@ -217,26 +237,29 @@ function splitSpeech(text,clock,max) {
 }
 
 const movements=/起身|站起|蹲下|坐下|坐上|走向|走进|跑出|转身|退后|后退|跑去|伸手|推着|推出|解开|扒开|递给|接过|抱起|鞠躬|套进|系好|牵住|夹起|咬下|拦住/gu
-function actionCost(text) {
-  const moves=text.match(movements) || []
+const stagedMovements=new RegExp(movements.source+'|掏出|举起|捡起|弯下腰|推开|关上|放回|放下|捧起|摔倒|扶起|跪下|爬起|冲出|冲进|抽出|甩出|递出|取出|拿起|抛出|接住|扔下|转头','gu')
+function actionCost(text,pattern=movements) {
+  const moves=text.match(pattern) || []
   const motion=moves.reduce((sec,m)=>sec+(/解开|套进|系好|推出|推着/u.test(m)?3:1.5),0)
   // Adjectives (clothing, setting) are simultaneous, not spoken syllables.
   const expressions=(text.match(/低头|抬头|抬眼|凝视|落泪|抿嘴|微笑|停住|眨眼|缩起|绞动|点头|摇头|仰头|回头/gu) || []).length
   return {count:moves.length,sec:Math.max(1,motion,Math.min(3,expressions))}
 }
 
-function visualBeats(action,max,limit) {
+function visualBeats(action,max,limit,pattern=movements,refine=false) {
   const beats=[]
   let current=''
   const clauses=action.split(/(?<=[，；。！？,;])/u).flatMap(clause=>{
-    const cost=actionCost(clause)
+    const cost=actionCost(clause,pattern)
     if (cost.count<=limit && cost.sec+0.5<=max) return [clause]
-    const cuts=[...clause.matchAll(movements)].slice(1).map(match=>match.index)
+    const cuts=[...clause.matchAll(pattern)].slice(1).map(match=>match.index)
     return [0,...cuts].map((start,i)=>clause.slice(start,cuts[i]))
   })
   for (const clause of clauses) {
-    const candidate=actionCost(current+clause)
-    if (current && (candidate.count>limit || candidate.sec+0.5>max || /；$/u.test(current) || /。$/u.test(current) && actionCost(current).count>0)) {
+    const candidate=actionCost(current+clause,pattern)
+    const background=refine && /^(?:旁边|一旁|背景(?:中|里)?|前景(?:中|里)?|身后|脚边|一侧)(?:是|为|有|可见|摆着|放着|躺着|散落着)/u.test(clause)
+    const boundary=/；$/u.test(current) || /。$/u.test(current) && actionCost(current,pattern).count>0
+    if (current && (candidate.count>limit || candidate.sec+0.5>max || boundary && !background)) {
       beats.push(current);current=''
     }
     current+=clause
@@ -333,7 +356,77 @@ function episodicTiming(source,clips,allowed,issues,options){
   return cursor
 }
 
-export function planClips(source,master,options={}) {
+// Measure the edited scene separately from the vendor take. Trim only the
+// unused rounding tail of a speaking take, never the voice or action handles.
+export function screenplayBudget(source,clips,options,issues,staging=false){
+  if(source.oii || source.episodes?.length || source.shots.length || !source.scriptScenes?.length || !clips.length)return {}
+  const target=options.targetSec ?? source.targetSec
+  const locks=source.intent?.locks
+  const trim=!locks?.shotDuration && (!options.durationBudget || options.durationBudget==='auto') &&
+    clips.every(c=>c.sceneLine && c.minSec<=c.durationSec) && source.scriptScenes.every(s=>s.durationSec>0)
+  const sum=(rows,get)=>rows.reduce((n,c)=>n+get(c),0)
+  const speechBudget=sum(clips,c=>c.dialogue?c.minSec:0)
+  if(target>0 && speechBudget>target)issues.push({code:'speech_budget',severity:'warning',
+    message:'仅含对白片的声画重叠预算已需 '+speechBudget+' 秒，超过目标 '+target+' 秒。保留台词和语速，需试读核对。'})
+  const sceneBudgets=source.scriptScenes.map(scene=>{
+    const rows=clips.filter(c=>c.sceneLine===scene.line)
+    const generationSec=sum(rows,c=>c.durationSec)
+    const speechSec=sum(rows,c=>c.dialogue?c.minSec:0)
+    let remaining=Math.max(0,generationSec-(scene.durationSec||generationSec))
+    if(trim)for(const c of rows){
+      const slack=c.dialogue || staging?Math.min(remaining,c.durationSec-c.minSec):0
+      c.editSec=staging?Math.round((c.durationSec-slack)*1000)/1000:c.durationSec-slack
+      remaining-=slack
+    }
+    const rawSec=sum(rows,c=>c.editSec??c.durationSec)
+    const plannedSec=staging?Math.round(rawSec*1000)/1000:rawSec
+    if(plannedSec>scene.durationSec && scene.durationSec>0)issues.push({code:'scene_budget',severity:'warning',line:scene.line,
+      message:'第'+scene.number+'场预排 '+plannedSec+' 秒，场次目标 '+scene.durationSec+' 秒，其中含对白片至少需 '+speechSec+' 秒。'})
+    return {scene:scene.number,line:scene.line,targetSec:scene.durationSec,generationSec,plannedSec,speechSec}
+  })
+  if(trim){
+    let cursor=0
+    for(const c of clips){
+      c.startSec=cursor
+      cursor=staging?Math.round((cursor+c.editSec)*1000)/1000:cursor+c.editSec
+      c.endSec=cursor
+    }
+  }
+  return {speechBudget,sceneBudgets}
+}
+
+// A single path inherited by multiple dialogue parts belongs to the
+// motivating piece only. Preserve framing/lens notes on the other pieces.
+function stationaryView(camera,movement){
+  const fields=String(camera||'').split('；')
+  const view=fields.map(field=>{
+    if(field!==movement)return field
+    return field.match(/^(?:中近景|中全景|近景|全景|远景|中景|(?:大|极)?特写)/u)?.[0]
+  }).filter(Boolean)
+  return [...view,'固定机位'].join('；')
+}
+
+// Splitting "A runs out, hands the bag to B" can leave only B named on
+// the handover. Carry the explicit subject within this one source action.
+// Stop at a new actor, a voice-only cue or an ambiguous opening.
+function splitActor(beats,characters){
+  const names=list(characters).flatMap(c=>[c.name,...list(c.aliases)]
+    .filter(n=>typeof n==='string' && n.length>=2).map(name=>({name,id:c.id})))
+  const actors=text=>new Set(names.filter(a=>text.includes(a.name)).map(a=>a.id))
+  const ids=actors(beats[0])
+  if(ids.size!==1 || !names.some(a=>beats[0].startsWith(a.name)))return []
+  const [id]=ids,result=[]
+  for(const [i,b] of beats.entries()){
+    if(/画外|出画|离场|画中|照片|只闻|背后传来|不入镜|镜头切|想象|回忆中|没有|尚未|准备|打算/u.test(b))break
+    if(!i)continue
+    if(!/^(?:随后|然后|接着|再|并|随即)?(?:把|将|走[向进出到]|跑[向进出到]|冲[向进出到]|递[给到出向]|交[给到]|伸手|拿起|捡起|转身|弯腰|蹲下)/u.test(b))break
+    result[i]=id
+    if([...actors(b)].some(actor=>actor!==id))break
+  }
+  return result
+}
+
+export function planClips(source,master,options={},adaptive=false,cutVersion=5,motion) {
   const profile=capabilityFor(options.vendor || 'minimax-h3@api')
   const issues=[], clips=[]
   const issue=(severity,message)=>issues.push({severity,message})
@@ -348,52 +441,223 @@ export function planClips(source,master,options={}) {
   const byId=new Map(list(source.dialogues).map(d=>[d.id,d]))
   const audioMode=options.audioMode || 'native_sync'
   if (byId.size && audioMode==='native_sync' && !supportsNativeAudio(profile,true)) issue('error',`${profile.id} 不支持原生对白，请更换模型或确认后期配音`)
-  const used=new Set()
+  const used=new Set(),offsets=new Map()
   let totalSec=0
   const budget=String(options.durationBudget || 'auto')
   const preferred=Number(budget.match(/^(\d+)(?:[-–]\d+)?s?\+?$/u)?.[1]) || 0
   const preferredMin=allowed.find(n=>n>=preferred) || max
-  for (const shot of master.flatMap(s=>s.parts?.length ? s.parts.map(part=>({...s,...part})) : [s])) {
+  const staging=adaptive && cutVersion>=3
+  const schedules=new Map()
+  const cast=list(source.characters).flatMap(c=>[c.name,...list(c.aliases)]).filter(n=>n?.length>=2)
+  const adapt=adaptive && canAdapt(source,options)
+  const refs=new Map((adapt && !source.oii && !options.locks?.camera && !options.locks?.shotCount?list(source.shots):[]).map(r=>[r.id,r]))
+  // Editable scripts can trim handles independently of the vendor take.
+  // Use the same clock for splitting, the edit floor and source readback.
+  const wouldSplit=cutVersion>=5 && adapt && !source.oii && [...byId.values()].some(line=>{
+    const clock=voice(line)
+    return clock.measure(line.text)+clock.bufferSec>max
+  })
+  const precise=source.oii || (adapt && cutVersion>=4 && (wouldSplit || Number(options.targetSec??source.targetSec)>0) &&
+    ![options.locks,source.intent?.locks].some(l=>l?.camera || l?.shotCount))
+  const enabled=adapt && cutVersion>=1 && ![options.locks,source.intent?.locks].some(l=>l?.camera || l?.shotCount)
+  const originals=new Map(list(source.shots).map(r=>[r.id,r]))
+  const events=new Map(list(source.events).map(e=>[e.id,e]))
+  const split=master.flatMap(s=>{
+    if(enabled){
+      // Only the shot's own action may supply boundaries. A reference shot
+      // can span unrelated events and cannot be replayed for each of them.
+      const candidates=s.eventIds.map(id=>events.get(id)).filter(Boolean)
+      let raw=s.parts?originals.get(s.sourceShotId):candidates.find(e=>e.action)
+      if(!raw && !s.dialogueIds.length){
+        const row=candidates.find(e=>/^(?:动作|画面与动作|画面动作)[：:]/u.test(e.text))
+        if(row)raw={...row,action:row.text.replace(/^[^：:]+[：:]\s*/u,'')}
+      }
+      const rows=complexCuts(source,s,raw,s.dialogueIds.map(id=>byId.get(id)),cutVersion)
+      if(rows)return rows.map((part,i)=>({...s,...part,environment:i?'':s.environment}))
+    }
+    const insert=insertCut(s,refs.get(s.sourceShotId),source.intent?.locks)
+    if(insert)return insert.map((part,i)=>({...s,...part,insertPart:i+1,environment:i?'':s.environment}))
+    if(!s.parts?.length)return [s]
+    const raw=originals.get(s.sourceShotId)
+    const parts=enabled && cutVersion>=5 && !hold.test([s.camera,s.action,raw?.oii?.editing].join(' '))?
+      stageDialogue(motion,s,raw,s.dialogueIds.map(id=>byId.get(id))):s.parts
+    const move=raw?.oii?.movement || parts[0].camera
+    const shared=staging && enabled && s.parts.length>1 && s.parts.every(part=>part.camera===s.parts[0].camera) &&
+      movementOf(move) && movementOf(move)!=='static' && !hold.test(s.camera)
+    const moving=shared?moveIndex(parts.map(p=>p.action),move):-1
+    return parts.map((part,i)=>({...s,...part,...(shared && i!==moving?
+      {camera:stationaryView(part.camera,move),stationary:true}:{})}))
+  })
+  for (const shot of split) {
     const speeches=[]
     for (const id of shot.dialogueIds) {
       const line=byId.get(id)
       if (!line || used.has(id) || !line.text) {issue('error',`${shot.id} 对白 ${id} 缺失或重复`);continue}
-      used.add(id)
-      const clock=voice(line,source.oii)
-      for (const dialogue of splitSpeech(line.text,clock,max)) speeches.push({line,clock,dialogue})
+      const [start,end]=shot.cutPlan?.voiceSlice || [0,line.text.length]
+      if(start!==(offsets.get(id)||0) || end<=start || end>line.text.length){
+        issue('error',shot.id+' '+id+' 跨镜发声区间重叠或缺失')
+        continue
+      }
+      offsets.set(id,end)
+      if(end===line.text.length)used.add(id)
+      const clock=voice(line,precise)
+      for (const dialogue of splitSpeech(line.text.slice(start,end),clock,max,cutVersion>=5 && enabled && !source.oii)) speeches.push({line,clock,dialogue})
     }
-    const beats=visualBeats(shot.action,max,profile.max_actions || 1)
-    const count=Math.max(1,beats.length,speeches.length)
-    const clauses=beats.length===1 ? beats[0].split(/[，。；]/u).filter(Boolean) : []
+    const original=originals.get(shot.sourceShotId)
+    const continuous=hold.test([shot.camera,shot.action,original?.oii?.editing].join(' '))
+    const refine=enabled && !continuous
+    const limit=profile.max_actions || 1
+    const overloaded=refine && (shot.action.match(stagedMovements)||[]).length>limit
+    const pattern=shot.cutPlan || overloaded?stagedMovements:movements
+    const fields=shot.cutPlan?.fields
+    const sourceSec=shot.parts && original?original.endSec-original.startSec:(!shot.sourceShotId?shot.sourceDurationSec:0)
+    const expression=fields?.expression || (!shot.cutPlan && original?.oii?.expression) || ''
+    const framing=fields?.size || shot.camera || ''
+    const movement=shot.stationary?'固定机位':fields?.movement || (!shot.cutPlan && original?.oii?.movement) || shot.camera || ''
+    const rawMove=/连续推近|镜头推近/u.test(framing+shot.action)?'推近':movement
+    const evidence=refine && cutVersion>=4?motionEvidence(motion,shot,framing,rawMove):[]
+    const beats=staging ? planGroups(shot.action,{evidence,maxSec:max,maxActions:limit,sourceSec,continuous:!refine,expression,framing,sourceMove:rawMove})
+      :visualBeats(shot.action,max,limit,pattern,refine)
+    // A numbered hands-only insert followed by a separate line has no
+    // visible mouth. Preserve its action and give the speaker a new view.
+    const faceCut=staging && refine && shot.sceneLine && !shot.sourceShotId &&
+      detailOnly(framing) && speeches.length && speeches.every(s=>s.line.mode==='on_screen' && s.line.line>shot.line) &&
+      !/边.{1,8}边|同时|说着|开口|喊道|问道/u.test(shot.action)
+    // If a single action and the spoken line each fit but require the
+    // mouth at different times, give the line a clean adjacent shot.
+    const first=speeches[0]
+    const candidate=staging && refine && !faceCut && beats.length===1 && first?.line.mode==='on_screen' &&
+      speeches.every(row=>row.line===first.line) && stagePerformance({action:beats[0],evidence,framing,sourceMove:rawMove,
+        windowSec:max,expression,speaking:true,speaker:first.line.speaker,cast,speechSec:first.clock.measure(first.dialogue)})
+    const overflow=candidate?.minimumSec>max && candidate.timeline.length>0
+    const before=overflow && candidate.speech?.endSec<=candidate.timeline[0].startSec
+    const after=overflow && candidate.speech?.startSec>0.25
+    const separate=faceCut || before || after
+    const offset=before?speeches.length:0
+    const count=separate?beats.length+speeches.length:Math.max(1,beats.length,speeches.length)
+    const subjects=refine && staging && shot.sceneLine && !shot.sourceShotId && !shot.refs?.length &&
+      !speeches.length && beats.length>1?splitActor(beats,source.characters):[]
+    const movingPart=staging?offset+moveIndex(beats,rawMove,evidence):0
+    // Budget splitting can create silent setup beats before a late utterance.
+    // Keep the complete voice sequence contiguous and in source order.
+    const cue=refine && speeches.length && beats.length>speeches.length ?
+      beats.findIndex(b=>/开口|说道|问道|哽咽着说|喊道|高喊|开口道|笑问|追问|质问|哭诉|泣诉|回答|叮嘱|倒数声|道歉|喊话/u.test(b)):-1
+    // A separate screenplay line after a numbered action belongs at
+    // the end of that setup. Explicit "speaks while moving" still wins.
+    const late=staging && cue<0 && shot.sceneLine && speeches.length===1 &&
+      speeches[0].line.line>shot.line && !/一边|边.{1,8}边|同时|说完|说着|喊着/u.test(shot.action)
+    const speechStart=separate?(before?0:beats.length):Math.max(0,Math.min(late?beats.length-1:cue,beats.length-speeches.length))
+    const clauses=!staging && beats.length===1 ? beats[0].split(/[，。；]/u).filter(Boolean) : []
     for (let index=0;index<count;index++) {
-      const {line,clock,dialogue=''}=speeches[index] || {}
+      const {line,clock,dialogue=''}=speeches[index-speechStart] || {}
       const speaker=line?.speaker || ''
       const mode=line?.mode || (line?'on_screen':'none')
-      const visual=(clauses.length>=count ? clauses.slice(Math.floor(index*clauses.length/count),Math.floor((index+1)*clauses.length/count)).join('，') : beats[index]) ||
+      const face=separate && !!line
+      const visual=face && index===speechStart?speaker+'开口说话':(clauses.length>=count ? clauses.slice(Math.floor(index*clauses.length/count),Math.floor((index+1)*clauses.length/count)).join('，') : beats[index-offset]) ||
         (mode==='on_screen' ? `${speaker}延续前句神态，${index===count-1?'说完后自然收势':'随语意自然换气'}` : '镜头保持在当前场景，延续现场自然动态')
       const action=index===0 && shot.environment ? `${visual}。${shot.environment}` : visual
       const speechSec=clock?.measure(dialogue) || 0
-      const {sec:actionSec,count:actions}=actionCost(visual)
-      const cameraSec=/跟拍|上摇|推近|拉远|横移|缓推/u.test(`${shot.camera || ''} ${action}`) ? 3 : 1
-      const bufferSec=clock?.bufferSec ?? (actions?0.5:0.25)
-      const minSec=Math.max(speechSec+bufferSec,actionSec+Math.min(bufferSec,0.5),cameraSec)
-      const durationSec=allowed.find(n=>n>=Math.max(minSec,preferredMin)) || max
+      const {sec:motionSec,count:actions}=actionCost(visual,pattern)
+      // Three independent beats at 0.6 s each plus the visible reaction
+      // and shutter tail. A spoken digit estimate alone clips the last beat.
+      const countdown=shot.cutPlan?.voiceSlice?.[0]>0 && dialogue
+      // A repeated pickup needs at least two motion cycles. This is a
+      // lower time bound, never a claim about the number of actual props.
+      const repeated=cutVersion>=2 && shot.cutPlan && /捡起|拾起|捡拾|拿起|取出/u.test(visual) &&
+        /一([个件根枚张只颗])一?\1|逐[个件根枚张只颗]/u.test(visual+(shot.cutPlan.fields.expression||''))
+      // Keep the source view for a continuous shot. A split inherits a
+      // travelling move only on the piece that actually carries the travel.
+      const parked=count>1 && index!==movingPart && movementOf(rawMove) && movementOf(rawMove)!=='static'
+      const localMove=parked || face?'固定机位':rawMove
       const id=idFor('CLIP_',clips.length)
-      if (minSec>max || actions>profile.max_actions) issue('error',`${id} 最少需 ${minSec} 秒，含 ${actions} 项动作，超出模型或单镜预算，请重新拆分`)
+      const extra=refine && motion?.retakes?.[timingKey({id,masterId:shot.id,action,dialogue,speaker,mode})]
+      const setup={action:visual,evidence:extra?[...evidence,...extra]:evidence,framing:face?'平视近景':framing,sourceMove:localMove,expression,speechSec,speaking:mode==='on_screen',speaker,cast,
+        locked:!refine,maxActions:limit,countdown:!!countdown,voiceCue:!!shot.cutPlan?.voiceSlice}
+      const estimate=staging && stagePerformance({...setup,windowSec:Math.min(max,sourceSec||Math.max(speechSec,3))})
+      const actionSec=Math.max(estimate?estimate.minimumSec:motionSec,countdown?2.5:0,repeated?3:0)
+      const cameraSec=estimate?(estimate.camera.primary==='static'?0:estimate.camera.endSec):/跟拍|上摇|推近|拉远|横移|缓推/u.test(`${shot.camera || ''} ${action}`) ? 3 : 1
+      const bufferSec=clock?.bufferSec ?? (actions?0.5:0.25)
+      const voiceFloor=precise && cutVersion>=4?Math.round((speechSec+bufferSec)*1000)/1000:speechSec+bufferSec
+      const minSec=estimate?Math.max(voiceFloor,estimate.minimumSec,countdown?3:0,repeated?3.5:0)
+        :Math.max(speechSec+bufferSec,actionSec+Math.min(bufferSec,0.5),cameraSec)
+      const durationSec=allowed.find(n=>n>=Math.max(minSec,preferredMin)) || max
+      if(staging)schedules.set(id,setup)
+      let cutPlan=shot.cutPlan,camera=shot.camera || ''
+      if(staging && (beats.length>1 || separate || parked)){
+        const view={...fields}
+        // Parenthetical action labels on a size describe the whole source
+        // take. Do not telegraph a later action in the first frame.
+        if(view.size){
+          const size=view.size.replace(/（[^）]*[一-龥][^）]*）/gu,'')
+          if(size){camera=camera.replace(view.size,size);view.size=size}
+        }
+        // With a cut followed by an explicitly located continuous move,
+        // the first piece owns only the opening size. The second owns the
+        // remaining range, so neither prompt repeats the full camera path.
+        const sizes=original?.oii?.size?.split(/\s*→\s*/u)
+        if(!shot.cutPlan && count===2 && movingPart===1 && sizes?.length>=2 && sizes.every(Boolean) &&
+           /(?:硬切|顺切|分切|切至|切到)/u.test(original.oii.editing) &&
+           /镜头|摄影机/u.test(beats[1]) && movementOf(beats[1])===movementOf(rawMove) && movementOf(rawMove)){
+          view.size=index?sizes.slice(1).join(' → '):sizes[0]
+          camera=camera.replace(original.oii.size,view.size)
+        }
+        if(parked){
+          camera=stationaryView(camera,movement)
+          view.movement='固定机位'
+        }
+        if(face){
+          camera='平视近景'
+          Object.assign(view,{size:camera,movement:'固定机位'})
+        }
+        const reason=faceCut?'局部特写接说话者近景':separate?'动作与发声分时':'动作落点与取景变化'
+        cutPlan={...shot.cutPlan,reason:[shot.cutPlan?.reason,reason].filter(Boolean).join('、'),fields:view}
+      }
+      if (!staging && (minSec>max || actions>profile.max_actions)) issue('error',`${id} 最少需 ${minSec} 秒，含 ${actions} 项动作，超出模型或单镜预算，请重新拆分`)
       clips.push({id,masterId:shot.id,sourceShotId:shot.sourceShotId,eventIds:[...shot.eventIds],dialogueIds:line?[line.id]:[],refs:[...list(shot.refs)],
-        ...(shot.parts?{camera:shot.camera || '',sfx:index===0?shot.sfx:undefined,music:shot.music}:{}),
+        ...(shot.sceneLine?{sceneLine:shot.sceneLine,scriptScene:shot.scriptScene,locationId:shot.locationId,camera:shot.camera,actionLine:shot.line}:{}),
+        ...(subjects[index]?{continuingActor:subjects[index]}:{}),
+        ...(shot.insertPart?{camera:shot.camera,insertPart:shot.insertPart}:{}),
+        ...(shot.parts || shot.cutPlan?{camera:shot.camera || '',sfx:index===offset?shot.sfx:undefined,music:shot.music}:{}),
+        ...(cutPlan?{cutPlan:{...cutPlan},camera,sfx:index===offset?shot.sfx:undefined}:{}),
         title:shot.title,act:shot.act,dialogue,speaker,mode,action,modality,vendor:profile.id,audioMode,durationSec,startSec:totalSec,endSec:totalSec+durationSec,minSec,
-        clocks:{speechSec,actionSec,cameraSec,bufferSec,rate:clock?.rate || 0,...(source.oii?{spokenSec:speechSec}:{})}})
+        clocks:{speechSec,actionSec,cameraSec,bufferSec,rate:clock?.rate || 0,...(precise?{spokenSec:speechSec}:{})}})
       totalSec+=durationSec
     }
+  }
+  if(enabled && refs.size)matchReaction(clips,refs,list(source.characters))
+  // Number after the vendor budget pass, including continuations of long dialogue.
+  for(let i=0;i<clips.length;){
+    const start=i++
+    if(!clips[start].cutPlan)continue
+    while(i<clips.length && clips[i].cutPlan && clips[i].masterId===clips[start].masterId)i++
+    for(let j=start;j<i;j++)Object.assign(clips[j].cutPlan,{part:j-start+1,total:i-start})
   }
   for (const id of byId.keys()) if (!used.has(id)) issue('error',`原始对白 ${id} 未分配`)
   if (!clips.length) issue('error','没有可规划的导演镜头')
   if(source.oii && clips.length)totalSec=conformCuts(source,clips,allowed,issues) ?? totalSec
   totalSec=episodicTiming(source,clips,allowed,issues,options)??totalSec
+  const budgets=screenplayBudget(source,clips,options,issues,staging && adapt)
+  if(adapt)totalSec=adaptEdit(source,clips,options,issues)??totalSec
+  if(budgets.sceneBudgets && clips.at(-1)?.editSec!=null)totalSec=clips.at(-1).endSec
+  if(cutVersion>=5 && enabled && !source.oii){
+    totalSec=trimSpeechGaps(clips,schedules,budgets,issues)??totalSec
+  }
+  if(staging)for(const c of clips){
+    const setup=schedules.get(c.id)
+    const windowSec=c.editSec??c.durationSec
+    const stage=stagePerformance({...setup,windowSec})
+    const option=cutVersion>=4 && cameraOption(stage,setup)
+    if(option)stage.cameraOption=option
+    c.staging=stage
+    c.clocks.cameraSec=stage.camera.primary==='static'?0:stage.camera.endSec
+    if(stage.timeline.length>stage.limit || stage.minimumSec>windowSec || c.minSec>c.durationSec){
+      issues.push({severity:'error',clipId:c.id,code:'staging_window',
+        message:c.id+' 取用 '+windowSec+' 秒，'+stage.camera.label+'与动作至少需 '+stage.minimumSec+' 秒，主动作 '+stage.timeline.length+' 项，上限 '+stage.limit+' 项。请调整锁定条件或在动作落点拆镜，禁止加速或删减原动作。'})
+    }
+  }
   const target=Number(options.targetSec || source.targetSec)
   const strict=options.lockedDuration || options.strictDuration || ['timed','strict_time'].includes(options.mode)
   if (target>0 && (totalSec>target || (strict && totalSec!==target))) issues.push({severity:strict?'error':'warning',code:'target_duration',message:`预计总时长 ${totalSec} 秒，目标 ${target} 秒；请调整预算或审核改编，不自动删改对白`})
   if (strict && !(target>0)) issue('error','严格控时需要有效的目标总时长')
-  return {clips,totalSec,generationSec:clips.reduce((n,c)=>n+c.durationSec,0),issues}
+  return {clips,totalSec,generationSec:clips.reduce((n,c)=>n+c.durationSec,0),issues,...budgets}
 }

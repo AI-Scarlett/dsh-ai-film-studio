@@ -20,6 +20,7 @@ import { join, resolve, relative, isAbsolute } from "node:path"
 import { parseDurationInteger } from "./storyboard/timing.mjs"
 import { normalizeWorldDefaults } from "./character-profile.mjs"
 import { resolveWorldLock, worldIssues, WORLD_FIELDS } from './world-lock.mjs'
+import {checkedBios} from './story-biographies.mjs'
 import {requireBible,assertScript,applyTimeline} from './asset-bible.mjs'
 import { openProjectDb, saveProjectRecord, listArtifacts, normalizeProjectAssets, listGenerationFeedback } from "./project-db.mjs"
 import { writeProductionPack } from "./exporters/production-pack.mjs"
@@ -393,7 +394,11 @@ export function createLocalBackend(config = {}) {
         if (!String(body.name).trim()) throw localError("invalid_payload", "project name is required", 400)
         project.name = String(body.name).trim()
       }
-      if (body?.brief !== undefined) project.brief = String(body.brief)
+      if (body?.brief !== undefined) {
+        project.brief = String(body.brief)
+        if(project.story_development?.status==='STORY_DRAFT' && (project.story_development.input?.logline_idea??project.story_development.bible?.body)!==project.brief.trim())
+          project.story_development=null
+      }
       if (body?.quality_thresholds !== undefined) {
         const threshold = Number(body.quality_thresholds?.screenplay_pass)
         if (!Number.isFinite(threshold) || threshold < 0 || threshold > 100) throw localError("invalid_threshold", "screenplay_pass must be between 0 and 100", 400)
@@ -424,6 +429,10 @@ export function createLocalBackend(config = {}) {
       }
       if (body?.story_development !== undefined) {
         if (!body.story_development || typeof body.story_development !== "object") throw localError("invalid_payload", "story_development must be an object", 400)
+        if(body.story_development.status==='STORY_DRAFT' && (project.story_development && project.story_development.status!=='STORY_DRAFT' ||
+          (body.story_development.input?.logline_idea??body.story_development.bible?.body)!==project.brief?.trim() ||
+          !body.story_development.bible?.body || !checkedBios(body.story_development.bible,body.story_development.bible.body) || body.story_development.handoff))
+          throw localError("revision_conflict","故事草稿与当前项目不匹配",409)
         project.story_development = body.story_development
       }
       if (body?.narrative !== undefined) {

@@ -8,7 +8,7 @@ const clean = v => String(v ?? '').trim().replace(/^@/u,'')
 const present = v => typeof v==='string' && !!v.trim() && !/^(?:待定|待确认|未知|同上|unknown|null)$/iu.test(v.trim())
 const sid = row => clean(row?.shot_id || row?.id)
 const table = {'04':'shots','05':'shot_camera_specs','06':'shot_performances','08':'scenes','10':'image_tasks','11':'shots','12':'reviews'}
-const doors = /(?:推|拉|开|关|掩|敲|拍|撞|踢|合上|推开|拉开|关闭|打开)[^，。；]{0,7}门(?!诊|外汉|口|帘)|门(?:扇|板|缝|轴|把手|铰链|闩|缓缓打开|被推开)|\b(?:opens?|closes?|push(?:es)?|pulls?|knocks?|swings?)\b.{0,16}\b(?:door|gate)\b/iu
+const doors = /(?:推|拉|开(?!心|始|口|朗|怀|车|饭|玩笑)|关(?!心|注|系|怀)|掩|敲|拍|撞|踢|合上|推开|拉开|关闭|打开)(?:(?!(?:跑|走|冲|赶|奔|退|移)(?:向|到|出|进|过))[^，。；]){0,7}门(?!诊|外汉|口|帘)|门(?:扇|板|缝|轴|把手|铰链|闩|缓缓打开|被推开)|\b(?:opens?|closes?|push(?:es)?|pulls?|knocks?|swings?)\b.{0,16}\b(?:door|gate)\b/iu
 const nonHinged = /推拉门|移门|滑门|卷帘|旋转门|伸缩门|滑轨门|sliding door|revolving door/iu
 const leftRight=['left','right']
 const sides=['inside','outside']
@@ -16,13 +16,18 @@ const aperture=['closed','ajar','open']
 function actors(s) {
   return [...new Set([...list(s?.character_ids), ...list(s?.subjects).filter(v=>!['environment','voice','prop','object','vehicle'].includes(v?.kind)).map(v=>v?.asset_id || v?.character_id || v?.id)].map(clean).filter(Boolean))]
 }
+// Remove only the denied interaction. A second affirmative operation in
+// the same clause (e.g. 没开门但敲了门) must still trigger the geometry check.
+export function doorEvidence(text){
+  return text.replace(/(?:不曾|没有|并未|尚未|不再|无需|禁止|避免|不要|不得|不能|不敢|不|未|没)(?:再|去|曾|用手|伸手|直接|涉及|需要|发生)*(?:(?:触碰|碰到|接触|碰|操作|推开|拉开|打开|关闭|敲击|拍打|转动|握住|推|拉|开|关|敲|拍|撞|踢)(?:了|过|动|任何|这扇|那扇|木|玻璃|店|大|铁|两侧的)*门(?:扇|板|把手|闩|轴|锁)?|门扇(?:交互|动作|操作|开合|移动))/gu,' ')
+}
 function doorAction(s) {
   if(s?.spatial_lock?.door)return true
   // “拍向玻璃门” describes the camera, “敞开的门” describes a state.
   // Remove only the ambiguous verb, not a second operation in that clause.
   return [s?.action,s?.image_description,s?.blocking_summary,...list(s?.actions).map(v=>[v?.verb,v?.target_id].join(' '))]
     .some(value=>String(value||'').split(/[，。；,;\n]/u).some(part=>{
-      const text=part.replace(/(?<!手|掌|拳)(?:拍向|拍摄|拍到|拍出|拍下)|(?:敞开|打开|半开|关闭)(?=的|着的)|关着的/gu,'')
+      const text=doorEvidence(part).replace(/(?<!手|掌|拳)(?:拍向|拍摄|拍到|拍出|拍下)|(?:敞开|打开|半开|关闭)(?=的|着的)|关着的/gu,'')
       return doors.test(text) && !nonHinged.test(text)
     }))
 }
@@ -127,7 +132,7 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       if(present(before) && (!row?.dialogue || before!==after)) report('dialogue_loss','导演交付遗漏或改写原始台词，不得按建议片长删减','dialogue')
       if(list(original.event_ids).some(e=>!list(row?.event_ids).includes(e))) report('event_loss','原始剧情事件未继承','event_ids')
     }
-    const relevant=needs(timeline,i) || needs(base,i)
+    const relevant=!!original.spatial_task || needs(timeline,i) || needs(base,i)
     if (!relevant) continue
     if(roleId==='05') for(const row of rows.filter(r=>sid(r)===id)) {
       for(const message of opticsErrors(row)) report('optics',message,'shot_camera_specs')
@@ -138,7 +143,7 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       for(const key of ['axis_id','camera_anchor','camera_facing','match_in','match_out']) if(!present(lock[key])) report('missing_anchor',`空间锁缺少 ${key}`,`spatial_lock.${key}`)
       if(!['A','B','neutral'].includes(lock.camera_side) || !['match','reframe','reestablish'].includes(lock.cut_type)) report('invalid_axis','机位侧或衔接类型未明确')
       const people=list(lock.positions).map(p=>clean(p?.character_id))
-      if(!Array.isArray(lock.positions) || new Set(people).size!==people.length || names.some(n=>!people.includes(n))) report('missing_position','人物站位重复或缺失','spatial_lock.positions')
+      if(!Array.isArray(lock.positions) || new Set(people).size!==people.length || names.some(n=>!people.includes(n))) report('missing_position','人物站位重复或缺失'+(names.some(n=>!people.includes(n))?'：'+names.filter(n=>!people.includes(n)).join('、'):''),'spatial_lock.positions')
       for(const p of list(lock.positions)) if(!present(p?.character_id) || ![...leftRight,'center','offscreen'].includes(p.screen_side) || !present(p.facing) || !present(p.gaze_target)) report('missing_facing','缺少人物屏幕侧、身体朝向或视线目标','spatial_lock.positions')
       const refs=list(lock.reference_ids).map(clean)
       if(!Array.isArray(lock.reference_ids) || refs.some(x=>!x) || refs.length!==new Set(refs).size) report('invalid_refs','参考资产ID为空、重复或缺少清单','spatial_lock.reference_ids')

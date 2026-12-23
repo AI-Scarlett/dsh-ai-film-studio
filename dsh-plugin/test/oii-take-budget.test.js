@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {auditDelivery,parsePack} from '../src/production/audit.mjs'
 import {planProduction} from '../src/production/plan.mjs'
-import {planClips,oiiSpeechSeconds} from '../src/production/planner.mjs'
+import {buildMaster,planClips,oiiSpeechSeconds} from '../src/production/planner.mjs'
+import {buildCrewContext,buildCrewPrompt,ROLES} from '../src/crew/roles.mjs'
 
 const options={vendor:'seedance25@vercel-gateway',modality:'ref_video'}
 const text=[
@@ -14,6 +15,24 @@ const text=[
   '画面描述：女孩低下头。镜头推近至面部极特写，她轻轻点头。','场景：旧书店','角色：小女孩',
   '景别：中近景（MCU）切入 贴地极特写（ECU）','运镜方法：固定镜头（凝视）','台词对白：无',
 ].join('\n')
+
+test('the listener reacts only after the offscreen question in a split reverse shot',()=>{
+  const source={oii:true,dialogues:[{id:'D1',speaker:'阿姨',text:'可以。',mode:'on_screen'},
+    {id:'D2',speaker:'小林',text:'真的吗？',mode:'voice_over',direction:'画外音'}],
+    shots:[{id:'S1',eventIds:['E1'],refs:[],oii:{},camera:'近景',action:'阿姨微笑，听完追问后，笑容收住。'}],
+    events:[{id:'E1',shotId:'S1',dialogueIds:['D1','D2']}]}
+  const parts=buildMaster(source)[0].parts
+  assert.deepEqual(parts.map(p=>p.action),['阿姨微笑','听完追问后，笑容收住'])
+  const shots=parts.map((p,i)=>({shot_id:'V'+i,source_shot_id:'S1',dialogue_ids:p.dialogueIds,action:p.action}))
+  const project={auto_draft:true,shots,crew_batch:{shot_ids:['V1']}}
+  const outputs={'01':{version:1,data:{scene_blocks:[{scene_block_id:'S1',action_and_dialogue:[
+    {type:'action',content:'收住笑容',after_dialogue_id:'D2'}]}]}}}
+  const context=buildCrewContext(ROLES[3],project,{outputs})
+  assert.equal(context.context.shots[0].after_speech[0].after_dialogue_id,'D2')
+  assert.match(buildCrewPrompt(ROLES[3],{project,outputs,context}),/发言触发/u)
+  project.crew_batch.shot_ids=['V0']
+  assert.equal(buildCrewContext(ROLES[3],project,{outputs}).context.shots[0].after_speech,undefined)
+})
 
 test('source-timed takes preserve action and editorial evidence without treating incoming cuts as commands',async()=>{
   const plan=await planProduction({text,options})
@@ -59,4 +78,27 @@ test('same-shot allocation reuses spare take handles without reducing speech or 
   source.shots[0].endSec=8
   master[0].action='推近'
   assert.deepEqual(planClips(source,master,options).clips.map(c=>c.editSec),[3,5])
+})
+
+test('automatic time adjustment separates editable cuts from original timecodes and fixed vendor takes',async()=>{
+ const {writerFacts,writerBrief}=await import('../src/crew/writer-contract.mjs')
+ const before=await planProduction({text,options})
+ const auto=await planProduction({text,options},{adaptive:true})
+ assert.deepEqual(auto.source.shots,before.source.shots)
+ assert.equal(before.clips[0].editSec,2)
+ assert.equal(auto.clips[0].priorCut.editSec,2)
+ assert.equal(auto.clips[0].endSec,auto.clips[1].startSec)
+ assert.equal(auto.clips.at(-1).endSec,auto.totalSec)
+ assert.deepEqual(auto.clips.map(c=>c.durationSec),before.clips.map(c=>c.durationSec))
+ assert.deepEqual(auto.clips.map(c=>c.dialogue),before.clips.map(c=>c.dialogue))
+ assert.ok(auto.clips.every(c=>c.editSec>=c.minSec && c.editSec<=c.durationSec))
+ assert.ok(!auto.clips.some(c=>c.audio.speechReview))
+ const project={writer_source:auto.source,writer_clips:auto.clips}
+ const first=writerFacts(project).beats[0]
+ assert.deepEqual(first.time,[0,2]);assert.deepEqual(first.edit,[0,auto.clips[0].endSec])
+ assert.match(writerBrief(project),/原稿时码/)
+ for(const extra of [{lockedDuration:true},{mode:'timed'},{preserveSourceTiming:true},{durationBudget:'5s'},{locks:{shotDuration:true}}]){
+   const locked=await planProduction({text,options:{...options,...extra}},{adaptive:true})
+   assert.ok(!locked.clips.some(c=>c.priorCut))
+ }
 })

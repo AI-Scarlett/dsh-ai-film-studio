@@ -1,3 +1,4 @@
+import {voiceCarryovers} from './oii-evidence.mjs'
 // Read-only artifact projections. A checkpoint is not an approved role version.
 const list=x=>Array.isArray(x)?x:[]
 const text=x=>typeof x==='string'?x.trim():''
@@ -11,18 +12,23 @@ export function checkpointSummary(s){
 export function screenplayText(s){
   const checkpoint=s.checkpoints?.['01']?.draft
   const writer=s.outputs?.['01']
+  const revision=s.revision
+  if(revision?.mode==='model' && revision.roleId==='01' && revision.pending && !checkpoint)return ''
   const data=checkpoint||writer?.data
   if(!data)return ''
   const blocks=list(data.scene_blocks)
   if(!blocks.length&&!text(data.screenplay_text))return ''
   const title=text(s.options?.title)||text(s.preflight?.source?.title)||text(data.title)||'未命名'
-  const state=checkpoint?`未完成断点 · 已保存 ${blocks.length} 段`:`编剧草稿 v${writer.version} · 不代表全流程完成`
+  const state=checkpoint?`未完成断点 · 已保存 ${blocks.length} 段`:`编剧草稿 v${writer.version}${writer.manual_revision && !writer.stage_reviewed?' · 本地修改待复核':''} · 不代表全流程完成`
   const body=[`# ${title}`,`> ${state} · 未经人工批准 · ${s.runId}`]
   if(text(data.logline))body.push(text(data.logline))
   if(!blocks.length)body.push(text(data.screenplay_text))
+  const links=new Map(voiceCarryovers(s.preflight?.source).map(c=>[c.shot,c]))
   for(const b of blocks){
     body.push(`## ${text(b.scene_block_id)}　${text(b.scene_name)}`)
     if(text(b.time_weather))body.push(text(b.time_weather))
+    const link=links.get(b.scene_block_id)
+    if(link)body.push(`> 画外音承接 · ${link.id} 是 ${link.fromShot} 的 ${link.from} 句尾。原稿在两镜均有登记。联合试读时确认是否只读一次，暂不合并。`)
     for(const line of list(b.action_and_dialogue)){
       if(line.type==='dialogue')body.push(`**${text(line.speaker)}**${text(line.emotion_cue)?'（'+text(line.emotion_cue)+'）':''}：${text(line.line)}`)
       else if(text(line.content))body.push(text(line.content))
@@ -32,8 +38,41 @@ export function screenplayText(s){
   if(!checkpoint && writer.continuity_proposals?.length){
     body.push('## 衔接提案（未批准）',...writer.continuity_proposals.map(p=>`- ${p.previous_id} → ${p.scene_block_id} · ${p.prop_id}：${text(p.reason)}`))
   }
+  if(data.offscreen_moves?.length){
+    body.push('## 画外道具动作（待核）',...data.offscreen_moves.map(m=>`- ${m.scene_block_id} · ${m.prop_id} · L${m.line??'—'} · ${text(m.evidence)} → ${text(m.to)}`))
+  }
   return body.join('\n\n')+'\n'
 }
+// Publish a legible stage artifact independently of the final package.
+// Never expose the inherited merge base as a new version during a revision.
+function shotDocument(s,id,key,title,labels){
+  const output=s.outputs?.[id],plan=list(s.preflight?.shots)
+  if(!plan.length || s.retainedPrevious || s.partial?.[id] || s.checkpoints?.[id] ||
+    s.pendingRepair?.[id] || output?.generation_status!=='completed' || output.scope_partial ||
+    output.stage_reviewed!==true || !list(s.progress).some(p=>p.id===id && p.status==='draft') ||
+    Object.entries(output.dependencies||{}).some(([k,v])=>s.outputs?.[k]?.version!==v))return
+  const rows=list(output.data?.[key]),byId=new Map(rows.map(row=>[row?.shot_id,row]))
+  if(plan.length!==rows.length || byId.size!==plan.length || new Set(plan.map(c=>c.id)).size!==plan.length)return
+  const lines=['# '+(text(s.preflight.source?.title)||'未命名')+' · '+title,
+    '> '+id+' 岗 v'+output.version+' · '+plan.length+' 镜 · 岗位草稿，未经人工批准 · '+s.runId]
+  for(const c of plan){
+    const r=byId.get(c.id)
+    if(!c.id || !r || !text(id==='04'?r.action:r.prompt) ||
+      (id==='04' && (text(r.dialogue?.line||r.dialogue)!==text(c.dialogue) || Number(r.duration_sec)!==Number(c.durationSec))))return
+    const timing=Number.isFinite(c.editSec)?'取用 '+c.editSec+' 秒':''
+    lines.push('## '+[c.id,timing,'素材 '+c.durationSec+' 秒'].filter(Boolean).join('　'))
+    if(id==='10'){
+      const refs=list(r.reference_slots).map(ref=>text(ref?.asset_id||ref?.id||ref))
+      if(refs.length)lines.push('**参考图顺序**　'+refs.join(' → '))
+    }
+    for(const [field,name] of labels){
+      const v=field==='dialogue'?text(c.dialogue):text(r[field])
+      if(v)lines.push('**'+name+'**　'+(field==='dialogue' && c.speaker?c.speaker+'　':'')+v)
+    }
+  }
+  return lines.join('\n\n')+'\n'
+}
+
 export function draftArtifacts(s){
   const rows=[]
   for(const {role_id} of checkpointSummary(s)){
@@ -42,5 +81,9 @@ export function draftArtifacts(s){
   }
   const md=screenplayText(s)
   if(md)rows.push({id:'screenplay-md',name:'可读剧本（草稿）',data:md})
+  const board=shotDocument(s,'04','shots','分镜',[['action','画面'],['dialogue','对白'],['shot_size_intent','景别'],['camera','镜头'],['prop_handoff','持物衔接'],['edit_cue','剪辑点'],['sfx','声音']])
+  if(board)rows.push({id:'storyboard-md',name:'可读分镜（草稿）',data:board})
+  const images=shotDocument(s,'10','image_tasks','逐镜图像提示词',[['task_type','任务类型'],['prompt','正向提示词'],['negative_prompt','负向提示词']])
+  if(images)rows.push({id:'keyframes-md',name:'逐镜图像提示词（草稿）',data:images})
   return rows
 }

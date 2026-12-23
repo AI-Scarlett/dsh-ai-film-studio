@@ -5,12 +5,14 @@
  * inputs, hard boundaries and the machine-readable delivery block. The Host
  * prepends GLOBAL_RULES to every role before calling the model.
  */
+import {takeInstruction,bindCamera} from '../storyboard/staging.mjs'
 import { readFileSync } from "node:fs"
 import { formatWorldDefaultsBrief } from "../character-profile.mjs"
 import { resolveDialogueBudget, resolveDurationPolicy } from "../rules-config.mjs"
 import { buildStageContext, contextFields } from "../context-manager.mjs"
 import { spatialContract } from './spatial.mjs'
 import {judgementFor} from './judgement.mjs'
+import {rosterRules,hanCount} from './doctor-citations.mjs'
 
 export const GLOBAL_RULES = `你属于 DSH AI Film Studio 虚拟剧组，是拥有明确专业职责与权限边界的影视工业制作人员。你不是普通聊天助手；必须基于项目数据库中已有的上游交付物工作，并输出下游能直接解析的数据。
 
@@ -76,7 +78,7 @@ const extraFields={
   '11':['aspect_ratio','image_tasks','characters','audio_tracks','world_defaults'],
   '12':['assets','characters'],
 }
-const editKeys=['edit_sec','edit_start_sec','edit_end_sec']
+const editKeys=['staging','edit_sec','edit_start_sec','edit_end_sec']
 const shotKeys=[...editKeys,'shot_id','id','scene_id','scene_name','beat_id','beat_ids','event_id','event_ids','source_shot_id','scene_block_id','source_location','dialogue_ids',
   'character_ids','prop_ids','asset_refs','refs','subjects','duration_sec','duration_seconds','action','dialogue','dialogue_speaker','dialogue_character_id',
   'dialogue_mode','voice_profile','voice_over','speech_rate','sfx','music','audio_mode','tone_style','audio','script_anchor',
@@ -249,10 +251,22 @@ function roleSlice(role,source,outputs) {
   const allShots=list(source.shots).filter(inBatch)
   const actualIds=new Set(allShots.map(sid))
   const keepShots=rows=>list(rows).filter(s=>inBatch(s) && (actualIds.has(sid(s)) || actualIds.has(id(s?.clip_id))))
+  const cameras=new Map(late(role.id)?list(up('05').shot_camera_specs).map(r=>[sid(r),r.camera_motion]):[])
   const projectShot=row=>{
     const s={...row,...director.get(sid(row))}
     if(!auto) return s
+    Object.assign(s,fields(row,[...editKeys,'duration_sec']))
     const evidence=readingFor(role.id,row)
+    if(row.staging?.cameraOption && role.id!=='05')evidence.staging=bindCamera(row.staging,cameras.get(sid(row)))
+    if(['04','05','08'].includes(role.id) && row.spatial_task?.owners?.includes(role.id))evidence.spatial_task=row.spatial_task
+    if(role.id==='04' && row.source_shot_id && list(row.dialogue_ids).length){
+      const block=list(up('01').scene_blocks).find(b=>b.scene_block_id===row.source_shot_id)
+      const reactions=list(block?.action_and_dialogue).filter(a=>a.type==='action' &&
+        a.after_dialogue_id && row.dialogue_ids.includes(a.after_dialogue_id) &&
+        list(source.shots).filter(s=>list(s.dialogue_ids).includes(a.after_dialogue_id)).length===1)
+      if(reactions.length)evidence.after_speech=reactions.map(a=>fields(a,['after_dialogue_id','content']))
+    }
+    if(role.id==='04' && row.source_camera_note)evidence.source_camera_note=row.source_camera_note
     if(late(role.id))return deliveryShot(role.id,{...s,...fields(row,[...editKeys,'dialogue','dialogue_speaker','dialogue_character_id','dialogue_mode','duration_sec','script_anchor','source_location','source_shot_id'])},evidence)
     if(role.id==='08'){
       const shot=fields(s,['shot_id','id','scene_id','scene_name','action','prop_handoff','camera','lighting','global_env_lock'])
@@ -272,7 +286,13 @@ function roleSlice(role,source,outputs) {
   result.final_segments=keepShots(source.final_segments).map(s=>({...(auto && role.id==='12'?reviewSegment(s):fields(s,['compiled_prompt','reference_list','prompt_fingerprint','vendor_id','modality','audio_mode','duration_sec','clip_id'])),shot_id:actualIds.has(s.clip_id)?s.clip_id:sid(s)}))
   if(auto && role.id==='12'){
     for(const shot of result.shots){
-      const master=result.final_segments.find(r=>r.shot_id===sid(shot))?.shot_master
+      const segment=result.final_segments.find(r=>r.shot_id===sid(shot))
+      if(segment && shot.staging && shot.edit_sec>0 && shot.edit_sec<shot.duration_sec){
+        const cue=[false,true].map(en=>takeInstruction(shot.edit_sec,shot.dialogue,en))
+          .find(s=>segment.compiled_prompt?.split(s).length===2)
+        if(cue)segment.render_cue=cue
+      }
+      const master=segment?.shot_master
       if(!master)continue
       const lock=shot.spatial_lock
       if(lock && master.actors?.length)delete lock.positions
@@ -360,7 +380,7 @@ function roleSlice(role,source,outputs) {
 export function buildCrewContext(role, project = {}, options = {}) {
   const auto=project.auto_draft===true
   const selected=roleSlice(role,roleProjectContext(role,project),options.outputs)
-  const required=auto ? autoInputs[role.id] : role.context || ['screenplay']
+  const required=auto ? [...autoInputs[role.id],...(project.character_bios && role.id==='03'?['character_bios']:[]),...(project.story_handoff && ['01','02'].includes(role.id)?['story_handoff']:[])] : role.context || ['screenplay']
   const roleFields=auto?['project_id','reading_brief',...extraFields[role.id],...(['01','02','03'].includes(role.id)?['brief']:[]),...(['03','06'].includes(role.id)?['voice_brief','music_brief']:[])]:[...contextFields(role.stage),...(role.id==='09'?['shots']:[]),...(role.id==='12'?['final_segments']:[])]
   if(!auto && role.id==='09')selected.shots=selected.shots.map(s=>fields(s,[...edgeKeys,'refs','asset_refs','prop_counts']))
   const result=buildStageContext(role.stage || 'screenplay', selected, {
@@ -387,8 +407,48 @@ function omitLocalData(key,value) {
   return /^(?:file|url|path|base64|token|api_key|first_frame_image|last_frame_image|package_file|raw|history|raw_batches|logs|credentials|authorization|headers|data_url|file_path|local_path|preview_url|sha256_file)$/i.test(key) || /^production_constraint_/u.test(key) ? undefined : value
 }
 
-function autoPrompt(role,project,outputs,input,stageContext){
-  const id=role.id,ctx=stageContext.context
+// The director's second read needs shot evidence and identity, not a second
+// actor bible. Never slice free-form text, source lines or timing/space locks.
+function directorReview(ctx){
+  const result={...ctx,assets:{...ctx.assets}}
+  const speakers=new Set(list(ctx.shots).flatMap(s=>[s.dialogue_speaker,s.dialogue_character_id]).filter(Boolean))
+  if(Array.isArray(ctx.characters))result.characters=ctx.characters.map(c=>{
+    const row={...c}
+    if(![entity(c),c.name,...list(c.aliases)].some(n=>speakers.has(n)) && !c.voice_profile?.locked && !c.locked){
+      delete row.psychology
+      if(c.voice_profile)row.voice_profile=fields(c.voice_profile,['voice_id','timbre','speaking_rate','accent','locks'])
+    }
+    return row
+  })
+  for(const [collection,key] of [['characters','characters'],['scenes','locations']]){
+    if(!Array.isArray(ctx.assets?.[collection]))continue
+    const records=new Map(list(result[key]).map(r=>[entity(r),r]))
+    result.assets[collection]=ctx.assets[collection].filter(a=>{
+      const row=records.get(entity(a))
+      return !row || !Object.keys(a).every(k=>JSON.stringify(row[k])===JSON.stringify(a[k]))
+    })
+  }
+  return result
+}
+
+// Director review keeps each relationship, but not entire off-batch arcs.
+// Never trim an unindexed trigger, a locked row, or an active speaker's arc.
+function reviewRelations(relations,shots){
+  const events=new Set(shots.flatMap(s=>[s.beat_id,...list(s.event_ids)]).filter(Boolean))
+  const speakers=new Set(shots.flatMap(s=>[s.dialogue_character_id,s.dialogue_speaker]).filter(Boolean))
+  if(!events.size || shots.some(s=>!s.beat_id && !list(s.event_ids).length))return relations
+  return relations.map(row=>{
+    const {change_trigger,...rest}=row
+    if(row.locked || !row.actual_relation || speakers.has(row.source_character) || speakers.has(row.target_character) ||
+      typeof change_trigger!=='string')return row
+    const anchors=change_trigger.match(/(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])/gu)
+    if(!anchors || anchors.some(e=>events.has(e)) || /E\d+\s*(?:到|至|[-—~～])/u.test(change_trigger))return row
+    return rest
+  })
+}
+
+function autoPrompt(role,project,outputs,input,stageContext,review){
+  const id=role.id,ctx=review && id==='04'?directorReview(stageContext.context):stageContext.context
   const scoped=[...list(ctx.shots).map(sid)]
   const meta=project.storyboard_meta || project.storyboard_settings || project.meta || {}
   const policies=fields(meta,['aspect_ratio','audio_mode','prompt_language','duration_budget','vendors','modalities','tone_style','image_model','audio_model'])
@@ -399,12 +459,17 @@ function autoPrompt(role,project,outputs,input,stageContext){
     if(!entry)return []
     const raw=entry.data || {}
     const row={id:k,version:entry.version}
-    if(k==='01' && id==='02')Object.assign(row,fields(raw,['scene_blocks','logline']))
+    if(k==='01' && id==='02'){
+      Object.assign(row,fields(raw,['scene_blocks','logline']))
+      const divided=list(project.writer_clips).filter(c=>c.cutPlan && c.sourceShotId)
+      if(divided.length)row.source_cuts=divided.map(c=>[c.sourceShotId,c.id,c.startSec,c.endSec,c.dialogueIds,hanCount(c.dialogue)])
+    }
     if(k==='01' && id==='03')row.beats=list(raw.scene_blocks).map(b=>fields(b,['scene_block_id','scene_name','visible_ids','voice_only_ids','beat_result','characters','action_and_dialogue']))
     if(k==='02' && !scoped.length)Object.assign(row,fields(raw,['issues','final_recommendation']))
     if(k==='03' && ['04','06','07','09'].includes(id)){
       const cast=new Set(list(ctx.characters).flatMap(c=>[entity(c),c.name]))
       row.relations=list(raw.relations).filter(r=>!ctx.characters || [r.source_character,r.target_character].every(c=>cast.has(c)))
+      if(review && id==='04' && scoped.length)row.relations=reviewRelations(row.relations,ctx.shots)
     }
     if(k==='04' && id==='08')Object.assign(row,fields(raw,['scene_env_locks']))
     if(k==='07' && id==='09')row.attire=list(raw.character_visual_assets).map(c=>({character_id:c.character_id,...fields(c.base_reference_sheet_spec,['base_attire','cultural_style'])}))
@@ -415,12 +480,22 @@ function autoPrompt(role,project,outputs,input,stageContext){
   const {status,missing,truncated}=stageContext.integrity
   const batch=list(project.crew_batch?.shot_ids)
   const targets=batch.length?batch:scoped
-  const notes=targets.filter(k=>project.scene_notes?.[k]).map(k=>[k,project.scene_notes[k]])
+  const grouped=new Map()
+  for(const k of targets){
+    const note=project.scene_notes?.[k]
+    if(!note)continue
+    if(!grouped.has(note))grouped.set(note,[])
+    grouped.get(note).push(k)
+  }
+  const notes=review?[...grouped].map(([note,ids])=>[ids.join('、'),note]):
+    targets.filter(k=>project.scene_notes?.[k]).map(k=>[k,project.scene_notes[k]])
   const camera=spatialContract(id)
   const lines=[`【自动草稿】${project.name || '未命名'}；上下文 ${JSON.stringify({status,missing,truncated})}`,
     `【制作设置】${JSON.stringify(policies,omitLocalData)}`,
-    ctx.reading_brief || list(ctx.shots).some(s=>s.oii || s.reading_evidence)?'【联合读稿】reading_brief 是读稿索引，reading_evidence 是原镜证据，oii 是原始分镜设计。visible=实际画内，voiceOnly=仅声音，depicted=照片/画作等物件中的形象。均不是新增角色ID；只用本片分配的对白与声源，空白或承接尾音不再重说。说明、示例、字幕、歌词、音效与心理解释不作台词。若原镜分片，按本片时长和事件取舍，禁止整镜复演。':'',
-    id==='02'?'【独立复核】只对上游版本中 01 的 scene_blocks 开单，原稿不是本次成稿。original_content 必须从对应块逐字摘录。逐场核对目标、阻力、触发与可见后果、提前揭示、道具交接及时间余量。timing_review 是估算不是录音，不得重排或删改锁定对白。':'',
+    ctx.reading_brief || list(ctx.shots).some(s=>s.oii || s.reading_evidence)?'【联合读稿】reading_brief 是读稿索引，reading_evidence 是原镜证据，oii 是原始分镜设计。读稿 visible 指实际入画，voiceOnly 指只闻其声，depicted 指照片或画作中的形象。'+rosterRules+'均不是新增角色ID；只用本片分配的对白与声源，空白或承接尾音不再重说。说明、示例、字幕、歌词、音效与心理解释不作台词。若原镜分片，按本片时长和事件取舍，禁止整镜复演。':'',
+    id==='02'?'【独立复核】只对上游版本中 01 的 scene_blocks 开单，原稿不是本次成稿。original_content 必须从对应块逐字摘录。逐场核对目标、阻力、触发与可见后果、提前揭示、道具交接及时间余量。timing_review 是估算不是录音，不得重排或删改锁定对白。若提供 source_cuts，每行是原镜、片号、预排起秒、止秒、对白编号和该片汉字数。区分原时码与预排，估时用预排发声片窗口，引用用原场原句。':'',
+    id==='04' && list(ctx.shots).some(s=>s.source_camera_note)?'【原镜分片】source_camera_note 的 sequence 是整组时序参考，previous 和 next 仅定位接点，禁止复演或提前表演邻片动作。原镜分配的音效不得提前或重复。按 part/total、本片动作、对白和前后接点分配机位，只有该动作发生的片段才采用对应特写。逐片填写独立 camera，保留已有本片明确指定的机位。':'',
+    id==='04' && list(ctx.shots).some(s=>s.after_speech)?'【发言触发】after_speech 只在对应 after_dialogue_id 发言结束后执行。不得移到上一片或抢在触发句前，画外发言不改变出镜人。':'',
     id==='04' && notes.length?`【本场编剧动作】只继承对应节拍的接点，不跨场搬运或提前揭示：${JSON.stringify(notes)}`:'',
     id==='04' && camera ? `【空间锁字段】${JSON.stringify(fields(camera,['spatial_lock','door','cut']))}`:'',
     ['04','05','06','10','11','12'].includes(id) ? `【目标】严格使用 shot_id=${JSON.stringify(targets)}，逐镜保留，不用序号代替 ID。只交本批，不输出相邻镜。`:'',
@@ -434,9 +509,9 @@ function autoPrompt(role,project,outputs,input,stageContext){
   return lines.filter(Boolean).join('\n')
 }
 
-export function buildCrewPrompt(role, { project, outputs = {}, input = "", context } = {}) {
+export function buildCrewPrompt(role, { project, outputs = {}, input = "", context, review=false } = {}) {
   const stageContext = context || buildCrewContext(role, project,{outputs})
-  if(project.auto_draft===true)return autoPrompt(role,project,outputs,input,stageContext)
+  if(project.auto_draft===true)return autoPrompt(role,project,outputs,input,stageContext,review)
   const upstream = role.upstream.map(id => {
     const entry = outputs[id]
     const payload = Object.fromEntries(Object.entries(entry?.data || {}).filter(([key]) => !key.startsWith("production_constraint_")))

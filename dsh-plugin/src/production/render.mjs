@@ -1,6 +1,8 @@
 import { capabilityFor, normalizeModality } from '../storyboard/vendor-capabilities.mjs'
+import {movementOf,takeInstruction} from '../storyboard/staging.mjs'
+import {fitsEdit} from './speech-clock.mjs'
 import {cameraInstructions} from './optics.mjs'
-import {buildShotMaster,masterCameraText} from './shot-master.mjs'
+import {buildShotMaster,masterCameraText,scheduledTone} from './shot-master.mjs'
 import { promptDialectFor, checkPromptLimit } from '../storyboard/prompt-dialect.mjs'
 import { resolveDuration } from '../storyboard/prompt-measure.mjs'
 import { localizeSpeakingRate } from '../storyboard/prompt-linter.mjs'
@@ -110,7 +112,8 @@ function splitDelivery(action,track) {
     }
     tones.push(delivery)
   }
-  return {action:prose(action.replace(/，{2,}/gu,'，')),tone:tones.join('，')}
+  const visible=prose(action.replace(/，{2,}/gu,'，').replace(/[、，\s]+$/u,''))
+  return {action:visible===track.speaker && track.dialogue && track.sourceMode==='on_screen'?visible+'开口说话':visible,tone:tones.join('，')}
 }
 
 function audioFor(track,profile,en,issue) {
@@ -121,7 +124,7 @@ function audioFor(track,profile,en,issue) {
   if (native && (!line || !speaker)) issue('speech_missing','原生对白需明确说话人及逐字台词')
   const vo=track.mode==='voice_over'
   const rate=Number(track.rate)>0 ? (en?`${track.rate} characters per second`:`每秒约${track.rate}字`) : localizeSpeakingRate(track.rate,en?'en':'zh')
-  const direction=unique([track.timbre,track.accent,track.tone,rate].map(v=>nonSpeech(v,line))).join(en?', ':'，')
+  const direction=unique([track.timbre,track.accent,scheduledTone(track.tone,track.rate),rate].map(v=>nonSpeech(v,line))).join(en?', ':'，')
   const speech=native && line ? (en
     ? `${vo?'Off-screen voice of ':'On-screen dialogue with synchronized lips by '}${speaker}${direction?`, ${direction}`:''}: "${line}"`
     : `${speaker}${vo?'画外音，画内人物不驱动对白口型':'画内发声，口型与对白同步'}${direction?'，'+direction:''}：“${line}”`) : ''
@@ -131,12 +134,12 @@ function audioFor(track,profile,en,issue) {
   return {sound,music,person:native && !vo ? speaker : ''}
 }
 
-function actorsFor(source,bindings,action,person) {
+function actorsFor(source,bindings,action,person,implied) {
   const visible=new Set(bindings.flatMap(b=>[b.id,...list(b.componentIds)]))
   return list(source.characters).filter(c=>{
     if (visible.size && !visible.has(c.id)) return false
     const binding=bindings.find(b=>b.id===c.id)
-    return [c.name,...list(c.aliases),...list(binding?.aliases)].some(n=>n && (n===person || action.includes(n)))
+    return c.id===implied || [c.name,...list(c.aliases),...list(binding?.aliases)].some(n=>n && (n===person || action.includes(n)))
   })
 }
 
@@ -177,7 +180,9 @@ export function renderClip(source={},clip={},options={}) {
   const shot=list(source.shots).find(s=>s.id===(clip.sourceShotId || clip.masterId))
   const event=list(source.events).find(e=>list(clip.eventIds).includes(e.id))
   const delivery=splitDelivery(visibleAction(shotMaster.action || event?.text || shot?.text,track.dialogue || clip.dialogue),track)
-  const tone=delivery.tone
+  // Structured crew performances already isolate vocal direction from
+  // action. Splitting on an embedded 语气/声音 loses its preceding modifier.
+  const tone=clip.shotIR && track.tone ? track.tone : delivery.tone
   const action=clip.shotIR ? delivery.action.replace(/(?:(?:镜头焦距|焦段|焦距)[：:]?\s*)?(\d+(?:\.\d+)?)\s*(?:mm|毫米)\s*[、，,]\s*(?:光圈[：:]?)?f\s*\/\s*(\d+(?:\.\d+)?)\s*[、，,]?/giu,(raw,lens,iris)=>{
     const lockedLens=String(shotMaster.camera.focal_length || '').match(/(\d+(?:\.\d+)?)\s*(?:mm|毫米)/iu)?.[1]
     const lockedIris=String(shotMaster.camera.aperture || '').match(/f\s*\/\s*(\d+(?:\.\d+)?)/iu)?.[1]
@@ -191,9 +196,12 @@ export function renderClip(source={},clip={},options={}) {
   const spatial=clip.spatial
   const lock=spatial?.lock, optics=lock?.optics || clip.shotIR?.camera
   const continuityText=spatial?.continuity || ''
-  const camera=clip.shotIR ? masterCameraText(shotMaster,clip,dialect.lang) : optics ? unique([cameraInstructions(optics,{...lock,camera_anchor:continuityText.includes(lock?.camera_anchor)?'':lock?.camera_anchor,camera_facing:continuityText.includes(lock?.camera_facing)?'':lock?.camera_facing},dialect.lang),continuityText || spatial?.camera]).join(en?'; ':'；') : spatial?.camera || cameraFor(action,shot,person,en)
+  const planned=clip.staging?.camera
+  const stagedView=planned && !en && !movementOf(spatial?.camera)
+    ?unique([spatial?.camera,planned.label,planned.frame]).join('，'):''
+  const camera=clip.shotIR ? masterCameraText(shotMaster,clip,dialect.lang) : optics ? unique([cameraInstructions(optics,{...lock,camera_anchor:continuityText.includes(lock?.camera_anchor)?'':lock?.camera_anchor,camera_facing:continuityText.includes(lock?.camera_facing)?'':lock?.camera_facing},dialect.lang),continuityText || spatial?.camera]).join(en?'; ':'；') : stagedView || spatial?.camera || cameraFor(action,shot,person,en)
   const toneStyle=shotMaster.style
-  const actors=actorsFor(source,bindings,action,person)
+  const actors=actorsFor(source,bindings,action,person,clip.family?.id)
   const refs=referenceList.map(r=>{
     const actor=list(source.characters).find(a=>a.id===r.id)
     const anchor=actor && identity(actor,true)
@@ -206,9 +214,8 @@ export function renderClip(source={},clip={},options={}) {
   const continuity=bindings.some(b=>b.kind==='layout')?'按合成图保持人物站位与身份对应':modality==='i2v'?'承接首帧的构图与接触关系':'保持人物朝向、物体位置与光线连续'
   const time=dialect.timeline_required ? (dialect.timeline_style==='bracket'?`[0s-${clip.durationSec}s] `:`0-${clip.durationSec}s `) : ''
   const stop=en?'. ':'。'
-  const fitsCut=Math.max(clip.clocks?.spokenSec || 0,clip.clocks?.actionSec || 0,clip.clocks?.cameraSec || 0)<=clip.editSec
-  const window=clip.editSec!=null && clip.editSec<clip.durationSec && fitsCut
-    ? (en?`Complete the beat and any speech within ${clip.editSec} seconds, then hold the final pose`:`前${clip.editSec}秒完成本镜动作${track.dialogue?'和对白':''}，余下时间保持收势`):''
+  const window=clip.editSec!=null && clip.editSec<clip.durationSec && fitsEdit(clip)
+    ? takeInstruction(clip.editSec,track.dialogue,en):''
   const visual=unique([camera,action,window].filter(Boolean).map(v=>nonSpeech(v,track.dialogue))).join(stop)
   const silence=!track.dialogue && track.mode!=='mute' && supportsNativeAudio(profile,false) && (en?'No dialogue':'无对白')
   const audio=unique([sound,silence,music && (en?'Music: ':'配乐：')+music]).join(stop)

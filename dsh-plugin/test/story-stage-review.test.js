@@ -42,7 +42,7 @@ test('原始混合资料进入同一模型：故事档案补缺、复检、剧�
     if(req.label.startsWith('故事概要')){
       assert.ok(req.prompt.includes(original))
       assert.match(req.prompt,/按内容而非文档格式分流/)
-      return {body:'候车室里，林夏提起皮箱。',ending:'林夏提起皮箱。',asset_bible:b}
+      return {character_bios:[{name:'林夏',tier:'B',inner:'着急',behavior:'急着出发',evidence:'林夏提起皮箱'}],body:'候车室里，林夏提起皮箱。',ending:'林夏提起皮箱。',asset_bible:b}
     }
     if(req.label.startsWith('生产约束检查'))return {summary:'正常',findings:[]}
     const {source,stage,draft,errors}=JSON.parse(req.prompt)
@@ -61,7 +61,10 @@ test('原始混合资料进入同一模型：故事档案补缺、复检、剧�
     assert.deepEqual(req.selection,model)
     return ['项目信息：归家','故事梗概：林夏候车。','人物设定：林夏。','待补大纲','第一场',time,'【状态锁】时间：上午；地点：候车室；天气：晴；服装：林夏=蓝呢扣衫；手持物：林夏=皮箱','场景描述：车站内。','动作：林夏提起皮箱。','林夏：车到了。'].join('\n')
   }}
-  const result=await writeScreenplay(bridge,{model,synopsis:original,require_asset_bible:true})
+  const result=await writeScreenplay(bridge,{model,project_id:'p',readProject:async()=>({brief:original}),synopsis:original,require_asset_bible:true})
+  assert.equal(result.synopsis,original)
+  assert.equal(result.story_preview.body,'候车室里，林夏提起皮箱。')
+  assert.equal(result.story_preview.character_bios[0].behavior,'急着出发')
   assert.equal(result.story_review.status,'passed')
   assert.equal(result.stage_review.status,'passed')
   assert.equal(result.delivery_blocked,false)

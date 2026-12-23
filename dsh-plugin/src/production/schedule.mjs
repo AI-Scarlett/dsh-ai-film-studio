@@ -48,6 +48,35 @@ export async function runSceneBatches(batches,execute,{limit,signal}={}){
   signal?.throwIfAborted()
   if(failure)throw Object.assign(failure.error,{sceneBatchIndex:failure.index})
 }
+// Final readers compare already compiled segments. A local defect in one
+// segment must not discard (or indefinitely postpone) independent reads.
+// Keep every rejection and defer only verified, shot-scoped upstream tickets.
+// Transport, approval, budget and ambiguous errors still stop scheduling.
+export async function runFinalReviewBatches(batches,execute,options){
+  const blocked=[]
+  await runSceneBatches(batches,async(rows,index)=>{
+    try{await execute(rows,index)}
+    catch(error){
+      const tickets=error.report?.tickets
+      if(error.code!=='STAGE_REVIEW_BLOCKED' || !error.report?.checked ||
+        !Array.isArray(tickets) || !tickets.length || error.report.ticket_errors?.length ||
+        !tickets.every(t=>t?.severity==='error' && /^(?:0[1-9]|1[01])$/u.test(t.owner) &&
+          Array.isArray(t.shot_ids) && t.shot_ids.length && !t.scene_block_id &&
+          t.shot_ids.every(k=>rows.some(r=>r.shot_id===k))))throw error
+      blocked.push({index,error,tickets})
+      if(blocked.reduce((n,v)=>n+v.tickets.length,0)>24)throw new Error('本次终审工单超过24条，停止调度并保留已审镜头')
+    }
+  },options)
+  if(!blocked.length)return
+  blocked.sort((a,b)=>a.index-b.index)
+  const {error,index}=blocked[0]
+  const tickets=blocked.flatMap(item=>item.tickets)
+  const report={...error.report,tickets}
+  error.report=report
+  error.details={...error.details,review:report}
+  error.sceneBatchIndex=index
+  throw error
+}
 export function sceneProgress(s){
   if(!s.preflight?.shots)return []
   const scenes=new Map(), progress=new Map(s.progress.map(p=>[p.id,p.status]))

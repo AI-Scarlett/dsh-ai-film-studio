@@ -1,3 +1,4 @@
+import {opticsErrors,cameraAnchorError} from '../production/optics.mjs'
 import { createHash } from "node:crypto"
 import { auditGate } from "../audit-status.mjs"
 import { validateIntentSlots } from "../storyboard/intent-rules.mjs"
@@ -77,12 +78,26 @@ export function missingVisuals(project,data){
 const handoffCodes=new Set(['axis_flip','position_flip','view_flip','door_geometry','door_move','door_still','door_jump','door_flip','door_topology',
   'speaker_visibility','offscreen_reference','camera_landmark','prop_visibility','prop_custody_gap'])
 function checkHandoff(id,data,project,outputs,ready,add){
-  if(!['04','08','09'].includes(id))return
+  if(!['04','05','08','09'].includes(id))return
   const context=id==='08'?{'04':outputs['04'],'05':ready.has('05')?outputs['05']:null}:{}
+  const assigned=new Set(array(project.shots).filter(s=>s.spatial_task).map(shotId))
+  if(id==='05'){
+    for(const row of array(data.shot_camera_specs)){
+      if(!assigned.has(shotId(row)))continue
+      for(const issue of opticsErrors(row,{checkAnchor:false}))add('optics',issue,id,shotId(row))
+    }
+    return
+  }
+  if(id==='04')for(const row of array(data.shots)){
+    if(!assigned.has(shotId(row)))continue
+    const error=cameraAnchorError({spatial_lock:row?.spatial_lock})
+    if(error)add('camera_anchor',error,id,shotId(row))
+  }
   const grouped=new Map()
   const transitions=new Set(array(data.shots).filter(row=>['reframe','reestablish'].includes(row?.spatial_lock?.cut_type)).map(shotId))
   for(const f of spatialFindings(id,data,project.shots,context)){
-    if(!handoffCodes.has(f.code) && !(f.code==='missing_transition' && transitions.has(f.shot_id)))continue
+    const task=assigned.has(f.shot_id) && id==='04' && !['event_loss','dialogue_loss'].includes(f.code)
+    if(!task && !handoffCodes.has(f.code) && !(f.code==='missing_transition' && transitions.has(f.shot_id)))continue
     const row=grouped.get(f.shot_id)
     if(row)row.message+='；'+f.message
     else grouped.set(f.shot_id,{...f})
@@ -102,6 +117,9 @@ export function autoDraftReadiness(project,outputs={}) {
       if (out.source_key!==sourceKey(project,role) || out.project_id && out.project_id!==project.project_id) add('STALE_SOURCE','岗位产物来源已变化')
       if (out.generation_status!=='completed' || data.partial_delivery || out.parse_error || out.scope_partial) add('INCOMPLETE_OUTPUT','岗位缺少完整快照')
       if (['ARCHIVED','PARSE_ERROR','REJECTED'].includes(out.status) || ['reject','rework'].includes(out.human_decision?.action)) add('REJECTED_OUTPUT','岗位已退回或失效')
+      if(out.auto_draft && ['04','05','06','08','09','10','11'].includes(id) && out.status==='REVISION_REQUIRED'){
+        add('REVISION_REQUIRED',String(data.unresolved_issues?.[0]?.evidence || '该岗明确要求修订，须返修后重审').slice(0,500))
+      }
       if (out.audit_status==='blocked' || data.production_constraint_audit?.status==='blocked') add('BLOCKED_AUDIT','岗位审校存在硬性阻断')
       if (id==='12' && Array.isArray(project.final_segments) && out.final_digest!==digest(project.final_segments)) add('STALE_FINAL_TEXT','正文变化，需重做末端复核')
       if (id==='01' && !(Array.isArray(data.scene_blocks) && data.scene_blocks.length) && !String(data.screenplay_text || '').trim()) add('MISSING_FIELD','缺少剧本或分场正文')

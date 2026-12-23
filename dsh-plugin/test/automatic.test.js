@@ -95,9 +95,19 @@ test('visual roster checks missing and duplicate IDs, retries before downstream 
 })
 test('automatic: all roles, end text evidence, one local repair, no false approvals',async()=>{
  const store=createRunStore(':memory:');const bridge=fixture({reject:true})
+ const seen=[],reply=bridge.completeJson
+ bridge.completeJson=async args=>{
+   assert.ok(!Object.hasOwn(args,'methodProblem'))
+   if(args.system?.includes('以下仅为拍摄与叙事的检查方法'))seen.push(args.role_id)
+   return reply(args)
+ }
  try{const r=await runAutomatic(req,{store,bridge});const s=store.read(req.runId)
  assert.equal(r.status,'draft',JSON.stringify({error:r.error,p:r.progress,i:r.issues.slice(0,5),calls:bridge.calls}))
  assert.equal(r.summary.reviewed_clips,2);assert.equal(r.summary.copyable_clips,2)
+ assert.ok(seen.length && !seen.some(id=>['00','02','12'].includes(id)))
+ assert.equal(s.trace.filter(t=>t.methods).length,seen.length)
+ assert.equal(r.artifacts.find(a=>a.id==='case-methods').data.sources,31)
+ assert.equal(r.usage.requests,bridge.calls.length)
  assert.equal(r.summary.approved,false);assert.equal(r.summary.formal_delivery,false)
  assert.equal(s.approved,undefined);assert.equal(r.approved,false);assert.equal(parsePack(r.markdown).length,2)
  assert.equal(Object.keys(s.outputs).length,12);assert.equal(s.outputs['11'].version,2);assert.equal(s.outputs['12'].version,2);assert.equal(s.outputs['11'].data.shots.length,2);assert.ok(s.clips.every(c=>c.reviewState==='model_reviewed'))
@@ -209,4 +219,551 @@ test('tool receipt normalizes undefined values; cancellation and budget failures
  const started=await service.dispatch(req,bridge,true);assert.equal(started.status,'running');await new Promise(resolve=>setImmediate(resolve));const r=await service.dispatch({action:'status',runId:req.runId},null,true);assert.equal(r.status,'blocked',r.error);assert.equal(count,1);assert.equal(r.artifacts,undefined);assert.ok(r.hasMarkdown)
  const page=await service.dispatch({action:'artifact',artifactId:'markdown',runId:req.runId,limit:45},null,true);assert.equal(page.text.length,45)
  }finally{await service.close()}
+})
+
+test('a third valid patch gets a fresh verification, never self-approves a shot',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ let checks=0
+ bridge.stageReview=true
+ bridge.completeJson=async args=>{
+   if(!args.label.startsWith('智能复核'))return answer(args)
+   if(args.role_id==='05'){
+     checks++
+     if(checks<=3)return {decision:'repair',issues:['需明确取景'],patches:[{path:['shot_camera_specs',0,'composition'],basis:'creative',value:'人物居左，保留视线空间'+checks+'成'}]}
+     assert.equal(JSON.parse(args.prompt).draft.shot_camera_specs[0].composition,'人物居左，保留视线空间3成')
+   }
+   return {decision:'pass',issues:[],patches:[]}
+ }
+ try{
+   const result=await runAutomatic(req,{store,bridge})
+   assert.equal(result.status,'draft',JSON.stringify(result.issues))
+   assert.equal(checks,4)
+   assert.equal(bridge.calls.filter(k=>k==='05').length,1)
+   assert.equal(result.summary.approved,false)
+ }finally{store.close()}
+})
+
+test('exhausted local camera patches do not cancel a concurrent upstream ticket',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ let checks=0,sent=false,notify
+ const finished=new Promise(resolve=>{notify=resolve})
+ bridge.stageReview=true
+ bridge.completeJson=async args=>{
+   const id=args.role_id
+   if(!args.label.startsWith('智能复核')){
+     if(id==='05' && checks===4)assert.match(args.prompt,/本批重新设计.*眼睛/)
+     const data=await answer(args)
+     if(id==='04' && sent)data.shots[0].camera='侧面平视'
+     return data
+   }
+   if(id==='05' && !sent){
+     if(++checks===8)notify()
+     return {decision:'repair',issues:['无法看清眼睛'],patches:[{path:['shot_camera_specs',0,'composition'],basis:'creative',value:'人物居左，保留视线空间'+checks+'成'}]}
+   }
+   if(id==='06' && !sent){
+     await finished
+     sent=true
+     const message='CLIP_001 机位和动作矛盾'
+     return {decision:'route',issues:[message],patches:[],tickets:[{owner:'04',code:'camera',message,shot_ids:['CLIP_001']}]}
+   }
+   return {decision:'pass',issues:[],patches:[]}
+ }
+ try{
+   const result=await runAutomatic({...req,options:{concurrency:2}},{store,bridge})
+   const s=store.read(req.runId)
+   assert.equal(s.tickets.length,1,JSON.stringify(result.progress))
+   assert.ok(s.trace.some(e=>e.kind==='batch_repair'&&e.role_id==='05'))
+   assert.ok(s.trace.some(e=>e.kind==='review_deferred'&&e.role_id==='05'))
+   assert.equal(result.status,'draft',JSON.stringify(result.progress))
+   assert.deepEqual(s.outputs['04'].replaced_shots,['CLIP_001'])
+   assert.equal(result.summary.approved,false)
+ }finally{store.close()}
+})
+
+test('a creation role must resubmit an unresolved revision, a forbidden patch or an unchanged fix',async()=>{
+ for(const mode of ['status','protected','noop']){
+   const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+   let generations=0,reviews=0
+   bridge.stageReview=true
+   bridge.completeJson=async args=>{
+     if(!args.label.startsWith('智能复核')){
+       const data=await answer(args)
+       if(args.role_id==='05'){
+         generations++
+         if(generations===1 && mode==='status')Object.assign(data,{status:'REVISION_REQUIRED',unresolved_issues:[{evidence:'柜台遮挡视线'}]})
+         if(generations===2){
+           assert.match(args.prompt,/本批重新设计.*柜台遮挡视线/)
+           data.shot_camera_specs[0].composition='人物居左，柜台在画外'
+         }
+       }
+       return data
+     }
+     if(args.role_id==='05'){
+       reviews++
+       const spec=JSON.parse(args.prompt).draft.shot_camera_specs[0]
+       assert.equal(spec.shot_id,'CLIP_001')
+       if(generations===1 && mode!=='status'){
+         return {decision:'repair',issues:['柜台遮挡视线'],patches:[{basis:'creative',
+           path:['shot_camera_specs',0,mode==='protected'?'shot_id':'composition'],value:mode==='protected'?'CLIP_099':spec.composition}]}
+       }
+     }
+     return {decision:'pass',issues:[],patches:[]}
+   }
+   try{
+     const r=await runAutomatic(req,{store,bridge})
+     assert.equal(r.status,'draft',JSON.stringify(r.progress))
+     assert.equal(generations,2)
+     assert.equal(reviews,4)
+     assert.equal(store.read(req.runId).outputs['05'].data.shot_camera_specs[0].composition,'人物居左，柜台在画外')
+   }finally{store.close()}
+ }
+})
+
+test('a provider size rejection splits 09 automatically only without billing or output evidence',async()=>{
+ for(const mode of ['413','LLM_CONTEXT_LIMIT','billed','uncertain']){
+   const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson,groups=[]
+   bridge.stageReview=true
+   bridge.completeJson=async args=>{
+     if(args.label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+     if(args.role_id==='09'){
+       groups.push(args.prompt.match(/本批目标镜头：([^\n]+)/u)?.[1] || 'whole')
+       if(groups.length===1){
+         if(mode==='billed')args.onUsage({observed_tokens:200})
+         throw Object.assign(new Error('input too long'),{code:mode==='LLM_CONTEXT_LIMIT'?mode:'LLM_CALL_FAILED',
+           details:{status:mode==='LLM_CONTEXT_LIMIT'?400:413,billing_uncertain:mode==='uncertain'}})
+       }
+     }
+     return answer(args)
+   }
+   try{
+     const r=await runAutomatic(req,{store,bridge})
+     const safe=['413','LLM_CONTEXT_LIMIT'].includes(mode)
+     assert.equal(r.status,safe?'draft':'blocked',JSON.stringify(r.progress))
+     assert.deepEqual(groups,safe?['whole','CLIP_001','CLIP_002']:['whole'])
+     if(safe)assert.equal(store.read(req.runId).outputs['09'].raw_batches.length,2)
+   }finally{store.close()}
+ }
+})
+
+test('09 resumes a verified prefix after service rejection and discards a corrupt checkpoint',async()=>{
+ for(const corrupt of [false,true]){
+   const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson,groups=[]
+   bridge.stageReview=true
+   let stopped=false
+   bridge.completeJson=async args=>{
+     if(args.label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+     if(args.role_id==='09'){
+       const group=args.prompt.match(/本批目标镜头：([^\n]+)/u)?.[1] || 'whole'
+       groups.push(group)
+       if(group==='whole')throw Object.assign(new Error('too long'),{code:'LLM_CONTEXT_LIMIT'})
+       if(group==='CLIP_002' && !stopped){
+         stopped=true
+         throw Object.assign(new Error('provider refused'),{code:'LLM_AUTH_FAILED'})
+       }
+     }
+     return answer(args)
+   }
+   try{
+     const first=await runAutomatic(req,{store,bridge})
+     assert.equal(first.status,'blocked')
+     const s=store.read(req.runId)
+     assert.deepEqual(s.checkpoints['09'].completed_ids,['CLIP_001'])
+     if(corrupt){
+       const lease=store.claim(req.runId)
+       s.checkpoints['09'].mergedData.props.push({prop_id:'injected'})
+       lease.save(s);lease.release()
+     }
+     const r=await runAutomatic({runId:req.runId,action:'resume'},{store,bridge})
+     assert.equal(r.status,'draft',JSON.stringify(r.progress))
+     const full=['whole','CLIP_001','CLIP_002']
+     assert.deepEqual(groups,[...full,...(corrupt?full:['CLIP_002'])])
+     assert.equal(store.read(req.runId).checkpoints['09'],undefined)
+     assert.deepEqual(store.read(req.runId).outputs['09'].data.props,[])
+   }finally{store.close()}
+ }
+})
+
+test('an explicit zero repair budget keeps an unresolved shot blocked and does not resubmit it',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ bridge.stageReview=true
+ bridge.completeJson=async args=>{
+   if(!args.label.startsWith('智能复核'))return answer(args)
+   if(args.role_id==='05')return {decision:'repair',issues:['柜台遮挡视线'],patches:[]}
+   return {decision:'pass',issues:[],patches:[]}
+ }
+ try{
+   const result=await runAutomatic({...req,options:{maxRepairPasses:0}},{store,bridge})
+   assert.equal(result.status,'blocked')
+   assert.equal(bridge.calls.filter(id=>id==='05').length,1)
+   assert.ok(result.issues.some(i=>i.code==='stage_blocked' && i.message.includes('柜台遮挡视线')))
+   assert.equal(result.summary.approved,false)
+ }finally{store.close()}
+})
+
+async function revisionFixture(t){
+ const service=createAutomaticService({dir:':memory:'}),bridge=fixture(),calls=[],answer=bridge.completeJson
+ t.after(()=>service.close())
+ bridge.stageReview=true
+ bridge.completeJson=async args=>{
+   calls.push(args)
+   if(args.label.startsWith('指定字段返修')){
+     const {request,previous}=JSON.parse(args.prompt)
+     return {value:request==='保持机位静止并锁定焦点'?request:previous}
+   }
+   if(args.label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+   const data=await answer(args)
+   if(args.role_id==='11' && args.prompt.includes('保持机位静止并锁定焦点'))data.shots[0].camera_intent='保持机位静止并锁定焦点'
+   return data
+ }
+ const read=async runId=>{
+   for(let i=0;i<100;i++){
+     await new Promise(resolve=>setImmediate(resolve))
+     const r=await service.dispatch({runId,action:'status',includeDetails:true})
+     if(r.status!=='running')return r
+   }
+   assert.fail('run did not settle')
+ }
+ await service.dispatch(req,bridge)
+ const parent=await read(req.runId)
+ assert.equal(parent.status,'draft',JSON.stringify(parent.progress))
+ const role=parent.revisionTargets.find(r=>r.id==='11')
+ const field=role.fields.find(f=>f.shotId==='CLIP_001' && f.field==='camera_intent')
+ const edit={action:'revise',runId:'revision-child-001',parentRunId:req.runId,expectedUpdatedAt:parent.updatedAt,
+   roleId:role.id,roleVersion:role.version,mode:'local',fieldToken:field.token,instruction:'保持机位静止并锁定焦点'}
+ calls.length=0
+ return {service,bridge,calls,read,parent,edit}
+}
+test('local stage revision saves a separate, unreviewed copy offline with no stale approval, budget reset or automatic call',async t=>{
+ const {service,bridge,calls,read,parent,edit}=await revisionFixture(t)
+ assert.ok(!parent.revisionTargets.some(x=>['02','12'].includes(x.id)))
+ assert.ok(!parent.revisionTargets.flatMap(r=>r.fields).some(f=>/^(dialogue|duration_sec|status|shot_id)$/.test(f.field)))
+ for(const bad of [{roleId:'12'},{roleVersion:55},{expectedUpdatedAt:'old'},{fieldToken:'status'},{path:['summary']},{instruction:'   '},{options:{maxRequests:900}},{mode:'model',instruction:'文'.repeat(1001)}])
+   await assert.rejects(service.dispatch({...edit,...bad},bridge),e=>e.code==='PRODUCTION_INPUT')
+ await assert.rejects(service.dispatch(edit,bridge,true),/工作台/)
+ const first=await service.dispatch(edit,null)
+ assert.deepEqual(await service.dispatch(edit,null),first)
+ await assert.rejects(service.dispatch({...edit,instruction:'另一种改法'},bridge),/编号/)
+ const copy=await read(edit.runId)
+ assert.equal(copy.status,'paused');assert.equal(copy.summary.reviewed_clips,0);assert.equal(copy.summary.copyable_clips,0)
+ assert.deepEqual(copy.usage,parent.usage);assert.equal(copy.markdown,undefined)
+ assert.deepEqual(copy.artifacts.find(a=>a.id==='revision').data.invalidated,['11','12'])
+ assert.ok(!copy.artifacts.some(x=>x.id.startsWith('12-') || x.id==='11-v1'))
+ const row=copy.artifacts.find(a=>a.id==='11-v2').data
+ assert.equal(row.stage_reviewed,false);assert.equal(row.data.shots[0].camera_intent,edit.instruction)
+ assert.equal(row.data.shots[1].camera_intent,'静止')
+ assert.deepEqual(await read(req.runId),parent);assert.equal(calls.length,0)
+ await service.dispatch({action:'resume',runId:edit.runId},bridge)
+ const done=await read(edit.runId)
+ assert.equal(done.status,'draft',JSON.stringify([done.error,done.progress]))
+ assert.equal(done.revision.pending,false);assert.equal(done.summary.copyable_clips,2)
+ assert.ok(calls.some(c=>c.label.includes('crew_revision')))
+ assert.ok(calls.every(c=>c.label.includes('crew_revision') || c.role_id==='12'),JSON.stringify(calls.map(c=>[c.role_id,c.label])))
+ assert.equal(done.artifacts.find(a=>a.id==='11-v2').data.stage_reviewed,true)
+ assert.deepEqual(await read(req.runId),parent)
+})
+test('scoped instruction reaches 11 once, preserves the other shot, and rechecks delivery without regenerating upstream',async t=>{
+ const {service,bridge,calls,read,parent,edit}=await revisionFixture(t)
+ edit.mode='model'
+ await assert.rejects(service.dispatch(edit,null),/模型/)
+ await service.dispatch(edit,bridge)
+ await service.dispatch(edit,bridge)
+ const done=await read(edit.runId)
+ assert.equal(done.status,'draft',JSON.stringify([done.error,done.progress]))
+ assert.equal(done.revision.pending,false);assert.equal(done.summary.reviewed_clips,2)
+ const generation=calls.filter(c=>c.role_id==='11'&&!c.label.startsWith('智能复核'))
+ assert.equal(generation.length,1)
+ assert.ok(generation[0].prompt.includes(edit.instruction));assert.equal(JSON.parse(generation[0].prompt).shot.shot_id,'CLIP_001');assert.ok(!generation[0].prompt.includes('CLIP_002'))
+ assert.ok(calls.every(c=>['11','12'].includes(c.role_id)))
+ const row=done.artifacts.find(a=>a.id==='11-v2').data
+ assert.deepEqual(row.replaced_shots,['CLIP_001'])
+ assert.equal(row.data.shots[0].camera_intent,edit.instruction)
+ assert.deepEqual(row.data.shots[1],parent.artifacts.find(a=>a.id==='11-v1').data.data.shots[1])
+ assert.deepEqual(await read(req.runId),parent)
+})
+test('ignored model instructions and local review conflicts cannot publish the previous version as a new result',async t=>{
+ const {service,bridge,calls,read,edit}=await revisionFixture(t)
+ const model={...edit,mode:'model',instruction:'更换镜头表现'}
+ await service.dispatch(model,bridge)
+ const ignored=await read(edit.runId)
+ assert.equal(ignored.status,'blocked',JSON.stringify(ignored.progress))
+ assert.equal(ignored.summary.copyable_clips,0);assert.match(ignored.error,/未修改指定内容/)
+ assert.equal(ignored.markdown,undefined);assert.equal(ignored.summary.fallback_clips,0)
+ assert.equal(calls.filter(c=>c.label.startsWith('指定字段返修')).length,2)
+ assert.ok(!ignored.issues.some(i=>['duration_mismatch','dialogue_changed'].includes(i.code)))
+ assert.ok(!ignored.artifacts.some(a=>a.id==='11-v2' || a.id==='12-v1'))
+ const local={...edit,runId:'revision-child-002'}
+ await service.dispatch(local,null)
+ calls.length=0
+ const run=bridge.completeJson
+ bridge.completeJson=async args=>args.label.includes('crew_revision')?{decision:'clarify',issues:['与原镜冲突'],patches:[]}:run(args)
+ await service.dispatch({action:'resume',runId:local.runId},bridge)
+ const failed=await read(local.runId)
+ assert.ok(['failed','blocked'].includes(failed.status));assert.match(failed.error,/原镜冲突/)
+ assert.equal(failed.summary.copyable_clips,0);assert.equal(failed.revision.pending,true);assert.equal(calls.length,0)
+})
+
+test('whole-stage instructions go through the crew and retain the parent role history',async t=>{
+ const {service,bridge,calls,read,edit}=await revisionFixture(t)
+ await service.dispatch({...edit,mode:'model',fieldToken:undefined},bridge)
+ const result=await read(edit.runId)
+ assert.equal(result.status,'draft',JSON.stringify(result.progress))
+ assert.equal(result.revision.pending,false)
+ assert.ok(calls.some(c=>c.role_id==='11' && c.prompt.includes(edit.instruction) && c.prompt.includes('本批目标镜头：CLIP_001、CLIP_002')))
+ assert.ok(!calls.some(c=>c.label.includes('指定字段返修')))
+ assert.ok(result.artifacts.some(a=>a.id==='11-v2'))
+ assert.ok((await read(req.runId)).artifacts.some(a=>a.id==='11-v1'))
+})
+
+test('a field save survives interruption before review, with no repeated paid rewrite',async t=>{
+ const {service,bridge,calls,read,edit}=await revisionFixture(t)
+ const generate=bridge.completeJson
+ let interrupted=true
+ bridge.completeJson=async args=>{
+   if(interrupted && args.label.includes('crew_revision')){
+     interrupted=false
+     throw Object.assign(new Error('测试额度'),{code:'TOKEN_BUDGET_EXCEEDED'})
+   }
+   return generate(args)
+ }
+ await service.dispatch({...edit,mode:'model'},bridge)
+ const partial=await read(edit.runId)
+ assert.equal(partial.status,'blocked');assert.equal(partial.revision.pending,true)
+ assert.equal(partial.artifacts.find(a=>a.id==='revision').data.result,edit.instruction)
+ await service.dispatch({action:'resume',runId:edit.runId},bridge)
+ const result=await read(edit.runId)
+ assert.equal(result.status,'draft',result.error)
+ assert.equal(calls.filter(c=>c.label.startsWith('指定字段返修')).length,1)
+ assert.equal(result.usage.byRole['11'].generation.requests,2)
+ assert.equal(result.revision.pending,false)
+})
+
+test('a field request retries a rejected candidate with feedback, respecting the shared repair limit',async t=>{
+ const {service,bridge,read,edit}=await revisionFixture(t)
+ const old=bridge.completeJson
+ const sent=[]
+ let review=0
+ bridge.completeJson=async args=>{
+  if(args.label.startsWith('指定字段返修')){
+    sent.push(JSON.parse(args.prompt))
+    return {value:['保持机位不动','停','定'][sent.length-1]}
+  }
+  if(args.label.includes('crew_revision') && !review++)return {decision:'clarify',issues:['没有描述定机位'],patches:[]}
+  return old(args)
+ }
+ await service.dispatch({...edit,mode:'model',instruction:'精简该字段的文字，保持语义。'},bridge)
+ const r=await read(edit.runId)
+ assert.equal(r.status,'draft',r.error)
+ assert.equal(sent.length,3);assert.match(sent[1].feedback,/未缩短/);assert.match(sent[2].feedback,/定机位/)
+ assert.equal(r.artifacts.find(a=>a.id==='revision').data.rejections.length,2)
+ assert.equal(r.artifacts.filter(a=>a.id==='11-v2').length,1)
+ assert.equal(r.artifacts.find(a=>a.id==='11-v2').data.data.shots[0].camera_intent,'定')
+ assert.equal(r.artifacts.find(a=>a.id==='trace').data.tickets.filter(t=>t.stage==='field_revision').length,2)
+})
+
+test('an interrupted stream checkpoints independent work without replaying a paid call or starting another role',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ let interrupted=0
+ bridge.completeJson=async args=>{
+   if(args.role_id==='04'){
+     await new Promise(r=>setImmediate(r))
+     interrupted++
+     throw Object.assign(new Error('stream interrupted'),{code:'LLM_CALL_FAILED',details:{output_chars:60}})
+   }
+   if(args.role_id==='07'){
+     await new Promise(r=>setTimeout(r,12))
+     args.signal.throwIfAborted()
+   }
+   return answer(args)
+ }
+ try{
+   const result=await runAutomatic(req,{store,bridge})
+   assert.equal(result.status,'blocked')
+   assert.equal(interrupted,1)
+   assert.ok(store.read(req.runId).outputs['07'])
+   assert.ok(!bridge.calls.includes('05'))
+   bridge.completeJson=answer
+   const resumed=await runAutomatic({...req,action:'resume'},{store,bridge})
+   assert.equal(resumed.status,'draft')
+   assert.equal(bridge.calls.filter(id=>id==='07').length,1)
+ }finally{store.close()}
+})
+
+test('a newly evidenced writer defect receives its own bounded review before casting',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ bridge.completeJson=async args=>{
+   const response=await answer(args)
+   if(args.role_id==='02'){
+     const evidence=['小夏抬起头','慢慢来。'][bridge.calls.filter(id=>id==='02').length-1]
+     if(evidence)response.issues=[{severity:'B',evidence,suggestion:'复核此处的表演接点'}]
+   }
+   return response
+ }
+ try{
+   const r=await runAutomatic(req,{store,bridge})
+   assert.equal(r.status,'draft',r.error)
+   assert.deepEqual(bridge.calls.slice(0,8),['00','01','02','01','02','01','02','03'])
+   assert.equal(store.read(req.runId).tickets.filter(t=>t.stage==='before_breakdown').length,2)
+ }finally{store.close()}
+})
+
+test('a director timing route is re-read against the source, retimed by the host and reviewed through the prompt pack',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ let checks=0,reads=0
+ bridge.stageReview=true
+ bridge.completeJson=async args=>{
+   if(args.label.startsWith('00 动作辨认')){
+     reads++
+     assert.equal(JSON.parse(args.prompt)[0].action.includes('赶至柜台'),true)
+     return {rows:[{index:0,kind:'travel',cue:'赶至柜台'}]}
+   }
+   if(args.label.startsWith('智能复核')){
+     if(args.role_id==='04' && ++checks===1){
+       const message='CLIP_001 走到柜台的取用窗口不足，要求延长到99秒'
+       return {decision:'route',issues:[message],patches:[],tickets:[{owner:'02',code:'timing',message,shot_ids:['CLIP_001']}]}
+     }
+     return {decision:'pass',issues:[],patches:[]}
+   }
+   const data=await answer(args)
+   if(args.role_id==='01')data.scene_blocks[0].action_and_dialogue[0].content='小夏赶至柜台。'
+   if(args.role_id==='04')data.shots[0].action='小夏走到柜台'
+   return data
+ }
+ try{
+   const r=await runAutomatic({...req,text:text.replace('抬起头','赶至柜台'),options:{targetSec:4,approvalMode:'automatic',storyMode:'direct'}},{store,bridge})
+   const s=store.read(req.runId)
+   assert.equal(r.status,'draft',JSON.stringify([r.error,s.issues.slice(0,2),s.tickets]))
+   assert.equal(reads,1)
+   assert.equal(s.tickets.filter(t=>t.stage==='timing_check' && t.applied).length,1)
+   assert.equal(s.preflight.shots[0].minSec,2.8)
+   assert.equal(s.preflight.shots[0].staging.timeline[0].cue,'赶至柜台')
+   assert.equal(bridge.calls.filter(x=>x==='01').length,1)
+   assert.equal(bridge.calls.filter(x=>x==='04').length,2)
+   assert.equal(r.summary.copyable_clips,2)
+   assert.equal(r.summary.approved,false)
+ }finally{store.close()}
+})
+
+test('a model revision can re-deliver just one complete shot, never a made-up shot or a field in parallel',async t=>{
+ const {service,bridge,calls,read,parent,edit}=await revisionFixture(t)
+ const req={...edit,mode:'model',shotId:'CLIP_001'}
+ await assert.rejects(service.dispatch(req,bridge),/镜号/)
+ delete req.fieldToken
+ await assert.rejects(service.dispatch({...req,shotId:'CLIP_999'},bridge),/镜号/)
+ await service.dispatch(req,bridge)
+ const result=await read(req.runId)
+ assert.equal(result.status,'draft',JSON.stringify([result.error,result.progress]))
+ const data=result.artifacts.find(x=>x.id==='11-v2').data
+ assert.deepEqual(data.replaced_shots,['CLIP_001'])
+ assert.equal(data.data.shots[0].camera_intent,edit.instruction)
+ assert.deepEqual(data.data.shots[1],parent.artifacts.find(x=>x.id==='11-v1').data.data.shots[1])
+ assert.ok(calls.every(c=>['11','12'].includes(c.role_id)))
+ assert.deepEqual(await read(req.parentRunId),parent)
+ await assert.rejects(service.dispatch({...req,shotId:'CLIP_002'},bridge),/编号/)
+})
+
+test('targeted model correction rejects mixed, repeated and unknown shot scopes before submission',async t=>{
+ const {service,bridge,calls,edit}=await revisionFixture(t)
+ const request={...edit,mode:'model'}
+ delete request.fieldToken
+ for(const invalid of [{shotIds:[]},{shotIds:['CLIP_001','CLIP_001']},{shotIds:['CLIP_999']},{shotIds:'CLIP_001'},{shotId:'CLIP_002',shotIds:['CLIP_001']}]){
+   await assert.rejects(service.dispatch({...request,...invalid},bridge),/镜号/)
+ }
+ assert.equal(calls.length,0)
+})
+
+test('only verified and local final tickets are collected, hard failures retain precedence',async()=>{
+ const {runFinalReviewBatches}=await import('../src/production/schedule.mjs')
+ const batches=['A','B','C'].map(shot_id=>[{shot_id,scene_id:'S'}])
+ const seen=[]
+ const blocked=id=>Object.assign(new Error('problem'),{code:'STAGE_REVIEW_BLOCKED',report:{checked:true,tickets:[{owner:'04',severity:'error',shot_ids:[id],message:id}]}})
+ const run=fn=>runFinalReviewBatches(batches,async([r])=>{seen.push(r.shot_id);await fn(r.shot_id)},{limit:1})
+ await assert.rejects(run(id=>{if(id!=='B')throw blocked(id)}),e=>e.report.tickets.map(t=>t.message).join('')==='AC')
+ assert.equal(seen.join(''),'ABC')
+ seen.length=0
+ await assert.rejects(run(id=>{if(id==='A')throw blocked(id);throw Error('budget')}),/budget/)
+ assert.equal(seen.join(''),'AB')
+ seen.length=0
+ await assert.rejects(run(()=>{throw blocked('wrong')}),/problem/)
+ assert.equal(seen.join(''),'A')
+})
+
+test('a scoped sound revision uses the same reviewed scene and prop prompts and rechecks terminal text',async t=>{
+ const service=createAutomaticService({dir:':memory:'}),bridge=fixture(),answer=bridge.completeJson
+ t.after(()=>service.close())
+ bridge.stageReview=true
+ const calls=[]
+ bridge.completeJson=async a=>{
+   calls.push([a.role_id,a.label])
+   if(a.label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+   if(a.label.startsWith('指定字段返修'))return {value:'墙上的时钟轻响。'}
+   const data=await answer(a)
+   if(a.role_id==='04')data.shots[0].sfx='时钟轻响。'
+   return data
+ }
+ const read=async runId=>{
+   for(let i=0;i<100;i++){
+     await new Promise(resolve=>setImmediate(resolve))
+     const r=await service.dispatch({runId,action:'status',includeDetails:true})
+     if(r.status!=='running')return r
+   }
+   assert.fail('run did not settle')
+ }
+ await service.dispatch(req,bridge)
+ const parent=await read(req.runId),target=parent.revisionTargets.find(r=>r.id==='04')
+ const field=target.fields.find(f=>f.field==='sfx')
+ calls.length=0
+ const runId='revision-child-sound'
+ await service.dispatch({action:'revise',runId,parentRunId:req.runId,expectedUpdatedAt:parent.updatedAt,
+   roleId:'04',roleVersion:target.version,mode:'model',fieldToken:field.token,instruction:'明确声音来源'},bridge)
+ const result=await read(runId)
+ assert.equal(result.status,'draft',JSON.stringify([result.error,result.progress]))
+ assert.ok(calls.some(([id])=>id==='12'))
+ assert.ok(!calls.some(([id])=>['07','08','09'].includes(id)),JSON.stringify(calls))
+ assert.deepEqual(await read(req.runId),parent)
+})
+
+test('exhausted automatic review offers a linked revision but never invokes it or resets the budget',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture({reject:true}),answer=bridge.completeJson
+ bridge.stageReview=true
+ bridge.completeJson=async a=>a.label.startsWith('智能复核')?{decision:'pass',issues:[],patches:[]}:answer(a)
+ try{
+   const r=await runAutomatic({...req,options:{maxRepairPasses:0}},{store,bridge})
+   const s=store.read(req.runId)
+   assert.equal(r.status,'blocked')
+   assert.equal(s.tickets.length,0)
+   assert.equal(bridge.calls.filter(k=>k==='11').length,1)
+   const {reviewRevision}=await import('../src/production/revision.mjs')
+   const proposal=reviewRevision(s)
+   assert.equal(proposal?.roleId,'11',JSON.stringify([r.issues.slice(-4),r.progress.at(-1)]))
+   assert.deepEqual(proposal.shotIds,['CLIP_001'])
+   assert.equal(proposal.instruction,'CLIP_001 复核抬头方向')
+   assert.equal(proposal.expectedUpdatedAt,s.updatedAt)
+   for(const change of [x=>x.clips[0].prompt+='改',x=>x.outputs['11'].version++,
+     x=>x.outputs['11'].human_decision={action:'approve'},x=>x.outputs['12'].data.reviews[0].prompt_fingerprint='stale',
+     x=>x.retainedPrevious=true,x=>x.status='running']){
+     const copy=structuredClone(s)
+     change(copy)
+     assert.equal(reviewRevision(copy),undefined)
+   }
+ }finally{store.close()}
+})
+
+test('advice-off control keeps the crew pipeline, audit and production receipts without method injection',async t=>{
+ const store=createRunStore(':memory:'),bridge=fixture()
+ t.after(()=>store.close())
+ const answer=bridge.completeJson
+ bridge.completeJson=async args=>{
+   assert.doesNotMatch(args.system||'',/以下仅为拍摄与叙事的检查方法/)
+   return answer(args)
+ }
+ const result=await runAutomatic({...req,options:{methodAdvice:false}},{store,bridge})
+ assert.equal(result.status,'draft')
+ const evidence=result.artifacts.find(a=>a.id==='production-evidence').data
+ assert.equal(evidence.snapshot.settings.methodAdvice,false)
+ assert.equal(evidence.roles.length,12)
+ assert.equal(evidence.metrics.requests,bridge.calls.length)
+ assert.equal(evidence.metrics.reviewed,2)
+ assert.ok(evidence.shots.every(r=>r.promptHash && !r.attachmentIssues.length))
+ assert.equal(evidence.verification.uploadedMedia,null)
+ assert.ok(store.read(req.runId).trace.filter(r=>r.kind==='request').every(r=>!r.methods && r.inputHash && r.outputHash))
 })

@@ -105,3 +105,13 @@ test('uncertain submission never automatically retries; formal workflow only nav
  await ui.click('autoCheck');assert.equal(ui.calls[1].runId,ui.calls[0].runId);assert.equal(ui.calls[2].includeDetails,true)
  assert.equal(ui.get('autoMarkdown'),undefined);assert.ok(ui.get('autoAll'))
 })
+
+for(const copy of [zh,en])test(copy['planning.autoBoard']+' and frame downloads remain distinct from provisional packs',async()=>{
+ const ui=harness({copy,reply:b=>({runId:b.runId,status:'blocked',markdown:'# Preview',summary:{copyable_clips:0,clips:22},
+   artifacts:[{id:'storyboard-md',data:'# Board'},{id:'keyframes-md',data:'# Frames'}]})})
+ await ui.click('autoSource')
+ assert.equal(ui.get('autoMarkdown'),undefined)
+ ui.click('autoBoard');ui.click('autoImages');ui.click('autoPreview')
+ assert.deepEqual(ui.downloads.map(x=>x[1]),['# Board','# Frames','# Preview'])
+ assert.equal(ui.calls.length,2)
+})

@@ -3,6 +3,13 @@ import {matchesReview} from './review-evidence.mjs'
 const list=v=>Array.isArray(v)?v:[]
 const clipKeys=['04','05','06','10','11','12']
 const validOwner=id=>typeof id==='string' && /^(?:0[1-9]|10|11)$/u.test(id)
+// 02 can revise a critique but never the cast, references or the source
+// allocation. A missing pre-plan binding is owned by the local asset planner.
+export function canRepair(owner,code,message){
+  const binding=/character_ids|prop_ids|visual_specs|visual_state|\brefs\b|出镜清单|资产清单|绑定缺|挂图清单/iu.test(message)
+  if(owner==='02' && (binding || !['format','source_conflict'].includes(code)))return false
+  return !(['01','03'].includes(owner) && (binding || ['asset','missing_asset'].includes(code)))
+}
 export function continuityHints(source){
   const hints=[]
   let held=null
@@ -62,20 +69,27 @@ export function addRepair(tasks,id,key,reason){
   if(!old || !old.includes(message))m.set(key,[old,message].filter(Boolean).join('；').slice(0,600))
 }
 // A repeated ticket must not suppress unrelated newly revealed failures.
-export function freshRepairs(tasks,tickets){
+export function freshRepairs(tasks,tickets,identities=[]){
   const fresh=new Map(),skipped=[]
+  const priorKeys=new Set(tickets.flatMap(t=>list(t.identities).map(r=>r.hash)))
   const signature=([key,msg])=>JSON.stringify([key,String(msg).replace(/\s+/gu,'').replace(/\b(\d\d)-v\d+：/gu,'$1：')])
   for(const [id,items] of tasks){
     const prior=tickets.map(t=>t.targets?.[id]).filter(Array.isArray)
     const seen=new Set(prior.flat().map(signature))
+    const legacy=new Set(tickets.filter(t=>!t.identities?.length).flatMap(t=>list(t.targets?.[id]).map(signature)))
     for(const pair of items){
-      if(prior.length>=2 || seen.has(signature(pair)))skipped.push({id,key:pair[0],limit:prior.length>=2})
+      const keys=identities.filter(r=>r.id===id && r.key===pair[0])
+      const repeated=keys.length?keys.some(r=>priorKeys.has(r.hash)) || legacy.has(signature(pair)):seen.has(signature(pair))
+      // A new, validated shot ticket does not consume another shot's allowance.
+      // Legacy tickets without a verifiable identity keep the per-role cap.
+      const count=keys.length?prior.filter(rows=>rows.some(([key])=>key===pair[0] || key==='*')).length:prior.length
+      if(count>=2 || repeated)skipped.push({id,key:pair[0],limit:count>=2})
       else addRepair(fresh,id,...pair)
     }
   }
   return {fresh,skipped}
 }
-export function repairTargets(review,preview){
+export function repairTargets(review,preview,identify,resolve=t=>t){
   const tasks=new Map(), rejected=[]
   const clips=new Map(list(preview.clips).map(c=>[c.id,c]))
   const previous=new Map(list(preview.clips).map((c,i,all)=>[c.id,all[i-1]?.id]))
@@ -94,13 +108,19 @@ export function repairTargets(review,preview){
       if(t.status==='RESOLVED' || ['C','D','warning','info'].includes(t.severity))continue
       const reason=t.revision_instruction || t.suggestion || t.problem || t.description
       if(!validOwner(t.responsible_agent) || !reason){rejected.push({shot_id:c.id,reason:'责任岗无效或缺少修复要求'});continue}
+      if(!canRepair(t.responsible_agent,t.code,reason)){rejected.push({shot_id:c.id,reason:'该岗位无权修改目标字段',owner:t.responsible_agent});continue}
       if(/(?:全片|音轨|startSec|endSec)/u.test(JSON.stringify(t)) && /超出|超时|超过/u.test(JSON.stringify(t)) && Math.abs(c.endSec-c.startSec-(c.editSec ?? c.durationSec))<0.001 && !/语速|朗读|字数/u.test(JSON.stringify(t))){rejected.push({shot_id:c.id,reason:'先核对全片与局部坐标，不凭绝对时码判超时'});continue}
-      addRepair(tasks,t.responsible_agent,c.id,reason)
+      const ticket=resolve({owner:t.responsible_agent,shot_ids:[c.id],code:t.code||t.field||'review',message:reason})
+      addRepair(tasks,ticket.owner,c.id,ticket.message)
+      identify?.(ticket.owner,c.id,ticket.code,ticket.message,ticket.source_field)
     }
   }
   for(const i of list(preview.issues)){
     if(i.severity!=='error'||!clips.has(i.clipId)||!validOwner(i.responsible_agent)||['rework','role_incomplete'].includes(i.code))continue
-    addRepair(tasks,i.responsible_agent,i.clipId,i.message)
+    if(canRepair(i.responsible_agent,i.code,i.message)){
+      addRepair(tasks,i.responsible_agent,i.clipId,i.message)
+      identify?.(i.responsible_agent,i.clipId,i.code,i.message)
+    }
   }
   return {tasks,rejected}
 }

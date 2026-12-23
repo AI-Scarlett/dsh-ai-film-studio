@@ -11,6 +11,7 @@ import { lintPromptPackSegment } from '../exporters/final-prompt.mjs'
 export function shotFacts(shot = {}) {
   const keys = ['shot_id','event_id','beat_id','scene_id','duration_sec','shot_size','angle','camera','camera_motion',
     'composition','image_description','action','actions','action_phases','handoff','subjects','start_state','end_state',
+    'staging','edit_sec','edit_start_sec','edit_end_sec','speech_window',
     'spatial_lock','spatial_topology_locked','camera_height','aperture','framing_must_include','focal_length',
     'dialogue','dialogue_mode','dialogue_speaker','speaker','voice_over','voice_profile','tone','vocal_direction','native_audio','expression',
     'performance','lighting','global_env_lock','sfx','music','tone_style','global_style','script_anchor','character_ids',

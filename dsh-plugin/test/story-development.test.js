@@ -10,6 +10,7 @@ Object.assign(asset_bible.props[0],{name:'钥匙',material:'黄铜',color:'金�
 Object.assign(asset_bible.props[0].en,{name:'Key',material:'brass',color:'gold',shape:'round'})
 asset_bible.timeline=[{id:'T1',date:'1998-09-01',scene:'地铁站',characters:['林夏'],props:['钥匙'],changes:[]}]
 const bible = {
+  character_bios:[{name:'林夏',tier:'A',portrait:'瘦削直背',background:'站内工作',inner:'警觉却急于求证',relationships:'对站长有所保留',choice:'交出监控暴露自己的发现',behavior:'用工牌打开检修门',evidence:'林夏用自己的工牌'}],
   asset_bible,
   project_setup: { logline: "林夏必须在雨停前找到钥匙。", budget_lock: { max_a_tier_characters: 3, max_core_scenes: 2, max_core_props: 2 } },
   world_and_assets: {
@@ -55,7 +56,7 @@ test("Story Bible request carries a machine-readable JSON Schema alongside a str
   const bridge = { completeJson: async (request) => {
     received.push(request)
     if (String(request.label || "").includes("责编")) return { checks: ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"].map((rule_id) => ({ rule_id, status: "PASS", evidence: rule_id==="DRAMA_FLAT_ENDING"?"雨停时闸门终于关闭":"雨夜", fix_instruction: "" })), summary_feedback: "通过" }
-    if (String(request.label || "").includes("节拍")) return { beat_sheet: [{ beat_id: "B01", episode_no: 1, involved_scene_id: "LOC_01", involved_prop_ids: ["PROP_01"], key_event:"林夏打开检修门", cliffhanger: "谁在看" }], episode_outlines: [{episode_no:1,summary:"雨夜寻找钥匙"}] }
+    if (String(request.label || "").includes("节拍")) return { beat_sheet: [{ beat_id: "B01", event_ids:["EV_01"], episode_no: 1, involved_scene_id: "LOC_01", involved_prop_ids: ["PROP_01"], key_event:"林夏打开检修门", cliffhanger: "谁在看" }], episode_outlines: [{episode_no:1,summary:"雨夜寻找钥匙"}] }
     return structuredClone(bible)
   } }
   const result = await developStory(bridge, { logline_idea: "雨夜钥匙", episode_count: 1, duration: "60-90 秒" })
@@ -79,7 +80,7 @@ test("story development keeps developer and reviewer calls independent and locks
       return { checks: ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"].map((rule_id) => ({ rule_id, status: "PASS", evidence:rule_id==="DRAMA_FLAT_ENDING"?"雨停时闸门终于关闭":"雨夜" })), summary_feedback: "通过" }
     }
     if (request.label.includes("节拍")) {
-      return { beat_sheet: [{ beat_id: "B01", episode_no: 1, involved_scene_id: "LOC_01", involved_prop_ids: ["PROP_01"], key_event: "林夏打开检修门。", cliffhanger: "工牌里还有一双眼睛。" }], episode_outlines: [{ episode_no: 1, ending_cliffhanger: "谁在看。" }] }
+      return { beat_sheet: [{ beat_id: "B01", event_ids:["EV_01"], episode_no: 1, involved_scene_id: "LOC_01", involved_prop_ids: ["PROP_01"], key_event: "林夏打开检修门。", cliffhanger: "工牌里还有一双眼睛。" }], episode_outlines: [{ episode_no: 1, ending_cliffhanger: "谁在看。" }] }
     }
     return structuredClone(bible)
   } }
@@ -87,6 +88,8 @@ test("story development keeps developer and reviewer calls independent and locks
   const result = await developStory(bridge, { logline_idea: "雨夜钥匙", episode_count: 1, duration: "60-90 秒" }, { onProgress: (progress) => stages.push(progress.stage) })
   assert.equal(result.status, "COMPLETED")
   assert.equal(result.bible.is_locked, true)
+  assert.deepEqual(result.handoff.screenwriter.bible.character_bios,bible.character_bios)
+  assert.ok(result.bible.bio_version)
   assert.deepEqual(stages, ["INIT", "DRAFTING_BIBLE", "PRE_CHECK", "GATE0_REVIEW", "STRUCTURING", "COMPLETED"])
   assert.ok(calls.some((label) => label.startsWith("故事策划师")))
   assert.ok(calls.some((label) => label.startsWith("故事责编")))
@@ -145,4 +148,36 @@ test("gate 0 aborts after two failed reviews", async () => {
   assert.equal(reviews, 2)
   assert.equal(result.review.checks.length, 9)
   assert.ok(result.review.checks.some((item) => item.rule_id === "AI_ERA_ANACHRONISM" && item.status === "FAIL"))
+})
+
+test('an authored story survives act segmentation and its cast cannot be replaced by an extractor',async()=>{
+  const {bioVersion}=await import('../src/story-biographies.mjs')
+  const {narrativeText}=await import('../src/story-development.mjs')
+  const body=narrativeText(bible.five_act_narrative).replaceAll('\n','')
+  const story={body,character_bios:bible.character_bios,bio_version:bioVersion(body,bible.character_bios)}
+  const project={logline_idea:body,story,duration:'60-90 秒'}
+  const seen=[]
+  const bridge={completeJson:async r=>{
+    seen.push(r.label)
+    if(r.label.includes('责编'))return {checks:['DRAMA_SLOW_OPENING','DRAMA_TALK_ONLY','DRAMA_NO_FORESHADOW','DRAMA_FLAT_ENDING','AI_BUDGET_EXCEEDED','AI_PHYSICS_PITFALL','AI_MATERIAL_LOGIC_ERR','AI_SAFETY_VIOLATION','AI_ERA_ANACHRONISM'].map((rule_id,i)=>({rule_id,status:'PASS',evidence:i===3?'雨停时闸门终于关闭':'雨夜'}))}
+    if(r.label.includes('节拍'))return {beat_sheet:[{beat_id:'B01',event_ids:['EV_01'],episode_no:1,involved_scene_id:'LOC_01',involved_prop_ids:['PROP_01'],key_event:'林夏打开检修门。',cliffhanger:'工牌里还有一双眼睛。'}],episode_outlines:[{episode_no:1,ending_cliffhanger:'谁在看。'}]}
+    if(seen.length===1){
+      assert.ok(!r.responseFormat.json_schema.schema.required.includes('character_bios'))
+      assert.equal(r.responseFormat.json_schema.schema.properties.character_bios,undefined)
+      const other=structuredClone(bible)
+      other.character_bios[0].inner='另一个人'
+      other.five_act_narrative[Object.keys(other.five_act_narrative)[0]]+='私自换了结局。'
+      return other
+    }
+    assert.match(r.prompt,/逐字分幕/)
+    return {patches:[{field:'five_act_narrative',value:bible.five_act_narrative}]}
+  }}
+  const result=await developStory(bridge,project)
+  assert.equal(result.status,'COMPLETED',JSON.stringify(result.failed_items))
+  assert.equal(result.bible.bio_version,story.bio_version)
+  assert.equal(result.bible.story_body,story.body)
+  assert.deepEqual(result.bible.character_bios,story.character_bios)
+  assert.equal(seen.length,4)
+  result.bible.character_bios[0].inner='另一版'
+  assert.ok(validateStoryBible(result.bible,result.input).errors.some(e=>e.code==='CHARACTER_BIOS'))
 })

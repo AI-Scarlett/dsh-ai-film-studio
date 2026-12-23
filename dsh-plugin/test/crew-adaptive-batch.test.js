@@ -8,6 +8,8 @@ import {CrewStore} from '../src/crew/store.mjs'
 import {runCrewRole,crewBatches,projectedInputs} from '../src/crew/runner.mjs'
 import {autoDraftReadiness,dependencies,currentRoles,sourceKey,batchScope} from '../src/crew/workflow.mjs'
 import {ROLES} from '../src/crew/roles.mjs'
+import {crewSnapshot} from '../src/production/run-store.mjs'
+import {invalidateForRepair} from '../src/production/dispatch.mjs'
 
 const projectFor=(size=4)=>({project_id:'p',screenplays:[{version:1,body:'夜晚。阿森看着橱窗。'}],analysis_reports:[{screenplay_version:1,beats:[{beat_id:'B'}]}],
   shots:Array.from({length:size},(_,i)=>({shot_id:'V'+i,beat_id:'B',duration_sec:5,scene_id:'A',action:'转头'}))})
@@ -32,6 +34,48 @@ async function seed(store,project,n=3) {
       source_key:sourceKey(project,role),dependencies:dependencies(role,store.snapshot('p')),data:{...docs[role.id],unresolved_issues:[{issue:'等待人工确认偏好'}]}})
   }
 }
+
+test('upstream repair preserves only an intact director prefix, with adjacent shots and model checked',async()=>{
+  const state={outputs:{},partial:{},history:[],trace:[],progress:[{id:'04'}],checkpoints:{},passedStops:[]}
+  const project=projectFor(5)
+  for(const [i,s] of project.shots.entries())s.scene_id='A'+i
+  const store=crewSnapshot(state,()=>{})
+  await seed({...store,save:(pid,id,out)=>store.save(pid,id,out,0,{})},project)
+  const calls=[]
+  let halt=true
+  const bridge={stageReview:true,complete:async req=>{
+    const ids=idsOf(req);calls.push(...ids)
+    if(halt && ids.includes('V3'))fail('TOKEN_BUDGET_EXCEEDED')
+    return JSON.stringify({status:'REVIEW',shots:ids.map(id=>({...row(id),scene_id:project.shots.find(s=>s.shot_id===id).scene_id})),unresolved_issues:[]})
+  },completeJson:async()=>({decision:'pass',issues:[],patches:[]})}
+  const run=(store,selection=model)=>runCrewRole({bridge,store,project,roleId:'04',model:selection,skip_upstream_reason:'test',autoDraft:true})
+  await assert.rejects(run(store),{code:'TOKEN_BUDGET_EXCEEDED'})
+  assert.deepEqual(calls,['V0','V1','V2','V3'])
+  invalidateForRepair(state,new Map([['03',true]]))
+  assert.equal(state.directorPrefix.completed_ids.length,3)
+  state.outputs['03'].version++
+  halt=false
+  async function resume(change,selection){
+    const copy=structuredClone(state);change(copy);calls.length=0
+    const {output}=await run(crewSnapshot(copy,()=>{}),selection)
+    assert.equal(output.data.shots.length,5)
+    return [...calls]
+  }
+  assert.deepEqual(await resume(()=>{}),['V3','V4'])
+  assert.equal((await resume(()=>{},{...model,model:'different'})).length,5)
+  assert.equal((await resume(s=>{s.directorPrefix.mergedData.shots[0].action='篡改'})).length,5)
+  assert.equal((await resume(s=>{s.directorPrefix.raw_batches[0].stage_review.status='blocked'})).length,5)
+  // Migrate a legacy checkpoint using both hashes from its original log.
+  const legacy=s=>{
+    s.engine='production-auto/8';s.preflight={continuityBindings:[{}]}
+    s.outputs['03'].version--
+    for(const b of s.directorPrefix.raw_batches)delete b.reuse_hash
+  }
+  assert.deepEqual(await resume(legacy),['V3','V4'])
+  assert.equal((await resume(s=>{legacy(s);s.trace.find(e=>e.kind==='generation').input_hash='bad'})).length,5)
+  project.shots[3].action='用右手翻页'
+  assert.deepEqual(await resume(()=>{}),['V2','V3','V4'])
+})
 
 test('automatic photography scopes a director revision to the changed shot and neighbours',async t=>{
   const {project,store,call}=await kit(t,7);await seed(store,project,4)
@@ -225,4 +269,160 @@ test('automatic role batches split on scene, gaps, input size and output budget'
   assert.deepEqual(crewBatches(shots.map((s,i)=>i<5?s:{...s,scene_id:'B'}),'11',p).map(b=>b.length),[5,5])
   assert.ok(crewBatches(shots,'05',{...p,storyboard_settings:{crewOutputTokens:2048}}).every(b=>b.length<=2))
   assert.ok(crewBatches(shots,'05',{...p,storyboard_settings:{crewBatchBytes:200}}).every(b=>b.length<=2))
+})
+
+test('interrupted acting retains a verified multi-actor prefix only up to the first changed neighbour',async()=>{
+  const state={outputs:{},partial:{},history:[],trace:[],progress:[{id:'04'},{id:'06'}],checkpoints:{},passedStops:[]}
+  const project=projectFor(6)
+  for(const [i,s] of project.shots.entries()){
+    s.scene_id='A'+i
+    s.character_ids=['C001','C002']
+  }
+  const store=crewSnapshot(state,()=>{})
+  await seed({...store,save:(pid,id,out)=>store.save(pid,id,out,0,{})},project,4)
+  for(const [i,s] of state.outputs['04'].data.shots.entries())s.scene_id='A'+i
+  let halt=true
+  const calls=[]
+  const bridge={stageReview:true,complete:async req=>{
+    const ids=idsOf(req);calls.push(...ids)
+    if(halt && ids.includes('V4'))fail('TOKEN_BUDGET_EXCEEDED')
+    return JSON.stringify({status:'REVIEW',shot_performances:ids.flatMap(shot_id=>['C001','C002'].map(character_id=>({
+      shot_id,character_id,start_pose:'抬头',end_pose:'转身',micro_timeline:[{action:'停一步'}]}))),unresolved_issues:[]})
+  },completeJson:async()=>({decision:'pass',issues:[],patches:[]})}
+  const run=store=>runCrewRole({bridge,store,project,roleId:'06',model,skip_upstream_reason:'test',autoDraft:true})
+  await assert.rejects(run(store),{code:'TOKEN_BUDGET_EXCEEDED'})
+  assert.equal(state.checkpoints['06'].completed_ids.length,4)
+  invalidateForRepair(state,new Map([['04',true]]))
+  state.outputs['04'].version++
+  state.outputs['04'].data.shots[4].action='快步上前'
+  halt=false
+  async function retry(change){
+    const copy=structuredClone(state);change(copy);calls.length=0
+    const {output}=await run(crewSnapshot(copy,()=>{}))
+    assert.equal(output.data.shot_performances.length,12)
+    return [...calls]
+  }
+  assert.deepEqual(await retry(()=>{}),['V3','V4','V5'])
+  assert.equal((await retry(copy=>{copy.crewPrefixes['06'].mergedData.shot_performances[0].end_pose='越权修改'})).length,6)
+  assert.equal((await retry(copy=>{copy.crewPrefixes['06'].raw_batches[0].stage_review.status='blocked'})).length,6)
+})
+
+test('long 09 role partitions by real byte size, reviews each window and merges chronological custody once',async()=>{
+  const project=projectFor(12)
+  const state={outputs:{},partial:{},history:[],trace:[],progress:[],checkpoints:{},passedStops:[]}
+  const store=crewSnapshot(state,()=>{})
+  project.world_defaults={tone_style:'夜色'}
+  project.characters=[{character_id:'A',name:'阿森'}]
+  project.assets={props:[{prop_id:'P',name:'铜灯'}]}
+  await seed({...store,save:(pid,id,out)=>store.save(pid,id,out,0,{})},project,4)
+  const seven=ROLES.find(r=>r.id==='07')
+  state.outputs['07']={role_id:'07',generation_status:'completed',version:1,source_key:sourceKey(project,seven),dependencies:dependencies(seven,state.outputs),data:{character_visual_assets:[{character_id:'A'}]}}
+  for(const row of state.outputs['04'].data.shots)row.prop_handoff='递灯到右手。'.repeat(600)
+  const touched=[],reviews=[]
+  let invalid=0
+  const bridge={stageReview:true,complete:async req=>{
+    const ids=idsOf(req)
+    const ctx=JSON.parse(req.prompt.split('【本阶段白名单上下文】')[1].split('\n')[1])
+    assert.ok(Buffer.byteLength(JSON.stringify(ctx))<=96000)
+    assert.equal(ctx.world_defaults.tone_style,'夜色')
+    assert.equal(ctx.characters[0].name,'阿森')
+    assert.equal(ctx.shots.length,ids.length)
+    if(touched.length)assert.ok(req.prompt.includes('"last":{"shot_id":"'+touched.at(-1)+'"'))
+    const fresh=!touched.length
+    if(fresh && !invalid++){
+      return JSON.stringify({costumes:[{costume_id:'',character_id:'A'}],props:[]})
+    }
+    if(fresh){
+      assert.match(req.prompt,/缺失或重复 costume_id/)
+      assert.equal(reviews.length,0)
+    }
+    touched.push(...ids)
+    return JSON.stringify({costumes:fresh?[{costume_id:'K',character_id:'A'}]:[],
+      props:[{prop_id:'P',...(fresh?{name:'铜灯'}:{}),state_timeline:ids.map(shot_id=>({shot_id,holder:'A'}))}]})
+  },completeJson:async req=>{reviews.push(req.label);return {decision:'pass',issues:[],patches:[]}}}
+  const {output}=await runCrewRole({bridge,store,project,roleId:'09',model,skip_upstream_reason:'test',autoDraft:true})
+  assert.ok(reviews.length>=2)
+  assert.equal(state.trace.filter(e=>e.kind==='pre_review_reject').length,1)
+  assert.equal(output.raw_batches.length,reviews.length+1)
+  assert.equal(output.stage_reviewed,true)
+  assert.equal(output.data.costumes.length,1)
+  assert.equal(output.data.props.length,1)
+  assert.deepEqual(output.data.props[0].state_timeline.map(r=>r.shot_id),project.shots.map(s=>s.shot_id))
+  assert.deepEqual(touched,project.shots.map(s=>s.shot_id))
+})
+
+test('a targeted director repair receives non-adjacent cuts of the same sequence as read-only evidence',async t=>{
+  const {project,store,call}=await kit(t,6)
+  project.auto_draft=true
+  for(const [i,index] of [0,4].entries())Object.assign(project.shots[index],{
+    source_shot_id:'S01',source_camera_note:{sequence:'先远景，再特写',part:i+1,total:2}})
+  await seed(store,project,4)
+  let evidence
+  const {output}=await call(req=>{
+    evidence=req.prompt
+    return JSON.stringify({shots:[{...row('V4'),camera:'特写'},{...row('V0'),camera:'越界'}]})
+  },{autoDraft:true,context_scope:{shot_ids:['V4']}})
+  assert.match(evidence,/同一原镜其他分片，只读.*V0/)
+  assert.deepEqual(idsOf({prompt:evidence}),['V4'])
+  assert.equal(output.data.shots[0].camera,undefined)
+  assert.equal(output.data.shots[4].camera,'特写')
+})
+
+test('interrupted final review reuses noncontiguous verified batches only with unchanged neighbours and evidence',async()=>{
+  const project=projectFor(8),calls=[],audits=[]
+  project.auto_draft=true
+  const state={outputs:{},partial:{},history:[],trace:[],progress:[{id:'12'}],checkpoints:{},passedStops:[]}
+  const store=crewSnapshot(state,()=>{})
+  project.shots.forEach((s,i)=>s.scene_id='scene'+i)
+  const each=f=>project.shots.map(s=>({shot_id:s.shot_id,...f(s.shot_id)}))
+  const docs={'05':{shot_camera_specs:each(()=>({focal_length:'50mm'}))},'06':{shot_performances:each(()=>({character_id:'A'}))},
+    '07':{character_visual_assets:[]},'08':{scenes:[]},'09':{costumes:[],props:[]},'10':{image_tasks:each(()=>({reference_slots:[]}))},'11':{shots:each(row)}}
+  await seed({...store,save:(pid,id,out)=>store.save(pid,id,out,0,{})},project,4)
+  state.outputs['04'].data.shots.forEach((r,i)=>r.scene_id=project.shots[i].scene_id)
+  for(const role of ROLES.slice(4,11))await store.save('p',role.id,{role_id:role.id,mode:'draft',generation_status:'completed',source_key:sourceKey(project,role),dependencies:dependencies(role,state.outputs),data:docs[role.id]},0,{})
+  project.final_segments=each(id=>({compiled_prompt:'核验真实正文片段'+id}))
+  let halt=true
+  const run=(state,selection=model)=>runCrewRole({store:crewSnapshot(state,()=>{}),roleId:'12',project,model:selection,autoDraft:true,skip_upstream_reason:'test',bridge:{
+    stageReview:true,complete:async req=>{
+      const ids=idsOf(req);calls.push(...ids)
+      if(halt && ids.includes('V6'))fail('TOKEN_BUDGET_EXCEEDED')
+      return JSON.stringify({status:'REVIEW',reviews:ids.map(id=>{
+        const i=project.shots.findIndex(s=>s.shot_id===id)
+        const compared=[id,...(i?['V'+(i-1)]:[]),...(i===5?['V0']:[])]
+        return {shot_id:id,context_compared:compared,verdict:halt&&i===2?'REVISION_REQUIRED':'APPROVED',issues:[],rework_tasks:[],final_prompt:project.final_segments[i].compiled_prompt}
+      }),unresolved_issues:[]})
+    },completeJson:async req=>{audits.push(req.label);return {decision:'pass',issues:[],patches:[]}}
+  }})
+  await assert.rejects(run(state),{code:'TOKEN_BUDGET_EXCEEDED'})
+  assert.equal(state.checkpoints['12'].completed_ids.length,6)
+  invalidateForRepair(state,new Map([['11',true]]))
+  state.outputs['11'].version++
+  halt=false
+  const retry=async(change,selection)=>{
+    const copy=structuredClone(state)
+    change(copy)
+    calls.length=audits.length=0
+    const {output}=await run(copy,selection)
+    assert.equal(output.data.reviews.length,8)
+    assert.equal(output.stage_reviewed,true)
+    assert.equal(calls.length,audits.length)
+    return [...calls]
+  }
+  assert.deepEqual(await retry(()=>{}),['V2','V6','V7'])
+  assert.equal((await retry(copy=>{copy.crewPrefixes['12'].raw_batches[0].raw='edited'})).length,8)
+  assert.equal((await retry(copy=>{copy.crewPrefixes['12'].mergedData.reviews[3].issues.push({severity:'A'})})).length,8)
+  assert.equal((await retry(()=>{},{...model,model:'another'})).length,8)
+  project.final_segments[0].compiled_prompt='修改第一个镜头'
+  assert.deepEqual(await retry(()=>{}),['V0','V1','V2','V5','V6','V7'])
+  invalidateForRepair(state,new Map([['12',true]]))
+  assert.equal(state.crewPrefixes['12'],undefined)
+})
+
+test('long prop ledgers split on output volume even with compact inputs',async()=>{
+ const {propWindows}=await import('../src/crew/prop-windows.mjs')
+ const project=projectFor(91)
+ const role=ROLES.find(r=>r.id==='09')
+ const windows=propWindows(role,project,{})
+ assert.ok(windows.every(rows=>rows.length<=12))
+ assert.deepEqual(windows.flat(),project.shots)
 })
