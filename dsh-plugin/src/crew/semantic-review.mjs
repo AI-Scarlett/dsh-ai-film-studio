@@ -1,3 +1,6 @@
+import {castTargets,blockTargets} from '../literary-review.mjs'
+import {craftErrors} from '../craft.mjs'
+import {lightContinuity,sceneLightErrors,sceneDraft,frameLightErrors} from '../production/lighting.mjs'
 import {gripConflicts} from './grip-continuity.mjs'
 import {stagingDefects,reviewTiming} from '../storyboard/staging.mjs'
 import {hasShotMarker} from '../production/voice-cues.mjs'
@@ -22,9 +25,10 @@ export function crewPatchAllowed(path,value) {
   return !value || typeof value !== 'object' || Object.entries(value).every(([k,v])=>crewPatchAllowed([k],v))
 }
 
-export async function reviewCrewBatch({bridge, selection, signal, role, projectId, source, draft, batch, target, autoDraft, formal, checkShot,script,ticketScope,onTicketError,vendor,previousDirector,previousCamera,directorEdges=[],gripHistory=[],cast=[]}) {
+export async function reviewCrewBatch({bridge, selection, signal, role, projectId, source, draft, batch, target, autoDraft, formal, checkShot,script,ticketScope,onTicketError,vendor,previousDirector,previousCamera,previousScene,sceneCameras,cameras,finalTexts,directorEdges=[],gripHistory=[],cast=[]}) {
   const id = role.id, key = shotLists[id]
   if(id==='05' && !target && draft?.[key])draft={...draft,[key]:motionDraft(draft[key])}
+  if(id==='08' && !target && Array.isArray(draft?.scenes))draft={...draft,scenes:sceneDraft(draft.scenes,sceneCameras)}
   const roots = new Set([...autoCrewFields(id), ...(id === '01' && !autoDraft ? ['screenplay_text'] : [])])
   const productionDraft=autoDraft && !target && ['04','05','06','08','09','10','11'].includes(id)
   const profile=productionDraft && vendor && ['04','05','11'].includes(id) && capabilityFor(vendor)
@@ -47,6 +51,9 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
       const reason=Array.isArray(draft.unresolved_issues)?JSON.stringify(draft.unresolved_issues.slice(0,3)).slice(0,500):''
       return ['交付标记需要返修。依据 unresolved_issues 核实真实上游错误并用 route 派单，禁止改状态放行',reason].filter(Boolean)
     }
+    if (id==='08' && (formal || autoDraft) && Array.isArray(data.scenes) && data.scenes.length){
+      return data.scenes.flatMap((s,i)=>sceneLightErrors(s,sceneCameras?.get(s?.scene_id)).map(msg=>'scenes['+i+'] '+msg))
+    }
     if (!key) {
       if (formal) return coverageIssues(id,data,[]).filter(issue => issue.startsWith('缺少 ') && crewPatchAllowed([issue.slice(3)]))
       // Logs, relationships and editorial recommendations are optional.
@@ -65,6 +72,10 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
     // Surface deterministic camera and transition errors while the owning
     // role still has the batch, before dependent shot prompts are generated.
     const defects=[]
+    if(id==='05' && (formal || autoDraft)){
+      const first=previousCamera && {shot_id:shotId(previousCamera),scene_id:previousScene}
+      for(const issue of lightContinuity(first?[first,...batch]:batch,[previousCamera,...data[key]]))defects.push(issue.id+' '+issue.message)
+    }
     if(productionDraft && profile && id==='04'){
       const directors=batch.map(s=>data.shots.find(r=>shotId(r)===shotId(s)) || {shot_id:shotId(s)})
       const original=new Map(batch.map(s=>[shotId(s),s]))
@@ -105,6 +116,12 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
     const missing=batch.flatMap(shot => {
       const rows = data[key].filter(row => shotId(row) === shotId(shot))
       if (!rows.length) return []
+      if(formal || autoDraft){
+        for(const msg of craftErrors(id,rows[0],finalTexts?.get(shotId(shot))))defects.push(shotId(shot)+' '+msg)
+        if(id==='10')for(const row of rows)if(row.task_type==='I2V_KEYFRAME'){
+          for(const msg of frameLightErrors(row.prompt,cameras?.get(shotId(shot))))defects.push(shotId(shot)+' '+msg)
+        }
+      }
       if(formal && id==='05')return opticsErrors({...rows[0],spatial_lock:shot.spatial_lock || rows[0].spatial_lock},{shotSize:shot.shot_size_intent}).map(s=>shotId(shot)+' '+s)
       if (formal) return coverageIssues(id,{[key]:rows},[shot]).filter(s => s.includes(' 缺少 ') && crewPatchAllowed([s.split(' 缺少 ').at(-1)]))
       if (!autoDraft) return []
@@ -137,7 +154,7 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
       }
       return checkShot(id,rows,shot).filter(s => s==='缺主运镜' || s.startsWith('本片站位') || s.startsWith('本片参考') || (s.startsWith('缺 ') && crewPatchAllowed([s.slice(2)]))).map(s => `${shotId(shot)} ${s}`)
     })
-    return [...defects,...missing]
+    return [...new Set([...defects,...missing])]
   }
   const scope=target?'字段 '+target+'（根键 value）':autoDraft?'本批 '+[...roots].join('、'):'岗位内容：'+role.output
   const local=autoDraft && id==='04'?'分批只审shots。先按本片动作与发言判断必须入画的人，整组参考名单并不要求全员入画，不能仅据挂图缺席要求补人。逐镜叙事目的和剪辑点已承载导演设计，绝不索要全片阐述、全局锁表或批次总结，不将其塞进首镜。':autoDraft && id==='01'?'仅审本批，承接已交付动作中收纳、交接与腾手结果；未在本镜登记道具不代表恢复到此前持物状态。':''
@@ -154,7 +171,8 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
   }:undefined
   const review=await reviewStage({bridge,selection,signal,rewriteFinding,stage:`crew_${role.key}`,role_id:id,project_id:projectId,
     source,draft:projection?.draft??draft,validate,
-    verifyLastRepair:productionDraft,ticketScope,onTicketError,
+    reviewTargets:target?undefined:id==='02'?()=>blockTargets(script):id==='03'?v=>castTargets(v.characters):undefined,
+    verifyLastRepair:productionDraft || id==='12' || id==='02' || id==='03',ticketScope,onTicketError,
     redesignScope:productionDraft && key && batch.length?{key,ids:batch.map(shotId)}:undefined,
     instructions:`${roleBrief(id)}\n仅复核本次交付的${scope}。${local}${autoDraft?timing:''}${autoDraft && id==='12'?reviewTiming:''}只修本岗交付细节；原句、证据、等级、分数、审核结论和人工决定不可改。漏整镜、漏人由程序定向补跑，不创建新编号。已如实记录的上游问题不算本岗错误；不得为通过审核而消除退回意见。`+
       (id==='02'?'本岗意见若误读已核实的引文，不得派给上游。修改可写的分析字段用 repair。若意见自身依据失实需重写，用 route、owner 02、source_conflict，问题以对应 issue_id 起首，shot_ids 只填引文原场。citations为程序逐场核实的只读引文，替代original_content，不要求重复提交。只核验问题与依据、建议是否相符。引号、场号、分隔符和换行由程序处理，不作为退回理由。未匹配原文的实质性证据问题不得编造或放行。':''),

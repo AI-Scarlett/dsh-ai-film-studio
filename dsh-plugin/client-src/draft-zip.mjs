@@ -27,6 +27,7 @@ export function draftZip(job){
     if(a?.data==null)continue
     const id=String(a.id||'data').replace(/[^A-Za-z0-9_-]/g,'_').slice(0,56)
     if(id==='screenplay-md'&&typeof a.data==='string')file('编剧草稿.md',a.data)
+    else if(id==='craft-md' && typeof a.data==='string')file('创作审核记录.md',a.data)
     else if(id==='storyboard-md' && typeof a.data==='string')file('分镜草稿.md',a.data)
     else if(id==='keyframes-md' && typeof a.data==='string')file('逐镜图像提示词草稿.md',a.data)
     else file(`artifacts/${String(i+1).padStart(3,'0')}-${id}.${typeof a.data==='string'?'txt':'json'}`,a.data)

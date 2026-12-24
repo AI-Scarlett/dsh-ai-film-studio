@@ -1,3 +1,5 @@
+import {craftErrors} from '../craft.mjs'
+import {sceneLightErrors,frameLightErrors,lightContinuity,firstCameras,translatedLightErrors} from './lighting.mjs'
 import {bindCamera} from '../storyboard/staging.mjs'
 import {voiceCues,hasShotMarker} from './voice-cues.mjs'
 import {readStyle} from '../storyboard/style-lock.mjs'
@@ -199,7 +201,7 @@ function autoAssets(index,source,add) {
       if(assets.has(id)){add('',`${id} 跨资产重复登记`,'asset_duplicate','error',role);continue}
       const anchors=unique([safeText(pair.consistency_anchor_prompt),...list(v.anchors).map(safeText),safeText(v.visual_dna_locked?.hair),safeText(pair.base_attire)])
       assets.set(id,{id,kind,name,usage:'master',prompt:zh,prompt_zh:zh,prompt_en:en,anchors,negative_prompt:safeText(v.negative_prompt),negative_prompt_en:safeText(v.negative_prompt_en),evidence:stamp,
-        ...(kind==='prop'?{quantity:v.quantity??null,state_timeline:list(v.state_timeline)}:{}),...(kind==='scene'?{spatial_topology_locked:v.spatial_topology_locked}:{}),...(kind==='character'?{visual_dna_locked:v.visual_dna_locked}:{})})
+        ...(kind==='prop'?{quantity:v.quantity??null,state_timeline:list(v.state_timeline)}:{}),...(kind==='scene'?{spatial_topology_locked:v.spatial_topology_locked,lighting_variants:list(v.lighting_variants),lighting_purpose:v.lighting_purpose}:{}),...(kind==='character'?{visual_dna_locked:v.visual_dna_locked}:{})})
     }
   }
   return {assets,actors}
@@ -209,7 +211,7 @@ function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue){
   const lock=dir.spatial_lock || cam.spatial_lock || plan.spatial?.lock
   const optics={...cam,shot_size:cam.shot_size || dir.shot_size_intent}
   const movement=motion(optics.camera_motion?.primary || cam.camera_motion || cam.camera)
-  const camera=unique([optics.focal_length,optics.aperture,optics.camera_anchor,optics.camera_height,optics.camera_angle,optics.shot_size,movement,cam.composition,cam.lighting].map(safeText)).join('，')
+  const camera=unique([optics.focal_length,optics.aperture,optics.camera_anchor,optics.camera_height,optics.camera_angle,optics.shot_size,movement,cam.composition,cam.lighting,cam.color_temperature,cam.lighting_contrast,cam.light_quality,cam.shadow_detail].map(safeText)).join('，')
   const defects=opticsErrors(optics,{checkAnchor:false,shotSize:dir.shot_size_intent})
   const spatial={sceneId:clean(dir.scene_id || v.scene_id || plan.spatial?.sceneId),camera,transition:safeText(dir.editing_transition || lock?.transition_reason),continuity:safeText(v.camera_intent)}
   if(!safeLock(lock) || cameraFacingError({spatial_lock:lock})) {
@@ -246,7 +248,8 @@ export function validateFinal(c,text,source,options) {
     const before=c.originalPrompt||c.prompt
     if(c.shotMaster?.camera?.focal_length) {
       const image=visualInstructions(text)
-      for(const label of ['Lens','Aperture','Shot size','Height','Angle','Camera position','Facing','Focus','Depth of field','Light source','Color temperature','Keep in frame','Composition','Camera movement']){
+      errors.push(...translatedLightErrors(image,c.shotMaster.camera))
+      for(const label of ['Lens','Aperture','Shot size','Height','Angle','Camera position','Facing','Focus','Depth of field','Light source','Color temperature','Contrast','Light quality','Shadows','Keep in frame','Composition','Camera movement']){
         if(before.includes(label+': ') && !new RegExp('(?:^|[;；.。]\\s*)'+label+':\\s*[^\\s;；.。]','iu').test(image))errors.push('摄影指令缺失：'+label)
       }
     }
@@ -279,13 +282,16 @@ function checkReview(c,review,previous,allowUnreviewed,add){
     add(id,'缺少12终审交付，待审，不代表人工批准','review_pending',allowUnreviewed?'warning':'error','12')
     return 'pending'
   }
+  const screenings=craftErrors('12',review,c.prompt)
+  for(const message of screenings)add(id,message,'review_evidence','error','12')
   const linked=c.sourceKind==='crew' && matchesReview(review,c.prompt,c.fingerprint)
   const compared=list(review.context_compared).map(s=>clean(s?.shot_id || s?.id || s))
   const failed=review.verdict!=='APPROVED' || list(review.issues).some(i=>['A','B','blocker','error'].includes(i?.severity)) || list(review.rework_tasks).some(t=>t?.status!=='RESOLVED')
   if(!linked)add(id,'12号核对依据不是本次最终正文或缺少正文指纹/原句','review_evidence','error','12')
   if(!compared.includes(id) || previous && !compared.includes(previous.id))add(id,'12号缺本镜或前镜比较证据','review_scope','error','12')
   if(failed)add(id,`12退回：${[...list(review.rework_tasks),...list(review.issues)].map(t=>[t?.rework_id,t?.problem,t?.revision_instruction || t?.suggestion].filter(Boolean).join(' ')).join('；') || '未返回通过结论'}`,'rework','error','12')
-  return failed?'rework':!linked || !compared.includes(id) || previous && !compared.includes(previous.id)?'unverified':'model_reviewed'
+  if(screenings.length || !linked || !compared.includes(id) || previous && !compared.includes(previous.id))return 'unverified'
+  return failed?'rework':'model_reviewed'
 }
 
 function autoPreview({records=[],source={},order,options={},notes=[],plannedClips=[],plannedAssets=[],musicTimeline=[],finalPrompts={},deferMissing=false}) {
@@ -322,6 +328,12 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
   const reviewedVideo=writers.length===1 && writers[0].auto_draft===true &&
     writers[0].generation_status==='completed' && writers[0].stage_reviewed===true
   const directors=keys.map(id=>rowsFor('04',id)[0] || {shot_id:id})
+  const cameras=keys.map(id=>rowsFor('05',id)[0]).filter(Boolean)
+  for(const f of lightContinuity(directors,cameras))add(f.id,f.message,'optics','error','05')
+  const first=firstCameras(directors,cameras)
+  for(const [sceneId,[{value:scene}]] of index.group('08','scenes','scene_id')){
+    for(const msg of sceneLightErrors(scene,first.get(sceneId)))add(first.get(sceneId)?.shot_id||'',sceneId+' '+msg,'scene_light','error','08')
+  }
   try {
     for(const f of spatialFindings('04',{shots:directors},directors))add(f.shot_id,f.message,f.code,'error','04')
   }catch {add('','空间交付异常，未能验证所有接点','spatial_incomplete','warning','04')}
@@ -335,6 +347,10 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       if(!rows.length && role!=='12')err(`缺少${role}交付，仅保留可恢复部分`,'missing_delivery',role)
     }
     const dir=rowsFor('04',id)[0]||{},cam=rowsFor('05',id)[0]||{},performances=rowsFor('06',id),images=rowsFor('10',id),v=rowsFor('11',id)[0]||{},review=rowsFor('12',id)[0]
+    for(const image of images)if(image.task_type==='I2V_KEYFRAME'){
+      for(const msg of frameLightErrors(image.prompt,cam))err(msg,'frame_light','10')
+    }
+    if(evidence['04'].length)for(const msg of craftErrors('04',dir))err(msg,'direction','04')
     const lighting=lightSourceConflict(dir,cam,assets.get(dir.scene_id)?.spatial_topology_locked)
     if(lighting)err(lighting,'optics','05')
     const dur=Number(plannedClip.durationSec ?? dir.duration_sec ?? v.duration_sec)

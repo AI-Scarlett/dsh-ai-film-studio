@@ -10,7 +10,7 @@ const text=x=>typeof x==='string'||typeof x==='number'?String(x).replace(/\s+/gu
 const flat=x=>Array.isArray(x)?x.map(flat).filter(Boolean).join('、'):x && typeof x==='object'?Object.values(x).map(flat).filter(Boolean).join('；'):text(x)
 const distinct=xs=>[...new Set(xs.map(text).filter(Boolean))]
 const pick=(row,keys)=>Object.fromEntries(keys.filter(k=>row?.[k]!=null).map(k=>[k,structuredClone(row[k])]))
-const opticalFields=['focal_length','full_frame_equivalent_mm','sensor_format','aperture','camera_height','camera_angle','shot_size','composition','focus_target','focus_point','depth_of_field','camera_motion','lighting','framing_must_include','color_temperature','white_balance','light_source']
+const opticalFields=['focal_length','full_frame_equivalent_mm','sensor_format','aperture','camera_height','camera_angle','shot_size','composition','focus_target','focus_point','depth_of_field','camera_motion','lighting','framing_must_include','lighting_contrast','light_quality','shadow_detail','lighting_change','color_temperature','white_balance','light_source']
 const owner=Object.freeze({timing:'00',dialogue:'00',voice:'03',scene_id:'04',actors:'04',cut:'04',door:'04',camera:'05',delivery:'06',reference_ids:'10',action:'11'})
 
 // Keep bilingual descriptions grouped: a comma inside a translation is NOT a
@@ -30,7 +30,7 @@ function splitStyle(style){
 const depthCue=/(?:浅|深|大|小|中等?|极浅|极深)景深|背景(?:柔焦|虚化)|全景清晰|散景|\b(?:bokeh|(?:shallow|deep) (?:focus|depth of field|dof))\b/iu
 const focusCue=/^(?:焦点(?:在|落|锁|对)|对焦|聚焦|focus (?:on|at))/iu
 const tempCue=/(?:色温|白平衡|\b\d{3,5}\s*[kK]\b|\bwhite balance\b)/iu
-const lightCue=/(?:[暖冷]?(?:顶|侧|逆|顺|主|补|烛|灯|窗|炉火|环境|钨丝|日|天)光|光源|暖光|冷光|吊灯|炉火|夕阳|晨光|夜光|\b(?:tungsten|sunlight|daylight|key light|backlight|lighting from)\b)/iu
+const lightCue=/(?:[高中低]反差|[硬柔软]光|(?:high|low|medium)[- ]contrast|(?:hard|soft) lighting|[暖冷]?(?:顶|侧|逆|顺|主|补|烛|灯|窗|炉火|环境|钨丝|日|天)光|光源|暖光|冷光|吊灯|炉火|夕阳|晨光|夜光|\b(?:tungsten|sunlight|daylight|key light|backlight|lighting from)\b)/iu
 const immutableCue=/胶片|电影|颗粒|皮肤|纹理|质感|写实|现实|时代|禁止|严禁|不得|no\b|film|grain|realism|texture|cinematic/iu
 export function shotStyle(global,camera={},lang='zh'){
   const base=resolveToneStyle({tone_style:text(global).replace(/^Tone & Style:\s*/iu,'')},{lang})

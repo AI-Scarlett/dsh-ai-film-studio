@@ -1,3 +1,4 @@
+import {dramaticValue} from '../craft.mjs'
 import {propTerms,offscreenMoves,matchesMove,sameGrip} from './prop-transfers.mjs'
 // Only project facts are projected. Never copy the opaque source document, paths,
 // generated prompts or review history into the writer's instructions.
@@ -9,7 +10,7 @@ const sameIds=(a,b)=>Array.isArray(a)&&same([...a].sort(),[...b].sort())
 const castName=x=>str(x).replace(/[（(](?:画外音?|旁白|VO|V\.O\.)[）)]$/iu,'').trim()
 const voiced=x=>/[(（](?:画外音?|旁白|VO|V\.O\.)[)）]$/iu.test(str(x))
 const roster=rows=>list(rows).map(({id,name})=>[id,name])
-export const writingPrinciples='按人物目标→障碍→行动→可见结果推进；检验删去这一场是否改变因果、关系或信息。重复解释优先变成动作，不替换锁定原话。新人物先有入场依据；区别现场、画外和照片中的人。每场结尾交代人在哪里、手里有什么、谁知道什么，下一场从该状态起步。道具转移明确谁先接稳谁后放手。对白按说话人逐句试读，能同步的动作不重复计时，停顿、跨场移动留足时间。把不能兼容的事实列为待核，不以加速、跳过动作或提前泄底解决。'
+export const writingPrinciples=dramaticValue+'按人物目标→障碍→行动→可见结果推进；检验删去这一场是否改变因果、关系或信息。重复解释优先变成动作，不替换锁定原话。新人物先有入场依据；区别现场、画外和照片中的人。每场结尾交代人在哪里、手里有什么、谁知道什么，下一场从该状态起步。道具转移明确谁先接稳谁后放手。对白按说话人逐句试读，能同步的动作不重复计时，停顿、跨场移动留足时间。把不能兼容的事实列为待核，不以加速、跳过动作或提前泄底解决。'
 
 export function writerFacts(project){
   const s=project.writer_source

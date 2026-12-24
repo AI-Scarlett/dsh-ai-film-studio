@@ -1,4 +1,6 @@
-import {productionInputs,compareTurns,anchorMatches,protectedSpeechErrors} from './source-contract.mjs'
+import {castTargets,scriptTargets} from './literary-review.mjs'
+import {dramaticValue,distinctCast} from './craft.mjs'
+import {productionInputs,compareTurns,anchorMatches,protectedSpeechErrors,screenplaySpeechErrors} from './source-contract.mjs'
 import {auditGate} from './audit-status.mjs'
 import {roleBrief} from './crew/judgement.mjs'
 import {boardOptics,boardOpticsTemplate,boardOpticsBrief} from './production/optics.mjs'
@@ -752,7 +754,7 @@ async function reviewOptimization(bridge,request,result,opinions){
       source:(_,ctx)=>({original:patches?neighborhood.map(s=>[s.scene_id,s.lines]):original,targets:patches?.map(({value,...p})=>p),
         story:ctx.attempt===1?request.synopsis:undefined,requirement:request.requirement,opinions}),
       draft:{values:patches?patches.map(p=>p.value):result.body.split('\n')},
-      instructions:'逐项比对修改目标和前后场的服装、道具、动作与对白。只修 values 数组中的替换文字，不扩展范围、不改原有事实；非关键建议仅警告。',
+      instructions:dramaticValue+distinctCast+'逐项比对修改目标和前后场的服装、道具、动作与对白。只修 values 数组中的替换文字，不扩展范围、不改原有事实；非关键建议仅警告。',
       allowPatch:([root,i,...rest],_,v)=>root==='values'&&Number.isInteger(i)&&!rest.length&&typeof v==='string'&&!!v.trim(),
       validate:({values})=>{
         let body
@@ -970,7 +972,7 @@ export async function writeReadableStory(bridge,request,selection,{production=fa
     ...protectedSpeechErrors(seed,v.body,speechRequest),...worldResult(request,v.body).world_errors,
     ...bioErrors(v.character_bios,v.body)]
   const reviewed=byReference?await writeLockedStory({bridge,selection,signal,seed,constraints,adaptation,repairLimit,validate})
-    :await reviewWritingStage({bridge,selection,signal,stage:'story_preview',draft,
+    :await reviewWritingStage({bridge,selection,signal,stage:'story_preview',draft,reviewTargets:v=>castTargets(v.character_bios),
     source:current=>({original:adaptation?storyReference(seed):seed,adaptation,constraints,
       ...(budget?{timing:{targetSec:budget,speechFloorSec:speechFloor(current.body)}}:{})}),
     instructions:brief+bioRules+bioReview+(adaptation?alignmentRules:'')+
@@ -1047,7 +1049,7 @@ export async function writeCompleteStory(bridge, request = {}) {
   // A prose-only legacy bridge may supply no production archive at all.
   // Such drafts stay blocked, never silently promoted to a validated story.
   if(bridge.stageReview===true || request.require_asset_bible || result?.asset_bible) {
-    review=await reviewWritingStage({bridge,selection,signal:request.signal,stage:'story',
+    review=await reviewWritingStage({bridge,selection,signal:request.signal,stage:'story',reviewTargets:inherited?undefined:v=>castTargets(v.character_bios),
       source:writingSource({original:seed,requirement:request.requirement,world:resolveWorldLock(request),schema:prepareBible(draft.asset_bible).errors.length?bibleRule:undefined}),draft,
       instructions:storyReviewRules+(inherited?'小传已随正文复核，只读。仅补齐对应的美术档案。':bioRules+bioReview)+(preserve?'正文已锁定，禁止修改正文和结尾。':'')+'\n正文 body 保留原始因果、对白和结局，ending 逐字复制正文最后一句。仅补草稿缺漏，档案路径以 asset_bible 开头。',
       allowPatch:([key,...rest],current,value)=>key==='character_bios'?!inherited&&bioPatch([key,...rest],value):key==='asset_bible'?storyPatch(rest,current.asset_bible,value):!preserve&&['body','ending'].includes(key)&&!rest.length&&typeof value==='string',
@@ -1373,19 +1375,19 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
   let constraintPostflight=await auditWriting(withLocks(text))
   let writingReview
   if(bridge.stageReview===true || request.require_asset_bible) {
-    const reviewed=await reviewWritingStage({bridge,selection,signal:request.signal,stage:'screenplay',
+    const reviewed=await reviewWritingStage({bridge,selection,signal:request.signal,stage:'screenplay',reviewTargets:v=>scriptTargets(v.lines.join('\n')),allowDialogueRewrite:mode==='create',
       source:writingSource({original:originalInput,character_bios,story:request.synopsis===originalInput?undefined:request.synopsis,
-        previous:mode==='revise'?request.body:undefined,requirement:request.requirement,
+        previous:mode==='revise'?request.body:undefined,requirement:request.requirement,locked_dialogues:request.locked_dialogues,
         timeline:plan?timelineBrief(plan):undefined,locked,world:request.world_defaults,findings:constraintPostflight.findings}),
       draft:{lines:text.split('\n')},
-      instructions:inputTriage+(character_bios?bioDirection:'')+'\n按原文与时序审核剧本，检查场次、动机、对白、道具状态、数量与审查发现。不得变更锁、时间点及已确定事实。只修问题行，path=["lines",行索引]；补行可在同一字符串内换行。系统已附加的档案锁不必手写。'+SCREENPLAY_STATE_LOCK_INSTRUCTION+continuityRules,
+      instructions:dramaticValue+inputTriage+(character_bios?bioDirection:distinctCast)+'\n按原文与时序审核剧本，检查场次、动机、对白、道具状态、数量与审查发现。不得变更锁、时间点及已确定事实。只修问题行，path=["lines",行索引]；补行可在同一字符串内换行。系统已附加的档案锁不必手写。'+SCREENPLAY_STATE_LOCK_INSTRUCTION+continuityRules,
       allowPatch:(path,current,value)=>path.length===2 && path[0]==='lines' && typeof value==='string',
       validate:({lines})=>{
         const body=withLocks(lines.join('\n'))
         const failures=auditScreenplayStructure(lines.join('\n')).filter(x=>x.required&&!x.present).map(x=>`缺少模块：${x.module}`)
         const revisedHeadings=sceneHeadings(lines.join('\n'))
         if(sceneHeadings(text).some((v,i)=>revisedHeadings[i]!==v))failures.push('局部修复不得删除或重排场次')
-        if(mode==='create')failures.push(...protectedSpeechErrors(originalInput,body,request))
+        if(mode==='create' || request.locked_dialogues?.length)failures.push(...screenplaySpeechErrors(originalInput,body,request))
         if(constraintPostflight.status==='blocked' && lines.join('\n')===text)failures.push('生产约束未通过，请对照 findings 定向修正')
         if(mode==='revise' && auditRewritePreservation(request.body,body).damage)failures.push('修订丢失原场次或对白')
         return [...failures,...checkVisual(body),...scriptCounts(body).errors,...worldResult(request,body).world_errors]
@@ -1402,7 +1404,7 @@ ${request.requirement || "综合评审意见与医生稿，重写一版更符合
   text=withLocks(text)
   const visual_locks=lockLines(text)
   const visual_errors=checkVisual(text)
-  const speech_errors=mode==='create'?protectedSpeechErrors(originalInput,text,request):[]
+  const speech_errors=mode==='create' || request.locked_dialogues?.length?screenplaySpeechErrors(originalInput,text,request):[]
   const result = {
     provider: selection.provider,
     model: selection.model,

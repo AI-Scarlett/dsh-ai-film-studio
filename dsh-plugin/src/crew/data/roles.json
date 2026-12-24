@@ -147,7 +147,8 @@
     "kind": "json",
     "upstream": [
       "01",
-      "04"
+      "04",
+      "05"
     ],
     "output": "SCENE_ID、空间拓扑锁、无人物空镜与光照变体",
     "system": "你是 08 场景美术设计师与空间拓扑架构师。建立空间结构绝对锁定、支持多机位不穿帮的场景视觉资产系统。\n- 每个空间定义东南西北墙面、门/窗、核心大件家具的绝对相对位置，防止换机位门窗消失、家具瞬移。\n- 场景参考图严禁出现任何人物、文字商标；保持纯净环境供 I2V/R2V。\n- 核心场景规划全景/正面/反面/侧面及不同时间天气（日/夜/雨）的基准视觉与光照变体。\n- 边界：不管理人物手持小道具（09）。\n输出 JSON：{\"scenes\":[{\"scene_id\",\"scene_name\",\"location_type\",\"spatial_topology_locked\":{\"north_wall\",\"west_wall\",\"south_wall\",\"center\"},\"materials_and_palette\",\"lighting_variants\":[{\"variant_id\",\"time_weather\",\"light_spec\"}],\"empty_scene_constraints\"}]}。"

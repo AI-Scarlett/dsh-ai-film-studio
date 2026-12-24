@@ -6,11 +6,11 @@ import {ROLES} from '../src/crew/roles.mjs'
 
 const lock={axis_id:'line',camera_side:'B',camera_anchor:'柜台外侧，朝柜台内',camera_facing:'店内',cut_type:'match',match_in:'停住',match_out:'停住',positions:[{character_id:'C1',screen_side:'offscreen',facing:'左',gaze_target:'柜台'}],reference_ids:['L1']}
 const shot={shot_id:'s1',scene_id:'L1',action:'停住',dialogue:'好。',dialogue_character_id:'C1',dialogue_mode:'voice_over',refs:['L1']}
-const dir={...shot,spatial_lock:lock}
+const dir={...shot,audience_focus:'人物目光',info_change:'交代视线落点',edit_cue:'视线停住后切',sound_design:'静默等待回应',spatial_lock:lock}
 function setup(){
   const project={project_id:'p',shots:[shot]}
   const outputs={},data={'01':{scene_blocks:[{}]},'02':{overall_score:80},'03':{characters:[]},'04':{shots:[structuredClone(dir)]},'05':{shot_camera_specs:[{shot_id:'s1',shot_size:'中景',camera_height:'1.5m',camera_angle:'平视',focal_length:'40mm',aperture:'f/5.6',
-    camera_motion:{primary:'固定机位'},composition:'柜台居中',focus_target:'柜台边缘',depth_of_field:'柜台清晰，远处虚化',lighting:'窗外左侧光',color_temperature:'4500K',framing_must_include:['女孩旁的背包']} ]},'07':{character_visual_assets:[]},'08':{scenes:[{scene_id:'L1',spatial_topology_locked:{landmark:'书包不出现在背上或画面中。'}}]},'09':{props:[],costumes:[]}}
+    camera_motion:{primary:'固定机位'},composition:'柜台居中',focus_target:'柜台边缘',depth_of_field:'柜台清晰，远处虚化',lighting:'窗外左侧光',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'4500K',framing_must_include:['女孩旁的背包']} ]},'07':{character_visual_assets:[]},'08':{scenes:[{scene_id:'L1',light_source:'窗外左侧光',color_temperature:'4500K',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',lighting_purpose:'突出背包',image_prompts:{prompt:'窗外左侧光4500K中反差柔光，右侧留浅影',prompt_en:'4500K soft light from left, medium contrast, faint shadow on right'},spatial_topology_locked:{landmark:'书包不出现在背上或画面中。'}}]},'09':{props:[],costumes:[]}}
   for(const role of ROLES.filter(r=>data[r.id]))outputs[role.id]={auto_draft:true,version:1,generation_status:'completed',source_key:sourceKey(project,role),dependencies:dependencies(role,outputs),data:data[role.id]}
   return {project,outputs,data}
 }
@@ -38,7 +38,7 @@ test('local refs are not a cast list; visibility and unauthorized offscreen refe
 test('scene topology compares only defined camera locations and current required framing, not targets or conditional props',()=>{
   const {project,outputs,data}=setup(),check=()=>autoDraftReadiness(project,outputs)
   assert.equal(check().problems['08'][0].code,'prop_visibility')
-  outputs['05'].source_key='stale';assert.ok(check().ready.has('08'))
+  outputs['05'].source_key='stale';assert.equal(check().problems['08'][0].code,'STALE_DEPENDENCY')
   outputs['05'].source_key=sourceKey(project,ROLES.find(r=>r.id==='05'))
   data['05'].shot_camera_specs[0].framing_must_include=['背包若入画放在一旁']
   assert.ok(check().ready.has('08'))

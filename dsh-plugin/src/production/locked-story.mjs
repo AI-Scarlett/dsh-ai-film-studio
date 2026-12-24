@@ -1,3 +1,4 @@
+import {castTargets} from '../literary-review.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {checkAlignment,storyReference,adaptationRules} from '../story-adaptation.mjs'
 import {sourceLines} from './source-layout.mjs'
@@ -134,7 +135,7 @@ export async function writeLockedStory({bridge,selection,signal,seed,constraints
     result.story.character_bios=v.character_bios
     return result
   }
-  const reviewed=await reviewStage({bridge,selection,signal,stage:'story_preview',draft,
+  const reviewed=await reviewStage({bridge,selection,signal,stage:'story_preview',draft,reviewTargets:v=>castTargets(v.character_bios),
     source:v=>{
       const story=render(v).story
       const rendered=adaptation.inventory?story.events.map((body,i)=>[i,Number(v.events[i]?.[0])||0,body]):story.body

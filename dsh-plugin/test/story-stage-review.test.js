@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {profileFixture} from './story-profiles.test.js'
@@ -56,7 +57,7 @@ test('原始混合资料进入同一模型：故事档案补缺、复检、剧�
       return {decision:'repair',issues:['缺少大纲'],patches:[{path:['lines',3],value:'故事大纲：林夏提箱。',basis:'format'}]}
     }
     assert.deepEqual(errors,[])
-    return pass
+    return reviewPass(req)
   },complete:async req=>{
     assert.deepEqual(req.selection,model)
     return ['项目信息：归家','故事梗概：林夏候车。','人物设定：林夏。','待补大纲','第一场',time,'【状态锁】时间：上午；地点：候车室；天气：晴；服装：林夏=蓝呢扣衫；手持物：林夏=皮箱','场景描述：车站内。','动作：林夏提起皮箱。','林夏：车到了。'].join('\n')

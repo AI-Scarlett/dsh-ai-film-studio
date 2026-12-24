@@ -189,12 +189,13 @@ test("production export requires real role records, manual decisions and an inde
       shot_size:shot.shot_size,camera_anchor:shot.camera_anchor,camera_facing:shot.camera_facing,camera_height:shot.camera_height,
       focal_length:shot.focal_length,aperture:shot.aperture,focus_target:shot.focus_target,depth_of_field:shot.depth_of_field,
       framing_must_include:shot.framing_must_include,color_temperature:shot.color_temperature,
+      lighting_contrast:shot.lighting_contrast,light_quality:shot.light_quality,shadow_detail:shot.shadow_detail,
     }]},
     {shot_performances:[{...row,character_id:"C1",start_pose:"upright",micro_timeline:["raises hand"]}]},
     {character_visual_assets:[{character_id:"C1",visual_dna_locked:{hair:"black hair"}}]},
-    {scenes:[{scene_id:"SCENE_01",location:"study"}]},{costumes:[],props:[]},
+    {scenes:[{scene_id:"SCENE_01",location:"study",light_source:"soft white overhead light",color_temperature:"5000K",lighting_contrast:"medium contrast",light_quality:"soft light",shadow_detail:"faint shadow",lighting_purpose:"reveal the door",background_mode:"white"}]},{costumes:[],props:[]},
     {image_tasks:[{...row,prompt:"a door",target_model:"FLUX",aspect_ratio:"16:9"}]},{shots:[{...row,action_sequence:["point"]}]},
-    {reviews:[{...row,verdict:"APPROVED",issues:[]}]},
+    {reviews:[{...row,visual_check:"林抬手指向门口",audio_check:"静音留待后期配音",combined_check:"手势清晰交代方向",verdict:"APPROVED",issues:[]}]},
   ]
   const pack=async (name,options={})=>writeProductionPack(project,join(dir,name),vendor,{modality:"t2v",crewOutputs:store.snapshot("film"),...options})
   const draft=await pack("draft")

@@ -50,7 +50,7 @@ function direction(extra={}){
     bridge:{stageReview:true,complete:async req=>{
       const ids=req.prompt.match(/本批目标镜头：([^\n]+)/u)[1].split('、')
       calls.push(ids)
-      return JSON.stringify({status:'REVIEW',shots:shots.filter(r=>ids.includes(r.shot_id)).map(r=>({...r,narrative_purpose:'交代动作',action:'转身'+calls.length,
+      return JSON.stringify({status:'REVIEW',shots:shots.filter(r=>ids.includes(r.shot_id)).map(r=>({...r,audience_focus:'人物目光',info_change:'交代视线落点',edit_cue:'视线停住后切',sound_design:'静默等待回应',narrative_purpose:'交代动作',action:'转身'+calls.length,
         shot_size_intent:'中景',spatial_lock:{axis_id:'A',positions:[{character_id:'C1'}],reference_ids:['C1'],...extra}}))})
     },completeJson:async req=>{const p=JSON.parse(req.prompt);reviews.push(p);return decide(p,reviews.length)}},...options})
   return {state,calls,reviews,run}

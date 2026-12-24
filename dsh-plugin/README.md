@@ -2,7 +2,9 @@
 
 A standalone-by-default short-drama production workbench for DeepSeek Harness (DSH). It combines a visual sidebar, an embedded project backend, DSH-routed AI assistance, 12 virtual production roles, and a storyboard prompt workshop.
 
-**Build 0.18.6** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.6) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.6/dsh-ai-film-studio-0.18.6.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.6/dsh-ai-film-studio-0.18.6.zip.sha256) · MIT License
+Automatic drafts include a downloadable creative review. It records the purpose of scenes and dialogue, character choices, and a separate picture, sound and combined review of each final prompt. These observations refer to text only. Lighting contrast, quality and shadow detail are carried from cinematography to scene art, dramatic frames and video instructions.
+
+**Build 0.18.7** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.7) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.7/dsh-ai-film-studio-0.18.7.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.7/dsh-ai-film-studio-0.18.7.zip.sha256) · MIT License
 
 **Compatibility boundary:** DSH 0.3.0-rc.1 WebServer owner-Peer and official Plugin Manager contracts are supported, with legacy authentication fallback retained. Only `web` is declared in `compatibility.profiles`; DSH Desktop runtime acceptance has not been performed.
 
@@ -35,15 +37,15 @@ The effective value for a field is character override first, then project defaul
 
 ## Install in DSH
 
-For automatic updates use the full commit-pinned source from the v0.18.6 Release notes in DSH Plugin Manager. The tag below is for fixed installations only:
+For automatic updates use the full commit-pinned source from the v0.18.7 Release notes in DSH Plugin Manager. The tag below is for fixed installations only:
 
 ```text
-github:AI-Scarlett/dsh-ai-film-studio#v0.18.6
+github:AI-Scarlett/dsh-ai-film-studio#v0.18.7
 ```
 
-Release assets and SHA-256 are listed at [the 0.18.6 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.6); the download archive does not itself install or mutate a DSH Profile.
+Release assets and SHA-256 are listed at [the 0.18.7 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.7); the download archive does not itself install or mutate a DSH Profile.
 
-When an upgrade is available but the current source is not updatable, use the copyable commit source shown by the checker or the [v0.18.6 release notes](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.6). No migration is required just to check the current version.
+When an upgrade is available but the current source is not updatable, use the copyable commit source shown by the checker or the [v0.18.7 release notes](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.7). No migration is required just to check the current version.
 
 DSH's `updateBundle()` API only updates Git bundles pinned to a full commit. Existing tag-pinned installations need this one-time manual migration; after that, Film Studio updates the current Profile through DSH's official plugin manager.
 

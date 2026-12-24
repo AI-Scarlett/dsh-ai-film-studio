@@ -26,7 +26,7 @@ export async function runProductionPipeline({
   start_stage = null,
 } = {}) {
   const results = []
-  const source = digest([project?.project_id,project?.screenplay || project?.screenplays?.at(-1),project?.beats || project?.analysis_reports?.at(-1),project?.world_defaults,project?.assets,project?.characters,project?.locations,project?.story_development])
+  const source = digest(["craft-v1",project?.project_id,project?.screenplay || project?.screenplays?.at(-1),project?.beats || project?.analysis_reports?.at(-1),project?.world_defaults,project?.assets,project?.characters,project?.locations,project?.story_development])
   let working = structuredClone(project || {})
   const startIndex = start_stage && ORDER.includes(start_stage) ? ORDER.indexOf(start_stage) : 0
   for (const prior of ORDER.slice(0,startIndex)) {

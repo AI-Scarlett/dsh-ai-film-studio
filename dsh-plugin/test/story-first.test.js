@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {runAutomatic,createRunStore} from '../src/production/automatic.mjs'
@@ -36,10 +37,10 @@ function fixture(transform=()=>{}){
      core:{fact:'小夏与父亲和解',quote:'父女重归于好'},
      beats:[{fact:'站在旧门前犹豫',quote:'不敢敲门'},{fact:'最后用钥匙进门',quote:'拿钥匙开门'}]}
    if(label.startsWith('智能复核 · story_preview') && JSON.parse(req.prompt).source.adaptation)
-     return {...pass,alignment:[{id:'core',quote:'父亲的咳嗽声',why:'父亲就在门后'},
+     return {...reviewPass(req),alignment:[{id:'core',quote:'父亲的咳嗽声',why:'父亲就在门后'},
       {id:'B1',quote:'站在旧门前',why:'不敢进门'},{id:'B2',quote:'小夏打开门',why:'最终开门'}]}
    if(label.startsWith('故事首稿'))return structuredClone(story)
-   if(label.startsWith('智能复核'))return pass
+   if(label.startsWith('智能复核'))return reviewPass(req)
    if(label.startsWith('故事策划师 · 圣经'))return structuredClone(bible)
    if(label.startsWith('故事责编'))return {checks}
    if(label.startsWith('故事策划师 · 节拍'))return structuredClone(structure)
@@ -518,4 +519,34 @@ test('a provider task survives stop, is looked up by original id, and is never b
  assert.equal(bridge.calls.filter(r=>r.label.startsWith('故事首稿')).length,1)
  assert.equal(last.usage.requests,bridge.calls.length)
  assert.equal(read().trace.filter(r=>r.kind==='task_result').length,1)
+})
+
+test('independent editor cuts only a redundant unlocked turn, recomputes coverage and keeps the story handoff intact',async t=>{
+  let reviews=0
+  const {run,read}=setup(t,req=>{
+    if(req.label==='编剧 · 事件改编 1')return {events:[{event_id:'V0',lines:[story.events[0]+'。','小夏：“我拿起钥匙了。”']},script.events[1]]}
+    if(!req.label.startsWith('智能复核 · script_value'))return
+    const {review_targets,source}=JSON.parse(req.prompt)
+    if(++reviews===1){
+      assert.equal(review_targets.length,2)
+      assert.match(source.body,/我拿起钥匙了/)
+      return {decision:'repair',issues:['这句只复述手上动作'],patches:[{path:['events',0,'lines',1],basis:'creative',value:''}]}
+    }
+    assert.equal(review_targets.length,1)
+    assert.doesNotMatch(source.body,/我拿起钥匙了/)
+    return reviewPass(req)
+  })
+  const result=await run()
+  assert.equal(result.status,'paused',result.error)
+  const f=read().storyFlow
+  assert.equal(reviews,2)
+  assert.deepEqual(f.script.rows,script.events)
+  assert.deepEqual(f.script.links.map(e=>e.event_id),['V0','V1'])
+  assert.equal(f.script.stage_review.changes.length,1)
+  assert.equal(f.script.stage_review.checks.length,1)
+  assert.equal(f.story.body,story.body)
+  const report=result.artifacts.find(a=>a.id==='craft-md').data
+  assert.match(report,/故事人物与选择/)
+  assert.match(report,/剧本初稿逐场逐句/)
+  assert.doesNotMatch(f.script.body,/逐场逐句|删戏测试/)
 })

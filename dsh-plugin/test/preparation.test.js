@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {prepareMaterials} from '../src/preparation.mjs'
@@ -30,14 +31,14 @@ async function runFixture(quick){
   Object.assign(props[0],{name:'铜铃',size:'8×5cm',material:'黄铜',shape:'圆口',position:'岑岚右手'})
   Object.assign(props[0].en,{name:'Bell',material:'brass',shape:'round rim',position:'Cen Lan right hand'})
   story.asset_bible.timeline=[{id:'T01',date:'1998-05-01',scene:'灯塔值班室',characters:['岑岚'],props:['铜铃'],changes:[]}]
-  const bridge={current,stageReview:true,complete:async({prompt})=>{assert.ok(prompt.includes(story.body));assert.match(prompt,/以铜铃报平安/);assert.match(prompt,/168cm/);return script.replace('第一场','第一场\n【时间点】T01｜1998-05-01｜春季｜灯塔值班室')},completeJson:async({label})=>{
-    if(label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+  const bridge={current,stageReview:true,complete:async({prompt})=>{assert.ok(prompt.includes(story.body));assert.match(prompt,/以铜铃报平安/);assert.match(prompt,/168cm/);return script.replace('第一场','第一场\n【时间点】T01｜1998-05-01｜春季｜灯塔值班室')},completeJson:async({label,prompt})=>{
+    if(label.startsWith('智能复核'))return reviewPass({prompt})
     if(label.startsWith('故事首稿')) return {...story,asset_bible:undefined,events:['举起铜铃','船回来了']}
     if(label.startsWith('故事档案')) return {asset_bible:story.asset_bible}
     if(label.startsWith('故事概要')) return story
     if(label.startsWith('生产约束检查')) return {summary:'ok',findings:[]}
     if(label.includes('资产')) return assets
-    const answer={...assets,scenes:[{...assets.scenes[0],opening_anchor:{time:'早上',location:'灯塔值班室',core_state:'晴'}}],items:assets.props,dialogues:[{speaker:'岑岚',text:'船回来了。'}],shots:[{...sample.shot,event_id:'',event_ids:[],narrative_purpose:'迎接归船',dialogue:'船回来了。',dialogue_speaker:'岑岚',index:1,character_ids:['C1'],scene_id:'SCENE_01',prop_ids:['PROP_01'],script_anchor:'岑岚举起铜铃。'}]}
+    const answer={...assets,scenes:[{...assets.scenes[0],opening_anchor:{time:'早上',location:'灯塔值班室',core_state:'晴'}}],items:assets.props,dialogues:[{speaker:'岑岚',text:'船回来了。'}],shots:[{...sample.shot,event_id:'',event_ids:[],audience_focus:'人物目光',info_change:'交代视线落点',edit_cue:'视线停住后切',sound_design:'静默等待回应',narrative_purpose:'迎接归船',dialogue:'船回来了。',dialogue_speaker:'岑岚',index:1,character_ids:['C1'],scene_id:'SCENE_01',prop_ids:['PROP_01'],script_anchor:'岑岚举起铜铃。'}]}
     if(quick){
       const last=answer.shots[0]
       last.index=2;last.script_anchor='船回来了。'

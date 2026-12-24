@@ -148,7 +148,7 @@ test('director rejection can support a new timing check but cannot authorize the
 test('a camera conflict is returned to photography for scoped repair and another review',async()=>{
   const staging=stage('他将书递给店主',4)
   const shot={shot_id:'K1',staging}
-  const row={shot_id:'K1',focal_length:'50mm',shot_size:'中景',composition:'居中构图',focus_target:'店主',depth_of_field:'深景深',lighting:'侧窗光',color_temperature:'5200K',aperture:'f/4',camera_height:'齐胸',camera_angle:'平视',
+  const row={shot_id:'K1',focal_length:'50mm',shot_size:'中景',composition:'居中构图',focus_target:'店主',depth_of_field:'深景深',lighting:'侧窗光',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5200K',aperture:'f/4',camera_height:'齐胸',camera_angle:'平视',
     framing_must_include:['手','书'],camera_motion:{primary:'环绕'}}
   const bridge={stageReview:true,completeJson:async req=>{
     const p=JSON.parse(req.prompt)
@@ -167,7 +167,7 @@ test('a camera conflict is returned to photography for scoped repair and another
 test('photography repairs a premature camera path without moving the actor or the end of the shot',async()=>{
   const staging=stage('他起身，走向门口',6,{sourceMove:'同向跟拍'})
   const shot={shot_id:'K1',staging}
-  const row={shot_id:'K1',focal_length:'50mm',shot_size:'中景',composition:'居中构图',focus_target:'店主',depth_of_field:'深景深',lighting:'侧窗光',color_temperature:'5200K',aperture:'f/4',camera_height:'齐胸',camera_angle:'平视',
+  const row={shot_id:'K1',focal_length:'50mm',shot_size:'中景',composition:'居中构图',focus_target:'店主',depth_of_field:'深景深',lighting:'侧窗光',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5200K',aperture:'f/4',camera_height:'齐胸',camera_angle:'平视',
     framing_must_include:['门口'],camera_motion:{primary:'跟拍',speed:'匀速',start_framing:'桌旁中景',end_framing:'门边中景',path:'0至4秒跟拍，到门口停稳'}}
   const path='1.75–4.55秒同向跟拍，4.55至6秒停稳，不再跟随，也不环绕'
   const bridge={stageReview:true,completeJson:async req=>{
@@ -343,7 +343,7 @@ test('splitting a handover carries the unique giver without fabricating an actor
 
 test('05 review requests missing focus, depth and motion endpoints only for the affected shot and rechecks it',async()=>{
   const base={focal_length:'40mm',aperture:'f/5.6',camera_height:'齐肩',camera_angle:'平视',composition:'双人居中',
-    lighting:{key_light:'门外侧光'},color_temperature:'5000K',framing_must_include:['店主']}
+    lighting:{key_light:'门外侧光'},lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5000K',framing_must_include:['店主']}
   const locked={...base,shot_id:'A',camera_motion:{primary:'固定机位'},focus_target:'店主的脸',depth_of_field:'深景深'}
   const affected={...base,shot_id:'B',camera_motion:{primary:'推近',speed:'匀速',path:'抬眼时沿光轴前移'}}
   const draft={shot_camera_specs:[locked,affected]},original=structuredClone(draft)

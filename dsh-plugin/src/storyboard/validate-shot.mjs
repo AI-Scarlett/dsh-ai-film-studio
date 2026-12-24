@@ -1,3 +1,4 @@
+import {craftErrors} from '../craft.mjs'
 /**
  * Single unified shot validation entry shared by engine.mjs,
  * video-prompt-compiler.mjs, and delivery-gate.mjs.
@@ -126,7 +127,7 @@ export function validateShotForDelivery(shot = {}, {
   })
 
   if (require15Fields) {
-    errors.push(...opticsErrors(shotOptics(shot)))
+    errors.push(...craftErrors('04',shot),...opticsErrors(shotOptics(shot)))
     for (const field of fieldCheck) if (field.required && !field.present) errors.push(`镜头字段缺失：${field.key}`)
   }
 

@@ -74,3 +74,12 @@ test("short spoken line passes", () => {
   })
   assert.equal(result.ok, true, JSON.stringify(result.failures))
 })
+
+test("locked dialogue keeps its wording and is flagged for performance review without bypassing world locks", () => {
+  const script = "父亲：[对白] 你竟然拿着智能手机回来，这件事显而易见不可理喻到了极点。"
+  const locks = { lockedDialogueLines: [1] }
+  const result = precheckScript(script, locks)
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.warnings.map(r=>r.rule), ["DIALOGUE_TOO_LONG", "LITERARY_DICTION"])
+  assert.equal(precheckScript(script, {...locks, anachronismBlacklist:["智能手机"]}).ok, false)
+})

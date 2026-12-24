@@ -84,7 +84,7 @@ test('batch repair changes only the requested shot and stores the reviewed resul
 
 test('legacy stage review repairs the draft before waiting for human approval',async()=>{
   const bridge={stageReview:true,current:()=>selection,completeJson:async req=>{
-    if(req.label.startsWith('制作流水线'))return {shots:[{shot_id:'S1',purpose:'放下书包'}]}
+    if(req.label.startsWith('制作流水线'))return {shots:[{shot_id:'S1',purpose:'放下书包',audience_focus:'小夏的手',info_change:'看到书包里的信',edit_cue:'信封出现后切',sound_design:'拉链声与手同步'}]}
     if(req.label.startsWith('生产约束检查'))return {summary:'ok',findings:[]}
     return JSON.parse(req.prompt).draft.shots[0].purpose==='放下书包'?repair(['shots',0,'purpose'],'打开书包'):pass
   }}

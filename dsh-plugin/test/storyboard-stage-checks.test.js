@@ -82,12 +82,12 @@ test('redraw: cannot change source, refs or vendor metadata',async()=>{
 
 test('rewrite: fix only failed text and require a separate fidelity review',async()=>{
   const shot=validShotIR({tone_style:'cool natural light',dialogue:'Lin：别走！',dialogue_speaker:'Lin',voice_profile:{timbre:'soft',speaking_rate:'slow'}})
-  const candidate='A fixed medium shot, static at eye level beside the desk, 1.5m high, toward Lin. Lens: 50mm at f/4, moderate depth of field, focus on Lin\'s eyes. Lin stands beside a desk, door visible in the background. Keep her face in frame. In soft white overhead light at 5000K, Lin raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
+  const candidate='A fixed medium shot, static at eye level beside the desk, 1.5m high, toward Lin. Lens: 50mm at f/4, moderate depth of field, focus on Lin\'s eyes. Lin stands beside a desk, door visible in the background. Keep her face in frame. In soft white overhead light at 5000K, medium contrast, soft light, faint shadow on the right, Lin raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
   for (const passed of [true,false]) {
     const project={id:'demo',shots:[shot],assets:{},meta:{aspect_ratio:'16:9'}}
     const bridge=bridgeFor(async ({label,prompt})=>{
       if(label.startsWith('提示词润色')) return {rewrites:[{shot_id:'S1',prompt:'bad text'}]}
-      if(label.startsWith('提示词守恒复审')) return {reviews:[{shot_id:'S1',passed,issues:[]}]}
+      if(label.startsWith('提示词守恒复审')) return {reviews:[{visual_check:'从手指看清朝向',audio_check:'对白与后配安排明确',combined_check:'手指停在门的方向',shot_id:'S1',passed,issues:[]}]}
       return JSON.parse(prompt).draft.prompt===candidate?pass:repair(['prompt'],candidate)
     })
     const result=await rewriteStoryboardPrompts({bridge,selection:model,store:{...store,getProject:()=>project},projectId:'demo',vendor,modality:'t2v'})

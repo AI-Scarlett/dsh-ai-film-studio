@@ -84,6 +84,7 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
   const frame=boundary==='start'?optics.camera_motion?.start_framing:optics.camera_motion?.end_framing
   const composition=[frame || optics.shot_size,optics.camera_angle,optics.camera_anchor,optics.camera_facing,optics.camera_height,
     optics.focal_length,optics.aperture,optics.focus_target || optics.focus_point,optics.depth_of_field,
+    optics.lighting_contrast,optics.light_quality,optics.shadow_detail,optics.lighting?.fill_light,
     optics.color_temperature || optics.white_balance || optics.lighting?.color_temperature,
     optics.composition,optics.framing_must_include].flat().map(resolve).filter(Boolean).join(english?', ':'，')
   const refs = unique([shot.scene_id, ...strings(shot.character_ids), ...strings(shot.prop_ids), ...strings(shot.refs), ...(Array.isArray(shot.subjects) ? shot.subjects.map(row => row?.asset_id) : [])].map(idOf))

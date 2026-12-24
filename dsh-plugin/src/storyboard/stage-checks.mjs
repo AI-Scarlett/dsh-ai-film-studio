@@ -1,3 +1,5 @@
+import {craftErrors,sceneLight} from '../craft.mjs'
+import {lightContinuity,lightKeys,sceneLightErrors} from '../production/lighting.mjs'
 import {anchorMatches} from '../source-contract.mjs'
 import { reviewStage } from '../stage-review.mjs'
 import { normalizeAssets } from './engine.mjs'
@@ -69,6 +71,7 @@ export async function reviewBreakdown({bridge,selection,signal,source,draft,targ
       const errors=[]
       if (!Array.isArray(value.shots) || !value.shots.length) return ['缺少本段镜头']
       for (const [i,shot] of value.shots.entries()) {
+        for(const problem of craftErrors('04',shot))errors.push('shots['+i+'] '+problem)
         for(const problem of opticsErrors(shotOptics(shot || {})))errors.push(`shots[${i}] ${problem}`)
         for (const key of ['camera','action','shot_size','angle','composition','image_description','expression','lighting','start_state','end_state']) {
           const field=shot?.[key]
@@ -77,6 +80,8 @@ export async function reviewBreakdown({bridge,selection,signal,source,draft,targ
         if (!shot || !anchorMatches(source.chunk,shot)) errors.push(`shots[${i}].script_anchor 须逐字引用本场原文`)
         if (!target.allowed_durations.includes(shot?.duration_sec)) errors.push(`shots[${i}].duration_sec 只能取 ${target.allowed_durations.join('/')}`)
       }
+      const board=value.shots.map((s,i)=>({...shotOptics(s||{}),shot_id:s?.shot_id||'shots['+i+']'}))
+      for(const f of lightContinuity(board,board))errors.push(f.id+' '+f.message)
       for (const [i,scene] of (value.scenes || []).entries()) {
         for (const key of ['time','location','core_state']) if (!text(scene?.opening_anchor?.[key])) errors.push(`scenes[${i}].opening_anchor.${key} 缺失`)
       }
@@ -115,13 +120,14 @@ export async function reviewAssets({bridge,selection,signal,source,payload,locke
     })
   }
   return reviewStage({bridge,selection,signal,source,draft,stage:'assets',
-    instructions:'只检查当前批静态资产，按剧本与档案核对中英文同义、人物独立锚点、场景空间和空镜、道具单件与材质比例。单人在中文 prompt 写明年龄感，未具名多人背景群演无年龄依据时保留未指定，禁止虚构。仍须核验锚点、服装与英文材质。不改名称、身份、数量、已锁定内容或引用。仅改 prompt、prompt_en、anchors 的单项、background_mode、lighting_tag。',
+    instructions:sceneLight+'只检查当前批静态资产，按剧本与档案核对中英文同义、人物独立锚点、场景空间和空镜、道具单件与材质比例。单人在中文 prompt 写明年龄感，未具名多人背景群演无年龄依据时保留未指定，禁止虚构。仍须核验锚点、服装与英文材质。不改名称、身份、数量、已锁定内容或引用。仅改 prompt、prompt_en、anchors 的单项、background_mode、lighting_tag 和场景光影字段。',
     validate(value) {
       const result=normalizeAssets(value,locked,{known,worldDefaults})
-      return kinds.flatMap(kind=>result[kind].flatMap((row,i)=>row.prompt_quality.issues.map(issue=>`${kind}[${i}] ${row.name}: ${issue}`)))
+      return kinds.flatMap(kind=>result[kind].flatMap((row,i)=>[...row.prompt_quality.issues,...(kind==='scenes'?sceneLightErrors(row):[])].map(issue=>`${kind}[${i}] ${row.name}: ${issue}`)))
     },
     allowPatch(path,current,value) {
       if (!kinds.includes(path[0]) || !text(value)) return false
+      if (path.length===3 && path[0]==='scenes' && [...lightKeys,'light_source','color_temperature','lighting_purpose'].includes(path[2]))return true
       if (path.length===4) return path[0]==='characters' && path[2]==='anchors'
       return path.length===3 && ['prompt','prompt_en','lighting_tag','background_mode'].includes(path[2])
     },
@@ -146,7 +152,7 @@ export async function reviewShots({bridge,selection,signal,source,raw,compile,pl
       const {shots}=compiled(current)
       if (!shots.length) return ['没有可用分镜']
       return shots.flatMap((shot,i)=>{
-        const errors=[...shot.missing_fields,...shot.ir_missing_fields,...opticsErrors(shotOptics(shot))]
+        const errors=[...shot.missing_fields,...shot.ir_missing_fields,...craftErrors("04",shot),...opticsErrors(shotOptics(shot))]
         for (const report of shot.compilation_reports) {
           if (report.status!=='success' && !report.requires_translation) errors.push(...(report.errors?.length?report.errors:['厂商编译失败']))
         }

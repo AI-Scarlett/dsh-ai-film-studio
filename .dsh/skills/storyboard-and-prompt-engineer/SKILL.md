@@ -28,7 +28,7 @@ metadata:
 
 ```json
 {
-  "scene_global_env_lock": "年代光影、色温、材质、本场时间与光源，整场一字不改",
+  "scene_global_env_lock": "年代光影、色温、材质、本场时间与光源，同一时空与灯光状态下保持一致",
   "global_negative_prompt": "anachronism_blacklist 原文",
   "continuity_qc": { "passed": true, "rejected_shot_ids": [] },
   "shot_camera_specs": [
@@ -45,6 +45,9 @@ metadata:
       "depth_of_field": "面部清晰，货架轻微虚化",
       "lighting": { "key_light": "画左窗外漫射光" },
       "color_temperature": "5200K",
+      "lighting_contrast": "中反差",
+      "light_quality": "柔光",
+      "shadow_detail": "鼻影向右下，白墙微弱反射补光",
       "camera_motion": {
         "primary": "推近",
         "start_framing": "柜台后中近景",
@@ -98,10 +101,12 @@ metadata:
 
 故事阶段专注叙事与人物，拍摄语言从分镜开始。导演 04 确定观众要看清的变化、景别、机位参照物、朝向与接点。摄影指导 05 读取同一镜号的导演稿，逐镜提交 `shot_camera_specs`。独立分镜将这些字段放在对应镜头内，用 `angle` 表示角度、`lighting` 表示光源及方向。
 
-- 结合空间、视线、情绪和主体距离选择景别、全画幅等效焦距（微距也写毫米值）、光圈、机高、拍摄角度、构图、必须入画的对象、对焦主体、清晰范围、主光方向和色温或冷暖。胶片规格不可代替焦距。
+- 结合空间、视线、情绪和主体距离选择景别、全画幅等效焦距（微距也写毫米值）、光圈、机高、拍摄角度、构图、必须入画的对象、对焦主体、清晰范围、主光方向、色温或冷暖、反差、软硬光质和阴影补光。胶片规格不可代替焦距。
 - 固定镜头明确固定机位，以及由始至终的构图和入画范围。无需编造运动路径。
 - 移动镜头只选一个主运动，交代起幅、速度节奏、触发动作、移动方向和路径、停机位置及落幅。沿用前镜的 `camera_inertia` 只用于检查衔接，本镜仍须单独设计。
 - 同一场的机位、焦点或景别变化要能说明其叙事目的。已审导演稿与摄影表按镜号和版本配对。缺少摄影表时，导演稿仅供预览。
+
+导演 04 逐镜给出 audience_focus、info_change、edit_cue 和 sound_design，写清观众看谁、何时揭示或暂缓揭示、切点如何承接上一镜与下一镜。声音按需注明来源、远近、同步、提前或延续。静默写明作用，后配不在视频正文强行发声。06 用目光、气息、手部或重心的变化传达内心和听者反应。10 的剧情首尾帧继承 05 的光向、色温、反差、光质和阴影。
 
 ## Step B：场记连贯性
 
@@ -111,9 +116,9 @@ metadata:
 
 只在连贯性和摄影设计均通过后编译。按镜号核对导演稿和摄影表，缺机位或朝向退回 04，缺焦距、光圈、对焦、景深、运镜或光色退回 05。由插件调度模型修订问题字段并重新核对。禁止下游猜测、复制邻镜参数或用风格词补缺。
 
-把本镜摄影决定完整写入可复制正文。景别、机位、朝向、机高、角度、焦距、光圈、构图、入画范围、焦点、景深、光源方向、色温和具体运镜均须可读。移动镜头保留起幅、速度、路径和落幅。H3 在 `summary` 写摄影设计，动作写在 `detailed_description`。按厂商格式编译后重新核对，超长优先压缩重复描述，禁止截掉摄影决定。
+把本镜摄影决定完整写入可复制正文。景别、机位、朝向、机高、角度、焦距、光圈、构图、入画范围、焦点、景深、光源方向、色温、反差、光质、阴影与补光、具体运镜均须可读。移动镜头保留起幅、速度、路径和落幅。H3 在 `summary` 写摄影设计，动作写在 `detailed_description`。按厂商格式编译后重新核对，超长优先压缩重复描述，禁止截掉摄影决定。
 
-1. **场次环境锁**：把 `era_env_lock.visual_tone` 与本场时间、光源合成一条 `scene_global_env_lock`。同一场每一条 `compiled_prompt` 都以这串原文开头。禁止单镜改色温、改材质或改年代光线。
+1. **场次环境锁**：把 `era_env_lock.visual_tone` 与本场时间、光源合成一条 `scene_global_env_lock`。按厂商格式在正文保留这些事实。无依据不得改色温、光质、材质或年代光线。明确换时空或调光时在 lighting_change 记录触发，08 补对应空镜变体。
 2. **全局负面**：`anachronism_blacklist` 原样写入 `global_negative_prompt`。
 3. **高危衔接必须是 `I2V_延续帧`，禁止 `T2V`**：
    - 同一空间里的连续动作切镜，例如推门进屋、转身拿东西。
@@ -140,3 +145,7 @@ metadata:
 
 - 投喂正文的写法由 `prompt_dialect`（来自 vendors.json 的 lang / prompt_template / timeline / prompt_counting / prompt_limits / negative_field / reference_syntax）决定，不得所有厂商共用一套：timeline 必填者保留时间码，h3_six_section 保留六段换行，reference_list/h3/multi_prompt 保留 @ImageN / <Picture N> / @Element1 编号语法；其余厂商用 @（人物参考图）/ @（资产参考图）等描述槽位；英文厂商写英文并以 Tone & Style 收尾；无 negative 字段的厂商不要另传 negative_prompt。
 - 可选 LLM 润色：`film_rewrite_storyboard_prompts`（或 Storyboard 路由 `/rewrite-prompts`）会把编译草稿改写为自然电影化正文，逐镜复核摄影参数、动作、台词与影调，校验不过不替换；原草稿保存在 `shot.prompt_rewrite`，回填项目时随 `parameters.storyboard.prompt_rewrite` 写入，`compileProjectPrompts` 只采用 status=success 的改写。
+
+## 成文后终审
+
+12 只按本版正文模拟审片。逐镜记录 visual_check 静音看画面读到了什么，audio_check 只听声音能辨明谁及何种情绪或有何后配边界，combined_check 声画合看如何揭示关系并衔接切点。每项写依据与结果，空泛通过无效。退回唯一责任岗做最小修订再复审。不得宣称已看过实际成片。

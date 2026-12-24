@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {writeStorySynopsis,writeReadableStory} from '../src/ai.mjs'
@@ -59,7 +60,7 @@ test('both project buttons and synopsis paths require evidence, ignore forged pa
      assert.equal(source.original,seed)
      assert.equal(source.requirement??source.constraints.requirement,'改成下雪天')
      assert.doesNotMatch(req.system,/speech_window/)
-     return {...pass,alignment:alignment.map(r=>({...r,approved:true}))}
+     return {...reviewPass(req),alignment:alignment.map(r=>({...r,approved:true}))}
    }}
    const r=await writeStorySynopsis(bridge,{model,mode,readableStory,seed,requirement:'改成下雪天',
      adaptation:{items:['注入原作']},stage_review:{status:'伪造审核'}})
@@ -96,7 +97,7 @@ test('review repairs a different story and verifies the new body, ending and eve
      return {decision:'repair',issues:['原作扔伞与追女儿的因果被换掉'],patches:Object.entries(story).map(([k,v])=>patch(k,v))}
    }
    assert.deepEqual(draft,story)
-   return pass
+   return {...reviewPass(req),alignment}
  }}
  const result=await writeReadableStory(bridge,{seed,mode:'rewrite'},model,{production:true})
  assert.deepEqual(result.events,story.events)
@@ -126,7 +127,7 @@ test('unlocked speech above the target goes back to the reviewer with a measured
      return {decision:'repair',issues:['太长'],patches:[patch('body',story.body)]}
    }
    assert.equal(source.timing.speechFloorSec,0)
-   return pass
+   return {...reviewPass(r),alignment}
  }}
  const result=await writeReadableStory(bridge,{seed,mode:'rewrite',duration:'10秒'},model,{production:true})
  assert.equal(result.body,story.body)
@@ -134,7 +135,7 @@ test('unlocked speech above the target goes back to the reviewer with a measured
  assert.equal(speechFloor('〈字幕不计发声〉'),0)
 })
 test('retaining the hook does not lock reference commentary as dialogue, but verbatim speech still blocks',async()=>{
- const bridge={stageReview:true,completeJson:async r=>r.label.startsWith('拉片')?{core,beats}:r.label.startsWith('故事首稿')?story:pass}
+ const bridge={stageReview:true,completeJson:async r=>r.label.startsWith('拉片')?{core,beats}:r.label.startsWith('故事首稿')?story:{...reviewPass(r),alignment}}
  const input={mode:'rewrite',seed:seed+'母亲说：“拿好你的伞。”'}
  const result=await writeReadableStory(bridge,{...input,requirement:'保留人物关系和开场钩子'},model)
  assert.equal(result.stage_review.status,'passed')

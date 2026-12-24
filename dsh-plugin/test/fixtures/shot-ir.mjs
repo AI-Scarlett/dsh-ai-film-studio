@@ -4,6 +4,8 @@ export function validShotIR(overrides = {}) {
     scene_id: "SCENE_01",
     beat_id: "B1",
     duration_sec: 4,
+    audience_focus:'林的右手',info_change:'揭示门的位置',sound_design:'静默等待',edit_cue:'指尖停住切门口',
+    lighting_contrast:'medium contrast',light_quality:'soft light',shadow_detail:'faint shadow on the right',
     shot_size: "medium shot",
     angle: "eye level",
     focal_length:"50mm", aperture:"f/4", focus_target:"Lin's eyes", depth_of_field:"moderate depth of field",

@@ -97,11 +97,44 @@ export function draftArtifacts(s){
     const c=s.checkpoints[role_id],draft=c.draft||c.mergedData
     if(draft)rows.push({id:role_id+'-checkpoint',name:'未完成断点 '+role_id,data:{approved:false,draft}})
   }
+  const report=craftReport(s)
+  if(report)rows.push({id:'craft-md',name:'创作审核记录',data:report})
   const md=screenplayText(s)
   if(md)rows.push({id:'screenplay-md',name:'可读剧本（草稿）',data:md})
-  const board=shotDocument(s,'04','shots','分镜',[['narrative_purpose','叙事目的'],['action','画面'],['dialogue','对白'],['shot_size_intent','导演景别意图'],['camera','导演运镜意图'],['prop_handoff','持物衔接'],['edit_cue','剪辑点'],['sfx','声音']])
+  const board=shotDocument(s,'04','shots','分镜',[['narrative_purpose','叙事目的'],['audience_focus','观众焦点'],['info_change','信息揭示'],['sound_design','声画关系'],['action','画面'],['dialogue','对白'],['shot_size_intent','导演景别意图'],['camera','导演运镜意图'],['prop_handoff','持物衔接'],['edit_cue','剪辑点'],['sfx','声音']])
   if(board)rows.push({id:'storyboard-md',name:'可读分镜（草稿）',data:board})
   const images=shotDocument(s,'10','image_tasks','逐镜图像提示词',[['task_type','任务类型'],['prompt','正向提示词'],['negative_prompt','负向提示词']])
   if(images)rows.push({id:'keyframes-md',name:'逐镜图像提示词（草稿）',data:images})
   return rows
+}
+
+// A report contains model observations only. It never participates in
+// rendering, changes a verdict, or turns an inherited review into a new one.
+export function craftReport(s){
+  if(s.retainedPrevious)return ''
+  const sections=[]
+  function add(title,checks){
+    if(!list(checks).length)return
+    sections.push('## '+title,...checks.map(c=>'- **'+[c.id,c.label].join('　')+'**　「'+c.quote+'」　'+[c.result,c.change].filter(Boolean).join('。')))
+  }
+  add('故事人物与选择',s.storyFlow?.story?.stage_review?.checks)
+  add('剧本初稿逐场逐句检查',s.storyFlow?.script?.stage_review?.checks)
+  for(const [id,title] of [['02','文学编辑复核'],['03','角色辨识与表演依据']]){
+    const out=s.outputs?.[id]
+    if(!out?.stage_reviewed || s.partial?.[id] || s.checkpoints?.[id] || s.pendingRepair?.[id] ||
+      !list(s.progress).some(p=>p.id===id && p.status==='draft') ||
+      Object.entries(out.dependencies||{}).some(([k,v])=>s.outputs?.[k]?.version!==v))continue
+    add(title+' v'+out.version,list(out.raw_batches).filter(b=>!b.error).flatMap(b=>list(b.stage_review?.checks)))
+  }
+  const reviews=currentRows(s,'12','reviews')
+  if(reviews){
+    const clips=new Map(list(s.clips).map(c=>[c.id,c]))
+    for(const {id} of s.preflight.shots){
+      const r=reviews.get(id),c=clips.get(id)
+      if(!r || !c || !['model_reviewed','rework'].includes(c.reviewState) || !r.visual_check || !r.audio_check || !r.combined_check)continue
+      sections.push('## '+id+'　'+(c.reviewState==='rework'?'退回修改':'文本复核通过'),
+        '**静音看画面**　'+r.visual_check,'**只听声音**　'+r.audio_check,'**声画合看**　'+r.combined_check)
+    }
+  }
+  return sections.length?['# 创作审核记录','> '+s.runId+'　仅记录已完成的文本审查，未核验实际成片，未经人工批准。',...sections].join('\n\n')+'\n':''
 }

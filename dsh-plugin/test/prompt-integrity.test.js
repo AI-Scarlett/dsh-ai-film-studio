@@ -14,7 +14,7 @@ function mockProject(shot) {
   let project={id:'demo',shots:[shot],assets:{},meta:{aspect_ratio:'16:9'}}
   return {getProject:()=>project,saveProject:async data=>{project=data;return data}}
 }
-const review={reviews:[{shot_id:'S1',passed:true,issues:[]}]}
+const review={reviews:[{visual_check:'从手指看清朝向',audio_check:'对白与后配安排明确',combined_check:'手指停在门的方向',shot_id:'S1',passed:true,issues:[]}]}
 
 test('shared blocking is not narrated for each reference; distinct prop changes survive',()=>{
   const start='女儿站在院门外积雪中，面朝木门，左手拎铝提桶，右手收在胸前'
@@ -42,7 +42,7 @@ test('MiniMax H3 restores omitted summary style before review, retaining voice a
   assert.equal(text.split('影调风格：').length,2)
   assert.match(text,/^summary: .*影调风格：自然光纪实。$/mu)
 })
-const candidate='A fixed medium shot, static at eye level beside the desk, 1.5m high, toward Lin. Lens: 50mm at f/4, moderate depth of field, focus on Lin\'s eyes. Lin stands beside a desk, door visible in the background. Keep her face in frame. In soft white overhead light at 5000K, Lin raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
+const candidate='A fixed medium shot, static at eye level beside the desk, 1.5m high, toward Lin. Lens: 50mm at f/4, moderate depth of field, focus on Lin\'s eyes. Lin stands beside a desk, door visible in the background. Keep her face in frame. In soft white overhead light at 5000K, medium contrast, soft light, faint shadow on the right, Lin raises her right hand from hip to chest and points toward the closed door, index finger extended. Her lips move in sync as she speaks in a soft voice at a slow pace in Mandarin: "别走！". Tone & Style: cool natural light.'
 
 test('Prompt text protects dialogue, hides rig fields and honors explicit dubbing',()=>{
   const shot=spoken()
@@ -127,4 +127,22 @@ test('standalone camera design is checked before delivery, keeps resolved IDs an
     assert.equal(invalid.status,'failed')
     assert.match(invalid.errors.join(' '),/focus_target|depth_of_field|end_framing/)
   }
+})
+
+test('a missing three-pass record retries the same review without rewriting a valid candidate',async()=>{
+  const shot={...spoken(),image_description:'林站在书桌旁面对紧闭的门',tone_style:'冷色自然光'}
+  let reviews=0,writes=0
+  const bridge={completeJson:async ({label,prompt})=>{
+    if(label.startsWith('提示词守恒复审')){
+      assert.equal(JSON.parse(prompt).shots[0].candidate,candidate)
+      if(++reviews===1)return {reviews:[{shot_id:'S1',passed:true,issues:[]}]}
+      return review
+    }
+    writes++
+    return {rewrites:[{shot_id:'S1',prompt:candidate}]}
+  }}
+  const result=await rewriteStoryboardPrompts({bridge,store:mockProject(shot),projectId:'demo',...opts})
+  assert.equal(result.succeeded,1,JSON.stringify(result.results[0].errors))
+  assert.equal(reviews,2);assert.equal(writes,1)
+  assert.equal(result.results[0].screening.visual_check,review.reviews[0].visual_check)
 })

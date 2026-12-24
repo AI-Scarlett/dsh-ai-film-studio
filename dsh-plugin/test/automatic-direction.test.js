@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {reviewMotion,motionEvidence} from '../src/production/motion-review.mjs'
@@ -171,7 +172,7 @@ test('a global timbre with a shot number goes back to 03 before it can enter oth
  const {ROLES}=await import('../src/crew/roles.mjs')
  const bridge={stageReview:true,async completeJson(req){
    const p=JSON.parse(req.prompt)
-   if(!p.errors.length)return pass
+   if(!p.errors.length)return reviewPass(req)
    assert.match(p.errors[0],/voice_profile.timbre/)
    return {decision:'repair',issues:p.errors,patches:[{basis:'source',path:['characters',0,'voice_profile','timbre'],value:'清亮'}]}
  }}

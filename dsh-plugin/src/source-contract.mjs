@@ -75,17 +75,42 @@ export function sourceTurns(body){
 }
 
 export function protectedSpeechErrors(seed,body,request={}){
-  const locks=list(request.locked_dialogues).map(s=>clean(s?.text||s)).filter(Boolean)
+  const sequences=[list(request.locked_dialogues).map(s=>clean(s?.text||s)).filter(Boolean)]
   if(/保留|逐字|不得改|原句|原话/.test(request.requirement||'')){
-    for(const m of String(seed||'').matchAll(/[“「"]([^”」"\n]+)[”」"]/gu))locks.push(m[1])
-    for(const t of sourceTurns(seed))if(!locks.includes(t.text))locks.push(t.text)
+    const quoted=[...String(seed||'').matchAll(/[“「"]([^”」"\n]+)[”」"]/gu)].map(m=>m[1])
+    sequences.push(quoted,sourceTurns(seed).map(t=>t.text))
   }
-  const errors=[]
+  // Explicit locks and source extracts can refer to the same occurrence.
+  // Enforce order and repeated occurrences independently in each sequence.
+  const errors=new Set()
+  for(const sequence of sequences){
+    let cursor=0
+    for(const text of sequence){
+      const at=body.indexOf(text,cursor)
+      if(at===-1)errors.add('缺少锁定原句：'+text)
+      else cursor=at+text.length
+    }
+  }
+  return [...errors]
+}
+
+// At the screenplay boundary there are named speakers. Story prose may
+// still quote speech without a dialogue label, so only apply this here.
+export function screenplaySpeechErrors(seed,body,request={}){
+  const explicit=list(request.locked_dialogues)
+  const preserve=/保留原句|原话|逐字|不得改.*(?:台词|对白)/u.test(request.requirement||'')
+  const expected=explicit.length?explicit:preserve?sourceTurns(seed):[]
+  const errors=protectedSpeechErrors(seed,body,request)
+  if(!expected.length)return errors
+  const turns=sourceTurns(body)
   let cursor=0
-  for(const text of locks){
-    const at=body.indexOf(text,cursor)
-    if(at===-1)errors.push('缺少锁定原句：'+text)
-    else cursor=at+text.length
+  for(const row of expected){
+    const text=clean(row?.text||row)
+    if(!text)continue
+    const at=turns.findIndex((t,i)=>i>=cursor && t.text===text &&
+      (!row.speaker || row.speaker===t.speaker || row.alias===t.speaker) && (!row.mode || row.mode===t.mode))
+    if(at<0)errors.push('锁定发言的说话人、声源、顺序或原句不符：'+[row.speaker,text].filter(Boolean).join(' '))
+    else cursor=at+1
   }
   return errors
 }

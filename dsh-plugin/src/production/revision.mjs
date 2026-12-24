@@ -1,7 +1,7 @@
 import {repairTargets} from '../crew/first-pass.mjs'
 import {gripConflicts} from '../crew/grip-continuity.mjs'
 import {digest,shotLists,autoDraftReadiness} from '../crew/workflow.mjs'
-import {ROLES} from '../crew/roles.mjs'
+import {ROLES,artCameraFields} from '../crew/roles.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {inputError} from './run-store.mjs'
 import {invalidateForRepair} from './dispatch.mjs'
@@ -11,11 +11,11 @@ import {invalidateForRepair} from './dispatch.mjs'
 const fields={
   '01':{scene_blocks:['scene_name','time_weather','beat_result','sfx_cue']},
   '03':{characters:['motivation','goal','inner_conflict','personality','psychology.desire','psychology.fear']},
-  '04':{shots:['action','reaction','narrative_purpose','goal','trigger','edit_cue','sfx','prop_handoff','shot_size_intent','camera']},
-  '05':{shot_camera_specs:['composition','focus_target','camera_height','camera_angle','depth_of_field','lighting.key_light','lighting.fill_light']},
+  '04':{shots:['action','audience_focus','info_change','sound_design','reaction','narrative_purpose','goal','trigger','edit_cue','sfx','prop_handoff','shot_size_intent','camera']},
+  '05':{shot_camera_specs:['composition','focus_target','camera_height','camera_angle','depth_of_field','lighting_contrast','light_quality','shadow_detail','lighting_change','color_temperature','lighting.key_light','lighting.fill_light']},
   '06':{shot_performances:['start_pose','end_pose','vocal_direction','listening_response']},
   '07':{character_visual_assets:['base_reference_sheet_spec.prompt_zh','base_reference_sheet_spec.prompt_en']},
-  '08':{scenes:['image_prompts.prompt','image_prompts.prompt_zh','image_prompts.prompt_en']},
+  '08':{scenes:['light_source','color_temperature','lighting_contrast','light_quality','shadow_detail','lighting_purpose','image_prompts.prompt','image_prompts.prompt_zh','image_prompts.prompt_en']},
   '09':{props:['visual_details','reference_sheet_spec.prompt_zh','reference_sheet_spec.prompt_en'],costumes:['description']},
   '10':{image_tasks:['prompt','negative_prompt']},
   '11':{shots:['action_sequence.起势','action_sequence.物理过程','action_sequence.变化','action_sequence.落点','action_sequence.start','action_sequence.process','action_sequence.change','action_sequence.end','camera_intent']},
@@ -129,7 +129,7 @@ export function forkRevision(s,req){
   next.priorPolish=next.polish
   Object.assign(next,{runId,status:'paused',createdAt:at,updatedAt:at,polish:{},issues:[],
     revision:{key:revisionKey(req),projectionId:s.revision?.projectionId || parentRunId,parentRunId,roleId:id,roleVersion,mode,field:field?.field,label:field?.label,shotId:field?.shotId ?? req.shotId,...(selected?{shotIds:[...selected]}:{}),
-      ...(id==='04' && field?.field==='sfx'?{priorDirectorHash:digest(row.data)}:{}),
+      ...(id==='04' && field?.field==='sfx'?{priorDirectorHash:digest(row.data),priorCameraHash:digest(artCameraFields(next.outputs['05']?.data))}:{}),
       previous:field?.value,instruction,invalidated,priorRequests:s.usage.requests,pending:true}})
   // Keep the old rows internally for dependency-aware batch reuse. They
   // cannot be downloaded as current results before their new review.

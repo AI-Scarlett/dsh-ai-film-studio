@@ -5,7 +5,7 @@ import {opticsErrors,photographyOmissions} from '../src/production/optics.mjs'
 import {parseSource} from '../src/production/source.mjs'
 
 const text=['【角色1：旅客】','蓝外衣。','【角色2：店主】','灰外衣。','【场景A：店门】','两扇木门。','镜头 01：问路','参考资产：[角色1]+[场景A]','景别与运镜：侧面中景。','人物对话：旅客：“有人吗？”','动作：旅客敲门。','镜头 02：回应','参考资产：[角色2]+[场景A]','景别与运镜：门缝近景。','人物对话：无对白','动作：门缝由窄变宽，店主探头。'].join('\n')
-const optics={camera_facing:'门缝',composition:'门框居中',focus_target:'门框',depth_of_field:'中等景深',lighting:'侧窗光',color_temperature:'5200K',focal_length:'50mm',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',shot_size:'近景',framing_must_include:['门框','手'],camera_motion:{primary:'固定'}}
+const optics={camera_facing:'门缝',composition:'门框居中',focus_target:'门框',depth_of_field:'中等景深',lighting:'侧窗光',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5200K',focal_length:'50mm',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',shot_size:'近景',framing_must_include:['门框','手'],camera_motion:{primary:'固定'}}
 const locks=['C001','C002'].map((id,i)=>({axis_id:'entrance',camera_side:'A',camera_anchor:'店外左门柱前方两米',camera_facing:'门缝',cut_type:i?'reframe':'reestablish',transition_reason:'以敲门声接门缝特写',match_in:i?'门闭合':'旅客站定',match_out:i?'门开一线':'门闭合',positions:[{character_id:id,screen_side:i?'right':'left',facing:i?'外侧':'内侧',gaze_target:'门缝'}],reference_ids:[id,'L001'],door:{id:'front',active_leaf:'right',hinge_side:'right',swing:'inward',actor_id:id,actor_side:i?'inside':'outside',view_side:'outside',motion:i?'pull':'hold',from:'closed',to:i?'ajar':'closed'},optics}))
 
 test('production does not certify an unplanned door; AI proposal, operator adoption and invalidation are separate',async()=>{

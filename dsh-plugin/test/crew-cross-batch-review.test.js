@@ -10,7 +10,7 @@ const selection={provider:'test',model:'pinned'}
 const pass={decision:'pass',patches:[],issues:[]}
 test('a recurring grip across a cutaway is corrected and rechecked in the director batch',async()=>{
  const cast=[{id:'C1',name:'邻居大娘'}]
- const row=(shot_id,prop_handoff)=>({shot_id,scene_id:'L1',prop_handoff,spatial_lock:{
+ const row=(shot_id,prop_handoff)=>({audience_focus:'人物目光',info_change:'交代视线落点',edit_cue:'视线停住后切',sound_design:'静默等待回应',shot_id,scene_id:'L1',prop_handoff,spatial_lock:{
    positions:[{character_id:'C1',screen_side:'left'}]}})
  const a=row('A','菜篮仍由大娘右手拎在近景下缘之外，左手保持空闲')
  const insert={shot_id:'B',scene_id:'L2',action:'其他人重心移到双脚，站稳。'}
@@ -90,7 +90,7 @@ test('upstream tickets leave the role intact; no draft written',async()=>{
 test('during generation a real match cut or location change must be fixed by the director before other roles run',async()=>{
  const previousDirector={shot_id:'K1',scene_id:'L1',spatial_lock:{axis_id:'A',camera_side:'A',match_out:'抬头'}}
  for(const moving of [true,false]){
-   const row={shot_id:'K2',scene_id:moving?'L2':'L1',spatial_lock:{axis_id:'A',camera_side:'A',cut_type:'match',match_in:'低头',transition_reason:'转入过道，重新交代走位'}}
+   const row={audience_focus:'人物目光',info_change:'交代视线落点',edit_cue:'视线停住后切',sound_design:'静默等待回应',shot_id:'K2',scene_id:moving?'L2':'L1',spatial_lock:{axis_id:'A',camera_side:'A',cut_type:'match',match_in:'低头',transition_reason:'转入过道，重新交代走位'}}
    const bridge={stageReview:true,completeJson:async req=>{
      const p=JSON.parse(req.prompt)
      if(!p.errors.length)return pass
@@ -104,7 +104,7 @@ test('during generation a real match cut or location change must be fixed by the
 })
 
 test('a vague side is repaired on the director anchor before photography starts',async()=>{
- const row={shot_id:'K2',scene_id:'L1',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'桌边，店主侧前方与肩膀平齐',camera_facing:'店主'}}
+ const row={audience_focus:'人物目光',info_change:'交代视线落点',edit_cue:'视线停住后切',sound_design:'静默等待回应',shot_id:'K2',scene_id:'L1',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'桌边，店主侧前方与肩膀平齐',camera_facing:'店主'}}
  const anchor='桌边A侧，店主右侧前方与肩膀平齐'
  const bridge={stageReview:true,completeJson:async req=>{
    const p=JSON.parse(req.prompt)
@@ -120,7 +120,7 @@ test('a vague side is repaired on the director anchor before photography starts'
 
 test('05 sees measured crop conflicts before delivery, including across a batch edge',async()=>{
  const prev={shot_id:'CLIP_007',camera_motion:{primary:'固定'},camera_angle:'向下约18°',camera_height:'距地面1.25米'}
- const row={shot_id:'CLIP_008',focal_length:'50mm',shot_size:'近景',composition:'手在画面左侧',focus_target:'手',depth_of_field:'浅景深',lighting:'侧窗光',color_temperature:'5200K',aperture:'f/4',framing_must_include:['手'],camera_motion:{primary:'固定'},camera_angle:'约17°俯角',camera_height:'距地面1.22米，保持前镜高度'}
+ const row={shot_id:'CLIP_008',focal_length:'50mm',shot_size:'近景',composition:'手在画面左侧',focus_target:'手',depth_of_field:'浅景深',lighting:'侧窗光',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5200K',aperture:'f/4',framing_must_include:['手'],camera_motion:{primary:'固定'},camera_angle:'约17°俯角',camera_height:'距地面1.22米，保持前镜高度'}
  const shot={shot_id:row.shot_id,spatial_lock:{camera_anchor:'门口，沿CLIP_007光轴'}}
  const bridge={stageReview:true,completeJson:async req=>{
    const p=JSON.parse(req.prompt)
@@ -146,7 +146,7 @@ test('the director must reconcile a visible speaker against the assigned source,
    return {decision:'repair',issues:p.errors,patches:[{basis:'source',path:['shots',0,'spatial_lock','positions',0,'screen_side'],value:'left'}]}
  }}
  const {draft,report}=await reviewCrewBatch({role:ROLES.find(r=>r.id==='04'),selection,bridge,autoDraft:true,batch:[original],
-   draft:{shots:[{shot_id:'K2',dialogue:'好。',spatial_lock:lock}]},vendor:'minimax-h3@api',checkShot:()=>[]})
+   draft:{shots:[{audience_focus:'人物目光',info_change:'交代视线落点',edit_cue:'视线停住后切',sound_design:'静默等待回应',shot_id:'K2',dialogue:'好。',spatial_lock:lock}]},vendor:'minimax-h3@api',checkShot:()=>[]})
  assert.equal(report.attempts,2)
  assert.equal(draft.shots[0].spatial_lock.positions[0].screen_side,'left')
  assert.equal(lock.positions[0].screen_side,'offscreen')

@@ -1,3 +1,5 @@
+import {craftErrors} from '../craft.mjs'
+import {firstCameras,missingScenes} from '../production/lighting.mjs'
 /**
  * Run one virtual-crew role against the current project snapshot.
  *
@@ -300,6 +302,7 @@ function draftShotIssues(id,rows,shot,registered) {
   const errors=[]
   const nonempty=v=>typeof v==='string'?v.trim().length>0:v && typeof v==='object'?Object.keys(v).length>0:Boolean(v)
   for(const row of rows){
+    errors.push(...craftErrors(id,row))
     for(const k of required[id] || [])if(!nonempty(row[k]))errors.push(`缺 ${k}`)
     if(id==='04' && (shot.staging || shot.spatial_task || row.spatial_lock?.camera_anchor!=null)){
       const director={spatial_lock:row.spatial_lock}
@@ -461,6 +464,8 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     return {...project,writer_source:{...src,events,dialogues:src.dialogues.filter(d=>ids.has(d.eventId))}}
   }
   const visualRun=autoDraft && role.id==='07'
+  const sceneCameras=role.id==='08'?firstCameras(outputs['04']?.data?.shots,outputs['05']?.data?.shot_camera_specs):undefined
+  const cameras=role.id==='10'?new Map((outputs['05']?.data?.shot_camera_specs||[]).map(c=>[shotId(c),c])):undefined
   let correction=''
   if ((formal || autoDraft) && shotLists[role.id] && !scoped.shots.length) throw new LlmBridgeError("须先完成镜头拆解","CONTEXT_BLOCKED",{missing:['shots'],responsible_agent:'00'})
   if (role.id !== "04" && shotLists[role.id] && outputs["04"]?.data?.shots?.length) {
@@ -552,7 +557,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       (links.length?'\n原文重复登记的画外承接，前镜保留整句，后镜也逐字保留对应尾句，同一次发声只可列为试读提案，不能认定原稿要求合并。不可截短前镜台词。只交当前批次。'+JSON.stringify(links):'')
     let carry=windows?'\n【道具分批】仅处理本批镜号，跨批只继承已核实末态。已交服装不再交，已交道具仅返回 prop_id 与本批变化的 state_timeline，不重写基础档案。新道具交完整档案。无变化用空数组。前批只读：'+propHandoff(mergedData):''
     if(autoDraft && prev && batch[0]?.scene_id && batch[0].scene_id===prev.scene_id && ['05','06','11'].includes(role.id)){
-      const fields={'05':['shot_size','camera_height','camera_angle','focal_length','aperture','focus_target','depth_of_field','camera_motion','color_temperature'],'06':['character_id','end_pose'],'11':['action_sequence']}[role.id]
+      const fields={'05':['shot_size','camera_height','camera_angle','focal_length','aperture','focus_target','depth_of_field','camera_motion','lighting_contrast','light_quality','shadow_detail','lighting_change','color_temperature'],'06':['character_id','end_pose'],'11':['action_sequence']}[role.id]
       const rows=(mergedData?.[rowKey] || []).filter(r=>shotId(r)===shotId(prev)).map(r=>Object.fromEntries(fields.map(k=>[k,k==='action_sequence'?r[k]?.落点:r[k]])))
       if(rows.length)carry=`\n【同场已交前镜末态，只读】${shotId(prev)} ${JSON.stringify(rows)}`
     }
@@ -655,7 +660,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
   if(partialScope && prior && !mergePrior)throw new LlmBridgeError('局部补跑无法与已有版本安全合并：请核对来源、依赖和版本后重排','SCOPED_SOURCE_MISMATCH',{responsible_agent:role.id,missing:inputIds})
   if(!batchInfo && !formal && prior && hasEntityScope(context_scope))throw new LlmBridgeError('非镜头类岗位不能以局部结果覆盖已有交付','SCOPED_SOURCE_MISMATCH')
   if(mergePrior && rowKey==='reviews' && prior.final_digest!==finalDigest && !canCompare)throw new LlmBridgeError('最终正文已变，不能沿用未重审镜头的旧复审结果','SCOPED_SOURCE_MISMATCH')
-  const batchIdentity = { ...(role.id==='05'?{photography:1}:{}),schema:autoDraft?(['10','11','12'].includes(role.id)?12:11):6,stageReview:bridge.stageReview===true,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
+  const batchIdentity = { ...(role.id==='05'?{photography:2}:{}),schema:autoDraft?(['10','11','12'].includes(role.id)?14:13):7,stageReview:bridge.stageReview===true,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
     ...(writerRun?{writerInput,limits:limits(project)}:{}),
     ...(propRun?{propContext:digest([scoped.reading_brief,scoped.beats,scoped.shots,scoped.assets,scoped.name,scoped.storyboard_meta]),limits:limits(project)}:{}),
     previous_version:prior?.version ?? 0,request,finalDigest,batches:batches.map(rows=>rows.map(shotId)),targets:digest(items),
@@ -954,7 +959,8 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       try {
         const reviewed=await reviewCrewBatch({bridge:reviewBridge,selection,signal,role,projectId,source:reviewSource,script:outputs['01']?.data,
           vendor:project.storyboard_settings?.vendor,
-          previousDirector,previousCamera,directorEdges:directorEdges(batch),
+          previousDirector,previousCamera,previousScene:previousCamera && scoped.shots.find(precedes)?.scene_id,
+          sceneCameras,cameras,finalTexts:role.id==='12'?new Map(batch.map(s=>[shotId(s),segments.get(shotId(s))?.compiled_prompt])):undefined,directorEdges:directorEdges(batch),
           cast:project.characters,gripHistory:role.id==='04' && batch.length?
             scoped.shots.slice(Math.max(0,shotOrder.get(ids[0])-8),shotOrder.get(ids[0])).map(s=>
               mergedData?.shots?.find(r=>shotId(r)===shotId(s)) || (mergePrior && prior.data.shots?.find(r=>shotId(r)===shotId(s)))):[],
@@ -1007,6 +1013,10 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     if(!batchInfo){
       rawBatches.push(receipt)
       try {
+        if(sceneCameras && !target && (autoDraft || formal) && !hasEntityScope(context_scope)){
+          const absent=missingScenes(part.data.scenes,sceneCameras)
+          if(absent.length)throw new LlmBridgeError('缺失或重复的场景灯光方案，按04的 scene_id 各交一份：'+absent.join('、'),'MISSING_VISUAL')
+        }
         const missing=visualRun?missingVisuals(project,part.data):[]
         if(missing.length)throw new LlmBridgeError('缺失或重复的登记角色：'+missing.join('、'),'MISSING_VISUAL')
         mergedData=sceneRepair&&!writerDraft?mergeSceneDraft(prior.data,part.data):part.data

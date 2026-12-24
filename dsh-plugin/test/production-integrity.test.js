@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {profileFixture} from './story-profiles.test.js'
@@ -60,7 +61,7 @@ test('first readable story uses just prose and a review and enforces the user co
   const bridge={current,stageReview:true,completeJson:async req=>{
     labels.push(req.label)
     assert.match(req.prompt,/保留父亲/)
-    return req.label.startsWith('智能复核')?pass:story
+    return req.label.startsWith('智能复核')?reviewPass(req):story
   }}
   const request={readableStory:true,seed:'末班车',requirement:'保留父亲',duration:'60秒'}
   const draft=await writeStorySynopsis(bridge,request)
@@ -220,7 +221,7 @@ test('confirmed story text survives archive-only work even if the model writes r
   const labels=[]
   const bridge={current,stageReview:true,completeJson:async req=>{
     labels.push(req.label)
-    if(req.label.startsWith('智能复核'))return pass
+    if(req.label.startsWith('智能复核'))return reviewPass(req)
     assert.equal(JSON.parse(req.prompt).body,body)
     return {body:'模型改写了结局。',character_bios:[{name:'林夏',tier:'B',choice:'赶车',behavior:'提箱登车',evidence:'她提起皮箱'}],asset_bible:bible}
   }}

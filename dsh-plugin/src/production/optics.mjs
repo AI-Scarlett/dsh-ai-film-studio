@@ -1,13 +1,15 @@
+import {lightKeys,lightErrors,lightSource as sourceOf,temperature as temperatureOf} from './lighting.mjs'
+import {lightBrief,directing,directionFields} from '../craft.mjs'
 import {movementOf,positiveMotionText} from '../storyboard/staging.mjs'
 // Camera geometry belongs to photography, not to the downstream prose writer.
 const value=x=>Array.isArray(x)?x.filter(Boolean).join('、'):typeof x==='string'||typeof x==='number'?String(x).trim():''
 const concrete=x=>typeof x==='string' && !!x.trim() && !/待确认|待核|同上|见备注|未知|待定|待补|未提供|^(?:相对地标的位置|朝向的具体目标|相对高度|具体对焦主体|景深和清晰范围|必须入画的接触点|色温或冷暖|拍摄角度|光源与方向|构图|无|不详|默认|自动|沿用|不变|略|N\/?A|null|undefined|tbd|[-—…]+)[。.]?$/iu.test(x.trim())
 const motionFields=['start_framing','speed','path','end_framing']
 export const movementBrief='静机明确固定机位，以构图和入画范围说明全程保持的画面，省略运动字段。移动镜头只选一个主运动，camera_motion 必填 start_framing 起幅、speed 速度节奏、path 何时因何可见变化沿何方向移动、end_framing 停在哪里及落幅构图。运动窗口服从本镜取用时间，主体动不等于摄影机动。'
-export const photographyBrief='分镜即完成摄影设计。逐镜写 shot_size、focal_length（全画幅等效mm，微距也写焦距）、aperture（f/数值）、camera_height、camera_angle、composition、framing_must_include、focus_target（对焦的具体主体）、depth_of_field（近远清晰范围）、lighting.key_light（光源和方向）、color_temperature（色温或明确冷暖）、camera_motion.primary。'+movementBrief
-export const boardOpticsFields=['camera_anchor','camera_facing','camera_height','framing_must_include','focal_length','aperture','focus_target','focus_point','depth_of_field','color_temperature','white_balance','light_source']
-export const boardOpticsBrief=photographyBrief.replace('camera_angle','angle').replace('lighting.key_light','lighting')+' camera_anchor 写相对实物的机位，camera_facing 写朝向。framing_must_include 写必入画主体。字段不得留作提示词阶段再定。'
-export const boardOpticsTemplate='"camera_anchor":"相对地标的位置","camera_facing":"朝向的具体目标","camera_height":"相对高度","focal_length":"等效焦距mm","aperture":"f/数值","focus_target":"具体对焦主体","depth_of_field":"景深和清晰范围","framing_must_include":"必须入画的接触点","color_temperature":"色温或冷暖"'
+export const photographyBrief=lightBrief+'分镜即完成摄影设计。逐镜写 shot_size、focal_length（全画幅等效mm，微距也写焦距）、aperture（f/数值）、camera_height、camera_angle、composition、framing_must_include、focus_target（对焦的具体主体）、depth_of_field（近远清晰范围）、lighting.key_light（光源和方向）、color_temperature（色温或明确冷暖）、camera_motion.primary。'+movementBrief
+export const boardOpticsFields=[...lightKeys,...directionFields,'camera_anchor','camera_facing','camera_height','framing_must_include','focal_length','aperture','focus_target','focus_point','depth_of_field','color_temperature','white_balance','light_source']
+export const boardOpticsBrief=directing+photographyBrief.replace('camera_angle','angle').replace('lighting.key_light','lighting')+' camera_anchor 写相对实物的机位，camera_facing 写朝向。framing_must_include 写必入画主体。字段不得留作提示词阶段再定。'
+export const boardOpticsTemplate='"camera_anchor":"相对地标的位置","camera_facing":"朝向的具体目标","camera_height":"相对高度","focal_length":"等效焦距mm","aperture":"f/数值","focus_target":"具体对焦主体","depth_of_field":"景深和清晰范围","framing_must_include":"必须入画的接触点","color_temperature":"色温或冷暖","lighting_contrast":"明暗反差等级","light_quality":"软硬光质","shadow_detail":"阴影与辅光","audience_focus":"","info_change":"","edit_cue":"","sound_design":""'
 export function boardOptics(row){
   return Object.fromEntries(boardOpticsFields.filter(k=>row?.[k]!=null && row[k]!=='').map(k=>[k,row[k]]))
 }
@@ -25,8 +27,7 @@ export function shotOptics(shot={}){
   return {...row,camera_angle:row.camera_angle || row.angle,shot_size:row.shot_size || row.shot_size_intent,
     camera_anchor:lock.camera_anchor || row.camera_anchor,camera_facing:lock.camera_facing || row.camera_facing}
 }
-const sourceOf=o=>o.light_source || o.lighting?.key_light || (typeof o.lighting==='string'?o.lighting:'')
-const temperatureOf=o=>o.color_temperature || o.white_balance || o.lighting?.color_temperature
+
 export function motionParts(m={},en=false){
   const labels=en?['Start on ','','','End on ']:['起幅','','','落幅']
   const parts=motionFields.map((key,i)=>{
@@ -50,7 +51,7 @@ export function photographyOmissions(prompt,o={}, {lang='zh',resolve=value}={}){
   const motion=o.camera_motion || {}
   const fields=[o.focal_length,o.aperture,o.camera_height,o.camera_angle,o.shot_size,o.focus_target || o.focus_point,o.depth_of_field,
     motion.primary,...motionFields.map(k=>concrete(motion[k])?motion[k]:null),o.framing_must_include,o.camera_anchor,o.camera_facing,temperatureOf(o),o.light_source,o.composition]
-  fields.push(sourceOf(o),o.lighting?.fill_light)
+  fields.push(sourceOf(o),o.lighting?.fill_light,o.lighting_contrast,o.light_quality,o.shadow_detail)
   const missing=[]
   for(const field of fields.flat()){
     const term=resolve(field)?.trim().replace(/[。；，]+$/u,'')
@@ -102,6 +103,7 @@ export function opticsErrors(row={},{checkAnchor=true,shotSize}={}) {
   requireField('depth_of_field','景深与清晰范围')
   requireField('lighting.key_light','光源及方向',sourceOf(row))
   requireField('color_temperature','色温或冷暖',temperatureOf(row))
+  errors.push(...lightErrors(row))
   const frame=row.framing_must_include
   if(Array.isArray(frame)?!frame.length || !frame.every(concrete):!concrete(frame))errors.push('缺少入画范围 framing_must_include')
   if(!concrete(row.camera_motion?.primary))errors.push('缺少主运镜 camera_motion.primary')
@@ -126,6 +128,7 @@ export function opticsSlate(row,lock) {
   return [['景别',row?.shot_size],['焦段',row?.focal_length],['光圈',row?.aperture],
     ['机位',[lock?.camera_anchor,lock?.camera_facing,row?.camera_height,row?.camera_angle]],['构图',row?.composition],['入画',row?.framing_must_include],
     ['对焦',row?.focus_target || row?.focus_point],['景深',row?.depth_of_field],['光源',[sourceOf(row||{}),row?.lighting?.fill_light]],['色温',temperatureOf(row||{})],
+    ['反差',row?.lighting_contrast],['光质',row?.light_quality],['阴影与辅光',row?.shadow_detail],
     ['运镜',[...motionParts(row?.camera_motion),row?.camera_motion?.secondary]]].map(([k,v])=>`${k}：${value(v)||'待摄影确认'}`).join('\n')
 }
 
@@ -144,6 +147,7 @@ export function cameraInstructions(o={},lock={},lang='zh') {
   add(en?'Composition':'构图',o.composition)
   add(en?'Light source':'光源',sourceOf(o))
   add(en?'Color temperature':'色温',temperatureOf(o))
+  add(en?'Contrast':'反差',o.lighting_contrast);add(en?'Light quality':'光质',o.light_quality);add(en?'Shadows':'阴影与辅光',o.shadow_detail)
   add(en?'Keep in frame':'入画',o.framing_must_include);add(en?'Camera movement':'运镜',motionParts(o.camera_motion,en).join(en?', ':'，'))
   return parts.join(en?'; ':'；')
 }
@@ -165,6 +169,7 @@ export function cameraProse(o={},lang='zh'){
   add('机位在',o.camera_anchor);add('朝向',o.camera_facing);add('机高',o.camera_height);add('',o.camera_angle)
   add('对焦',o.focus_target || o.focus_point);add('',o.depth_of_field)
   add('光源为',o.light_source);add('色温',temperatureOf(o))
+  add('',o.lighting_contrast);add('',o.light_quality);add('',o.shadow_detail)
   const frame=Array.isArray(o.framing_must_include)?o.framing_must_include.filter(s=>!value(o.composition).includes(s)):o.framing_must_include
   add('画内保留',frame)
   for(const part of motionParts(o.camera_motion))add('',part)

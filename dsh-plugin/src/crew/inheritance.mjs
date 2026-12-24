@@ -5,9 +5,9 @@ import { spatialFindings } from './spatial.mjs'
 import { isDeepStrictEqual as equal } from "node:util"
 const describe = value => typeof value === "object" ? JSON.stringify(value) : value
 const clean = id => String(id || "").replace(/^@/,"")
-const directorFields = ["event_id","event_ids","scene_id","beat_id","scene_block_id","narrative_purpose","blocking_summary","duration_sec","character_ids",
+const directorFields = ["event_id","event_ids","scene_id","beat_id","scene_block_id","audience_focus","sound_design","info_change","edit_cue","narrative_purpose","blocking_summary","duration_sec","character_ids",
   "prop_ids","subjects","action","actions","action_phases","handoff","start_state","end_state","dialogue","audio_mood","editing_transition","spatial_lock"]
-const cameraFields = ["camera_anchor","camera_facing","composition","focal_length","aperture","camera_height","camera_angle","framing_must_include","focus_target","focus_point","depth_of_field","color_temperature","white_balance","light_source","lighting","camera_motion"]
+const cameraFields = ["camera_anchor","camera_facing","composition","focal_length","aperture","camera_height","camera_angle","framing_must_include","focus_target","focus_point","depth_of_field","lighting_contrast","light_quality","shadow_detail","lighting_change","color_temperature","white_balance","light_source","lighting","camera_motion"]
 export function inheritProject(project, records = {}, source = project) {
   const ready = currentRoles(source,records)
   const issues = []

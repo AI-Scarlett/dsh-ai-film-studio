@@ -1,3 +1,6 @@
+import {craftErrors,acting,directing} from '../craft.mjs'
+import {opticsErrors,shotOptics,photographyBrief,motionDraft} from '../production/optics.mjs'
+import {lightContinuity} from '../production/lighting.mjs'
 import { buildSystemPrompt } from "./system-prompt.mjs"
 import { buildStageContext } from "../context-manager.mjs"
 import { auditProductionArtifact } from "../production-constraints.mjs"
@@ -6,14 +9,14 @@ import { reviewStage } from '../stage-review.mjs'
 import { crewPatchAllowed } from './semantic-review.mjs'
 
 const STAGE_SYSTEMS = {
-  director: "你是总导演。为每镜定义戏剧目的、观众焦点、视觉优先级、动作起势/过程/落点、起止状态和剪辑理由。不更改剧本事实。输出 JSON。",
-  camera: "你是摄影指导。只把导演分镜转换为可执行摄影方案：机位位置高度距离朝向、前中后景构图、焦段倾向、景深、光源色温阴影和最终画面效果。维护轴线，不改动作与剧情。输出 JSON。",
-  performance: "你是表演指导。把情绪转换为可观察的表情、视线、头肩颈手重心与动作速度/幅度；每镜给出时间轴和起止姿态，短镜只安排一个主要表演变化。输出 JSON。",
+  director: directing+"你是总导演。为每镜定义戏剧目的、观众焦点、视觉优先级、动作起势/过程/落点、起止状态和剪辑理由。不更改剧本事实。输出 JSON。",
+  camera: photographyBrief+"机位写 camera_anchor 相对地标和 camera_facing 朝向。继承导演的景别与空间锁。维护轴线，不改动作与剧情。输出 JSON。",
+  performance: acting+"你是表演指导。把情绪转换为可观察的表情、视线、头肩颈手重心与动作速度/幅度；每镜给出时间轴和起止姿态，短镜只安排一个主要表演变化。输出 JSON。",
 }
 
 const OUTPUT_SCHEMAS = {
-  director: { shots: [{ shot_id: "", purpose: "", audience_focus: "", visual_priority: "", action_sequence: { start: "", process: "", change: "", end: "" }, start_state: {}, end_state: {}, edit_reason: "" }] },
-  camera: { shots: [{ shot_id: "", camera_position: "", height: "", distance: "", direction: "", composition: { foreground: "", midground: "", background: "", guide: "" }, focal_length_tendency: "", depth_of_field: "", light: { source: "", direction: "", color_temperature: "", shadow: "" }, visual_effect: "" }] },
+  director: { shots: [{ shot_id: "", purpose: "", audience_focus: "", info_change:"", sound_design:"", edit_cue:"", shot_size_intent:"", visual_priority: "", action_sequence: { start: "", process: "", change: "", end: "" }, start_state: {}, end_state: {}, edit_reason: "" }] },
+  camera: { shots: [{ shot_id: "", camera_anchor:"",camera_facing:"",camera_height:"",camera_angle:"",shot_size:"",composition:"",framing_must_include:[],focal_length:"",aperture:"",focus_target:"",depth_of_field:"",lighting:{key_light:"",fill_light:""},color_temperature:"",lighting_contrast:"",light_quality:"",shadow_detail:"",lighting_change:"",camera_motion:{primary:"",start_framing:"",speed:"",path:"",end_framing:""}, visual_effect: "" }] },
   performance: { shots: [{ shot_id: "", emotion_from: "", emotion_to: "", expression: "", gaze: "", body: { head: "", shoulders: "", hands: "", center_of_gravity: "" }, speed: "", amplitude: "", timeline: [{ at: "", action: "" }], start_pose: "", end_pose: "" }] },
 }
 
@@ -64,16 +67,25 @@ export async function runProductionStage({ bridge, stage, project, selection, si
     signal,
     label: `制作流水线 · ${stage}`,
   })
-  const {draft:output, report} = await reviewStage({bridge,selection,signal,stage,source:request.context,draft,
+  const {draft:output, report} = await reviewStage({bridge,selection,signal,stage,source:request.context,draft:stage==='camera'?{...draft,shots:motionDraft(draft?.shots)}:draft,
     project_id:project.project_id,instructions:`${STAGE_SYSTEMS[stage]} 复核交付：${JSON.stringify(OUTPUT_SCHEMAS[stage])}`,
     allowPatch:(path,_draft,value)=>path[0]==='shots' && path.length>=3 && crewPatchAllowed(path,value),
     validate:data=>{
       if (!Array.isArray(data?.shots) || !data.shots.length) return ['缺少 shots']
       const ids = new Set(data.shots.map(s=>s?.shot_id))
       if (ids.size!==data.shots.length || [...ids].some(id=>typeof id!=='string' || !id.trim())) return ['镜号缺失或重复']
-      if (stage==='director') return []
+      if (stage==='director') return data.shots.flatMap(row=>craftErrors('04',row).map(msg=>row.shot_id+' '+msg))
       const errors=contextProject.shots.filter(s=>!ids.has(s.shot_id)).map(s=>`漏镜 ${s.shot_id}`)
       if (contextProject.shots.length!==ids.size) errors.push('镜头数量与导演交付不符')
+      if(stage==='camera'){
+        const directors=new Map(contextProject.shots.map(s=>[s.shot_id,s]))
+        for(const row of data.shots){
+          const s=directors.get(row.shot_id)
+          const camera=shotOptics({...row,spatial_lock:s?.spatial_lock||row.spatial_lock})
+          for(const msg of opticsErrors(camera,{shotSize:s?.shot_size_intent}))errors.push(row.shot_id+' '+msg)
+        }
+        for(const f of lightContinuity(contextProject.shots,data.shots))errors.push(f.id+' '+f.message)
+      }
       return errors
     }})
   const review = audit

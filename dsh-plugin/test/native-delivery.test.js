@@ -4,6 +4,17 @@ import {checkpointSummary,draftArtifacts} from '../src/production/draft-delivery
 import {parseSource} from '../src/production/source.mjs'
 import {planProduction} from '../src/production/plan.mjs'
 import {draftZip} from '../client-src/draft-zip.mjs'
+test('the draft archive includes the readable review as a separate document',async()=>{
+ const report='# 创作审核记录\n本场作用是让父子第一次主动和解。'
+ const blob=draftZip({runId:'checked',artifacts:[{id:'craft-md',data:report}]})
+ const payload=new Uint8Array(await blob.arrayBuffer())
+ const header=new DataView(payload.buffer)
+ const start=30+header.getUint16(26,true)+header.getUint16(28,true)+header.getUint32(18,true)
+ assert.equal(header.getUint32(start,true),0x04034b50)
+ const name=start+30,body=name+header.getUint16(start+26,true)
+ assert.equal(new TextDecoder().decode(payload.subarray(name,body)),'创作审核记录.md')
+ assert.equal(new TextDecoder().decode(payload.subarray(body,body+header.getUint32(start+18,true))),report)
+})
 test('a stopped writer exposes a readable checkpoint without silently promoting it',async()=>{
  const state={runId:'demo',preflight:{writerFacts:{beats:[{},{}]}},checkpoints:{'01':{draft:{scene_blocks:[{scene_block_id:'S001',action_and_dialogue:[{type:'dialogue',speaker:'甲',line:'停车！'}]}]}}}}
  assert.deepEqual(checkpointSummary(state),[{role_id:'01',completed:1,total:2}]);const artifacts=draftArtifacts(state)
@@ -44,7 +55,7 @@ test('readable storyboard pairs the reviewed camera design by shot and director 
  const output=data=>({generation_status:'completed',version:3,stage_reviewed:true,data})
  const camera=(shot_id,focal_length)=>({shot_id,focal_length,aperture:'f/4',camera_height:'1米',camera_angle:'平视',
    focus_target:'杯子',depth_of_field:'杯子清晰，后景虚化',composition:'杯子居中',framing_must_include:['杯沿'],
-   lighting:{key_light:'窗外侧光'},color_temperature:'5200K',camera_motion:{primary:'固定机位'}})
+   lighting:{key_light:'窗外侧光'},lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5200K',camera_motion:{primary:'固定机位'}})
  const state={runId:'pair',preflight:{shots},progress:['04','05'].map(id=>({id,status:'draft'})),outputs:{
    '04':output({shots:shots.map(c=>({shot_id:c.id,duration_sec:4,action:'杯子落下',shot_size_intent:'近景',
      spatial_lock:{camera_anchor:'桌沿左端',camera_facing:'杯口'}}))}),

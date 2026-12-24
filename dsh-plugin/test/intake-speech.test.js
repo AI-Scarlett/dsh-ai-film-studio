@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
@@ -126,7 +127,7 @@ test('限定改编错序由模型复核修正，最终审查依据绑定展开�
    }
    assert.deepEqual(data.errors,[])
    assert.ok(data.source.rendered.includes('小平跑到桥边。小平：「再见。」'))
-   return {decision:'pass',issues:[],patches:[],alignment:[{id:'core',quote:'小平举起红手帕',why:'送别'},{id:'B1',quote:'小平跑到桥边',why:'追到桥边'},{id:'B2',quote:'挥手告别',why:'告别'}]}
+   return {...reviewPass(r),alignment:[{id:'core',quote:'小平举起红手帕',why:'送别'},{id:'B1',quote:'小平跑到桥边',why:'追到桥边'},{id:'B2',quote:'挥手告别',why:'告别'}]}
  }}
  const adaptation={items:[{id:'core'},{id:'B1'},{id:'B2'}]}
  const story=await writeReadableStory(bridge,{mode:'use',seed:'小平在桥边告别。',duration:'30秒',locked_dialogues:good,exactTurns:true},selection,{production:true,adaptation,targetSec:30,repairLimit:2})

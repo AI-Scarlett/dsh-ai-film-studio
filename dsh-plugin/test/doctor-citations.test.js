@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {doctorProjection,resolveCitations} from '../src/crew/doctor-citations.mjs'
@@ -8,7 +9,7 @@ const script={scene_blocks:[{scene_block_id:'第10场',action_and_dialogue:[{con
 const issue={severity:'B',location:'第10场、第11场',original_content:'第10场：“抢通后的半幅路面”；第11场：「车队沿着恢复半幅通行的山路前行。」\n第11场：『字幕：12月14日13时，道路全幅恢复通行。』',evidence:'道路状态不一致',suggestion:'核对日期'}
 test('doctor receives verified excerpts, not wrappers; original is retained and dispatch checks it again',async()=>{
  let calls=0
- const bridge={stageReview:true,completeJson:async req=>{calls++;const i=JSON.parse(req.prompt).draft.issues[0];assert.equal(i.original_content,undefined);assert.equal(i.citations.length,3);return {decision:'pass',issues:[],patches:[]}}}
+ const bridge={stageReview:true,completeJson:async req=>{calls++;const i=JSON.parse(req.prompt).draft.issues[0];assert.equal(i.original_content,undefined);assert.equal(i.citations.length,3);return reviewPass(req)}}
  const out=await reviewCrewBatch({bridge,selection:{provider:'m',model:'test'},role:ROLES.find(r=>r.id==='02'),draft:{issues:[issue]},script,autoDraft:true})
  assert.equal(calls,1);const row=out.draft.issues[0];assert.equal(row.original_content_raw,issue.original_content);assert.equal(row.original_content.split('\n').length,3);assert.equal(groundedFixes(out.draft,script).length,1)
  row.original_content='虚构内容';assert.equal(groundedFixes(out.draft,script).length,0)
@@ -35,7 +36,7 @@ test('doctor self-correction is local to one verified finding and must be indepe
   if(calls.length===2){assert.equal(data.issue_id,'I003');assert.equal(data.citations.length,2);return edit}
   assert.deepEqual(data.draft.issues[0].citations,calls[0].draft.issues[0].citations)
   assert.equal(data.draft.issues[0].problem,edit.problem)
-  return {decision:'pass',patches:[],issues:[]}
+  return reviewPass(req)
  }}
  const r=await reviewCrewBatch({bridge,selection:{provider:'m',model:'test'},role:ROLES.find(r=>r.id==='02'),draft,script,autoDraft:true})
  assert.equal(r.report.rewritten_finding,'I003')

@@ -68,7 +68,7 @@
       methodGuide:['可按问题查找方法和反例，例如“发声窗口”“交接”“轴线”。搜索只在本地进行，不会启动任务。','Search locally by problem, method, or source. Search does not start a job.'],
       methodNoResults:['没有匹配的方法，试试其他关键词。','No matches. Try another keyword.'],methodCheck:['怎样验证','How to check'],
       autoMethodHint:['次数按模型请求统计。待核问题可在本地匹配，不计入请求。引用次数不代表采纳或验证通过。','Counts reflect model requests. Local matches for open issues are excluded. Counts do not imply adoption or verification.'],
-      autoBoard:['下载分镜草稿','Download storyboard draft'],autoImages:['下载逐镜图像提示词','Download image prompts'],autoPreview:['下载预览与缺项记录','Download preview and gaps'],
+      autoCraft:['下载创作审核记录','Download creative review'],autoBoard:['下载分镜草稿','Download storyboard draft'],autoImages:['下载逐镜图像提示词','Download image prompts'],autoPreview:['下载预览与缺项记录','Download preview and gaps'],
       reviseShot:['本镜全部字段','Entire shot'],
       'autoPhase.generation':['生成','Generation'],'autoPhase.review':['审核','Review'],autoScript:['下载剧本草稿（Markdown）','Download screenplay draft (Markdown)'],autoZip:['下载全部草稿与记录（ZIP）','Download all drafts and records (ZIP)'],
       automatic:['全自动草稿（默认）','Automatic draft (default)'],checkpoints:['关键节点暂停','Pause at checkpoints'],formal:['正式逐岗审批','Formal role review'],

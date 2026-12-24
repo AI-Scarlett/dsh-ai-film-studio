@@ -74,7 +74,7 @@ export function crewSnapshot(state,persist){
     deliveryEvents:(id,run)=>state.trace.filter(e=>e.role_id===id && e.run_id===run),
     // Older interrupted runs lack per-batch reuse hashes. A binding-only
     // migration can still prove the exact input and raw response from the log.
-    directorEvents:()=>state.engine==='production-auto/8' && state.preflight?.continuityBindings?.length?
+    directorEvents:()=>['production-auto/8','production-auto/9'].includes(state.engine) && state.preflight?.continuityBindings?.length?
       state.trace.filter(e=>e.role_id==='04' && e.mode==='draft' && e.status==='returned'):[],
     saveCheckpoint(_pid,id,f,value){state.checkpoints[id]=structuredClone({...value,fingerprint:f});persist()},
     clearCheckpoint(_pid,id,f){if(state.crewPrefixes)delete state.crewPrefixes[id];if(id==='04')delete state.directorPrefix;if(state.checkpoints[id]?.fingerprint===f){delete state.checkpoints[id];persist()}},

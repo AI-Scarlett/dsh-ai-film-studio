@@ -1,3 +1,4 @@
+import {checkBrief,checkLiteraryEvidence} from './literary-review.mjs'
 import {parseJsonLoose} from './llm.mjs'
 import {contentHash} from './production-spec.mjs'
 import {checkTickets,ticketRules,ticketTargets} from './review-policy.mjs'
@@ -81,10 +82,10 @@ function structuralShots(draft,patches,scope){
   }
   if(structural)return [...ids]
 }
-export async function reviewStage({bridge,selection,signal,stage,source,draft,validate=()=>[],instructions='',allowPatch,role_id,project_id,verifyLastRepair=false,ticketScope,onTicketError,redesignScope,localOnly=false,rewriteFinding,resetStaleFields,storyEvents=false,repairLimit,verifyPass,resolveEvent,allowDialogueRewrite=false}){
+export async function reviewStage({bridge,selection,signal,stage,source,draft,validate=()=>[],instructions='',allowPatch,role_id,project_id,verifyLastRepair=false,ticketScope,onTicketError,redesignScope,localOnly=false,rewriteFinding,resetStaleFields,storyEvents=false,repairLimit,verifyPass,reviewTargets,resolveEvent,allowDialogueRewrite=false}){
   signal?.throwIfAborted()
   storyEvents=stage==='story_preview' && storyEvents
-  const reviewer=system(allowDialogueRewrite && verifyPass)
+  const reviewer=system(allowDialogueRewrite && (verifyPass || reviewTargets))
   let current=structuredClone(draft), errors=validate(current)
   const report={stage,checked:false,attempts:0,changes:[],status:'unchecked',tickets:[],input_chars:0,output_chars:0}
   if(!verifyPass && !errors.length && bridge?.stageReview!==true)return {draft,report}
@@ -149,11 +150,13 @@ export async function reviewStage({bridge,selection,signal,stage,source,draft,va
     remainingIssues=[]
     report.attempts=n
     const evidence=compact?null:typeof source==='function'?source(current,{attempt:n,changes:report.changes,errors}):source
-    const prompt=JSON.stringify({stage,...(compact?{}:{source:evidence,draft:current}),errors:messages(errors),feedback,
+    const units=reviewTargets && !errors.length?reviewTargets(current):[]
+    const needsEvidence=units.length>0 && (!compact || !report.checks)
+    const prompt=JSON.stringify({stage,...(needsEvidence?{review_targets:units.map(t=>[t.id,t.label,t.source.slice(0,16)])}:{}),...(compact?{}:{source:evidence,draft:current}),errors:messages(errors),feedback,
       ...(pending?{correction:pending,scope:ticketScope && {ids:ticketScope.ids,owners:ticketScope.owners},identity:'逐项原序回传 issue_ids，问题原文、范围、严重性由程序保留。候选每组仅选一个。',rule:fullRepair?'本岗修复原问题，须提交定向补丁':'只纠正工单，保留原问题及顺序和 targets 中已知镜号。不得清空原有镜号扩大范围。不得改成通过或降低严重性。本岗问题返回 repair 和空 patches 以申请完整资料。'}:{}),
       ...(n>1 && verifyLastRepair?{round,remaining:Math.max(0,limit-round)}:{})},scrub)
     if(prompt.length>320000)block('资料过长，请分批审校','STAGE_REVIEW_SIZE')
-    const req={repair:n>1,system:reviewer+(storyEvents?'故事摘录数量改变时唯一例外是可用一条 path:["events"] 整体替换为字符串数组，不能写越界下标。':'')+'\n阶段要求：'+instructions+'\n'+(verifyPass?'通过必须提供逐项原作核对依据，仅有估时风险时按阶段要求核查正文。':ticketRules),prompt,selection:route,signal,role_id,project_id,temperature:0,maxTokens:6000,retryOnBadJson:false,label:`智能复核 · ${stage} · ${n}`}
+    const req={repair:n>1,system:reviewer+(needsEvidence?checkBrief:"")+(storyEvents?'故事摘录数量改变时唯一例外是可用一条 path:["events"] 整体替换为字符串数组，不能写越界下标。':'')+'\n阶段要求：'+instructions+'\n'+(verifyPass?'通过必须提供逐项原作核对依据，仅有估时风险时按阶段要求核查正文。':ticketRules),prompt,selection:route,signal,role_id,project_id,temperature:0,maxTokens:Math.min(24000,Math.max(6000,units.length*64+1800)),retryOnBadJson:false,label:`智能复核 · ${stage} · ${n}`}
     report.input_chars+=req.system.length+prompt.length
     let answer
     try{
@@ -181,6 +184,11 @@ export async function reviewStage({bridge,selection,signal,stage,source,draft,va
     }
     if(verifyPass && (decision==='warn'||decision==='route')){
       feedback=['本阶段须核对原故事，发现偏离请直接 repair，不能用警告或转交代替复核'];continue
+    }
+    if(needsEvidence && (decision==='warn' || decision==='pass')){
+      const rows=checkLiteraryEvidence(units,answer.checks)
+      if(typeof rows==='string'){feedback=[rows];continue}
+      report.checks=rows
     }
     if(decision==='route'||decision==='warn'){
       const {tickets,error,redesign:local}=checkTickets(answer,{role_id,scope:ticketScope,localIds:!pending && redesignScope?.ids})
@@ -328,6 +336,7 @@ export async function reviewStage({bridge,selection,signal,stage,source,draft,va
       (path.length===1?next.events.some((v,i)=>v!==current.events[i]):next.events[path[1]]!==current.events[path[1]])):patches
     report.changes.push({round:n,fields:applied.map(({path,basis})=>({path,basis}))})
     pending=undefined;fullRepair=false
+    delete report.checks
     current=next;errors=remaining
   }
   if(remainingIssues.length){

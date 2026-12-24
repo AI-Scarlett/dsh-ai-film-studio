@@ -33,7 +33,7 @@ test('layout cannot mask absent underlying character master; unknown slot stays 
 test('review accepts exact fingerprint in quote, never paraphrase or conflicting evidence',()=>{
   const input=fixture(),clip=previewCrewArchive(input).clips[0]
   assert.ok(clip.prompt)
-  const check=patch=>previewCrewArchive({...input,records:[...input.records,role('12',{reviews:[{shot_id:id,verdict:'APPROVED',context_compared:[id],prompt_quote:clip.fingerprint,...patch}]})]}).issues.some(i=>i.code==='review_evidence')
+  const check=patch=>previewCrewArchive({...input,records:[...input.records,role('12',{reviews:[{shot_id:id,verdict:'APPROVED',visual_check:'画面读出人物抬头',audio_check:'静默留下反应时间',combined_check:'停顿后抬头交代反应',context_compared:[id],prompt_quote:clip.fingerprint,...patch}]})]}).issues.some(i=>i.code==='review_evidence')
   assert.equal(check({}),false);assert.equal(check({prompt_quote:'并未出现在原文的转述'}),true)
   assert.equal(check({prompt_fingerprint:'bad'}),true);assert.equal(check({prompt_fingerprint:clip.fingerprint,final_prompt:'stale'}),true)
 })

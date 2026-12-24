@@ -21,18 +21,20 @@ function dialogueLines(script) {
 
 /**
  * @param {string} script
- * @param {{ anachronismBlacklist?: string[], forbiddenSlang?: string[] }} [locks]
+ * @param {{ anachronismBlacklist?: string[], forbiddenSlang?: string[], lockedDialogueLines?: number[] }} [locks]
  */
 export function precheckScript(script, locks = {}) {
-  const failures = []
+  const failures = [], warnings = []
   const text = String(script ?? "")
   for (const item of dialogueLines(text)) {
     const words = hanCount(item.text)
+    // Locked source lines go to a performance/timing review, never to automatic shortening.
+    const notices = locks.lockedDialogueLines?.includes(item.line) ? warnings : failures
     if (words > 18) {
-      failures.push({ rule: "DIALOGUE_TOO_LONG", line: item.line, detail: `${words} 字：${item.text}` })
+      notices.push({ rule: "DIALOGUE_TOO_LONG", line: item.line, detail: `${words} 字：${item.text}` })
     }
     if (LITERARY.test(item.text)) {
-      failures.push({ rule: "LITERARY_DICTION", line: item.line, detail: item.text })
+      notices.push({ rule: "LITERARY_DICTION", line: item.line, detail: item.text })
     }
   }
   for (const word of locks.forbiddenSlang ?? []) {
@@ -41,5 +43,5 @@ export function precheckScript(script, locks = {}) {
   for (const word of locks.anachronismBlacklist ?? []) {
     if (word && text.includes(word)) failures.push({ rule: "ANACHRONISM", detail: word })
   }
-  return { ok: failures.length === 0, failures }
+  return { ok: failures.length === 0, failures, warnings }
 }

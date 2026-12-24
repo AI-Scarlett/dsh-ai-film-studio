@@ -35,6 +35,8 @@ metadata:
   - `project_setup.budget_lock`：单集 A 级人物 ≤3、核心场景 ≤2；多集 A 级人物 ≤5、核心场景 ≤4；核心道具 1–2 件
   - `era_env_lock`：`exact_era`、`region_and_climate`、`social_class_env`、`visual_tone`、`era_tech_rules`（含 `allowed_tech_and_props` 与 `anachronism_blacklist`）、`era_dialogue_rules`（含 `forbidden_modern_slang`）
   - `world_and_assets`：A 级人物含 `visual_anchor` 与 `voice_profile`；核心道具含 `physical_material` 与 `visual_state`
+  - `character_bios` 与正文同步创作，按名字对应故事人物。每人保留本版原句或动作作为 evidence。结合有依据的成长与职业环境写外形、习惯、内在矛盾和关系，不把未知背景补成事实。
+  - 换人检验要遮住名字，试换一句话或一个动作，说明哪处失真。主角写认知、触发、冲突、选择、代价及后果，允许坚持不变而观众改观。重要配角有独立取舍，二配留独有的反应或声线。逐节拍查删去会损失什么。小传与审查记录不计入正文时长。
   - `five_act_narrative`：五幕正文与 `word_count`
 - **模式 B**：只输出一个 `StoryStructureOutput` JSON，含 `beat_sheet` 与 `episode_outlines`。
 

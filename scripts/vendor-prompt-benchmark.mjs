@@ -69,6 +69,8 @@ function demo(profile, mode, index) {
     camera_anchor: (zh ? ['窗框左侧','幕布前沿','长椅左端'] : ['left of the window','at the curtain edge','left end of the bench'])[index],
     camera_facing: name, focus_target: zh ? name+'的眼睛' : name+"'s eyes", framing_must_include: [object],
     depth_of_field: zh ? '面部与道具清晰，背景稍虚' : 'Face and prop sharp, soft background',
+    audience_focus: name,info_change:zh?'揭示手中道具':'reveal the object',edit_cue:zh?'握稳后切':'cut after the grip',sound_design:zh?'动作声与手同步':'synchronised with the grip',
+    lighting_contrast: zh?'中反差':'medium contrast', light_quality:zh?'柔光':'soft light', shadow_detail:zh?'暗侧保留细节':'shadow detail preserved',
     color_temperature: ['6200K','3200K','4000K'][index],
     camera_motion: { primary: 'static', relation: 'simultaneous' }, composition: zh ? '正面构图，面部与持物的手都在画内' : 'Face and working hand both in frame',
     subjects: [{ id: 'C1', asset_id: 'C1', count: 1, name, posture: 'standing', support, contact_points: contacts }],
@@ -92,7 +94,7 @@ export function inspectText({ profile, mode, shot, anchors, segment, markdown })
   if (!markdown.includes('```text\n' + body + '\n```') || !markdown.includes(profile.id)) errors.push('交付文件缺同一正文或模型标识')
   if (segment.vendor_id !== profile.id || segment.mode !== mode || segment.duration_sec !== shot.duration_sec) errors.push('模型、模态或时长改变')
   for (const word of anchors) if (!body.includes(word)) errors.push(`遗漏动作事实：${word}`)
-  for (const key of ['shot_size','angle','focal_length','aperture','camera_anchor','camera_height','focus_target','depth_of_field','color_temperature','composition','lighting']) {
+  for (const key of ['shot_size','angle','focal_length','aperture','camera_anchor','camera_height','focus_target','depth_of_field','color_temperature','lighting_contrast','light_quality','shadow_detail','composition','lighting']) {
     if (!body.includes(shot[key])) errors.push('遗漏分镜摄影设计 ' + key)
   }
   for(const choice of [shot.focal_length,shot.aperture,shot.focus_target,shot.depth_of_field,shot.camera]){

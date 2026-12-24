@@ -2935,7 +2935,7 @@ window.__ModuleLoader__.load({
       const bible=list(job?.artifacts).find(a=>a.id==='story-bible')?.data
       const storyResult=job?.summary?.story
       const documentFor=id=>list(job?.artifacts).find(a=>a?.id===id && typeof a.data==='string' && a.data.trim())
-      const screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md')
+      const screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md'),craft=documentFor('craft-md')
       const isPreview=job?.summary?.copyable_clips!=null && (!job.summary.copyable_clips || job.summary.copyable_clips!==job.summary.clips)
       const cap=job?.limits?.maxRequests
       const capped=resume && cap>0 && job?.usage?.requests>=cap
@@ -3075,6 +3075,7 @@ window.__ModuleLoader__.load({
             story && row(button('autoStory',()=>exportData('story','# '+story.title+'\n\n'+story.body,true)),
               bible && button('autoBible',()=>exportData('story-bible',bible))),
             row(screenplay && button('autoScript',()=>exportData('screenplay',screenplay.data,true)),
+              craft && button('autoCraft',()=>exportData('craft-review',craft.data,true)),
               board && button('autoBoard',()=>exportData('storyboard',board.data,true)),
               images && button('autoImages',()=>exportData('keyframes',images.data,true)),button('autoZip',exportZip)),
             downloadError && h('p',{role:'alert',className:'fs-warn'},t('prepare.downloadError')),

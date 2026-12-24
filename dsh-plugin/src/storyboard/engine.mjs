@@ -1,3 +1,4 @@
+import {sceneLight} from '../craft.mjs'
 import {roleBrief} from '../crew/judgement.mjs'
 import {boardOpticsBrief,boardOpticsTemplate,boardOptics,boardOpticsFields} from '../production/optics.mjs'
 import {groupName} from '../production/oii-evidence.mjs'
@@ -583,6 +584,7 @@ ${scene.text}`
     prompt: `${evidence}
 
 【抽取与写法要求】
+${sceneLight}
 1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，views 只写 ["front","side","back"]，不带剧情道具，必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中只基于档案描述个人特征（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
 ${environmentSheetRules(axes.aspect.id)}文字内容须后期添加或放入经批准的首帧。
 4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
@@ -595,7 +597,7 @@ ${environmentSheetRules(axes.aspect.id)}文字内容须后期添加或放入经�
     { "id": "char_01", "name": "角色名", "ethnicity": "生物族裔/物种", "cultural_style": "文化/时代服饰体系", "anchors": ["骨相/肤色/发质锚点", "服饰材质/配饰锚点", "第三锚点"], "views": ["front","side","back"], "prompt": "人物三视图白底，全身展示", "prompt_en": "Full-body three-view turnaround on pure white background", "background_mode": "white" }
   ],
   "scenes": [
-    { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "views": ["front","left","right"], "background_mode": "white", "prompt": "${axes.aspect.id} 画幅，纯白底场景三视图，无人物，…", "prompt_en": "Three-view empty scene sheet on pure white background" }
+    { "id": "scene_01", "name": "场景名", "lighting_tag": "光源 + 色温", "light_source":"","color_temperature":"","lighting_contrast":"","light_quality":"","shadow_detail":"","lighting_purpose":"", "views": ["front","left","right"], "background_mode": "white", "prompt": "${axes.aspect.id} 画幅，纯白底场景三视图，无人物，…", "prompt_en": "Three-view empty scene sheet on pure white background" }
   ],
   "props": [
     { "id": "prop_01", "name": "道具名", "state": "pristine", "views": ["front","side","back"], "background_mode": "white", "prompt": "纯白底单件道具三视图", "prompt_en": "Three-view isolated prop on pure white background", "master_image_id": "prop_01_master", "state_delta": "基于母图的局部修改" }
@@ -1106,6 +1108,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       id: take('scenes', index),
       name,
       is_existing: locked.has(name),
+      ...Object.fromEntries(['light_source','color_temperature','lighting_contrast','light_quality','shadow_detail','lighting_purpose'].map(k=>[k,String(raw?.[k]??'').trim()])),
       lighting_tag: String(raw?.lighting_tag ?? '').trim(),
       prompt: String(raw?.prompt ?? '').trim(),
       prompt_en: String(raw?.prompt_en ?? '').trim(),

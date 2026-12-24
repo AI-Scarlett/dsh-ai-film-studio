@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {groundedFixes,invalidateForRepair,meterAttempt,queueRoutes} from '../src/production/dispatch.mjs'
@@ -52,7 +53,7 @@ async function dispatchCase({repeat=false,unknown=false,checkpoint=false,warning
        const code=badCategory&&!JSON.parse(prompt).correction?'unexpected':'continuity'
        return {decision:'route',issues:[message],patches:[],tickets:[{owner:'01',code,message,shot_ids:[unknown?'CLIP_090':'CLIP_001']}]}
      }
-     return {decision:'pass',issues:[],patches:[]}
+     return reviewPass({prompt})
    }
    calls.push(id)
    if(id==='00')return {summary:'钟表店',evidence:[4],cast:['小夏'],shots:[],turns:[{line:4,speaker:'小夏',text:'慢慢来。',mode:'on_screen'}]}
@@ -60,7 +61,7 @@ async function dispatchCase({repeat=false,unknown=false,checkpoint=false,warning
    if(id==='02')return {overall_score:90,issues:[]}
    if(id==='03')return {characters:[{character_id:'C001',name:'小夏',voice_profile:{timbre:'清亮',speaking_rate:'慢速'}}]}
    if(id==='04' && calls.filter(k=>k==='04').length>1 && !repeat)throw Object.assign(new Error('测试终点'),{code:'TOKEN_BUDGET_EXCEEDED'})
-   if(id==='04')return {shots:prompt.match(/本批目标镜头：([^\n]+)/u)[1].split('、').map((shot_id,i)=>({shot_id,scene_id:'scene_1',duration_sec:4,beat_id:i?'E002':'E001',dialogue:i?'慢慢来。':'',narrative_purpose:'抬头',shot_size_intent:'近景',action:'小夏抬头',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'工作台左角前方',camera_facing:'小夏',cut_type:i?'match':'reestablish',match_in:i?'抬起头':'低头',match_out:i?'望向右侧':'抬起头',positions:[{character_id:'C001',screen_side:'left',facing:'右',gaze_target:'工作台'}],reference_ids:['C001']}}))}
+   if(id==='04')return {shots:prompt.match(/本批目标镜头：([^\n]+)/u)[1].split('、').map((shot_id,i)=>({shot_id,scene_id:'scene_1',duration_sec:4,beat_id:i?'E002':'E001',dialogue:i?'慢慢来。':'',audience_focus:'人物目光',info_change:'交代视线落点',edit_cue:'视线停住后切',sound_design:'静默等待回应',narrative_purpose:'抬头',shot_size_intent:'近景',action:'小夏抬头',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'工作台左角前方',camera_facing:'小夏',cut_type:i?'match':'reestablish',match_in:i?'抬起头':'低头',match_out:i?'望向右侧':'抬起头',positions:[{character_id:'C001',screen_side:'left',facing:'右',gaze_target:'工作台'}],reference_ids:['C001']}}))}
    if(id==='07')return {character_visual_assets:[{character_id:'C001',base_reference_sheet_spec:{prompt_zh:'短发小夏',prompt_en:'short hair',consistency_anchor_prompt:'短发'}}]}
    throw new Error('额外请求:'+id)
  }}

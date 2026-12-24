@@ -67,7 +67,7 @@ const entity=v=>id(typeof v==='string'?v:v?.asset_id || v?.character_id || v?.pr
 const fields=(row,names)=>Object.fromEntries(names.filter(k=>row?.[k]!=null).map(k=>[k,row[k]]))
 const autoInputs={
   '01':['screenplay'],'02':['screenplay'],'03':['screenplay'],'04':['shots','beats'],'05':['shots'],'06':['shots'],
-  '07':[],'08':['shots'],'09':['shots','beats'],'10':['shots','assets','camera_plan','performance_plan'],
+  '07':[],'08':['shots','camera_plan'],'09':['shots','beats'],'10':['shots','assets','camera_plan','performance_plan'],
   '11':['shots','assets','camera_plan','performance_plan'],'12':['shots','final_segments'],
 }
 const extraFields={
@@ -82,7 +82,7 @@ const editKeys=['staging','edit_sec','edit_start_sec','edit_end_sec']
 const shotKeys=[...editKeys,'shot_id','id','scene_id','scene_name','beat_id','beat_ids','event_id','event_ids','source_shot_id','scene_block_id','source_location','dialogue_ids',
   'character_ids','prop_ids','asset_refs','refs','subjects','duration_sec','duration_seconds','action','dialogue','dialogue_speaker','dialogue_character_id',
   'dialogue_mode','voice_profile','voice_over','speech_rate','sfx','music','audio_mode','tone_style','audio','script_anchor',
-  'narrative_purpose','trigger','goal','info_change','reaction','prop_handoff','edit_cue','blocking_summary','camera','angle','shot_size','shot_size_intent','composition','lighting','start_state','end_state',
+  'audience_focus','sound_design','narrative_purpose','trigger','goal','info_change','reaction','prop_handoff','edit_cue','blocking_summary','camera','angle','shot_size','shot_size_intent','composition','lighting','start_state','end_state',
   'action_sequence','action_phases','actions','handoff','prop_states','prop_counts','spatial_lock','visual_specs','image_description',
   'reference_images','reference_assets','camera_motion','global_env_lock','ai_mode','expression','emotion','transition','visual_state']
 const edgeKeys=['shot_id','id','scene_id','beat_id','character_ids','prop_ids','action','dialogue_speaker','dialogue_mode','start_state','end_state','spatial_lock','handoff','prop_states','camera','composition','shot_size']
@@ -105,7 +105,7 @@ export function edgeForPrompt(row,previous=true){
 }
 
 const late=id=>['10','11','12'].includes(id)
-const baseShot=[...editKeys,'shot_id','id','scene_id','character_ids','dialogue','dialogue_speaker','dialogue_character_id','dialogue_mode','duration_sec','action','prop_handoff']
+const baseShot=[...editKeys,'audience_focus','edit_cue','sound_design','shot_id','id','scene_id','character_ids','dialogue','dialogue_speaker','dialogue_character_id','dialogue_mode','duration_sec','action','prop_handoff']
 const recordKeys={
   '10':[...baseShot,'ai_mode','refs','visual_specs','visual_state','prop_ids','shot_size_intent'],
   '11':[...baseShot,'beat_id','event_ids','ai_mode','trigger','reaction','info_change','visual_state','sfx'],
@@ -143,6 +143,7 @@ function identityCard(row,role,targets,order){
   const item=fields(row,['id','asset_id','character_id','scene_id','prop_id','name','scene_name','kind','parentId','componentIds','state','quantity','anchors','initial_state','physical_material','locked'])
   if(row.state_timeline)item.state_timeline=relevantStates(list(row.state_timeline),targets,order)
   if(row.spatial_topology_locked)item.spatial_topology_locked=fields(row.spatial_topology_locked,['landmark','doors','entry','window','key_light_direction'])
+  if(row.scene_id)Object.assign(item,fields(row,['light_source','color_temperature','lighting_contrast','light_quality','shadow_detail','lighting_purpose']))
   if(role==='12')return item
   const spec=row.base_reference_sheet_spec || row.image_prompts || row.reference_sheet_spec || row
   const anchor=spec.consistency_anchor_prompt || spec.base_attire || row.visual_details || row.appearance
@@ -159,7 +160,8 @@ function identityCard(row,role,targets,order){
 
 function compactPlan(row,role,kind){
   if(kind==='camera_plan'){
-    const cam=fields(row,['shot_id','camera_anchor','camera_facing','shot_size','focus_target','focus_point','framing_must_include','camera_angle','camera_height','focal_length','aperture','depth_of_field','composition','color_temperature','white_balance','light_source','lighting'])
+    if(role==='08')return fields(row,['shot_id','framing_must_include','lighting','light_source','color_temperature','white_balance','lighting_contrast','light_quality','shadow_detail','lighting_change'])
+    const cam=fields(row,['shot_id','camera_anchor','camera_facing','shot_size','focus_target','focus_point','framing_must_include','camera_angle','camera_height','focal_length','aperture','depth_of_field','composition','lighting_contrast','light_quality','shadow_detail','lighting_change','color_temperature','white_balance','light_source','lighting'])
     if(row.camera_motion)cam.camera_motion=fields(row.camera_motion,['primary','start_framing','speed','path','end_framing'])
     return cam
   }
@@ -171,6 +173,7 @@ function compactPlan(row,role,kind){
   return actor
 }
 
+export const artCameraFields=plan=>list(plan?.shot_camera_specs).map(row=>compactPlan(row,'08','camera_plan'))
 function reviewSegment(row){
   const result=fields(row,['compiled_prompt','prompt_fingerprint','clip_id'])
   for(const key of ['risks','issues'])if(Array.isArray(row[key]))result[key]=row[key].map(r=>typeof r==='string'?r:fields(r,['message','code','severity','responsible_agent']))
@@ -332,7 +335,7 @@ function roleSlice(role,source,outputs) {
     result[key]=fields(plan,['scene_axis_lock'])
     for(const k of [rowsKey,'shots'])if(Array.isArray(plan[k])){
       const rows=keepShots(plan[k])
-      result[key][k]=auto && late(role.id)?rows.map(row=>compactPlan(row,role.id,key)):rows
+      result[key][k]=auto && (late(role.id)||role.id==='08')?rows.map(row=>compactPlan(row,role.id,key)):rows
     }
     if(!Object.keys(result[key]).length)result[key]=undefined
   }
@@ -380,7 +383,7 @@ export function buildCrewContext(role, project = {}, options = {}) {
   const auto=project.auto_draft===true
   const selected=roleSlice(role,roleProjectContext(role,project),options.outputs)
   const required=auto ? [...autoInputs[role.id],...(project.character_bios && role.id==='03'?['character_bios']:[]),...(project.story_handoff && ['01','02'].includes(role.id)?['story_handoff']:[])] : role.context || ['screenplay']
-  const roleFields=auto?['project_id','reading_brief',...extraFields[role.id],...(['01','02','03'].includes(role.id)?['brief']:[]),...(['03','06'].includes(role.id)?['voice_brief','music_brief']:[])]:[...contextFields(role.stage),...(role.id==='09'?['shots']:[]),...(role.id==='12'?['final_segments']:[])]
+  const roleFields=auto?['project_id','reading_brief',...extraFields[role.id],...(['01','02','03'].includes(role.id)?['brief']:[]),...(['03','06'].includes(role.id)?['voice_brief','music_brief']:[])]:[...contextFields(role.stage),...(role.id==='09'?['shots']:[]),...(role.id==='08'?['shots','camera_plan']:[]),...(role.id==='12'?['final_segments']:[])]
   if(!auto && role.id==='09')selected.shots=selected.shots.map(s=>fields(s,[...edgeKeys,'refs','asset_refs','prop_counts']))
   const result=buildStageContext(role.stage || 'screenplay', selected, {
     maxBytes: options.maxBytes || 96000,

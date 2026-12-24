@@ -1,3 +1,5 @@
+import {craftErrors} from '../craft.mjs'
+import {firstCameras,missingScenes,sceneLightErrors,lightContinuity,frameLightErrors} from '../production/lighting.mjs'
 import {opticsErrors,cameraAnchorError,cameraFacingError} from '../production/optics.mjs'
 import { createHash } from "node:crypto"
 import { auditGate } from "../audit-status.mjs"
@@ -78,10 +80,22 @@ export function missingVisuals(project,data){
 const handoffCodes=new Set(['axis_flip','position_flip','view_flip','door_geometry','door_move','door_still','door_jump','door_flip','door_topology',
   'speaker_visibility','offscreen_reference','camera_landmark','prop_visibility','prop_custody_gap'])
 function checkHandoff(id,data,project,outputs,ready,add){
+  if(id==='12')for(const row of array(data.reviews))for(const msg of craftErrors(id,row))add('review_evidence',msg,id,shotId(row))
+  if(id==='10'){
+    const cameras=new Map(array(outputs['05']?.data?.shot_camera_specs).map(c=>[shotId(c),c]))
+    for(const row of array(data.image_tasks))if(row.task_type==='I2V_KEYFRAME')
+      for(const msg of frameLightErrors(row.prompt,cameras.get(shotId(row))))add('frame_light',msg,id,shotId(row))
+  }
   if(!['04','05','08','09'].includes(id))return
+  if(id==='08'){
+    const cameras=firstCameras(outputs['04']?.data?.shots,outputs['05']?.data?.shot_camera_specs)
+    for(const key of missingScenes(data.scenes,cameras))add('scene_light',key+' 缺失或重复的场景灯光方案',id)
+    for(const scene of array(data.scenes))for(const msg of sceneLightErrors(scene,cameras.get(scene.scene_id)))add('scene_light',scene.scene_id+' '+msg,id)
+  }
   const context=id==='08'?{'04':outputs['04'],'05':ready.has('05')?outputs['05']:null}:{}
   const assigned=new Set(array(project.shots).filter(s=>s.spatial_task).map(shotId))
   if(id==='05'){
+    for(const f of lightContinuity(array(outputs['04']?.data?.shots),array(data.shot_camera_specs)))add('optics',f.message,id,f.id)
     const sizes=new Map(array(outputs['04']?.data?.shots).map(r=>[shotId(r),r.shot_size_intent]))
     for(const row of array(data.shot_camera_specs)){
       for(const issue of opticsErrors(row,{checkAnchor:false,shotSize:sizes.get(shotId(row))}))add('optics',issue,id,shotId(row))
@@ -89,6 +103,7 @@ function checkHandoff(id,data,project,outputs,ready,add){
     return
   }
   if(id==='04')for(const row of array(data.shots)){
+    for(const msg of craftErrors(id,row))add('direction',msg,id,shotId(row))
     if(!assigned.has(shotId(row)) && row?.spatial_lock?.camera_anchor==null && !array(project.shots).some(s=>shotId(s)===shotId(row) && s.staging))continue
     const error=cameraAnchorError({spatial_lock:row?.spatial_lock})
     if(error)add('camera_anchor',error,id,shotId(row))
@@ -277,6 +292,7 @@ export function coverageIssues(id, data, shots) {
     if (id === "05" && row) issues.push(...validateCameraMotion(row).map(e=>shotId(row)+" "+e))
     if (id === '10' && row?.task_type === 'VARIANT' && !['09.state_timeline','04.start_state','04.end_state'].includes(row.state_source)) issues.push(shotId(row)+' 变体缺少 09 状态时间线或 04 起止态来源')
     if (id === '12') issues.push(...reviewIssues(row, shotId(row)))
+    if(row)for(const msg of craftErrors(id,row))issues.push(shotId(row)+' '+msg)
   }
   for (const s of shots) {
     if (!list.some(row => shotId(row) === shotId(s))) issues.push("漏镜 "+shotId(s))

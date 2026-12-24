@@ -15,7 +15,7 @@ const projectFor=(size=4)=>({project_id:'p',screenplays:[{version:1,body:'夜晚
   shots:Array.from({length:size},(_,i)=>({shot_id:'V'+i,beat_id:'B',duration_sec:5,scene_id:'A',action:'转头'}))})
 const model={provider:'fake',model:'test'}
 const fail=code=>{ throw Object.assign(new Error(code),{code}) }
-const row=shot_id=>({shot_id,action:'初稿',duration_sec:5,scene_id:'A',beat_id:'B',spatial_lock:{axis_id:'A'},shot_size_intent:'中景',narrative_purpose:'交代动作',dialogue:''})
+const row=shot_id=>({shot_id,action:'初稿',duration_sec:5,scene_id:'A',beat_id:'B',spatial_lock:{axis_id:'A'},shot_size_intent:'中景',audience_focus:'人物目光',info_change:'揭示视线落点',sound_design:'静默等待回应',edit_cue:'视线停住后切',narrative_purpose:'交代动作',dialogue:''})
 const answer=ids=>JSON.stringify({shots:ids.map(row)})
 const idsOf=req=>req.prompt.match(/本批目标镜头：([^\n]+)/u)?.[1].split('、') || []
 async function kit(t, size) {
@@ -80,7 +80,7 @@ test('upstream repair preserves only an intact director prefix, with adjacent sh
 test('automatic photography scopes a director revision to the changed shot and neighbours',async t=>{
   const {project,store,call}=await kit(t,7);await seed(store,project,4)
   const requested=[]
-  const complete=async req=>{const ids=idsOf(req);requested.push(...ids);return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',shot_size:'中景',focus_target:'眼睛',depth_of_field:'浅景深',lighting:'侧窗光',color_temperature:'5100K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})}
+  const complete=async req=>{const ids=idsOf(req);requested.push(...ids);return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',shot_size:'中景',focus_target:'眼睛',depth_of_field:'浅景深',lighting:'侧窗光',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5100K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})}
   await call(complete,{autoDraft:true,roleId:'05'});assert.equal(requested.length,7);requested.length=0
   await call(async()=>JSON.stringify({shots:[{...row('V3'),action:'缓慢转身'}]}),{autoDraft:true,context_scope:{shot_ids:['V3']}})
   const {output}=await call(complete,{autoDraft:true,roleId:'05'})
@@ -186,7 +186,7 @@ test('automatic final review sees only targeted compiled text, has no formal pri
  const result=await call(req=>{
    const ids=idsOf(req);calls.push(ids)
    for(const {shot_id,compiled_prompt} of project.final_segments)assert.equal(req.prompt.includes(compiled_prompt),ids.includes(shot_id))
-    return JSON.stringify({reviews:ids.map(shot_id=>({shot_id,context_compared:['V'+(Number(shot_id.slice(1))-1),shot_id],verdict:'APPROVED',issues:[],rework_tasks:[],final_prompt:'核验正文片段'+shot_id}))})
+    return JSON.stringify({reviews:ids.map(shot_id=>({shot_id,visual_check:'画面读出人物抬头',audio_check:'静默留下反应时间',combined_check:'停顿后抬头交代反应',context_compared:['V'+(Number(shot_id.slice(1))-1),shot_id],verdict:'APPROVED',issues:[],rework_tasks:[],final_prompt:'核验正文片段'+shot_id}))})
  },{autoDraft:true,roleId:'12'})
   assert.equal(result.output.mode,'draft');assert.equal(calls.length,1);assert.deepEqual(calls.flat(),project.shots.map(s=>s.shot_id));assert.equal(result.output.data.reviews.length,5)
  const before=autoDraftReadiness(project,store.snapshot('p'))
@@ -197,7 +197,7 @@ test('automatic final review sees only targeted compiled text, has no formal pri
   const rechecked=[]
   const fresh=await call(req=>{
     const ids=idsOf(req);rechecked.push(...ids)
-    return JSON.stringify({reviews:ids.map(shot_id=>({shot_id,context_compared:['V0',shot_id],verdict:'APPROVED',issues:[],rework_tasks:[],final_prompt:project.final_segments.find(s=>s.shot_id===shot_id).compiled_prompt}))})
+    return JSON.stringify({reviews:ids.map(shot_id=>({shot_id,visual_check:'画面读出人物抬头',audio_check:'静默留下反应时间',combined_check:'停顿后抬头交代反应',context_compared:['V0',shot_id],verdict:'APPROVED',issues:[],rework_tasks:[],final_prompt:project.final_segments.find(s=>s.shot_id===shot_id).compiled_prompt}))})
   },{autoDraft:true,roleId:'12'})
   assert.deepEqual(rechecked,['V0','V1']);assert.equal(fresh.output.data.reviews.length,5)
 })
@@ -221,7 +221,7 @@ test('05 does not see late final text; unchanged auto-draft content rebinds depe
   const complete=async req=>{
     assert.doesNotMatch(req.prompt,/DO_NOT_FORWARD/u)
     const ids=idsOf(req);performed.push(...ids)
-    return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',shot_size:'中景',focus_target:'眼睛',depth_of_field:'浅景深',lighting:'侧窗光',color_temperature:'5100K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})
+    return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',shot_size:'中景',focus_target:'眼睛',depth_of_field:'浅景深',lighting:'侧窗光',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5100K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})
   }
   const initial=(await call(complete,options)).output;performed.length=0
   project.final_segments=project.shots.map(s=>({shot_id:s.shot_id,compiled_prompt:'DO_NOT_FORWARD'}))
@@ -389,7 +389,7 @@ test('interrupted final review reuses noncontiguous verified batches only with u
       return JSON.stringify({status:'REVIEW',reviews:ids.map(id=>{
         const i=project.shots.findIndex(s=>s.shot_id===id)
         const compared=[id,...(i?['V'+(i-1)]:[]),...(i===5?['V0']:[])]
-        return {shot_id:id,context_compared:compared,verdict:halt&&i===2?'REVISION_REQUIRED':'APPROVED',issues:[],rework_tasks:[],final_prompt:project.final_segments[i].compiled_prompt}
+        return {shot_id:id,visual_check:'画面读出人物抬头',audio_check:'静默留下反应时间',combined_check:'停顿后抬头交代反应',context_compared:compared,verdict:halt&&i===2?'REVISION_REQUIRED':'APPROVED',issues:[],rework_tasks:[],final_prompt:project.final_segments[i].compiled_prompt}
       }),unresolved_issues:[]})
     },completeJson:async req=>{audits.push(req.label);return {decision:'pass',issues:[],patches:[]}}
   }})

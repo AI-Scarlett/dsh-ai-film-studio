@@ -1,5 +1,5 @@
 import {autoDraftReadiness,dependencies,digest,scopedProject,sourceKey,shotId} from '../crew/workflow.mjs'
-import {buildCrewContext,buildCrewPrompt} from '../crew/roles.mjs'
+import {buildCrewContext,buildCrewPrompt,artCameraFields} from '../crew/roles.mjs'
 import {propWindows,propScope} from '../crew/prop-windows.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {inputError} from './run-store.mjs'
@@ -99,6 +99,12 @@ export function unchangedArt(s,project,role,base){
     if(dep==='07' && row.reused && row.inherited_from===version && row.version===version+1 &&
       s.trace.some(e=>e.role_id===dep && e.run_id===row.run_id && e.kind==='reuse' && e.from_version===version &&
         e.output_hash===digest(row.data)))continue
+    // The sound edit can advance 05's version without changing the camera.
+    // Require both archived and current projections to agree before reusing 08.
+    if(dep==='05' && id==='08' && s.revision?.field==='sfx'){
+      if(row.version!==version+1 || s.revision.priorCameraHash!==digest(artCameraFields(row.data)))return
+      continue
+    }
     const r=s.revision
     if(dep!=='04' || r?.roleId!=='04' || r.pending || r.field!=='sfx' || !r.priorDirectorHash ||
        version!==r.roleVersion || row.version!==version+1 || !r.result || !r.previous)return

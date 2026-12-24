@@ -1,3 +1,4 @@
+import {reviewPass} from './fixtures/review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createAutomaticService,runAutomatic,createRunStore,toolReceipt,spokenDraft,verifiedSource} from '../src/production/automatic.mjs'
@@ -36,13 +37,13 @@ function fixture({reject=false}={}){
   const entry={
     '01':{scene_blocks:[{scene_block_id:'s',scene_name:'钟表店',event_ids:['E001','E002'],action_and_dialogue:[{type:'action',content:'小夏抬起头。'},{type:'dialogue',speaker:'小夏',line:'慢慢来。'}]}]},'02':{overall_score:95,issues:[]},
    '03':{characters:[{character_id:'C001',name:'小夏',voice_profile:{timbre:'清亮',speaking_rate:'慢速'}}]},
-   '04':{shots:each(i=>({...common(i),narrative_purpose:'抬头',shot_size_intent:'近景',action:'小夏抬头',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'工作台左角前方',camera_facing:'小夏',cut_type:i?'match':'reestablish',match_in:i?'抬起头':'低头',match_out:i?'望向右侧':'抬起头',positions:[{character_id:'C001',screen_side:'left',facing:'右',gaze_target:'工作台'}],reference_ids:['C001']}}))},
-   '05':{shot_camera_specs:each(()=>({focal_length:'50mm',shot_size:'近景',focus_target:'小夏眼睛',depth_of_field:'浅景深',color_temperature:'5200K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',composition:'人物居左',framing_must_include:['小夏'],camera_motion:{primary:'static'},lighting:{key_light:'左窗'}}))},
+   '04':{shots:each(i=>({...common(i),audience_focus:'人物目光',info_change:'揭示视线落点',sound_design:'静默等待回应',edit_cue:'视线停住后切',narrative_purpose:'抬头',shot_size_intent:'近景',action:'小夏抬头',spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'工作台左角前方',camera_facing:'小夏',cut_type:i?'match':'reestablish',match_in:i?'抬起头':'低头',match_out:i?'望向右侧':'抬起头',positions:[{character_id:'C001',screen_side:'left',facing:'右',gaze_target:'工作台'}],reference_ids:['C001']}}))},
+   '05':{shot_camera_specs:each(()=>({focal_length:'50mm',shot_size:'近景',focus_target:'小夏眼睛',depth_of_field:'浅景深',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5200K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',composition:'人物居左',framing_must_include:['小夏'],camera_motion:{primary:'static'},lighting:{key_light:'左窗'}}))},
    '06':{shot_performances:each(()=>({character_id:'C001',start_pose:'低头',end_pose:'抬头',vocal_direction:'柔和',micro_timeline:[{time:'0-4s',action:'抬起头'}]}))},
-   '07':{character_visual_assets:[{character_id:'C001',base_reference_sheet_spec:{prompt_zh:'短发小夏',prompt_en:'short hair',consistency_anchor_prompt:'短发'}}]},'08':{scenes:[]},'09':{props:[],costumes:[]},
+   '07':{character_visual_assets:[{character_id:'C001',base_reference_sheet_spec:{prompt_zh:'短发小夏',prompt_en:'short hair',consistency_anchor_prompt:'短发'}}]},'08':{scenes:[{scene_id:'scene_1',scene_name:'钟表店',light_source:'窗外侧光',color_temperature:'5200K',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',lighting_purpose:'突出眼神',image_prompts:{prompt:'钟表店，窗外侧光5200K，中反差，柔光，右侧留浅影',prompt_en:'Clock shop, 5200K soft light from side window, medium contrast, faint shadow on right'}}]},'09':{props:[],costumes:[]},
    '10':{image_tasks:each(()=>({task_type:'ASSET',prompt:'手部',target_model:'通用',aspect_ratio:'16:9',reference_slots:[{asset_id:'C001'}]}))},
    '11':{shots:each(i=>({...common(i),asset_refs:['C001'],camera_intent:'静止',action_sequence:{起势:'望向桌面',物理过程:'小夏抬头',落点:'看向画右'}}))},
-   '12':{reviews:each((i,shot_id)=>({verdict:reject && !i && calls.filter(r=>r==='12').length===1?'REVISION_REQUIRED':'APPROVED',context_compared:['CLIP_001',shot_id],prompt_quote:'小夏抬头',prompt_fingerprint:id==='12'?JSON.parse(prompt.split('【本阶段白名单上下文】')[1].split('\n')[1]).final_segments.find(v=>v.shot_id===shot_id).prompt_fingerprint:'',issues:[],rework_tasks:reject&&!i&&calls.filter(r=>r==='12').length===1?[{responsible_agent:'11',status:'PENDING',revision_instruction:'复核抬头方向'}]:[]}))}}
+   '12':{reviews:each((i,shot_id)=>({verdict:reject && !i && calls.filter(r=>r==='12').length===1?'REVISION_REQUIRED':'APPROVED',visual_check:'画面读出人物抬头',audio_check:'静默留下反应时间',combined_check:'停顿后抬头交代反应',context_compared:['CLIP_001',shot_id],prompt_quote:'小夏抬头',prompt_fingerprint:id==='12'?JSON.parse(prompt.split('【本阶段白名单上下文】')[1].split('\n')[1]).final_segments.find(v=>v.shot_id===shot_id).prompt_fingerprint:'',issues:[],rework_tasks:reject&&!i&&calls.filter(r=>r==='12').length===1?[{responsible_agent:'11',status:'PENDING',revision_instruction:'复核抬头方向'}]:[]}))}}
   return entry[id]
  }}
  return bridge
@@ -232,7 +233,7 @@ test('a third valid patch gets a fresh verification, never self-approves a shot'
      if(checks<=3)return {decision:'repair',issues:['需明确取景'],patches:[{path:['shot_camera_specs',0,'composition'],basis:'creative',value:'人物居左，保留视线空间'+checks+'成'}]}
      assert.equal(JSON.parse(args.prompt).draft.shot_camera_specs[0].composition,'人物居左，保留视线空间3成')
    }
-   return {decision:'pass',issues:[],patches:[]}
+   return reviewPass(args)
  }
  try{
    const result=await runAutomatic(req,{store,bridge})
@@ -266,7 +267,7 @@ test('exhausted local camera patches do not cancel a concurrent upstream ticket'
      const message='CLIP_001 机位和动作矛盾'
      return {decision:'route',issues:[message],patches:[],tickets:[{owner:'04',code:'camera',message,shot_ids:['CLIP_001']}]}
    }
-   return {decision:'pass',issues:[],patches:[]}
+   return reviewPass(args)
  }
  try{
    const result=await runAutomatic({...req,options:{concurrency:2}},{store,bridge})
@@ -307,7 +308,7 @@ test('a creation role must resubmit an unresolved revision, a forbidden patch or
            path:['shot_camera_specs',0,mode==='protected'?'shot_id':'composition'],value:mode==='protected'?'CLIP_099':spec.composition}]}
        }
      }
-     return {decision:'pass',issues:[],patches:[]}
+     return reviewPass(args)
    }
    try{
      const r=await runAutomatic(req,{store,bridge})
@@ -324,7 +325,7 @@ test('a provider size rejection splits 09 automatically only without billing or 
    const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson,groups=[]
    bridge.stageReview=true
    bridge.completeJson=async args=>{
-     if(args.label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+     if(args.label.startsWith('智能复核'))return reviewPass(args)
      if(args.role_id==='09'){
        groups.push(args.prompt.match(/本批目标镜头：([^\n]+)/u)?.[1] || 'whole')
        if(groups.length===1){
@@ -351,7 +352,7 @@ test('09 resumes a verified prefix after service rejection and discards a corrup
    bridge.stageReview=true
    let stopped=false
    bridge.completeJson=async args=>{
-     if(args.label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+     if(args.label.startsWith('智能复核'))return reviewPass(args)
      if(args.role_id==='09'){
        const group=args.prompt.match(/本批目标镜头：([^\n]+)/u)?.[1] || 'whole'
        groups.push(group)
@@ -389,7 +390,7 @@ test('an explicit zero repair budget keeps an unresolved shot blocked and does n
  bridge.completeJson=async args=>{
    if(!args.label.startsWith('智能复核'))return answer(args)
    if(args.role_id==='05')return {decision:'repair',issues:['柜台遮挡视线'],patches:[]}
-   return {decision:'pass',issues:[],patches:[]}
+   return reviewPass(args)
  }
  try{
    const result=await runAutomatic({...req,options:{maxRepairPasses:0}},{store,bridge})
@@ -410,7 +411,7 @@ async function revisionFixture(t){
      const {request,previous}=JSON.parse(args.prompt)
      return {value:request==='保持机位静止并锁定焦点'?request:previous}
    }
-   if(args.label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+   if(args.label.startsWith('智能复核'))return reviewPass(args)
    const data=await answer(args)
    if(args.role_id==='11' && args.prompt.includes('保持机位静止并锁定焦点'))data.shots[0].camera_intent='保持机位静止并锁定焦点'
    return data
@@ -621,7 +622,7 @@ test('a director timing route is re-read against the source, retimed by the host
        const message='CLIP_001 走到柜台的取用窗口不足，要求延长到99秒'
        return {decision:'route',issues:[message],patches:[],tickets:[{owner:'02',code:'timing',message,shot_ids:['CLIP_001']}]}
      }
-     return {decision:'pass',issues:[],patches:[]}
+     return reviewPass(args)
    }
    const data=await answer(args)
    if(args.role_id==='01')data.scene_blocks[0].action_and_dialogue[0].content='小夏赶至柜台。'
@@ -694,7 +695,7 @@ test('a scoped sound revision uses the same reviewed scene and prop prompts and 
  const calls=[]
  bridge.completeJson=async a=>{
    calls.push([a.role_id,a.label])
-   if(a.label.startsWith('智能复核'))return {decision:'pass',issues:[],patches:[]}
+   if(a.label.startsWith('智能复核'))return reviewPass(a)
    if(a.label.startsWith('指定字段返修'))return {value:'墙上的时钟轻响。'}
    const data=await answer(a)
    if(a.role_id==='04')data.shots[0].sfx='时钟轻响。'
@@ -725,7 +726,7 @@ test('a scoped sound revision uses the same reviewed scene and prop prompts and 
 test('exhausted automatic review offers a linked revision but never invokes it or resets the budget',async()=>{
  const store=createRunStore(':memory:'),bridge=fixture({reject:true}),answer=bridge.completeJson
  bridge.stageReview=true
- bridge.completeJson=async a=>a.label.startsWith('智能复核')?{decision:'pass',issues:[],patches:[]}:answer(a)
+ bridge.completeJson=async a=>a.label.startsWith('智能复核')?reviewPass(a):answer(a)
  try{
    const r=await runAutomatic({...req,options:{maxRepairPasses:0}},{store,bridge})
    const s=store.read(req.runId)
@@ -766,4 +767,45 @@ test('advice-off control keeps the crew pipeline, audit and production receipts 
  assert.ok(evidence.shots.every(r=>r.promptHash && !r.attachmentIssues.length))
  assert.equal(evidence.verification.uploadedMedia,null)
  assert.ok(store.read(req.runId).trace.filter(r=>r.kind==='request').every(r=>!r.methods && r.inputHash && r.outputHash))
+})
+
+test('automatic service corrects missing scene, lighting and three-pass review evidence on their owners without rewriting the script',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ const fixed=[]
+ let sceneCalls=0
+ bridge.stageReview=true
+ bridge.completeJson=async req=>{
+   if(req.label.startsWith('智能复核')){
+     const {errors}=JSON.parse(req.prompt)
+     if(!errors.length)return reviewPass(req)
+     const id=req.role_id
+     fixed.push(id)
+     const values={'05':['shot_camera_specs','lighting_contrast','中反差'],'12':['reviews','audio_check','只听到小夏轻声劝告']}
+     assert.ok(values[id],errors.join())
+     const [collection,key,value]=values[id]
+     assert.match(errors.join(),new RegExp(key))
+     return {decision:'repair',issues:errors,patches:[{path:[collection,0,key],basis:'creative',value}]}
+   }
+   const data=await answer(req)
+   if(req.role_id==='05')delete data.shot_camera_specs[0].lighting_contrast
+   if(req.role_id==='08'){
+     assert.match(req.prompt,/lighting_contrast/)
+     assert.match(req.prompt,/中反差/)
+     if(++sceneCalls===1)data.scenes=[]
+   }
+   if(req.role_id==='12')delete data.reviews[0].audio_check
+   return data
+ }
+ try{
+   const r=await runAutomatic(req,{store,bridge})
+   assert.equal(r.status,'draft',r.error)
+   assert.deepEqual(fixed,['05','12'])
+   assert.equal(sceneCalls,2)
+   assert.equal(bridge.calls.filter(r=>r==='01').length,1)
+   assert.equal(r.summary.reviewed_clips,2)
+   const report=r.artifacts.find(a=>a.id==='craft-md').data
+   for(const key of ['文学编辑复核','角色辨识','静音看画面','只听声音','声画合看','只听到小夏轻声劝告'])assert.ok(report.includes(key),key)
+   assert.doesNotMatch(r.markdown,/只听到小夏轻声劝告/)
+   assert.ok(r.artifacts.find(a=>a.id==='storyboard-md').data.includes('声画关系'))
+ }finally{store.close()}
 })

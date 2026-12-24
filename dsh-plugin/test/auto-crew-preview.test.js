@@ -31,10 +31,10 @@ function makeInput(){
   const source={title:'铜铃',toneStyle:'微暖自然光',dialogues:[{id:'D01',line:6,speaker:'小夏',text:turn,mode:'on_screen',characterId:'C001',eventId:'E1'}],events:[{id:'E1',dialogueIds:['D01'],line:6,text:'扭紧发条'},{id:'E2',line:7,text:'等钟响',dialogueIds:[],dependsOn:['E1']}],characters:[{id:'C001',name:'小夏'}],props:[],scenes:[]}
   const slots=['C001','L001','P001']
   const plannedClips=ids.map((id,i)=>({id,eventIds:['E'+(i+1)],dialogueIds:i?[]:['D01'],mode:i?'none':'on_screen',speaker:i?'':'小夏',durationSec:6,action:i?'等待':'拧紧发条',dialogue:i?'':turn,masterId:'M1',audio:{sfx:'齿轮声',sfxRoute:'native'}}))
-  const records=[role('01',{logline:'修理旧钟。',scene_blocks:[{scene_block_id:'B1'}]}),role('02',{overall_score:83,issues:[]}),role('03',{characters:[{character_id:'C001',name:'小夏',voice_profile:{timbre:'清朗',speaking_rate:'slow'}}]}),role('04',{shots:each(i=>({scene_id:'L001',character_ids:['C001'],action:'等钟响',duration_sec:6,dialogue:i?'':turn,spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'工作台左角前方',camera_facing:'铜铃',cut_type:i?'match':'reestablish',match_in:i?'指尖离开':'手放桌上',match_out:i?'抬起头':'指尖离开',positions:[{character_id:'C001',screen_side:'left',facing:'桌面',gaze_target:'P001'}],reference_ids:slots}}))}),role('05',{shot_camera_specs:each(()=>({shot_size:'中近景',focal_length:'50mm',focus_target:'铜铃',depth_of_field:'浅景深',color_temperature:'5400K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['铜铃'],camera_motion:{primary:'static'},composition:'铜铃在右',lighting:{key_light:'左侧天光'}}))}),role('06',{shot_performances:each(()=>({character_id:'C001',vocal_direction:'低声',micro_timeline:[{time:'0-2s',action:'目光微垂'}]}))}),role('07',{character_visual_assets:[{character_id:'C001',base_reference_sheet_spec:{consistency_anchor_prompt:'黑色短发',prompt_zh:'小夏三视图',prompt_en:'Xia three views'}}]}),role('08',{scenes:[{scene_id:'L001',scene_name:'钟表店',image_prompts:{prompt:'门面空镜',prompt_en:'Store front'}}]}),role('09',{props:[{prop_id:'P001',name:'铜铃',quantity:1,reference_sheet_spec:{prompt_zh:'黄铜铃',prompt_en:'Brass bell'}}]}),role('10',{image_tasks:each(()=>({reference_slots:slots.map(asset_id=>({asset_id})),prompt:'同一只钟'}))}),role('11',{shots:each(i=>({duration_sec:6,dialogue:i?'':turn,asset_refs:slots,action_sequence:{起势:'小夏凝视铜铃',物理过程:i?'静静等待':'拧紧发条',落点:i?'抬起头':'指尖离开'}}))})]
+  const records=[role('01',{logline:'修理旧钟。',scene_blocks:[{scene_block_id:'B1'}]}),role('02',{overall_score:83,issues:[]}),role('03',{characters:[{character_id:'C001',name:'小夏',voice_profile:{timbre:'清朗',speaking_rate:'slow'}}]}),role('04',{shots:each(i=>({audience_focus:'人物目光',info_change:'揭示视线落点',sound_design:'静默等待回应',edit_cue:'视线停住后切',scene_id:'L001',character_ids:['C001'],action:'等钟响',duration_sec:6,dialogue:i?'':turn,spatial_lock:{axis_id:'desk',camera_side:'A',camera_anchor:'工作台左角前方',camera_facing:'铜铃',cut_type:i?'match':'reestablish',match_in:i?'指尖离开':'手放桌上',match_out:i?'抬起头':'指尖离开',positions:[{character_id:'C001',screen_side:'left',facing:'桌面',gaze_target:'P001'}],reference_ids:slots}}))}),role('05',{shot_camera_specs:each(()=>({shot_size:'中近景',focal_length:'50mm',focus_target:'铜铃',depth_of_field:'浅景深',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5400K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['铜铃'],camera_motion:{primary:'static'},composition:'铜铃在右',lighting:{key_light:'左侧天光'}}))}),role('06',{shot_performances:each(()=>({character_id:'C001',vocal_direction:'低声',micro_timeline:[{time:'0-2s',action:'目光微垂'}]}))}),role('07',{character_visual_assets:[{character_id:'C001',base_reference_sheet_spec:{consistency_anchor_prompt:'黑色短发',prompt_zh:'小夏三视图',prompt_en:'Xia three views'}}]}),role('08',{scenes:[{scene_id:'L001',scene_name:'钟表店',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',light_source:'左侧天光',color_temperature:'5400K',lighting_purpose:'突出铜铃',image_prompts:{prompt:'门面空镜，左侧天光5400K，中反差柔光，右侧留浅影',prompt_en:'Store front, soft light from left at 5400K, medium contrast, faint shadow on right'}}]}),role('09',{props:[{prop_id:'P001',name:'铜铃',quantity:1,reference_sheet_spec:{prompt_zh:'黄铜铃',prompt_en:'Brass bell'}}]}),role('10',{image_tasks:each(()=>({reference_slots:slots.map(asset_id=>({asset_id})),prompt:'同一只钟'}))}),role('11',{shots:each(i=>({duration_sec:6,dialogue:i?'':turn,asset_refs:slots,action_sequence:{起势:'小夏凝视铜铃',物理过程:i?'静静等待':'拧紧发条',落点:i?'抬起头':'指尖离开'}}))})]
   return {source,plannedClips,records,mode:'auto',options:{allowUnreviewed:true}}
 }
-function reviewsOf(r){return role('12',{reviews:each(i=>({verdict:'APPROVED',issues:[],rework_tasks:[],context_compared:ids,prompt_fingerprint:r.clips[i].fingerprint}))})}
+function reviewsOf(r){return role('12',{reviews:each(i=>({verdict:'APPROVED',issues:[],rework_tasks:[],visual_check:'画面读出人物抬头',audio_check:'静默留下反应时间',combined_check:'停顿后抬头交代反应',context_compared:ids,prompt_fingerprint:r.clips[i].fingerprint}))})}
 
 test('auto draft uses actual crew decisions and verifies delivered prompt, never equates preview with approval',()=>{
   const input=makeInput(),orig=structuredClone(input)
@@ -187,4 +187,24 @@ test('a photographed scene notice needs the same literal in both descriptions an
  pair.prompt='白纸写着“店铺转让 有意者电联”'
  input.source.events[1].text='白纸写着〈今日休息〉。'
  assert.equal(invalid(),true)
+})
+
+test('archive replay rejects missing screenings, lighting drift, and copied prompts with erased light details',()=>{
+ const input=makeInput(),initial=previewCrewArchive(input)
+ const reviews=reviewsOf(initial)
+ input.records.push(reviews)
+ delete reviews.data.reviews[0].combined_check
+ let r=previewCrewArchive(input)
+ assert.equal(r.clips[0].reviewState,'unverified')
+ assert.ok(r.issues.some(i=>i.code==='review_evidence' && i.responsible_agent==='12'))
+ const body=initial.clips[0].prompt
+ for(const term of ['中反差','柔光','右侧留浅影']){
+   assert.ok(body.includes(term))
+   const edited=previewCrewArchive({...input,finalPrompts:{CLIP_001:body.replaceAll(term,'')}})
+   assert.ok(edited.issues.some(p=>p.code==='final_rejected'))
+   assert.equal(edited.clips[0].prompt,body)
+ }
+ input.records.find(r=>r.role_id==='05').data.shot_camera_specs[1].light_quality='硬光'
+ r=previewCrewArchive(input)
+ assert.ok(r.issues.some(i=>i.responsible_agent==='05' && i.message.includes('lighting_change')))
 })
