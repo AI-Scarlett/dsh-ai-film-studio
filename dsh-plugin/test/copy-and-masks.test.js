@@ -127,3 +127,14 @@ test('decorative field names map back to one exact source quote without weakenin
     assert.ok(!result.findings.some(f=>f.source==='model'))
   }
 })
+
+test('multi-batch reviews retain the pickup header with the prompt and its local clock',async()=>{
+  const heading='#### 应急单镜 C · S21（13s）'
+  const text=['旁白。'.repeat(15300),heading,'\x60\x60\x60text','[00:00-00:13] '+ '风声。'.repeat(1100),'\x60\x60\x60','## 8. 摄影机与切点'].join('\n')
+  const bridge={completeJson:async()=>({summary:'检查完成',findings:[]})}
+  const {batches}=await auditProductionArtifact({bridge,stage:'continuity',text,selection:{provider:'m',model:'stub'}})
+  assert.equal(batches.length,2)
+  assert.equal(batches[0].end,text.indexOf(heading))
+  assert.equal(batches[1].start,batches[0].end)
+  assert.equal(batches[1].end,text.length)
+})

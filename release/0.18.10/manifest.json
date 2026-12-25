@@ -1,0 +1,27 @@
+{
+  "distributionVersion": "0.18.10",
+  "artifact": {
+    "file": "dsh-ai-film-studio-0.18.10.zip",
+    "bytes": 2210553,
+    "regularFileCount": 346,
+    "sha256": "0cf2787a2bcc3320178f4d475f000ffa22a16cbdfc2cccdf6e26fb988706b70b",
+    "sha256File": "dsh-ai-film-studio-0.18.10.zip.sha256",
+    "downloadUrl": "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.10/dsh-ai-film-studio-0.18.10.zip",
+    "sha256Url": "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.10/dsh-ai-film-studio-0.18.10.zip.sha256"
+  },
+  "release": {
+    "tag": "v0.18.10",
+    "pageUrl": "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.10",
+    "manifestUrl": "https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.10/release/0.18.10/manifest.json"
+  },
+  "license": {
+    "spdxId": "MIT",
+    "file": "package/dsh-plugin/LICENSE",
+    "url": "https://github.com/AI-Scarlett/dsh-ai-film-studio/blob/v0.18.10/dsh-plugin/LICENSE"
+  },
+  "source": {
+    "repository": "https://github.com/AI-Scarlett/dsh-ai-film-studio",
+    "tag": "v0.18.10",
+    "installSpec": "github:AI-Scarlett/dsh-ai-film-studio#v0.18.10"
+  }
+}

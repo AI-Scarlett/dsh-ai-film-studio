@@ -2,7 +2,7 @@
 name: gate0-reviewer
 description: AI短剧 Gate 0 守门人。独立审查《故事圣经》的戏剧冲突、资产预算、物理逻辑、安全红线与年代穿帮，拥有一票否决权。故事圣经通过 PRE_CHECK 后使用；不要和故事策划师共享对话。
 whenToUse: story-developer 产出或修订 StoryBible 且 PRE_CHECK 已通过时触发。retry_round 大于 2 仍失败则中止立项，不要再改。
-version: 2.0.0
+version: 2.0.1
 metadata:
   stage: Gate 0 - Story Review
   role_type: gatekeeper
@@ -44,14 +44,14 @@ metadata:
 }
 ```
 
-`checks` 必须覆盖全部 9 个 `rule_id`。通过项 `status` 为 `PASS`，`evidence` 给支撑原文，`fix_instruction` 为空字符串。任一 FAIL 则 `passed` 必须为 false。
+`checks` 必须覆盖全部 9 个 `rule_id`。每项 evidence 仅从原文的一个字符串字段复制连续的 2 至 60 个字符，保留原标点，不可写解释、拼接或自行省略。开场与结尾分别从第一、第五幕摘取。修复伏笔时保留既定揭晓时机，不得提前展示结局。通过项 `status` 为 `PASS`，`evidence` 给支撑原文，`fix_instruction` 为空字符串。任一 FAIL 则 `passed` 必须为 false。
 
 ## 前置代码校验（调用本技能前）
 
-用 `story-developer/pre-check.mjs` 的 `precheckStoryBible`。以下任一项失败则不要调用本技能，直接打回策划师：
+用 `story-developer/pre-check.mjs` 的 `precheckStoryBible`。实际预检结果由调用方验证。收到通过预检的输入后直接输出九项报告，禁止自行根据字数重新判罚或改用 PRE_CHECK_FAILED 格式。调用方遇到以下失败须先打回策划师。
 
 - A 级人物、核心场景或核心道具超出 `budget_lock`。
-- 正文字数超出目标区间 ±15%（单集 300–600，多集 1500–3000）。
+- 五幕正文估算时长与目标总时长的偏差超过 ±15% 才触发时长拦截。动作、对白「」、独白『』分别按每秒 12、4.2、3.6 字估算。默认目标为 duration_per_episode_sec × episode_count，显式参数优先。未指定目标时不自行添加字数门槛。word_count 仅作统计。
 - 正文命中 `第\d+场|内景|外景|特写|全景|运镜|推镜头`。
 - `exact_era` 含「现代」「古代」「某年」，或正文命中 `anachronism_blacklist` / `forbidden_modern_slang`。
 
@@ -66,7 +66,7 @@ metadata:
 
 ### AI 可行性
 
-5. `AI_BUDGET_EXCEEDED`：A 级人物、核心场景或道具仍超出预算锁。
+5. `AI_BUDGET_EXCEEDED`：A 级人物、核心场景或核心道具仍超出预算锁。核对核心道具预算时只计 world_and_assets.core_props，按预算锁逐项核对。props 是全量清单，不能按出场、触碰或同场物件数替代核心道具计数。对漏登的核心道具须引用明确的核心分类依据。
 6. `AI_PHYSICS_PITFALL`：高潮依赖多人混战、精细手部（写字、吃面、缝纫）、高频换装或复杂物理破坏。
 7. `AI_MATERIAL_LOGIC_ERR`：道具或环境违背材质常识，或存在无法拍出来的纯心理描写。
 8. `AI_SAFETY_VIOLATION`：直接血腥、利器伤人、自残、裸露或平台违禁内容。

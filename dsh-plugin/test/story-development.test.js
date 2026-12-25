@@ -63,6 +63,7 @@ test("Story Bible request carries a machine-readable JSON Schema alongside a str
   assert.equal(result.status, "COMPLETED")
   assert.deepEqual(received[0].responseFormat.json_schema, STORY_BIBLE_JSON_SCHEMA)
   assert.equal(received[0].temperature, 0.15)
+  assert.match(received.find(r=>r.label.includes("责编")).system,/只计 world_and_assets\.core_props.*props 是全量清单/u)
 })
 
 test("story bible precheck blocks screenplay language and illegal budgets", () => {

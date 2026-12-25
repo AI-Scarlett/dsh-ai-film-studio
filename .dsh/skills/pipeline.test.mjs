@@ -112,3 +112,22 @@ test("use declared episode duration when no explicit timing option was supplied"
   source.project_setup.duration_per_episode_sec=0
   assert.ok(precheckStoryBible(source).failures.some(f=>f.rule==="INVALID_DURATION"))
 })
+
+import { readFileSync } from "node:fs"
+test("producer and Gate 0 follow duration rather than a fixed narrative word limit",()=>{
+  for(const skill of ['story-developer','gate0-reviewer']){
+    const rules=readFileSync(new URL('./'+skill+'/SKILL.md',import.meta.url),'utf8')
+    assert.match(rules,/估算时长.*±15%.*duration_per_episode_sec.*episode_count/u)
+    assert.doesNotMatch(rules,/300\s*[-–—~至]\s*600|1500\s*[-–—~至]\s*3000/u)
+  }
+  const review=readFileSync(new URL('./gate0-reviewer/SKILL.md',import.meta.url),'utf8')
+  assert.match(review,/只计 world_and_assets\.core_props.*props 是全量清单/u)
+  for(const count of [120,1200]){
+    const source=bible()
+    source.five_act_narrative={body:'雨'.repeat(count),word_count:count}
+    source.project_setup.duration_per_episode_sec=count/12
+    assert.ok(precheckStoryBible(source).ok)
+    source.project_setup.duration_per_episode_sec*=2
+    assert.ok(precheckStoryBible(source).failures.some(f=>f.rule==='WORD_COUNT'))
+  }
+})
