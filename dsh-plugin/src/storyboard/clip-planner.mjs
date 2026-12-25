@@ -1,3 +1,4 @@
+import {mappedLock,views,phaseStart} from '../production/scene-space.mjs'
 /** Per-model planning produces a new draft, never overwrites approved source shots. */
 import { capabilityFor, normalizeModality } from './vendor-capabilities.mjs'
 import { vendorAllowedDurations, snapDurationToAllowed } from './engine.mjs'
@@ -41,6 +42,8 @@ function dialogueParts(row, max) {
 import {lockShots} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
 function canMerge(a, b, min, max) {
+  if([a,b].some(s=>s?.post_masks?.length || s?.text_in_frame))return false
+  if(a?.spatial_lock?.cuts?.length || b?.spatial_lock?.cuts?.length)return false
   if(a?.timeline_id!==b?.timeline_id || !isDeepStrictEqual(a?.prop_counts,b?.prop_counts) || !isDeepStrictEqual(a?.visual_specs,b?.visual_specs)) return false
   if (!a || a.duration_sec >= min || a.duration_sec + b.duration_sec > max) return false
   if (!a.scene_id || a.scene_id !== b.scene_id || !b.connect_prev || b.independent_start || b.start_frame_ref || a.end_frame_ref) return false
@@ -89,7 +92,7 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
       notices.push(`${row.shot_id} 未给时长，按台词和动作预估 ${duration} 秒，请核对`)
     }
     if (!Number.isSafeInteger(duration) || duration < 1 || duration > 86400) throw invalid(`${row.shot_id} 缺少可规划的时长`)
-    for (const key of ['prompts','compiled_prompts','compilation_reports','retry_plan','prompt','prompt_rewrite','versions','approval_source','review_status','first_frame_image','last_frame_image','start_frame_prompt','end_frame_prompt','boundary_frames','source_version','field_sources','generation_status']) delete row[key]
+    for (const key of ['prompts','compiled_prompts','compilation_reports','retry_plan','prompt','prompt_rewrite','versions','approval_source','review_status','first_frame_image','last_frame_image','first_frame_sha256','last_frame_sha256','first_frame_version','last_frame_version','first_frame_review_status','last_frame_review_status','start_frame_prompt','end_frame_prompt','boundary_frames','source_version','field_sources','generation_status']) delete row[key]
     row.ai_mode = mode
     row.vendor_id = profile.id
     row.selected_vendor_profile = profile.id
@@ -120,7 +123,20 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
   const remap = new Map()
   for (const row of rows) {
     const parts = dialogueParts(row,max)
-    const count = Math.max(parts.length, Math.ceil(row.duration_sec / max))
+    const cuts=row.spatial_lock?.cuts
+    const splitViews=Array.isArray(cuts) && cuts.length>0 && (profile.timeline!=='required' || parts.length>1 || row.duration_sec>max)
+    let boundaries=null
+    if(splitViews){
+      const points=[0,...cuts.map(v=>v?.at),row.duration_sec]
+      const phases=(row.action_phases||[]).map(p=>phaseStart(p.t))
+      if(points.some((t,i)=>i && !(Number.isFinite(t) && t>points[i-1] && (t===row.duration_sec||phases.includes(t)))))throw invalid(row.shot_id+' 切点须按时间顺序对齐动作阶段')
+      boundaries=points.slice(0,-1).flatMap((t,i)=>{
+        const span=points[i+1]-t,n=Math.ceil(span/max)
+        return Array.from({length:n},(_,j)=>({from:t+j*span/n,to:t+(j+1)*span/n,index:i}))
+      })
+      if(parts.length>boundaries.length)throw invalid(row.shot_id+' 请按内切时点重新分配对白')
+    }
+    const count = boundaries?.length||Math.max(parts.length, Math.ceil(row.duration_sec / max))
     if(count>1 && row.prop_counts.some(s=>s.start_quantity!==s.end_quantity)) throw invalid(`${row.shot_id} 涉及数量变化，请先按事件拆镜，避免重复增减`)
     if (output.length + count > 1000) throw invalid('单次规划超过 1000 个片段，请按场次分批处理')
     const actions = String(row.action || '').split(/(?<=[。；;！!?？])/u).filter(Boolean)
@@ -128,6 +144,12 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
     const durations = Array.from({length: count}, (_,i) => {
       // Never shorten the source; reserve enough remaining capacity while
       // balancing discrete durations (e.g. 20s on Veo can be 6+8+6).
+      if(boundaries){
+        const span=boundaries[i].to-boundaries[i].from
+        const duration=allowed.find(d=>d>=span && d>=speechSeconds(row,parts[i]||''))
+        if(!duration)throw invalid(row.shot_id+' 时段对白无法容纳，请按切点重排')
+        return duration
+      }
       const needed = Math.max(speechSeconds(row,parts[i] || ''), remaining - (count-i-1)*max)
       const feasible = allowed.filter(n=>n>=needed)
       const chosen = feasible.length && snapDurationToAllowed(remaining/(count-i),feasible)
@@ -139,6 +161,17 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
     if (durations.reduce((a,b)=>a+b,0) > row.duration_sec) notices.push(`${row.shot_id} 为容纳台词或适应模型时长，已延长为 ${durations.join('+')} 秒`)
     for (const [i,duration] of durations.entries()) {
       const item = structuredClone(row)
+      if(Array.isArray(row.post_masks) && count>1){
+        const from=boundaries?.[i]?.from??durations.slice(0,i).reduce((a,b)=>a+b,0)
+        const to=boundaries?.[i]?.to??Math.min(row.duration_sec,from+duration)
+        item.post_masks=row.post_masks.flatMap(job=>{
+          if(job?.start_sec==null && job?.end_sec==null)return [job]
+          const a=job?.start_sec,b=job?.end_sec
+          if(![a,b].every(Number.isFinite)||a<0||b<=a||b>row.duration_sec)throw invalid(row.shot_id+' 遮罩时间窗无效')
+          if(a>=to || b<=from)return []
+          return [{...job,start_sec:Math.max(a,from)-from,end_sec:Math.min(b,to)-from}]
+        })
+      }
       if (count > 1) {
         item.shot_id = `${row.shot_id}_part${i+1}`
         if (ids.has(item.shot_id)) throw invalid(`拆分镜号已存在：${item.shot_id}`)
@@ -157,8 +190,35 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
         if (i) { delete item.start_state; item.connect_prev = true; item.prev_shot_id = output.at(-1).shot_id; item.start_frame_ref = ''; item.independent_start = false; delete item.transition }
         if (i < count-1) { delete item.end_state; item.end_frame_ref = '' }
         resetIR(item, `原镜 ${row.shot_id} 第 ${i+1}/${count} 段，按本段时长重建动作与边界；原始动作：${row.action || ''}。仅本段分配的对白可发声。${!item.action ? '动作栏留空，请承接上一片段补具体动作过程，不重复起势。' : ''}`)
+        if(boundaries){
+          const {from,to,index}=boundaries[i]
+          const {at,anchor,facing,...view}=views(row.spatial_lock)[index]
+          const lock=item.spatial_lock
+          delete lock.cuts
+          lock.view=view
+          lock.positions=(lock.positions||[]).map(p=>({...p,screen_side:'auto'}))
+          if(index){
+            lock.camera_anchor=item.camera_anchor=anchor
+            lock.camera_facing=item.camera_facing=facing
+            lock.cut_type='reframe'
+            lock.transition_reason='原镜在'+at+'秒切换机位'
+            item.camera=anchor+'朝'+facing
+            item.independent_start=true
+            item.connect_prev=false
+            delete item.composition
+          }
+          item.spatial_lock=mappedLock(lock)
+          const movements=row.action_phases.filter(p=>phaseStart(p.t)>=from && phaseStart(p.t)<to).map(p=>p.motion).filter(Boolean)
+          item.action=movements.join('，')
+          item.planning_instruction+=' 本段只处理原镜'+from+'至'+to+'秒，按当前机位重建构图、视线和接点。'
+        }
       } else if (duration !== row.duration_sec) {
         item.action_phases = retimePhases(row.action_phases,row.duration_sec,duration)
+        if(cuts?.length)item.spatial_lock.cuts=cuts.map(v=>{
+          const idx=row.action_phases?.findIndex(p=>phaseStart(p.t)===v.at)
+          if(!(idx>=0))throw invalid(row.shot_id+' 内切没有对应动作时间段')
+          return {...v,at:phaseStart(item.action_phases[idx].t)}
+        })
         if (duration >= 8 && item.action_phases?.length === 1) {
           delete item.action_phases
           item.needs_ir_regeneration = true
@@ -168,6 +228,10 @@ export function planClips(shots, { vendor, modality, assets = {}, duration_max, 
       if (item.prev_shot_id && remap.has(item.prev_shot_id)) {
         item.prev_shot_id = remap.get(item.prev_shot_id)
         if (item.start_frame_ref) item.start_frame_ref = `@${item.prev_shot_id}_尾帧`
+      }
+      if (item.ai_mode!=='i2v' || item.independent_start || ['reframe','reestablish'].includes(item.spatial_lock?.cut_type)) {
+        item.start_frame_ref=''
+        if(item.pipeline_mode==='I2V_延续帧')delete item.pipeline_mode
       }
       item.shot_id_stable = item.shot_id
       item.shot_id_order = output.length+1

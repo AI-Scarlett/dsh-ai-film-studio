@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "0.18.7"
+    const CLIENT_BUILD_VERSION = "0.18.8"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔",
@@ -157,7 +157,7 @@ window.__ModuleLoader__.load({
       mode: ['改编权限','Adaptation mode'], faithful: ['忠实原稿','Faithful'], director: ['导演优化','Director edit'], timed: ['严格控时','Timed'], free: ['自由改编','Free adaptation'], locks: ['保护项目（勾选即锁定）','Protected facts (checked = locked)'],
       dialogue: ['对白原文','Original lines'], identity: ['人物身份','Identity'], appearance: ['外貌','Appearance'], relationships: ['人物关系','Relationships'], costume: ['服饰','Wardrobe'], toneStyle: ['影调风格','Visual style'], voice: ['基础音色','Voice'], quantity: ['道具数量','Quantity'], revealOrder: ['揭示顺序','Reveal order'], shotCount: ['原镜数','Shot count'], shotDuration: ['原时长','Shot duration'], camera: ['原运镜','Camera'],
       audioMode: ['声音方式','Audio mode'], native_sync: ['原生同步','Native sync'], silent_for_dubbing: ['静音待配音','Silent for dubbing'], post: ['后期制作','Post-production'], mute: ['完全静音','Mute'], musicMode: ['配乐方式','Music mode'], native: ['原生生成','Native'], none: ['不配乐','None'],
-      vendor: ['目标视频模型','Video model'], reset: ['撤销该片修改','Revert clip edits'], time: ['总时长（秒）','Total seconds'], min: ['最低秒数','Minimum seconds'], duration: ['时长（秒）','Seconds'], prompt: ['投喂正文','Video prompt'],
+      vendor: ['目标视频模型','Video model'], reset: ['撤销该片修改','Revert clip edits'], time: ['总时长（秒）','Total seconds'], min: ['最低秒数','Minimum seconds'], duration: ['时长（秒）','Seconds'], prompt: ['厂商原文（编辑后重新编译）','Native prompt (recompile after editing)'], copyBound: ['投喂正文 · 固定绑定（点击全选）','Bound prompt (click to select)'],
       assetsList: ['资产、局部与变体','Assets, details & variants'], timeline: ['道具状态','State changes'], voices: ['角色声音','Voices'], musicTimeline: ['配乐时间线','Music timeline'], tracks: ['逐片声音','Audio tracks'], bindings: ['素材绑定','References'],
       polish: ['AI 成文与复审（发送所选镜头）','AI write & review (send selected clips)'], select: ['选择会审或成文（最多 4 片）','Select for review or writing (up to 4)'], polished: ['AI 已成文，待人工核对','AI draft · review needed'], writer: ['会审与成文模型','Review and writing model'],
       old: ['旧包核查 · 原文未修改','Previous pack · unchanged'], current: ['当前方案','Current plan'], locate: ['定位','Locate'], missing: ['未覆盖','Missing'], duplicates: ['重复','Duplicates'], empty: ['暂无记录','No entries'], affected: ['调整资料、锁或模型会使分片修改失效，建议先保存草稿。','Source, lock or model changes invalidate clip edits. Save a draft first.'],
@@ -4227,6 +4227,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         if (!file) return
         setError("")
         setImage(null)
+        setConfirmed(false)
         setPreview("")
         try {
           const info=await inspectImageHeader(file)
@@ -4242,7 +4243,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         setError("")
         try {
           const result=await postStoryboard("/keyframes/reference",{project_id:projectId,shot_id:shotKey,
-            asset_id:reference.assetId,version:reference.version,view,confirmed,face_count:faces,
+            asset_id:reference.assetId,version:reference.version,view,confirmed,face_count:faces,review_scene:view==="scene",
             source_image:sourceImage?{format:sourceImage.format,width:sourceImage.width,height:sourceImage.height}:null,
             png:preview.split(",")[1]})
           setImage(null)
@@ -4253,14 +4254,14 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         h("label",null,reference.version?"替换已确认参考图 v"+reference.version:"补充参考图",
           h("input",{type:"file",accept:"image/png,image/jpeg,image/webp",disabled:busy || !projectId,onChange:choose})),
         image && h("div",{className:"fs-col"},
-          h("select",{className:"fs-select",value:crop,onChange:e=>setCrop(Number(e.target.value))},
+          h("select",{className:"fs-select",value:crop,onChange:e=>{setConfirmed(false);setPreview("");setCrop(Number(e.target.value))}},
             ["整张单图","横排五视图 · 第 1 格","第 2 格","第 3 格","第 4 格","第 5 格"].map((s,i)=>h("option",{key:i,value:i},s))),
           h("select",{className:"fs-select",value:view,onChange:e=>{setView(e.target.value);setConfirmed(false)}},
             Object.entries({"":"选择用途",front:"正面",side:"侧面",back:"背面",outfit:"服装",scene:"空场景",prop:"单件道具"}).map(([k,v])=>h("option",{key:k,value:k},v))),
           preview && h("img",{src:preview,alt:"待确认裁切结果",style:{width:"100%",maxHeight:"300px",objectFit:"contain"}}),
           h("small",null,`${sourceImage?.format?.toUpperCase()||"图片"} 已转为 PNG 并通过尺寸检查；${faces===null?"未检测人脸数量，请人工核验":"检测到 "+faces+" 张人脸"}`),
           h("label",null,h("input",{type:"checkbox",checked:confirmed,onChange:e=>setConfirmed(e.target.checked)}),
-            "已核对用途和画面，非拼图或剧照。人物为单人、单角度、干净背景，全身或半身。"),
+            view==="scene"?"已核对无人空景，同意交给当前 DSH 模型核对家具和格位。换图后同场旧提示词和首尾帧需重新生成。":"已核对用途和画面，非拼图或剧照。人物为单人、单角度、干净背景，全身或半身。"),
           h(Btn,{disabled:busy || !view || !preview || !confirmed,onClick:save},"确认并写回这张图")),
         error && h("p",{className:"fs-error"},error))
     }
@@ -6310,6 +6311,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
               spatialEditor(clip),clip.dialogue && h('p',null,[clip.speaker,clip.dialogue].filter(Boolean).join('：')),
               details(tr('bindings'),clip.bindings),details(tr('audioMode'),clip.audio),
               editNumber('duration',edit?.durationSec??clip.durationSec,v=>editClip(clip,{durationSec:Number(v)})),
+              !dirty && clip.copy_prompt && h(Field,{label:tr('copyBound')},h('textarea',{className:'fs-textarea fs-code',rows:7,readOnly:true,onFocus:e=>e.target.select(),value:clip.copy_prompt})),
               h(Field,{label:tr('prompt')},h('textarea',{className:'fs-textarea fs-code',rows:7,disabled:busy,'aria-label':`${tr('prompt')} ${clip.id}`,value:edit?.prompt??clip.prompt??'',onChange:e=>editClip(clip,{prompt:e.target.value})})),
               row(check(tr('select'),selected.includes(clip.id),v=>patch({selected:v?[...selected,clip.id]:selected.filter(id=>id!==clip.id)}),!selected.includes(clip.id) && selected.length>=4),edit && button(tr('reset'),()=>editClip(clip,null)),dirty && button(tr('retry'),()=>run('clips'),pendingLocks)))
           })]
@@ -7725,10 +7727,12 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
               h("span", { className: "fs-item-text" }, reference.label),
               h(Badge, { tone: "neutral" }, reference.role),
               h(ReferencePicker,{projectId,shotKey,reference,onSaved:result=>{
-                setShots(list=>list.map(s=>String(s.shot_id || s.id)===shotKey?result.shot:s))
+                const changed=new Map((result.changed||[result.shot]).map(s=>[String(s.shot_id||s.id),s]))
+                setShots(list=>list.map(s=>changed.get(String(s.shot_id||s.id))||s))
+                if(result.scene)setAssets(current=>current && {...current,scenes:(current.scenes||[]).map(s=>s.id===result.scene.id?result.scene:s)})
                 setBackfilled(false)
                 setFrameImages(result.frame_images)
-                notify("ok","已写回参考图，请按新版本重新审核")
+                result.scene?.layout_status==="pending"?notify("warn","空景已保存，当前模型未能核对布局。同场旧稿已失效，请用支持识图的模型重新提交清晰空景。"):notify("ok",result.scene?"空景已核对，同场需按新布局重新生成分镜":"已写回参考图，请按新版本重新审核")
                 if (refreshStoryboardProjects) void refreshStoryboardProjects()
               }})))))
           : null,

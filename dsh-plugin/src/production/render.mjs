@@ -1,3 +1,4 @@
+import {spatialBodyErrors,spaceErrors,screenText,views,phaseStart} from './scene-space.mjs'
 import { capabilityFor, normalizeModality } from '../storyboard/vendor-capabilities.mjs'
 import {movementOf,takeInstruction} from '../storyboard/staging.mjs'
 import {fitsEdit} from './speech-clock.mjs'
@@ -51,14 +52,18 @@ function chooseMode(profile,clip,options,bindings,issue) {
   const modes=profile.modes
   let mode=normalizeModality(requested)
   if (requested && !mode) issue('unknown_modality','无法识别生成模态')
-  if (frames.length) {
+  if (mode==='start_end') {
+    if (bindings.length!==2 || frames.length!==2 || frames[0].boundary!=='start' || frames[1].boundary!=='end' || !frames[0].id || !frames[1].id || frames[0].id===frames[1].id)
+      issue('missing_frames','首尾帧模式须依次绑定本镜首帧、尾帧，禁止混入普通参考图')
+    if (clip.spatial?.lock?.cuts?.length) issue('frame_conflict','首尾帧对不能跨镜内切换机位')
+  } else if (frames.length) {
+    if(frames[0].boundary==='end' || (options.modality && mode!=='i2v')) issue('frame_conflict','帧输入与选定生成模式不符')
     if (bindings.length!==1) issue('frame_conflict','首帧必须独立使用，不与其他参考素材混传')
     mode='i2v'
   }
   if (!mode) mode=(bindings.length && ['ref_video','multi_ref'].find(m=>modes.includes(m))) || (modes.includes('t2v')?'t2v':modes[0])
   if (!modes.includes(mode)) issue('unsupported_modality',`${profile.id} 不支持 ${mode}`)
   if (mode==='i2v' && !frames.length) issue('missing_keyframe','图生视频缺少首帧，不能将角色设定图当成首帧')
-  if (mode==='start_end') issue('missing_frames','首尾帧模式需单独提供起止帧，本片段未提供帧对')
   if (mode==='t2v' && bindings.length) issue('text_only','文生视频仅保留可见描述，不发送参考图片','warning')
   if (['ref_video','multi_ref','multi_shot'].includes(mode) && !bindings.length) issue('missing_reference','未绑定该模式所需的参考素材')
   return mode
@@ -216,9 +221,33 @@ export function renderClip(source={},clip={},options={}) {
   const stop=en?'. ':'。'
   const window=clip.editSec!=null && clip.editSec<clip.durationSec && fitsEdit(clip)
     ? takeInstruction(clip.editSec,track.dialogue,en):''
-  const visual=unique([camera,action,window].filter(Boolean).map(v=>nonSpeech(v,track.dialogue))).join(stop)
+  const resolve=id=>bindings.find(b=>b.id===id)?.name||shotMaster.actors.find(a=>a.character_id===id)?.name||id
+  let visual=unique([camera,action,window].filter(Boolean).map(v=>nonSpeech(v,track.dialogue))).join(stop)
+  let timed=''
+  if(lock?.cuts?.length){
+    const director=clip.shotIR?.director||clip
+    const phases=list(director.action_phases)
+    const problems=spaceErrors({...director,spatial_lock:lock,duration_sec:clip.durationSec,scene_id:director.scene_id||spatial.sceneId},undefined,resolve)
+    if(!dialect.timeline_required || dialect.multiline || dialect.template==='directing')problems.push('当前投喂格式不能分段换机位，须按切点拆镜')
+    if(problems.length){
+      for(const message of problems)issues.push({code:'scene_geometry',severity:'error',clipId:clip.id,responsible_agent:'04',message})
+    }else{
+      // The approved action remains intact. The timeline adds only the
+      // framing and the matching phase cue at each real camera cut.
+      const sequence=views(lock)
+      timed=sequence.map((view,i)=>{
+        const from=i?view.at:0,to=sequence[i+1]?.at??clip.durationSec
+        const range=dialect.timeline_style==='bracket'?'['+from+'s-'+to+'s]':from+'-'+to+'s'
+        const cue=phases.filter(p=>phaseStart(p?.t)>=from && phaseStart(p.t)<to).map(p=>nonSpeech(p.motion||'',track.dialogue)).filter(v=>v && !action.includes(v))
+        return range+' '+[screenText(lock,resolve,view),...cue].join('，')
+      }).join(stop)
+    }
+  }
   const silence=!track.dialogue && track.mode!=='mute' && supportsNativeAudio(profile,false) && (en?'No dialogue':'无对白')
   const audio=unique([sound,silence,music && (en?'Music: ':'配乐：')+music]).join(stop)
+  const slots=en?PROMPT_PACK_SLOT_EN:PROMPT_PACK_SLOT
+  const frameCue=modality==='i2v'?slots.start_frame:modality==='start_end'?
+    (en?'From '+slots.start_frame+' move to '+slots.end_frame+'. ':'从'+slots.start_frame+'按动作过程到达'+slots.end_frame+'。'):''
   let prompt
   if (dialect.multiline) {
     const focus=person || (subjects.length===1 ? subjects[0] : '')
@@ -226,17 +255,18 @@ export function renderClip(source={},clip={},options={}) {
     prompt=[`subject_definitions: ${refs || cast || (modality==='i2v'?'沿用首帧中的主体':focus || action.split(/[，。]/u)[0])}`,
       `summary: ${overview}。影调风格：${toneStyle}。`,
       `retention_analysis: ${continuity}，单一连续镜头，无字幕、水印和新增画面文字。`,
-      `detailed_description: ${[action,window].filter(Boolean).join('。')}。`,
+      `detailed_description: ${frameCue}${[action,window].filter(Boolean).join('。')}。`,
       `overall_soundscape: ${sound || 'none'}`,
       `non_diegetic_music: ${music || 'none'}`].join('\n')
   } else if (dialect.template==='directing') {
-    prompt=`【世界观】${location || '遵循参考空间的时代与环境'}。【人物】${refs || person || '延续本镜主体'}。【风格】${toneStyle}。【场景】${camera}。【完整脚本】${[action,window,audio].filter(Boolean).join('。')}。【负面清单】不新增人物、字幕或水印。`
+    prompt=`【世界观】${location || '遵循参考空间的时代与环境'}。【人物】${refs || person || '延续本镜主体'}。【风格】${toneStyle}。【场景】${camera}。【完整脚本】${frameCue}${[action,window,audio].filter(Boolean).join('。')}。【负面清单】不新增人物、字幕或水印。`
   } else {
     const style=(en?'Tone & Style: ':'影调风格：')+toneStyle
     const start=modality==='i2v'?(en?'Continue from the supplied first frame':'承接首帧构图'):''
-    prompt=unique([refs,cast,start,time+visual,audio,style]).join(stop)+(en?'.':'。')
+    prompt=frameCue+unique([refs,cast,start,timed?visual:time+visual,timed,audio,style]).join(stop)+(en?'.':'。')
   }
   if(clip.shotIR && !en)for(const problem of photographyOmissions(prompt,shotMaster.camera,{resolve:v=>nonSpeech(v,clip.dialogue)}))issue('camera_conflict',problem)
+  if(!lock?.cuts?.length || timed)for(const msg of spatialBodyErrors(prompt,lock,resolve,dialect.lang))issue('scene_geometry',msg)
   const translate=en && han.test(prompt.replace(quote,''))
   if (translate) issue('translation_required','英文档案的中文画面或声音指令需翻译并复审，原声台词保持原文')
   const check=lintPromptPackSegment({mode:modality,duration_sec:clip.durationSec,compiled_prompt:prompt,reference_list:referenceList,prompt_dialect:dialect,prompt_measure:checkPromptLimit(prompt,profile,modality),tone_style:toneStyle})

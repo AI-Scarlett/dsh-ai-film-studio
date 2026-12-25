@@ -9,14 +9,17 @@
 | 3 | `story-developer` 模式 B | 生产 | `Story_Bible_vFinal` 已锁定 | 不得新增 A 级资产或改结局 |
 | 4 | `screenwriter` | 生产 | 节拍表与分集大纲已锁定 | 勘误只改被点名的行 |
 | 5 | `script-qc` | 守门 | 编剧初稿；独立上下文 | 任一 issue 回 4 |
-| 6 | `asset-lead-and-coverage-qc` | 生产 + 守门 | 防线一通过 | 覆盖率不足只补漏提 |
-| 7 | `storyboard-and-prompt-engineer` | 生产 + 守门 | 覆盖率 100% | 连贯性失败只改分镜；高危衔接禁止 T2V |
+| 6 | `asset-lead-and-coverage-qc` | 生产 + 守门 | 防线一通过 | 补录遗漏并核对最新空景和陈设 |
+| 7 | `storyboard-and-prompt-engineer` | 生产 + 守门 | 覆盖率 100% 且布局通过 | 按世界点位与各机位投影核对，失败退回相应岗位 |
 
 ## 代码校验
 
+- 分镜与投喂包交付前运行 storyboard-and-prompt-engineer/pre-check.mjs。逐段核对绑定头、内联别名、帧输入与遮罩时间，失败时退回重编译。
+
 - 圣经数量、字数、场次/景别词、模糊年代、黑名单：`story-developer/pre-check.mjs` 的 `precheckStoryBible`。
 - 对白超过 18 字、书面语、热词、跨时代物品：`script-qc/pre-check.mjs` 的 `precheckScript`。
-- 材质常识、伏笔、双手负载、覆盖率和四字段状态继承仍由对应守门技能判定，不把正则命中当成事实结论。
+- 剧本同时识别 [对白] 及角色具名的 Markdown 引号台词。内联 LOCKED 优先，旧版 lockedDialogueLines 按原始行号。零命中退回解析，明确无声剧本设 allowSilent。扁平圣经须标明 core_props，完整道具清单不能充当预算清单。
+- 场内世界点位由 `dsh-plugin/src/production/scene-space.mjs` 按机位投影并核对投喂正文。材质、动作、视线与真实遮挡由对应岗位结合剧情和画面复核。
 
 ## 熔断
 

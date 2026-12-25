@@ -1,3 +1,5 @@
+import {maskBrief} from '../production/mask-schedule.mjs'
+import {mapShot,cutBrief,phaseStart} from '../production/scene-space.mjs'
 import {sceneLight} from '../craft.mjs'
 import {roleBrief} from '../crew/judgement.mjs'
 import {boardOpticsBrief,boardOpticsTemplate,boardOptics,boardOpticsFields} from '../production/optics.mjs'
@@ -296,7 +298,7 @@ export function buildSystem(rules, meta, learned, persona = "director") {
   const identity = persona === "executor"
     ? `你是分镜 Shot IR 执行师。镜头清单已经固定，你只补全本镜 Shot IR 和资产引用；不输出厂商成品提示词或 negative_prompt。动作必须转成可拍摄、可验证的物理过程。`
     : persona === "redraw"
-      ? `你是单镜重绘师。你只重写当前这一镜，承接上一镜尾帧、接住下一镜起幅，不改前后镜、不新增剧情。你只输出可拍摄、可执行、可验证的描述；任何抽象情绪词都翻译成肌肉动作。`
+      ? `你是单镜重绘师。你只重写当前这一镜，继承场内人物、道具和动作状态，按本镜机位重算画面，只有同构图连续接拍才沿用上镜尾帧，不改前后镜、不新增剧情。你只输出可拍摄、可执行、可验证的描述；任何抽象情绪词都翻译成肌肉动作。`
       : `你是顶级短剧与商业广告的分镜导演，同时具备导演台思维。你只输出可拍摄、可执行、可验证的Shot IR；任何抽象情绪词都翻译成肌肉动作。你严格区分"动态"与"静态"两层信息，绝不越界。`
   const genreText = axes.genres.length > 0
     ? axes.genres.map((g) => `【${g.zh}】运镜：${g.camera}；节奏：${g.rhythm}；微动作：${g.micro}；节拍：${g.beat}；禁止：${g.avoid}`).join('\n')
@@ -614,7 +616,7 @@ function assetBlock(assets, worldDefaults = null) {
     rows.push(`${item.id}｜角色｜${item.name}${profile ? `｜${profile}` : ''}｜锚点：${(item.anchors ?? []).join(' / ')}`)
   }
   for (const item of assets?.scenes ?? []) {
-    rows.push(`${item.id}｜场景｜${item.name}｜光影：${item.lighting_tag ?? ''}`)
+    rows.push(`${item.id}｜场景｜${item.name}｜光影：${item.lighting_tag ?? ''}${item.spatial_topology_locked?.layout?'｜固定平面图：'+JSON.stringify(item.spatial_topology_locked.layout):''}`)
   }
   for (const item of assets?.props ?? []) {
     rows.push(`${item.id}｜道具｜${item.name}`)
@@ -626,6 +628,8 @@ function assetBlock(assets, worldDefaults = null) {
 // describing an entity's additional visible facts should be incremental.
 const shotEvidenceRules = `【起止状态、拍摄主体与声音】
 ${boardOpticsBrief}
+${cutBrief}
+${maskBrief}
 ${['04','05','06'].map(roleBrief).join('\n')}
 start_state、end_state 都是完整定格，不得只交差量。根层只写本镜公共空间与主体基准，人物动作过程归 actions 和 action_phases，不得把整段画面或动作复制到场景、人物、道具。
 characters 只放画内人物，禁止场景、物品、纯画外音进入 characters。按真实资产 ID 逐人填写 position_facing、posture、held_props（空手为 []），即使姿态相同也不得省略任何人。可选 state 只写该人物可见的增量变化，未变留空。props 逐件填 position、state、holder（持有人 ID 与 held_props 对应，无人持有为 null）。无对应实体时用 {}。模板人名、方位和动作仅示例，不照抄；禁用“既定位置、叙事方向、本镜既定状态、动作落点位置、画面位置及朝向、位置和朝向”等占位语。
@@ -643,7 +647,7 @@ const soundTemplate = `"voice_profile":{"timbre":"具体音色；无对白留空
 export function shotHandoff(shot) {
   if (!shot) return ''
   const {shot_id,id,scene_id,timeline_id,action,end_state,prop_counts,transition,shot_size,camera_motion}=shot
-  return `【上批末镜，只读数据】${JSON.stringify({shot_id:shot_id??id,scene_id,timeline_id,action,end_state,prop_counts,transition,shot_size,camera_motion,...boardOptics(shot)})}\n同一连续动作核对手部、持物、站位、数量、视轴和上镜落幅；换场、闪回及独立起幅以本镜原文与时点锁为准，不默认继承。\n`
+  return `【上批末镜，只读数据】${JSON.stringify({shot_id:shot_id??id,scene_id,timeline_id,action,end_state,prop_counts,transition,shot_size,camera_motion,spatial_lock:shot.spatial_lock,...boardOptics(shot)})}\n同一连续动作核对手部、持物、站位、数量、视轴和上镜落幅；换场、闪回及独立起幅以本镜原文与时点锁为准，不默认继承。\n`
 }
 
 /** Shot stage prompt: one scene to a vendor-neutral Shot IR. */
@@ -705,8 +709,8 @@ ${shotEvidenceRules}
       "lighting": "光源方向+明暗+色调",
       "tone_style": "遵守已确认影调；无指定时按场景光源、天气、时间和情绪描述",
       "prev_shot_id": "若承接上一镜尾帧，填上一镜 ID（如 S01），否则留空",
-      "start_frame_ref": "首帧引用锚点（如 @S01_尾帧，可直接 @ 上一镜尾帧图片作为首帧）",
-      "end_frame_ref": "本镜尾帧输出锚点（如 @S02_尾帧，供下一镜承接）",
+      "start_frame_ref": "仅同场同机位同主体连续接拍且选择单首帧模式时填 @S01_尾帧。反打、换景、插镜、换构图、独立首帧、首尾帧对及参考图模式留空",
+      "end_frame_ref": "本镜落幅记录（例如 @S02_尾帧），不自动成为下一镜输入",
       "transition": "切镜/叠化/闪白/动作顺接",
       "ai_mode": "${axes.modalities.join("/")}",
       "emotion": "本镜主导情绪（愤怒/悲伤/恐惧/震惊/暧昧/威严/孤独/紧张/神秘/爽感爆发）",
@@ -752,6 +756,7 @@ function planBlock(plan) {
         item?.timeline_id && `本时点状态优先于资产初态，不得改变身份、日期、季节和周岁：${item.visual_specs?.map(x=>x.zh).join('；')}`,
         item?.event_id && `事件ID：${item.event_id}`,
         item?.beat_id && `节拍ID：${item.beat_id}`,
+        item?.spatial_lock && `固定空间与机位：${JSON.stringify(item.spatial_lock)}`,
         item?.start_state && `起幅：${JSON.stringify(item.start_state)}`,
         item?.end_state && `落幅：${JSON.stringify(item.end_state)}`,
         item?.dialogue_speaker && `说话人：${item.dialogue_speaker}`,
@@ -845,8 +850,8 @@ ${shotEvidenceRules}
       "lighting": "光源方向+明暗+色调",
       "tone_style": "遵守已确认影调；无指定时按场景光源、天气、时间和情绪描述",
       "prev_shot_id": "若承接上一镜尾帧，填上一镜 ID（如 S01），否则留空",
-      "start_frame_ref": "首帧引用锚点（如 @S01_尾帧，可直接 @ 上一镜尾帧图片作为首帧）",
-      "end_frame_ref": "本镜尾帧输出锚点（如 @S02_尾帧，供下一镜承接）",
+      "start_frame_ref": "仅同场同机位同主体连续接拍且选择单首帧模式时填 @S01_尾帧。反打、换景、插镜、换构图、独立首帧、首尾帧对及参考图模式留空",
+      "end_frame_ref": "本镜落幅记录（例如 @S02_尾帧），不自动成为下一镜输入",
       "transition": "切镜/叠化/闪白/动作顺接",
       "ai_mode": "${axes.modalities.join("/")}",
       "emotion": "本镜主导情绪（愤怒/悲伤/恐惧/震惊/暧昧/威严/孤独/紧张/神秘/爽感爆发）",
@@ -888,7 +893,7 @@ export function buildShotRedrawPrompt({ rules, meta, learned, assets, shot, prev
 ${assetBlock(assets, axes.worldDefaults)}
 
 ${languageBrief ? `【镜头语言调用基线】\n${languageBrief}\n` : ''}
-【上一镜（尾帧状态必须被承接）】
+【上一镜（继承物理状态，换机位重算画面）】
 ${neighbour('上一镜', previous)}
 
 【下一镜（这一镜的收势必须接得上）】
@@ -905,7 +910,7 @@ ${instruction ? `【用户额外的修改要求】\n${instruction}` : ''}
 1. 时长保持 ${axes.budget.min}~${axes.budget.max} 秒之间的整数（禁止出现小数点），动作不超过 ${axes.budget.maxActions} 个；视频中可出声台词不超过 ${axes.budget.maxChars} 字，dialogue 字段保留原文。
 2. 一镜一运；I2V 不重复参考图静态信息；V2V 不写新运镜。
 3. 只输出Shot IR与refs，不输出prompts、prompt或negative_prompt。
-4. 必须承接上一镜 end_state 作为本镜 start_state，并把本镜 end_state交给下一镜。
+4. 继承前镜物理末态，按本镜机位重算画面位置，向后镜传递物理末态。
 5. 重绘后必须能通过同一套质检与生产约束审计；缺起止状态或动作阶段不得当作完成。
 ${shotEvidenceRules}
 
@@ -1109,6 +1114,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
       name,
       is_existing: locked.has(name),
       ...Object.fromEntries(['light_source','color_temperature','lighting_contrast','light_quality','shadow_detail','lighting_purpose'].map(k=>[k,String(raw?.[k]??'').trim()])),
+      ...(raw?.spatial_topology_locked?.layout?{spatial_topology_locked:{layout:raw.spatial_topology_locked.layout}}:{}),
       lighting_tag: String(raw?.lighting_tag ?? '').trim(),
       prompt: String(raw?.prompt ?? '').trim(),
       prompt_en: String(raw?.prompt_en ?? '').trim(),
@@ -1155,7 +1161,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
 import {shotSpecs} from '../visual-lock.mjs'
 function pickSourceFields(row = {}) {
   const keys = ['prop_states','prop_counts','quantity_errors','source_shot_ids','source_shot_id','source_time_range','source_artifact_ids','source_version_id','clip_id','clip_index','clip_count','event_ids','beat_ids','scene_block_id','scene_title','scene_name','shot_title','title','name','episode','narrative_purpose','blocking_summary','action_sequence','audio_mood','editing_transition','independent_start','frame_continuity','pipeline_mode','planning_instruction','dialogue_lines','dialogue_voice_id','source_segments','duration_estimated']
-  keys.push('visual_specs','timeline_id','story_date','season','world_defaults','spatial_lock','spatial_topology_locked',...boardOpticsFields)
+  keys.push('visual_specs','timeline_id','story_date','season','world_defaults','layout_status','scene_reference_sha256','spatial_lock','spatial_topology_locked',...boardOpticsFields)
   return Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]))
 }
 
@@ -1174,7 +1180,13 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const prev=previous?.prop_counts?.find(s=>s.name===p.name)
     return prev ? {...p,quantity:prev.end_quantity} : p
   })
-  for (const [index, raw] of lockShots(rawShots,counts).entries()) {
+  for (const [index, raw] of lockShots(rawShots,counts).map(mapShot).entries()) {
+    const plate=catalog.get(raw?.scene_id)?.item
+    if(plate?.approval_source==='host_review' && plate.view==='scene'){
+      raw.scene_reference_sha256=plate.sha256
+      raw.layout_status=plate.layout_status
+      raw.spatial_topology_locked=plate.spatial_topology_locked
+    }
     const special = raw?.duration_sec === "auto" || raw?.duration_sec === -1
     const rawDuration = special ? raw.duration_sec : parseDurationInteger(raw?.duration_sec)
     const action = String(raw?.action ?? '').trim()
@@ -1211,6 +1223,12 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     }
     const phases = Array.isArray(raw?.action_phases) ? raw.action_phases : []
     const actionPhases = duration === rawDuration ? phases : retimePhases(phases, rawDuration, duration)
+    if(raw.spatial_lock?.cuts?.length && Array.isArray(raw.spatial_lock.cuts) && duration!==rawDuration){
+      raw.spatial_lock={...raw.spatial_lock,cuts:raw.spatial_lock.cuts.map(v=>{
+        const i=phases.findIndex(p=>phaseStart(p?.t)===v?.at)
+        return i<0?v:{...v,at:phaseStart(actionPhases[i]?.t)}
+      })}
+    }
     const actions = Array.isArray(raw?.actions) && raw.actions.length ? raw.actions : action.split(/[；;。\n]+/).map((part) => part.trim()).filter(Boolean)
     const irMissing = []
     if (!slots.length) irMissing.push('没有兼容的厂商与模态')
@@ -1348,7 +1366,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       character_ids: raw?.character_ids || refs.filter(id => catalog.get(id)?.kind === "char"),
       prop_ids: raw?.prop_ids || refs.filter(id => catalog.get(id)?.kind === "prop"),
       camera_motion:raw?.camera_motion, voice_profile:raw?.voice_profile, voice_over:dialogueMode === 'voice_over', native_audio:Boolean(dialogue && Object.values(audioByVendor).includes('native_sync')),
-      music:raw?.music, text_in_frame:raw?.text_in_frame, text_delivery:raw?.text_delivery,
+      music:raw?.music, post_masks:raw?.post_masks, text_in_frame:raw?.text_in_frame, text_delivery:raw?.text_delivery,
       handoff: raw?.handoff, global_env_lock: raw?.global_env_lock, action_complexity: raw?.action_complexity,
       reference_videos:media("reference_videos"),reference_audios:media("reference_audios"),
       shot_id_order: shotId,

@@ -1,9 +1,10 @@
+import {spaceText,screenText,viewAt} from '../production/scene-space.mjs'
 import { POSTURES,MOVES } from "./intent-rules.mjs"
 import { dialogueText, voiceOverPrefix } from './audio-policy.mjs'
 import { PHYSICAL_FIELDS } from "../rules-config.mjs"
 import {movementOf} from './staging.mjs'
 import {shotOptics,cameraInstructions} from '../production/optics.mjs'
-import {describeLock} from '../production/spatial-fields.mjs'
+import {describeLock,safeLock} from '../production/spatial-fields.mjs'
 import {
   resolveDialogueMode,
   localizeSpeakingRate,
@@ -268,11 +269,13 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     const last = shot.action_phases[phaseIndex+1]?.action_id !== p.action_id
     const landing = last ? render(shot.actions?.[index]?.state_after) : ''
     const motion = anchor?.includes(detail) || landing.startsWith(detail) ? '' : detail
-    return p.t+" "+phrase([anchor,motion,...contacts,p.contact_relation,p.interaction_order,motion.includes(landing) ? '' : landing])
+    const view=shot.spatial_lock?.cuts?.length && viewAt(shot.spatial_lock,p.t)
+    const placement=view?screenText(shot.spatial_lock,render,view):''
+    return p.t+" "+phrase([placement,anchor,motion,...contacts,p.contact_relation,p.interaction_order,motion.includes(landing) ? '' : landing])
   })
   const optics=deliveryOptics(shot,capability.lang),motion=optics.camera_motion
   const camera=phrase([cameraInstructions(optics,{},capability.lang),
-    shot.spatial_lock?describeLock(shot.spatial_lock,render,{omitCamera:true}):null,
+    safeLock(shot.spatial_lock)?describeLock(shot.spatial_lock,render,{omitCamera:true}):spaceText(shot.spatial_lock,render,{includeMap:!shot.spatial_lock?.cuts?.length}),
     motion.secondary && (motion.relation==="sequential" ? (zh?"随后":"then ") : (zh?"同时":"while "))+motion.secondary,motion.stabilizer])
 
   // 规范 r2v / MiniMax H3 口型绑定与语速本地化

@@ -464,6 +464,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     return {...project,writer_source:{...src,events,dialogues:src.dialogues.filter(d=>ids.has(d.eventId))}}
   }
   const visualRun=autoDraft && role.id==='07'
+  const scenePlans=new Map((Array.isArray(outputs['04']?.data?.shots)?outputs['04'].data.shots:[]).filter(s=>s?.spatial_lock?.layout).map(s=>[s.scene_id,s.spatial_lock.layout]))
   const sceneCameras=role.id==='08'?firstCameras(outputs['04']?.data?.shots,outputs['05']?.data?.shot_camera_specs):undefined
   const cameras=role.id==='10'?new Map((outputs['05']?.data?.shot_camera_specs||[]).map(c=>[shotId(c),c])):undefined
   let correction=''
@@ -556,6 +557,15 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
       (writerRun && project.writer_source?.oii?'\ncharacters 只填 visible 和 voiceOnly 的去重角色编号，局部入画保留本人编号。background 群演、subtitles 字幕和 voiceDirections 发声提示只在动作中呈现，不另加角色或台词。':'')+
       (links.length?'\n原文重复登记的画外承接，前镜保留整句，后镜也逐字保留对应尾句，同一次发声只可列为试读提案，不能认定原稿要求合并。不可截短前镜台词。只交当前批次。'+JSON.stringify(links):'')
     let carry=windows?'\n【道具分批】仅处理本批镜号，跨批只继承已核实末态。已交服装不再交，已交道具仅返回 prop_id 与本批变化的 state_timeline，不重写基础档案。新道具交完整档案。无变化用空数组。前批只读：'+propHandoff(mergedData):''
+    if(role.id==='04' && batch.length){
+      const spatial=new Map()
+      for(const row of [...(mergePrior?prior?.data?.shots||[]:[]),...(mergedData?.shots||[])]){
+        const lock=row?.spatial_lock
+        if(!lock?.layout || !batch.some(s=>s.scene_id===row.scene_id) || batch.some(s=>shotId(s)===shotId(row)))continue
+        spatial.set(row.scene_id,{scene_id:row.scene_id,layout:lock.layout,positions:lock.positions,asymmetry:lock.asymmetry})
+      }
+      if(spatial.size)carry+='\n【同场物理位置，只读】镜头转向仅重算投影，不能更换点位。'+JSON.stringify([...spatial.values()])
+    }
     if(autoDraft && prev && batch[0]?.scene_id && batch[0].scene_id===prev.scene_id && ['05','06','11'].includes(role.id)){
       const fields={'05':['shot_size','camera_height','camera_angle','focal_length','aperture','focus_target','depth_of_field','camera_motion','lighting_contrast','light_quality','shadow_detail','lighting_change','color_temperature'],'06':['character_id','end_pose'],'11':['action_sequence']}[role.id]
       const rows=(mergedData?.[rowKey] || []).filter(r=>shotId(r)===shotId(prev)).map(r=>Object.fromEntries(fields.map(k=>[k,k==='action_sequence'?r[k]?.落点:r[k]])))
@@ -567,8 +577,8 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
     if(autoDraft && role.id==='04' && mergePrior){
       const edges=directorEdges(batch)
       if(edges.length)carry+='\n【定向返工的后镜接点，只读】保留未返工后镜的轴线和接点。后镜为 match 时本镜 match_out 须逐字对应后镜 match_in；后镜未重建轴线时沿用其 axis_id 和机位侧。仅交本批，不改后镜。'+JSON.stringify(edges.map(({id,next})=>{
-        const {axis_id,camera_side,cut_type,match_in,positions,door}=next.spatial_lock
-        return {id,next:shotId(next),axis_id,camera_side,cut_type,match_in,positions,door}
+        const {axis_id,camera_side,cut_type,match_in,positions,door,layout,view,asymmetry}=next.spatial_lock
+        return {id,next:shotId(next),axis_id,camera_side,cut_type,match_in,positions,door,layout,view,asymmetry}
       }))
       // A camera sequence may span non-adjacent clips. A scoped repair can
       // inspect the other cuts of that source shot but never rewrite them.
@@ -960,7 +970,7 @@ export async function runCrewRole({ bridge, store, roleId, project, model, input
         const reviewed=await reviewCrewBatch({bridge:reviewBridge,selection,signal,role,projectId,source:reviewSource,script:outputs['01']?.data,
           vendor:project.storyboard_settings?.vendor,
           previousDirector,previousCamera,previousScene:previousCamera && scoped.shots.find(precedes)?.scene_id,
-          sceneCameras,cameras,finalTexts:role.id==='12'?new Map(batch.map(s=>[shotId(s),segments.get(shotId(s))?.compiled_prompt])):undefined,directorEdges:directorEdges(batch),
+          sceneCameras,scenePlans,cameras,finalTexts:role.id==='12'?new Map(batch.map(s=>[shotId(s),segments.get(shotId(s))?.compiled_prompt])):undefined,directorEdges:directorEdges(batch),
           cast:project.characters,gripHistory:role.id==='04' && batch.length?
             scoped.shots.slice(Math.max(0,shotOrder.get(ids[0])-8),shotOrder.get(ids[0])).map(s=>
               mergedData?.shots?.find(r=>shotId(r)===shotId(s)) || (mergePrior && prior.data.shots?.find(r=>shotId(r)===shotId(s)))):[],

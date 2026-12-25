@@ -52,10 +52,13 @@ export function precheckStoryBible(bible, options = {}) {
   const caps = budgetCaps(formatType)
   const lock = bible?.project_setup?.budget_lock ?? {}
   const assets = bible?.world_and_assets ?? {}
-  const characters = listOf(assets.characters ?? assets.a_tier_characters)
-  const scenes = listOf(assets.core_scenes)
-  const props = listOf(assets.core_props)
-
+  const characters = listOf(assets.characters ?? assets.a_tier_characters ?? bible?.characters)
+  const scenes = listOf(assets.core_scenes ?? bible?.core_scenes ?? bible?.scenes)
+  const props = listOf(assets.core_props ?? bible?.core_props)
+  const inventory=listOf(assets.props ?? bible?.props)
+  if (!props.length && inventory.length) failures.push({rule:"CORE_PROPS_UNMAPPED",detail:"全量道具 "+inventory.length+" 件，需列出 core_props，不能用总数代替核心道具预算"})
+  if (!scenes.length) failures.push({rule:"SCENE_UNREADABLE",detail:"未识别场景清单"})
+  if (typeof bible?.era_env_lock==="string") failures.push({rule:"ERA_LOCK_SHAPE",detail:"时代锁需提供 exact_era，不能用说明文字代替"})
   const counts = {
     characters: characters.length,
     scenes: scenes.length,
@@ -72,6 +75,7 @@ export function precheckStoryBible(bible, options = {}) {
   }
 
   const text = narrativeText(bible)
+  if (!text.trim()) failures.push({rule:"NARRATIVE_UNREADABLE",detail:"缺少五幕正文，无法核验叙事与时长"})
   const dialogue = [...text.matchAll(/「([^」]*)」/g)].map((item) => item[1]).join("").replace(/\s/g, "").length
   const monologue = [...text.matchAll(/『([^』]*)』/g)].map((item) => item[1]).join("").replace(/\s/g, "").length
   const action = text.replace(/「[^」]*」/g, "").replace(/『[^』]*』/g, "").replace(/\s/g, "").length
@@ -105,5 +109,5 @@ export function precheckStoryBible(bible, options = {}) {
     failures.push({ rule: "ERA_LEXICON", detail: `命中 ${hit.join("、")}` })
   }
 
-  return { ok: failures.length === 0, failures, counts }
+  return { ok: failures.length === 0, failures, counts, inventoryProps:inventory.length }
 }

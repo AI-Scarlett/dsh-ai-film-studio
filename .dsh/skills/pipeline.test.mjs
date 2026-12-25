@@ -83,3 +83,23 @@ test("locked dialogue keeps its wording and is flagged for performance review wi
   assert.deepEqual(result.warnings.map(r=>r.rule), ["DIALOGUE_TOO_LONG", "LITERARY_DICTION"])
   assert.equal(precheckScript(script, {...locks, anachronismBlacklist:["智能手机"]}).ok, false)
 })
+
+test("Markdown dialogue, consecutive turns and inline lock coverage",()=>{
+  const line="你说过今天晚上一定会回来，现在又要什么时候才肯回来呢？"
+  const r=precheckScript('* 乙（低声）：“'+line+'” LOCKED #20\n* **乙**：“等你。” “再见。”\n* （动作）一声“响”。',{lockedDialogueLines:[20]})
+  assert.equal(r.dialogueCount,3)
+  assert.equal(r.lockedCount,1)
+  assert.equal(r.warnings.length,1)
+  assert.equal(r.ok,true)
+  assert.equal(precheckScript("一段未解析的剧本").ok,false)
+  assert.equal(precheckScript("无对白",{allowSilent:true}).ok,true)
+  assert.equal(precheckScript("甲：[对白] 嗯。",{lockedDialogueLines:[3]}).ok,false)
+})
+
+test("flat inventory does not certify a core-prop budget or an unreadable bible",()=>{
+  const r=precheckStoryBible({characters:[{id:"A"}],scenes:[{id:"hall"}],props:["A","B","C"],era_env_lock:"秋天"})
+  assert.equal(r.ok,false)
+  assert.deepEqual(r.counts,{characters:1,scenes:1,props:0})
+  assert.equal(r.inventoryProps,3)
+  for(const k of ["CORE_PROPS_UNMAPPED","ERA_LOCK_SHAPE","NARRATIVE_UNREADABLE"])assert.ok(r.failures.some(f=>f.rule===k))
+})

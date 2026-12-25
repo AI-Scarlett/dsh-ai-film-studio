@@ -39,7 +39,7 @@ function mergeStoryboard(project, storyboard) {
     const merged = { ...source, ...nested, ...(extraShots.get(shotId) || {}), shot_id: source?.shot_id || source?.id || nested.shot_id }
     const frames = frameImages.filter((item) => String(item.shot_id) === shotId)
     const latest = (boundary) => frames.filter((item) => item.boundary === boundary)
-      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0]
+      .sort((a, b) => Number(b.version||0)-Number(a.version||0) || String(b.created_at || "").localeCompare(String(a.created_at || "")))[0]
     const first = latest("start"), last = latest("end")
     if (first?.package_file || first?.file) {
       merged.first_frame_image = first.package_file || first.file

@@ -9,6 +9,22 @@ import { fileURLToPath } from "node:url"
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)))
 const packageJson = JSON.parse(await readFile(join(root, "package.json"), "utf8"))
+// Public workflow files are explicit in the package allowlist. Never ship
+// a profile, local settings or any other content from a .dsh directory.
+const publicSkills = new Set(packageJson.files
+  .filter(name => /^\.dsh\/skills\/(?:pipeline(?:\.md|\.test\.mjs)|[a-z0-9-]+\/(?:SKILL\.md|pre-check\.mjs))$/u.test(name))
+  .map(name => 'package/' + name))
+function checkArchiveNames(names) {
+  for (const name of names) {
+    if (name.startsWith('/') || name.includes('\\') || name.split('/').includes('..') ||
+        /(^|\/)(?:\.git|node_modules|\.env)(?:\/|$)|\.(?:token|sqlite|log)$/iu.test(name) ||
+        (/(^|\/)\.dsh(?:\/|$)/iu.test(name) && !publicSkills.has(name))) {
+      throw new Error('archive contains a private or unsafe path')
+    }
+  }
+  for (const name of publicSkills) if (!names.includes(name)) throw new Error('archive missing skill: ' + name)
+  if (!names.includes('package/.dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs')) throw new Error('archive missing prompt delivery check')
+}
 const version = packageJson.version
 const tag = `v${version}`
 const archiveName = `${packageJson.name}-${version}.zip`
@@ -162,6 +178,7 @@ async function build() {
     files.push({ name: "INSTALL.md", data: installGuide })
     const license = files.find((entry) => entry.name === "package/dsh-plugin/LICENSE" || entry.name === "package/LICENSE")
     if (!license) throw new Error("MIT LICENSE missing from package archive")
+    checkArchiveNames(files.map(file => file.name))
     const archiveBytes = zip(files.sort((a, b) => a.name.localeCompare(b.name)))
     await writeFile(archivePath, archiveBytes)
     const digest = sha256(archiveBytes)
@@ -228,7 +245,7 @@ async function verify() {
   const extractedEntries = zipEntries(archiveBytes)
   const names = [...extractedEntries.keys()]
   if (names.length !== manifest.artifact.regularFileCount) errors.push("archive file count mismatch")
-  if (names.some((name) => name.startsWith("/") || name.split("/").includes("..") || /(^|\/)(?:\.git|node_modules|\.env|\.dsh)(?:\/|$)|\.(?:token|sqlite|log)$/iu.test(name))) errors.push("archive contains a private or unsafe path")
+  checkArchiveNames(names)
   if (!names.includes("package/dsh-plugin/LICENSE") || !names.includes("INSTALL.md") || !names.includes("package/README.md")) errors.push("archive is missing license, install guide, or README")
   const bundledPackage = JSON.parse(extractedEntries.get("package/package.json")?.toString("utf8") || "null")
   const installGuide = extractedEntries.get("INSTALL.md")?.toString("utf8") || ""

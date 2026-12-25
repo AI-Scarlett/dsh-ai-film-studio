@@ -1,3 +1,4 @@
+import {mapShot,sceneSpaceErrors,spatialSequence} from '../production/scene-space.mjs'
 import {castTargets,blockTargets} from '../literary-review.mjs'
 import {craftErrors} from '../craft.mjs'
 import {lightContinuity,sceneLightErrors,sceneDraft,frameLightErrors} from '../production/lighting.mjs'
@@ -25,10 +26,14 @@ export function crewPatchAllowed(path,value) {
   return !value || typeof value !== 'object' || Object.entries(value).every(([k,v])=>crewPatchAllowed([k],v))
 }
 
-export async function reviewCrewBatch({bridge, selection, signal, role, projectId, source, draft, batch, target, autoDraft, formal, checkShot,script,ticketScope,onTicketError,vendor,previousDirector,previousCamera,previousScene,sceneCameras,cameras,finalTexts,directorEdges=[],gripHistory=[],cast=[]}) {
+export async function reviewCrewBatch({bridge, selection, signal, role, projectId, source, draft, batch, target, autoDraft, formal, checkShot,script,ticketScope,onTicketError,vendor,previousDirector,previousCamera,previousScene,sceneCameras,scenePlans,cameras,finalTexts,directorEdges=[],gripHistory=[],cast=[]}) {
   const id = role.id, key = shotLists[id]
   if(id==='05' && !target && draft?.[key])draft={...draft,[key]:motionDraft(draft[key])}
-  if(id==='08' && !target && Array.isArray(draft?.scenes))draft={...draft,scenes:sceneDraft(draft.scenes,sceneCameras)}
+  if(id==='04' && !target && Array.isArray(draft?.shots))draft={...draft,shots:draft.shots.map(mapShot)}
+  if(id==='08' && !target && Array.isArray(draft?.scenes))draft={...draft,scenes:sceneDraft(draft.scenes,sceneCameras).map(s=>{
+    const plan=scenePlans?.get(s?.scene_id)
+    return plan?{...s,spatial_topology_locked:{...s.spatial_topology_locked,layout:plan}}:s
+  })}
   const roots = new Set([...autoCrewFields(id), ...(id === '01' && !autoDraft ? ['screenplay_text'] : [])])
   const productionDraft=autoDraft && !target && ['04','05','06','08','09','10','11'].includes(id)
   const profile=productionDraft && vendor && ['04','05','11'].includes(id) && capabilityFor(vendor)
@@ -52,7 +57,7 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
       return ['交付标记需要返修。依据 unresolved_issues 核实真实上游错误并用 route 派单，禁止改状态放行',reason].filter(Boolean)
     }
     if (id==='08' && (formal || autoDraft) && Array.isArray(data.scenes) && data.scenes.length){
-      return data.scenes.flatMap((s,i)=>sceneLightErrors(s,sceneCameras?.get(s?.scene_id)).map(msg=>'scenes['+i+'] '+msg))
+      return data.scenes.flatMap((s,i)=>[...sceneSpaceErrors(s,scenePlans?.get(s?.scene_id)),...sceneLightErrors(s,sceneCameras?.get(s?.scene_id))].map(msg=>'scenes['+i+'] '+msg))
     }
     if (!key) {
       if (formal) return coverageIssues(id,data,[]).filter(issue => issue.startsWith('缺少 ') && crewPatchAllowed([issue.slice(3)]))
@@ -89,11 +94,12 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
         if(!current?.spatial_lock)continue
         const pair=[current,next]
         for(const f of spatialFindings('04',{shots:pair},pair)){
-          if(f.shot_id===shotId(next) && ['axis_flip','unmatched_cut','position_flip','view_flip','door_jump','door_flip'].includes(f.code)){
+          if(f.shot_id===shotId(next) && ['scene_geometry','axis_flip','unmatched_cut','position_flip','view_flip','door_jump','door_flip'].includes(f.code)){
             defects.push(here+' 须衔接只读后镜，仅修本镜空间锁：'+f.message)
           }
         }
       }
+      for(const f of spatialSequence(directors,{history:gripHistory.filter(Boolean)}))defects.push(f.id+' '+f.message)
       if(previousDirector)directors.unshift(previousDirector)
       const facts=directors.map(row=>original.get(shotId(row))||row)
       for(const f of spatialFindings('04',{shots:directors},facts)){
@@ -102,7 +108,7 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
         // The host owns event IDs and checks speech separately. A director
         // must not be asked to patch immutable identifiers in a leaf review.
         if(shot.spatial_task && !['event_loss','dialogue_loss'].includes(f.code) ||
-          ['scene_axis','axis_flip','unmatched_cut','missing_transition','view_flip'].includes(f.code))defects.push(f.message)
+          ['scene_geometry','scene_axis','axis_flip','unmatched_cut','missing_transition','view_flip'].includes(f.code))defects.push(f.message)
       }
     }
     if(productionDraft && profile && id==='05'){
@@ -182,6 +188,7 @@ export async function reviewCrewBatch({bridge, selection, signal, role, projectI
     throw error
   })
   if(projection)review.draft=projection.restore(review.draft)
+  if(id==='04' && !target && Array.isArray(review.draft?.shots))review.draft.shots=review.draft.shots.map(mapShot)
   return review
 }
 

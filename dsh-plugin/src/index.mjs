@@ -248,6 +248,14 @@ export function apply(ctx, config = {}) {
         if (!filmShot) continue
         const prior = filmShot.parameters?.storyboard && typeof filmShot.parameters.storyboard === "object" ? filmShot.parameters.storyboard : {}
         const storyboard = { ...prior, ...storyboardShot }
+        // Reference paths are local to this board. Keep the public binding and
+        // digest in the film snapshot and resolve bytes via the owner route.
+        if(!localBackend && storyboard.scene_reference_sha256 && Array.isArray(storyboard.reference_images)){
+          storyboard.reference_images=storyboard.reference_images.map(({file,...ref})=>ref)
+        }
+        if(storyboardShot.scene_reference_sha256 && prior.scene_reference_sha256!==storyboardShot.scene_reference_sha256){
+          for(const key of ['first_frame_image','last_frame_image','first_frame_sha256','last_frame_sha256'])delete storyboard[key]
+        }
         for (const [field, hashField] of [["first_frame_image", "first_frame_sha256"], ["last_frame_image", "last_frame_sha256"]]) {
           if (typeof storyboard[field] === "string" && storyboard[field]) {
             const boundary = field === "first_frame_image" ? "start" : "end"
@@ -792,6 +800,7 @@ export function apply(ctx, config = {}) {
       () => registerAuthenticatedPrefix(aiCtx.webServer, aiCtx.connection,
         "/film-studio/storyboard",
         createStoryboardHandler({
+          attachments:aiCtx.get('attachments'),
           bridge,
           automatic,
           crewStore, crewReady,

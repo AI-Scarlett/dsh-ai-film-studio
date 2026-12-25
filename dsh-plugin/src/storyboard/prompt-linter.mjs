@@ -1,3 +1,4 @@
+import {viewChanged} from '../production/scene-space.mjs'
 /**
  * Deterministic pre-compile & post-assembly prompt linter, style override arbiter,
  * and dialogue/lip-sync hygiene utilities.
@@ -79,98 +80,72 @@ function subjectKeySet(shot = {}) {
 
 export function resolveFrameContinuity(shot = {}, { prevShot = null, lang = "zh", modality = "" } = {}) {
   const shotId = String(shot?.shot_id || shot?.id || "").trim()
-  const explicitPrev = String(shot?.prev_shot_id || shot?.continue_from_shot || shot?.previous_shot_id || "").trim()
-  const explicitStartRef = String(shot?.start_frame_ref || "").trim()
-  const explicitEndRef = String(shot?.end_frame_ref || "").trim()
-  const isIndependent = shot?.frame_continuity === "independent" || shot?.independent_start === true
-  const isExplicitContinue = Boolean(explicitPrev || explicitStartRef || shot?.pipeline_mode === "I2V_延续帧" || shot?.frame_continuity === "continue")
-
-  let prevShotId = ""
+  const candidate = String(prevShot?.shot_id || prevShot?.id || "").trim()
+  const requested = String(shot.prev_shot_id || shot.continue_from_shot || shot.previous_shot_id || "").trim()
+  const ref = String(shot.start_frame_ref || "").trim()
+  const refId = ref.match(/^@([^/\\\s]+)_(?:尾帧|end_frame)$/iu)?.[1]
+  const ownFrame = value => String(typeof value === "string" ? value : value?.file || value?.path || "").trim()
+  const first = ownFrame(shot.first_frame_image), last = ownFrame(shot.last_frame_image)
+  const pair = modality === "start_end" || (!modality && first && last)
+  const usesFrame = !modality || modality === "i2v" || pair
+  const priorScene = String(prevShot?.scene_id || ""), scene = String(shot.scene_id || "")
+  const transition = [shot.editing_transition?.in_cut, prevShot?.editing_transition?.out_cut, shot.transition?.type,
+    typeof shot.transition === 'string' ? shot.transition : '',shot.spatial_lock?.cut_type].filter(Boolean).join(" ")
+  const angle = s => String(s?.angle || s?.camera_angle || s?.shot_camera_specs?.angle || "").trim()
+  const size = s => shotSizeTier(s?.shot_size || s?.shot_camera_specs?.shot_size)
+  const subjects = subjectKeySet(shot), prior = subjectKeySet(prevShot)
+  const knownPositions = shot.spatial_lock?.positions
+  const priorPositions = prevShot?.spatial_lock?.positions
+  const displaced = Array.isArray(knownPositions) && Array.isArray(priorPositions) && knownPositions.some(row=>{
+    const was = priorPositions.find(p=>p?.character_id && p.character_id===row?.character_id)
+    return was?.world_mark && row.world_mark && row.world_mark!==was.world_mark
+  })
+  const hasCommon = [...subjects].some(k=>prior.has(k))
+  const changed = viewChanged(prevShot?.spatial_lock,shot.spatial_lock) ||
+    ['camera_anchor','camera_facing','camera_height','focal_length','camera_side'].some(key=>{
+      const a=prevShot?.spatial_lock?.[key] || prevShot?.[key] || prevShot?.shot_camera_specs?.[key]
+      const b=shot.spatial_lock?.[key] || shot[key] || shot.shot_camera_specs?.[key]
+      return !!(a && b && String(a)!==String(b))
+    })
+  const explicit = !!(refId || shot.pipeline_mode === 'I2V_延续帧' || shot.frame_continuity === 'continue' || shot.continue_from_shot)
+  const sameFile = first && first === ownFrame(prevShot?.last_frame_image)
+  const prevHash = prevShot?.last_frame_sha256 || prevShot?.last_frame_image?.sha256
+  const sameHash = prevHash && prevHash === (shot.first_frame_sha256 || shot.first_frame_image?.sha256)
+  // A reference to a narrative predecessor is not proof of a physical splice.
   let reason = ""
-
-  if (isIndependent) {
-    reason = "显式独立起幅，不引用上一镜尾帧"
-  } else if (isExplicitContinue) {
-    prevShotId = explicitPrev || String(prevShot?.shot_id || prevShot?.id || "").trim()
-    reason = "显式指定承接上一镜尾帧"
-  } else if (prevShot) {
-    const candidateId = String(prevShot.shot_id || prevShot.id || "").trim()
-    const sameScene = !shot?.scene_id || !prevShot?.scene_id || String(shot.scene_id) === String(prevShot.scene_id)
-    const transitionText = String(shot?.editing_transition?.in_cut || shot?.transition || "").trim()
-    const hasHardCut = /硬切|反打|跳切|切镜|插镜|空镜|转场|hard\s*cut|reverse|cutaway|jump\s*cut/iu.test(transitionText)
-    const angleText = String(shot?.angle || shot?.camera_angle || "").trim()
-    const isReverseAngle = /反打|过肩|reverse|over[- ]the[- ]shoulder|ots/iu.test(angleText)
-    const prevSubjects = subjectKeySet(prevShot)
-    const currSubjects = subjectKeySet(shot)
-    const hasSubjectConflict = prevSubjects.size > 0 && currSubjects.size > 0 && ![...currSubjects].some((k) => prevSubjects.has(k))
-    const prevTier = shotSizeTier(prevShot?.shot_size)
-    const currTier = shotSizeTier(shot?.shot_size)
-    const hasFramingJump = prevTier >= 0 && currTier >= 0 && Math.abs(prevTier - currTier) >= 2
-
-    if (!sameScene) {
-      reason = "跨场景切换，独立起幅"
-    } else if (hasHardCut || isReverseAngle) {
-      reason = "硬切/正反打/转场镜头，不延续上一镜尾帧"
-    } else if (hasSubjectConflict) {
-      reason = "画面主体切换或空镜插镜，不延续上一镜尾帧"
-    } else if (hasFramingJump) {
-      reason = "景别跨档跳切，不延续上一镜尾帧以免强行形变"
-    } else if (candidateId) {
-      prevShotId = candidateId
-      reason = "同场同主体连续构图，自动承接上一镜尾帧"
-    }
-  } else {
-    reason = "本场首镜独立起幅"
-  }
-
-  const rawFirstFrame = typeof shot?.first_frame_image === "string"
-    ? shot.first_frame_image.trim()
-    : String(shot?.first_frame_image?.label || shot?.first_frame_image?.file || "").trim()
-  const rawLastFrame = typeof shot?.last_frame_image === "string"
-    ? shot.last_frame_image.trim()
-    : String(shot?.last_frame_image?.label || shot?.last_frame_image?.file || "").trim()
-
-  const startFrameRef = isIndependent
-    ? rawFirstFrame
-    : (explicitStartRef
-      || (prevShotId ? (lang === "zh" ? `@${prevShotId}_尾帧` : `@${prevShotId}_end_frame`) : "")
-      || rawFirstFrame)
-  const endFrameRef = explicitEndRef
-    || (shotId ? (lang === "zh" ? `@${shotId}_尾帧` : `@${shotId}_end_frame`) : "")
-    || rawLastFrame
-
-  const isContinuation = !isIndependent && Boolean(prevShotId || explicitStartRef || shot?.pipeline_mode === "I2V_延续帧")
-  const mode = isContinuation
-    ? "continue_prev_end_frame"
-    : modality === "start_end" || (rawFirstFrame && rawLastFrame)
-      ? "start_end_frames"
-      : "independent_start_frame"
-
-  let startFrameCue = ""
-  if (mode === "continue_prev_end_frame" && startFrameRef) {
-    startFrameCue = lang === "zh"
-      ? `首尾帧起始：首帧承接 ${startFrameRef}（上一分镜尾帧画面）自然延续展开`
-      : `Frame Continuity Start: continue seamlessly from ${startFrameRef} (previous shot end frame)`
-  } else if (mode === "start_end_frames" && startFrameRef) {
-    startFrameCue = lang === "zh"
-      ? `首尾帧起始：从首帧 ${startFrameRef} 自然过渡至尾帧落点`
-      : `Start-End Frame Transition: transition smoothly from ${startFrameRef} to the target end frame`
-  }
-
-  const markdownHint = mode === "continue_prev_end_frame" && startFrameRef
-    ? `首帧承接 \`${startFrameRef}\`（${reason}，可直接 @ 上一分镜${prevShotId ? ` ${prevShotId} ` : ""}尾帧图片作为本镜首帧）${endFrameRef ? `；尾帧定格输出 \`${endFrameRef}\`（供下一分镜 @ 引用）` : ""}`
-    : `独立起幅（${reason}）${startFrameRef ? `，首帧参考：\`${startFrameRef}\`` : ""}${endFrameRef ? `；尾帧定格输出 \`${endFrameRef}\`（供下一分镜首帧 @ 引用）` : ""}`
-
+  if (!usesFrame) reason = "按本镜模态独立生成，不上传首尾帧"
+  else if (pair) reason = "按本镜指定的首帧与尾帧控制起落幅"
+  else if (shot.independent_start || shot.frame_continuity === "independent") reason = "显式独立起幅"
+  else if (!candidate || candidate === shotId) reason = "无可用上镜，按本镜构图起幅"
+  else if ((requested && requested !== candidate) || (ref && refId !== candidate)) reason = "引用与实际上一镜不一致，独立起幅"
+  else if (!scene || !priorScene || priorScene !== scene) reason = "跨场景或场景未确认，独立起幅"
+  else if (changed || /reframe|reestablish/u.test(transition)) reason = "机位或构图变化，保留物理状态并按新机位起幅"
+  else if (/硬切|反打|跳切|切镜|插镜|空镜|转场|hard[ _-]*cut|reverse|cutaway|jump[ _-]*cut/iu.test(transition)
+    || /反打|reverse/iu.test(angle(shot)) || (angle(shot)!==angle(prevShot) && (angle(prevShot) || /过肩|俯拍|仰拍|\bots\b/iu.test(angle(shot))))) reason = "硬切或拍摄角度改变，独立起幅"
+  else if (displaced) reason = "人物位置已改变，按新位置独立起幅"
+  else if (prevShot.spatial_lock?.match_out && shot.spatial_lock?.match_in && prevShot.spatial_lock.match_out!==shot.spatial_lock.match_in) reason = "动作接点不一致，独立起幅"
+  else if (!hasCommon) reason = "主体切换或主体未确认，独立起幅"
+  else if (size(shot)>=0 && size(prevShot)>=0 && Math.abs(size(shot)-size(prevShot))>=2) reason = "景别跨档跳切，独立起幅"
+  else if (modality==="i2v" && (size(shot)!==size(prevShot) || size(shot)<0 || !angle(shot) || !angle(prevShot))) reason = "景别或机位无法匹配，独立起幅"
+  else if (first && !(sameFile || sameHash)) reason = "使用本镜独立首帧"
+  else if (modality === "i2v" && !explicit && !sameFile && !sameHash) reason = "未指定连续接拍，使用本镜首帧"
+  const continuing = !reason
+  if (continuing) reason = "同场同主体连续构图，承接上一镜尾帧"
+  const mode = pair ? "start_end_frames" : continuing ? "continue_prev_end_frame" : "independent_start_frame"
+  const zh=lang!=="en"
+  const tail = id => id ? "@"+id+(zh?"_尾帧":"_end_frame") : ""
+  const start = continuing ? tail(candidate) : ""
+  const end = tail(shotId)
+  // API prose must not expose workstation paths, shot ids or editor slot syntax.
+  const cue = pair ? (zh?"从所附首帧起幅，按动作过程到达所附尾帧的构图和姿态":"Start from the supplied first frame and finish in the pose and composition of the supplied last frame")
+    : modality==="i2v" ? (zh?"从所附首帧的构图、姿态与接触关系开始":"Begin with the composition, pose and contact points of the supplied first frame") : ""
   return {
-    mode,
-    reason,
-    prev_shot_id: prevShotId,
-    start_frame_ref: startFrameRef,
-    end_frame_ref: endFrameRef,
-    start_frame_file: rawFirstFrame,
-    end_frame_file: rawLastFrame,
-    start_frame_cue: startFrameCue,
-    markdown_hint: markdownHint,
+    mode, reason, prev_shot_id: continuing ? candidate : "",
+    start_frame_ref:start, end_frame_ref:end,
+    start_frame_file:usesFrame ? first : "", end_frame_file:pair ? last : "",
+    start_frame_cue:cue, markdown_hint:reason,
+    input:pair?"pair":continuing?"previous_end":modality==="i2v"?"first":"none",
+    incompatible_previous:!!(modality==="i2v" && !continuing && prevShot && (sameFile || sameHash)),
   }
 }
 

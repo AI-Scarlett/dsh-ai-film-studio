@@ -14,8 +14,8 @@ export function attachmentIssues(c){
   if(c.modality==='t2v' && slots.length)errors.push('文生视频不能投递图像槽位')
   if(['i2v','start_end'].includes(c.modality)){
     if(slots.length)errors.push('帧模式不得额外挂入合成原料或普通素材槽')
-    if(c.modality==='i2v' && (rows.length!==1||rows[0]?.kind!=='keyframe'))errors.push('图生视频必须只绑定一张成品首帧')
-    if(c.modality==='start_end' && rows.length!==2)errors.push('首尾帧须分别有来源')
+    if(c.modality==='i2v' && (rows.length!==1||rows[0]?.kind!=='keyframe'||rows[0].boundary==='end'))errors.push('图生视频必须只绑定一张成品首帧')
+    if(c.modality==='start_end' && (rows.length!==2 || rows.some((r,i)=>r?.kind!=='keyframe' || r.boundary!==['start','end'][i])))errors.push('首尾帧须分别有来源，按首帧、尾帧顺序绑定成品静帧')
   }
   if(['ref_video','multi_ref','multi_shot'].includes(c.modality) && (slots.length!==rows.length ||
       slots.some((r,i)=>!r?.id||r.id!==ids[i]||r.picture!=null && Number(r.picture)!==i+1 ||

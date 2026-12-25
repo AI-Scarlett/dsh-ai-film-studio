@@ -3368,6 +3368,7 @@ window.__ModuleLoader__.load({
               spatialEditor(clip),clip.dialogue && h('p',null,[clip.speaker,clip.dialogue].filter(Boolean).join('：')),
               details(tr('bindings'),clip.bindings),details(tr('audioMode'),clip.audio),
               editNumber('duration',edit?.durationSec??clip.durationSec,v=>editClip(clip,{durationSec:Number(v)})),
+              !dirty && clip.copy_prompt && h(Field,{label:tr('copyBound')},h('textarea',{className:'fs-textarea fs-code',rows:7,readOnly:true,onFocus:e=>e.target.select(),value:clip.copy_prompt})),
               h(Field,{label:tr('prompt')},h('textarea',{className:'fs-textarea fs-code',rows:7,disabled:busy,'aria-label':`${tr('prompt')} ${clip.id}`,value:edit?.prompt??clip.prompt??'',onChange:e=>editClip(clip,{prompt:e.target.value})})),
               row(check(tr('select'),selected.includes(clip.id),v=>patch({selected:v?[...selected,clip.id]:selected.filter(id=>id!==clip.id)}),!selected.includes(clip.id) && selected.length>=4),edit && button(tr('reset'),()=>editClip(clip,null)),dirty && button(tr('retry'),()=>run('clips'),pendingLocks)))
           })]
@@ -4783,10 +4784,12 @@ window.__ModuleLoader__.load({
               h("span", { className: "fs-item-text" }, reference.label),
               h(Badge, { tone: "neutral" }, reference.role),
               h(ReferencePicker,{projectId,shotKey,reference,onSaved:result=>{
-                setShots(list=>list.map(s=>String(s.shot_id || s.id)===shotKey?result.shot:s))
+                const changed=new Map((result.changed||[result.shot]).map(s=>[String(s.shot_id||s.id),s]))
+                setShots(list=>list.map(s=>changed.get(String(s.shot_id||s.id))||s))
+                if(result.scene)setAssets(current=>current && {...current,scenes:(current.scenes||[]).map(s=>s.id===result.scene.id?result.scene:s)})
                 setBackfilled(false)
                 setFrameImages(result.frame_images)
-                notify("ok","已写回参考图，请按新版本重新审核")
+                result.scene?.layout_status==="pending"?notify("warn","空景已保存，当前模型未能核对布局。同场旧稿已失效，请用支持识图的模型重新提交清晰空景。"):notify("ok",result.scene?"空景已核对，同场需按新布局重新生成分镜":"已写回参考图，请按新版本重新审核")
                 if (refreshStoryboardProjects) void refreshStoryboardProjects()
               }})))))
           : null,

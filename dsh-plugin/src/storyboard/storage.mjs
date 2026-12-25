@@ -282,7 +282,7 @@ export class StorageManager {
     return { frame, bytes }
   }
 
-  async approveReference({project_id:id,shot_id:key,asset_id:assetId,view,png,face_count,confirmed,version,source_image}) {
+  async approveReference({project_id:id,shot_id:key,asset_id:assetId,view,png,face_count,confirmed,version,source_image},inspectScene) {
     const reject=message=>{throw Object.assign(new Error(message),{status:400,code:"INVALID_REFERENCE"})}
     const project=this.getProject(id)
     const shot=project?.shots?.find(row=>String(row.shot_id || row.id)===String(key))
@@ -295,7 +295,10 @@ export class StorageManager {
     if (!subject && !kind) reject("参考资产不在当前项目中")
     const role=deriveReferenceRole({view})
     if (!role || (kind==="scenes" ? view!=="scene" : kind==="props" ? view!=="prop" : !["front","side","back","outfit"].includes(view))) reject("请选择与资产匹配的视角")
-    const previous=shot.reference_images?.find(matches)
+    const isScene=kind==='scenes'
+    if(isScene && shot.scene_id && clean(shot.scene_id)!==clean(assetId))reject('空景与本镜场景不一致')
+    const active=project.assets?.scenes?.find(matches)
+    const previous=isScene && active?.view==='scene' && active.approval_source==='host_review'?active:shot.reference_images?.find(matches)
     if (Number(previous?.version || 0)!==Number(version || 0)) reject("参考图版本已变化，请刷新")
     const bytes=Buffer.from(String(png || ""),"base64")
     const info=inspectReferencePng(bytes)
@@ -311,17 +314,49 @@ export class StorageManager {
       status:"approved",approved_at:new Date().toISOString(),version:Number(version || 0)+1,approval_source:"host_review"}
     const errors=referenceErrors(asset)
     if (errors.length) reject(errors.join("，"))
+    let current
+    if(isScene){
+      if(Number(face_count)>0)reject('请上传无人空景')
+      if(inspectScene){
+        try { current=await inspectScene(bytes.toString('base64')) } catch(error) {
+          if(error?.name==='AbortError'||error?.code==='LLM_ABORTED')throw error
+        }
+      }
+      asset.layout_status=current?'verified':'pending'
+      asset.spatial_topology_locked=current?{layout:current.layout,reference_sha256:info.sha256}:null
+    }
     const folder=join(this.dir,"reference-images",id)
     await mkdir(folder,{recursive:true})
     asset.file=join(folder,randomUUID()+".png")
     await writeFile(asset.file,bytes,{flag:"wx"})
     try {
       if (this.getProject(id)?.version!==project.version) reject("分镜已变化，请刷新")
-      const refs=[...(shot.reference_images || []).filter(r=>!matches(r)),asset]
-      const updated={...shot,reference_images:refs,prompts:{},compiled_prompts:{},compilation_reports:[],retry_plan:[],generation_status:"draft"}
+      const shots=project.shots.map(row=>{
+        const old=row.reference_images||row.reference_assets||[]
+        const linked=old.some(matches)
+        if(row!==shot && !(isScene && (row.scene_id?clean(row.scene_id)===clean(assetId):linked||(row.refs||[]).some(r=>clean(r)===clean(assetId)))))return row
+        const refs=linked?old.map(r=>matches(r)?asset:r):row===shot?[...old,asset]:old
+        const update={...row,reference_images:refs,prompts:{},compiled_prompts:{},compilation_reports:[],retry_plan:[],prompt_rewrite:{},generation_status:"draft"}
+        if(!isScene)return update
+        const env=row.global_env_lock
+        const {layout,fixed_objects,description,environment,...rest}=env && typeof env==='object'?env:{}
+        return {...update,scene_reference_sha256:asset.sha256,layout_status:asset.layout_status,spatial_topology_locked:asset.spatial_topology_locked,
+          spatial_lock:null,global_env_lock:rest,reference_assets:[],start_frame_prompt:null,end_frame_prompt:null,boundary_frames:{},
+          compiled_prompt:'',spatial_errors:[],ir_status:'blocked',start_frame_ref:'',end_frame_ref:'',
+          first_frame_image:null,last_frame_image:null,first_frame_sha256:null,last_frame_sha256:null,
+          review_status:'pending',generation_status:'draft'}
+      })
       const assets={...project.assets}
-      if (kind) assets[kind]=assets[kind].map(row=>matches(row)?{...row,...asset,id:row.id,reference_views:[view]}:row)
-      return await this.saveProject({...project,assets,shots:project.shots.map(row=>row===shot?updated:row)})
+      if (kind) assets[kind]=assets[kind].map(row=>{
+        if(!matches(row))return row
+        const base=isScene?{name:row.name,scene_id:row.scene_id,lighting_tag:row.lighting_tag,light_source:row.light_source,
+          color_temperature:row.color_temperature,lighting_contrast:row.lighting_contrast,light_quality:row.light_quality,shadow_detail:row.shadow_detail,
+          prompt:current?.prompt||'',prompt_en:current?.prompt_en||'',layout_review:current?.evidence||''}:row
+        return {...base,...asset,id:row.id,reference_views:[view]}
+      })
+      const meta=isScene?{...project.meta,may_proceed:false,audit_status:'pending',generation_status:'draft',
+        compiler_reports:[],stage_reviews:[],retry_pending:[]}:project.meta
+      return await this.saveProject({...project,assets,shots,meta})
     } catch(error) {await unlink(asset.file).catch(()=>{});throw error}
   }
 
@@ -529,7 +564,7 @@ export class StorageManager {
     const shots = incomingShots.map((shot) => {
       const prior = previousShots.find((item) => String(item?.shot_id ?? item?.id) === String(shot?.shot_id ?? shot?.id))
       if (!prior) return { ...shot, versions: Array.isArray(shot?.versions) ? shot.versions : [] }
-      const frameSourceFields = ['subjects','actions','action_phases','camera_motion','composition','reference_images','handoff','action', 'image_description', 'lighting', 'expression', 'start_state', 'end_state', 'start_frame_prompt', 'end_frame_prompt']
+      const frameSourceFields = ['scene_reference_sha256','spatial_lock','spatial_topology_locked','subjects','actions','action_phases','camera_motion','composition','reference_images','handoff','action', 'image_description', 'lighting', 'expression', 'start_state', 'end_state', 'start_frame_prompt', 'end_frame_prompt']
       const visualStateChanged = frameSourceFields.some((key) => shot?.[key] !== undefined && JSON.stringify(shot[key]) !== JSON.stringify(prior[key]))
       const nextShot = visualStateChanged
         ? (({ first_frame_image: _first, first_frame_sha256: _firstHash, last_frame_image: _last, last_frame_sha256: _lastHash, ...rest }) => rest)({ ...prior, ...shot })

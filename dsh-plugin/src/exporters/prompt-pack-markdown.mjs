@@ -1,5 +1,7 @@
 import {opticsErrors,shotOptics} from '../production/optics.mjs'
 import { assetSheet } from '../storyboard/asset-sheet.mjs'
+import {maskSchedule,maskTable} from '../production/mask-schedule.mjs'
+import {prepareCopies} from './copy-prompt.mjs'
 import { localizePack } from './prompt-language.mjs'
 import { audioLockErrors } from '../storyboard/prompt-integrity.mjs'
 import {projectWorld,visualIssues} from '../storyboard/visual-world.mjs'
@@ -32,7 +34,7 @@ export * from "./final-prompt.mjs"
 const DEFAULT_UNIVERSAL_NEGATIVE_ZH = "低清, 变形, 畸形手, 水印, 台标, 多余手指, 肢体穿模, 悬浮失真"
 
 const READING_NOTES = Object.freeze([
-  "本包每个镜头两块：**制作备注**给出图/剪辑时看，勿复制给模型；**投喂正文**整块复制，保留换行。仅描述式槽位使用 `@（人物参考图）`=角色定妆图，`@（资产参考图）`=场景/道具设定图，`@（上一镜尾帧）`=承接镜首帧，`@（首帧静帧）`/`@（尾帧静帧）`=插值静帧。编号或命名引用按厂商原生语法，不另加标记。",
+  "制作备注供出图和剪辑使用。投喂正文整块复制，包含首行绑定图与首次出现的固定资产别名。全片同名同图，切换厂商时由程序转换实际槽位。",
 ])
 
 const VIDEO_READING_NOTE = "每个片段对应一个正文代码块；六段式须保留六行标题，时间轴按本片段从 0 秒起算。文生视频不挂图；参考模式按本镜清单顺序及名称绑定素材，不要把标记当文件名。待修复片段不得直接投喂。"
@@ -142,6 +144,7 @@ export function startModeLabel(frameContinuity = {}) {
     return prev ? `承接上一镜（${prev}）尾帧作首帧` : "承接上一镜尾帧作首帧"
   }
   if (mode === "start_end_frames") return "首尾帧插值（先出两张静帧再插值）"
+  if (frameContinuity.input === "first") return "单张首帧起幅（只上传本镜首帧）"
   return "独立起幅"
 }
 
@@ -206,6 +209,9 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
   const assetIndex = buildAssetIndex(pack.assets || assets)
 
   const shots = pack.shots || []
+  const masks=maskSchedule(shots)
+  preproduction.issues.push(...masks.issues)
+  for(const m of masks.issues)if(m.severity==='blocker')errors.push(m.shot_id+' '+m.message)
   const shotIndexes = new Map(shots.map((shot, index) => [cleanId(shot.shot_id || shot.id), index]))
   if (shotIndexes.size !== shots.length || shotIndexes.has("")) errors.push("镜头编号为空或重复")
   if (!shots.length || !prompts.length) errors.push("没有可交付的镜头或目标模型")
@@ -246,6 +252,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
     if (item.aspect_ratio && item.aspect_ratio !== aspectRatio) issues.push('画幅与目标规格不一致，需重新编译')
     if (dialogue && item.audio_mode && (options.audioMode || meta.audio_mode) && item.audio_mode !== audioMode) issues.push('音频与目标规格不一致，需重新编译')
     if (Number(meta.duration_max) > 0 && Number(item.duration_sec) > Number(meta.duration_max)) issues.push('片段超过锁定的单镜时长上限，请重新规划')
+    for(const m of masks.issues)if(m.shot_id===shotId && m.severity==='blocker')issues.push(m.message)
     if (!item.compilation_id || !item.executability_audit?.prompt_fingerprint || !item.compile_success) issues.push('缺少成功编译记录或正文审核指纹')
     if (compiledPrompt.includes('```')) issues.push('正文包含嵌套代码围栏')
     issues.push(...visualIssues(world_defaults,compiledPrompt))
@@ -278,6 +285,8 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       source_shot_id: shot.source_shot_id || shot.shot_id || shot.id,
       clip_id: shot.clip_id,
       time_range: shot.time_range,
+      edit_sec: shot.edit_sec,
+      edit_start_sec:shot.edit_start_sec,
       title,
       duration_sec: item.duration_sec ?? shot.duration_sec ?? null,
       speech_window: shot.speech_window,
@@ -291,6 +300,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       speaking_rate_zh: speakingRateZh,
       tone_style: toneStyle,
       frame_continuity: frameContinuity,
+      previous_id: shots[index-1]?.shot_id || shots[index-1]?.id,
       compiled_prompt: compiledPrompt,
       raw_compiled_prompt: rawPrompt,
       negative_prompt: neg,
@@ -299,6 +309,9 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       format_check: { ok: !issues.length, errors: [...new Set(issues)], warnings: [...new Set([...(item.warnings || []), ...final.format_check.warnings])] },
       llm_rewrite: item.prompt_rewrite_applied ? (item.prompt_rewrite || null) : null,
       reference_list: referenceList,
+      required_reference_ids: ['ref_video','multi_ref','multi_shot'].includes(mode)
+        ? [...new Set([...(shot.spatial_lock?.reference_ids||[]),...(shot.reference_images||[]).filter(r=>!r.archive_only && !/frame|audio|video|voice/iu.test(r.role)).map(r=>r.asset_id||r.id)].filter(Boolean).map(cleanId))]
+        : [],
       prompt_dialect: dialect,
       prompt_measure: final.prompt_measure,
       production_note: {
@@ -329,8 +342,8 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
 
   const usageNotes = [
     "**先出资产图**：用第一部分提示词生成并锁定角色/场景/道具设定图，人工审核一致性。",
-    "**再看制作备注 / 投喂正文**：每镜先读制作备注里的挂图清单与起幅方式（给自己看），再复制整段正文给视频模型。正文里的每个 `@（…）` 是一个插图/插帧位置，按括号内标注上传对应图：人物参考图/资产参考图/上一镜尾帧/首帧静帧/尾帧静帧。",
-    "**首尾帧衔接**：真正的衔接靠「上传上一镜尾帧图作为本镜首帧图」这个动作，不靠文字代号；正文开头的 `@（上一镜尾帧）` 即标示该首帧位。",
+    "**复制正文**　按绑定图首行顺序选择同名素材，正文里的重复别名沿用同一张图。",
+    "**帧输入**　仅按每镜的起幅方式上传。连续接拍取上一镜实际尾帧作唯一首帧。独立图生视频只放本镜首帧。首尾帧模式按起、落顺序放两张图。参考图和纯文本模式不挂帧。",
     audioMode === 'silent_for_dubbing' ? '**口型与音频**：静音画面，按声音说明单独配音。' : '**口型与音频**：默认由视频模型原生生成对白、配音、独白与旁白；画内同步口型，画外音不驱动画面人物开口。',
     "**画面文字**：字幕、片尾字按平台规范后期添加，不写进提示词正文。",
   ]
@@ -363,11 +376,12 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
   const headerCapability = capabilityFor(vendorProfile, options.catalog) || capabilityFor(vendorConstraints[0]?.vendor_id || "", options.catalog)
   const headerNegativeField = cleanStr(headerCapability?.negative_field || vendorConstraints[0]?.negative_field || "")
 
-  return {
+  return prepareCopies({
     schema_version: "dsh-prompt-pack/1.2",
     title: `《${projectName}》分镜提示词包`,
     draft: Boolean(pack.draft || errors.length || assetBlocked),
     preproduction,
+    mask_schedule:masks.rows,
     scope: pack.delivery_gate ? "production" : "preproduction",
     header: {
       generator: "film-studio",
@@ -392,13 +406,13 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
     },
     usage_notes: usageNotes,
     video_reading_note: VIDEO_READING_NOTE,
-  }
+  })
 }
 
 function normalizeStructured(pack, options) {
   const structured = pack.prompt_pack || pack
   if (structured && Array.isArray(structured.video_prompt_groups) && structured.schema_version === "dsh-prompt-pack/1.2") {
-    return structured
+    return prepareCopies(structuredClone(structured))
   }
   return buildStructuredPromptPack(pack, options)
 }
@@ -409,10 +423,11 @@ function normalizeStructured(pack, options) {
 function executionNote(note,seg) {
   const [start,...legacy]=cleanStr(note.start_mode).split(/\r?\n/u)
   const lines=[`- 起幅方式：${start || '独立起幅'}`]
+  if(seg.frame_continuity?.reason && seg.mode==='i2v')lines.push('- 接点依据：'+seg.frame_continuity.reason)
   if(note.source_ids) lines.push(`- 来源：${note.source_ids}`)
   if(note.edit_cue && !seg.compiled_prompt?.includes(note.edit_cue) && !(seg.dialogue && note.edit_cue.includes(seg.dialogue))) lines.push(`- 剪辑点：${note.edit_cue}`)
   if(note.fallback) lines.push('- 提醒：11号动作缺失，本镜仅为预排备稿。')
-  if(note.end_frame_ref) lines.push(`- 尾帧输出：\`${note.end_frame_ref}\`（供下一镜挂图）`)
+  if(note.end_frame_ref) lines.push(`- 尾帧输出：\`${note.end_frame_ref}\`（仅作落幅记录，下镜明确承接才上传）`)
   if(note.strong_physical_action) lines.push(`- 强物理动作：${note.strong_physical_action}`)
   if(note.post_audio) lines.push(`- 后期：${note.post_audio}`)
   if(Array.isArray(note.post_dialogue) && note.post_dialogue.length===2){
@@ -494,6 +509,10 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   lines.push("用途：先生成并人工审核锁定静态设定图。仅已完成的条目可用于出图；缺失或被拒绝的资产需先补齐。")
   lines.push("")
 
+  const pinned = new Map()
+  for(const g of structured.video_prompt_groups)for(const seg of g.segments){
+    for(const b of seg.copy_bindings||[])pinned.set(b.id,b.alias)
+  }
   const renderAssetSection = (title, entries, showAnchors) => {
     lines.push(`### ${title}`)
     lines.push("")
@@ -505,6 +524,7 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
     for (const entry of entries) {
       lines.push(`#### ${entry.name}${entry.id ? ` \`${entry.id}\`` : ""}`)
       lines.push("")
+      if(pinned.has(entry.id))lines.push('- **固定挂图名**　'+pinned.get(entry.id),'')
       lines.push(`- **中文**：${entry.prompt_zh || "（待补全）"}`)
       lines.push("")
       lines.push(`- **英文**：${entry.prompt_en || "（待补全）"}`)
@@ -526,6 +546,7 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   lines.push(`> ${structured.video_reading_note || VIDEO_READING_NOTE}`)
   lines.push("")
 
+  lines.push("> 绑定图按首行顺序挂入同名素材，正文同一别名只对应一份附件。粘贴文本不会自动上传文件。厂商接口使用独立的原生槽位。", "")
   for (const group of structured.video_prompt_groups) {
     for (const seg of group.segments) {
       lines.push(`### 镜头 ${group.group_index}｜${seg.title || group.scene_title}`)
@@ -542,16 +563,20 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       lines.push("")
       const note = seg.production_note || {}
       const refList = (note.reference_list || []).join("；")
-      lines.push(`- 挂图清单：${refList || "（无挂图资产）"}`)
+      const frameNote = seg.mode==='start_end' ? '先挂本镜首帧，再挂本镜尾帧' :
+        seg.mode==='i2v' ? (seg.frame_continuity?.input==='previous_end'?'仅上一镜实际尾帧 → 本镜首帧':'仅本镜首帧') : ''
+      lines.push(`- 挂图清单：${refList || frameNote || "（无挂图资产）"}`)
       lines.push(...executionNote(note,seg))
       lines.push("")
       if (seg.compiled_prompt && !seg.compiled_prompt.includes("```")) {
         const copy = seg.translation
+        const receipt=copy && language!=='bilingual' && seg.format_check?.ok ? copy.copy_receipt : seg.copy_receipt
+        if(receipt)lines.push("固定别名校验 "+receipt,"")
         if (!seg.format_check?.ok || !copy && language !== 'auto' && language !== seg.prompt_dialect?.lang) {
-          lines.push('**待修复草稿，勿投喂**', '', '```text', seg.compiled_prompt, '```')
+          lines.push('**待修复草稿，勿投喂**', '', '```text', seg.copy_prompt, '```')
         } else {
-          if (!copy || language === 'bilingual') lines.push('**投喂正文**', '', '```text', seg.compiled_prompt, '```')
-          if (copy) lines.push('', `**${copy.lang === 'en' ? '英文' : '中文'}译文（已复核，按平台语言能力选用）**`, '', '```text', copy.text, '```')
+          if (!copy || language === 'bilingual') lines.push('**投喂正文**', '', '```text', seg.copy_prompt, '```')
+          if (copy) lines.push('', `**${copy.lang === 'en' ? '英文' : '中文'}译文（已复核，按平台语言能力选用）**`, '', '```text', copy.copy_prompt, '```')
         }
       } else lines.push("（没有可用正文，请按待修复项重新生成。）")
       lines.push("")
@@ -578,6 +603,7 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
     lines.push(`${idx + 1}. ${note}`)
   })
   lines.push("")
+  lines.push(...maskTable(structured.mask_schedule))
   if (structured.preproduction) {
     const appendix = productionAppendix(structured)
     lines.push('<details>', '<summary>制作附录：图片、声音与剪辑（不复制到视频正文）</summary>', '', appendix, '</details>', '')

@@ -1,4 +1,6 @@
 import {renderPromptPackMarkdown} from '../exporters/prompt-pack-markdown.mjs'
+import {maskSchedule} from './mask-schedule.mjs'
+import {prepareCopies} from '../exporters/copy-prompt.mjs'
 import {videoSlots} from './attachment-plan.mjs'
 import {speechWindow} from './speech-clock.mjs'
 
@@ -21,7 +23,7 @@ function manifest(c) {
   const frames=['i2v','start_end'].includes(c.modality)
   const rows=videoSlots(c)
   return rows.map((ref,i)=>{
-    const label=frames ? (i===0?'@（首帧静帧）':'@（尾帧静帧）') :
+    const label=frames ? (c.dialect?.lang==='en' ? (i===0?'@（start frame still）':'@（end frame still）') : (i===0?'@（首帧静帧）':'@（尾帧静帧）')) :
       [ref.subject && c.dialect?.multiline ? `<Subject ${ref.subject}>` : '',ref.slot].filter(Boolean).join(' / ')
     return {id:ref.id,label:`\`${inline(ref.id)}\` ${inline(ref.name)} → ${label}`}
   })
@@ -129,7 +131,16 @@ function evidence(result,visual,errors) {
 }
 
 export function planMarkdown(result) {
+  return compileReport({...result,issues:[...result.issues],clips:result.clips.map(c=>({...c}))})
+}
+export function compileReport(result) {
   const {source,options,clips,coverage,totalSec,issues,master}=result
+  const masks=maskSchedule(clips,source)
+  result.mask_schedule=masks.rows
+  for(const m of masks.issues){
+    if(!issues.some(i=>i.clipId===m.shot_id && i.message===m.message))issues.push({...m,clipId:m.shot_id,severity:m.severity==='blocker'?'error':'warning'})
+    if(m.severity==='blocker')result.status='blocked'
+  }
   const errors=issues.filter(i=>i.severity==='error')
   const globalBlock=errors.some(i=>!i.clipId) || (result.status==='blocked' && !errors.length)
   const used=new Map(), constraints=new Map(), editing=[]
@@ -177,6 +188,8 @@ export function planMarkdown(result) {
     return {group_index:i+1,segments:[{shot_id:c.id,title:shortTitle,duration_sec:c.durationSec,scene:inline(scene),vendor_id:vendor,mode:c.modality,
       time_range:`${clock(c.startSec)}-${clock(c.endSec)}`,edit_sec:c.editSec,speech_window:speechWindow(c),
       dialogue_mode:audio.sourceMode || c.mode,prompt_dialect:c.dialect,compiled_prompt:c.prompt,
+      required_reference_ids:['ref_video','multi_ref','multi_shot'].includes(c.modality)?list(c.bindings).map(b=>b.id):[],
+      reference_list:c.referenceList || [],frame_sources:['i2v','start_end'].includes(c.modality)?list(c.bindings).map(b=>({id:b.id})):[],previous_id:clips[i-1]?.id,
       production_note:{reference_list:bindings.map(r=>r.label),start_mode:start,source_ids:sourceIds,
         post_dialogue:post?[audio.speaker,audio.dialogue]:null,
         post_audio:join([audio.sfxRoute==='post' && '后期拟音',audio.musicRoute==='post' && '后期配乐']),
@@ -196,11 +209,21 @@ export function planMarkdown(result) {
     video_reading_note:'只复制本镜投喂正文；制作备注、后期任务不送入视频模型。被阻断的正文仅供修复。',
     universal_negative_prompt:options.universal_negative_prompt || '低清, 变形, 畸形手, 水印, 台标, 多余手指, 肢体穿模, 悬浮失真',
     usage_notes:['先制作并审核主资产，再按挂图清单生成所需变体；未直接引用的可选素材无须全部生产。','原声见本镜正文；后期对白按本镜任务另配。剪辑点与后期声音见制作附录。','事件分配不代表画面已经实现；复核问题项与逐片证据。\n\n'+evidence(result,visual,errors)],
-    preproduction:{images:visual.images,audio:soundtrack(result),editing},
+    mask_schedule:masks.rows,preproduction:{images:visual.images,audio:soundtrack(result),editing},
     compile_summary:{passed:groups.filter(g=>g.segments[0].format_check.ok).length,total:groups.length},
     format_check:{ok:!errors.length,errors:errors.length?[`${errors.length} 项阻断，见审计与修复。`]:[]}}
   // The standard renderer describes the *requested* bilingual contract. Never
   // imply an English translation exists when intake only supplied Chinese.
+  prepareCopies(pack)
+  for(const [i,g] of groups.entries()){
+    const seg=g.segments[0]
+    clips[i].copy_prompt=seg.format_check.ok?seg.copy_prompt:''
+    clips[i].copy_bindings=seg.copy_bindings
+    for(const message of list(seg.format_check.errors)){
+      if(!issues.some(e=>e.clipId===seg.shot_id && e.message===message))issues.push({clipId:seg.shot_id,message,severity:'error',code:'copy_binding'})
+      result.status='blocked'
+    }
+  }
   const text=renderPromptPackMarkdown(pack)
   return visual.missingEn ? text.replace('> 资产：中英双语。',`> 资产：中英双语要求，${visual.missingEn} 项英文待补全。`) : text
 }

@@ -1,3 +1,4 @@
+import {geometryKeys} from '../production/scene-space.mjs'
 /**
  * DSH AI Film Studio virtual crew — the 12 V2.0 production roles.
  *
@@ -83,10 +84,10 @@ const shotKeys=[...editKeys,'shot_id','id','scene_id','scene_name','beat_id','be
   'character_ids','prop_ids','asset_refs','refs','subjects','duration_sec','duration_seconds','action','dialogue','dialogue_speaker','dialogue_character_id',
   'dialogue_mode','voice_profile','voice_over','speech_rate','sfx','music','audio_mode','tone_style','audio','script_anchor',
   'audience_focus','sound_design','narrative_purpose','trigger','goal','info_change','reaction','prop_handoff','edit_cue','blocking_summary','camera','angle','shot_size','shot_size_intent','composition','lighting','start_state','end_state',
-  'action_sequence','action_phases','actions','handoff','prop_states','prop_counts','spatial_lock','visual_specs','image_description',
+  'action_sequence','action_phases','actions','handoff','prop_states','prop_counts','spatial_lock','spatial_topology_locked','scene_reference_sha256','layout_status','visual_specs','image_description',
   'reference_images','reference_assets','camera_motion','global_env_lock','ai_mode','expression','emotion','transition','visual_state']
 const edgeKeys=['shot_id','id','scene_id','beat_id','character_ids','prop_ids','action','dialogue_speaker','dialogue_mode','start_state','end_state','spatial_lock','handoff','prop_states','camera','composition','shot_size']
-const assetKeys=['id','character_id','prop_id','scene_id','asset_id','name','scene_name','anchors','pose','age','identity','ethnicity','cultural_style','description','text','aliases','voice_profile','quantity','state','visual_details','visual_dna_locked','spatial_topology_locked','lighting_variants','materials_and_palette','state_timeline','parentId','componentIds','status','sha256']
+const assetKeys=['id','character_id','prop_id','scene_id','asset_id','name','scene_name','anchors','pose','age','identity','ethnicity','cultural_style','description','text','aliases','voice_profile','quantity','state','visual_details','visual_dna_locked','spatial_topology_locked','lighting_variants','materials_and_palette','state_timeline','parentId','componentIds','status','sha256','layout_status']
 
 // This projection is shared with the draft dependency hash. Only the state at
 // the touching edge is relevant; neighbouring dialogue and prose stay private.
@@ -96,8 +97,8 @@ export function edgeForPrompt(row,previous=true){
   const edge=fields(row,['shot_id','scene_id'])
   if(!edge.shot_id)edge.shot_id=sid(row)
   if(lock){
-    edge.spatial_lock=fields(lock,['axis_id','camera_side',key])
-    if(lock.positions?.length)edge.spatial_lock.positions=list(lock.positions).map(p=>fields(p,['character_id','screen_side']))
+    edge.spatial_lock=fields(lock,['axis_id','camera_side',key,...geometryKeys])
+    if(lock.positions?.length)edge.spatial_lock.positions=list(lock.positions).map(p=>fields(p,['character_id','world_mark','screen_side','move_evidence','exit_evidence']))
     if(lock.door)edge.spatial_lock.door=fields(lock.door,['id',previous?'to':'from'])
   }
   if(!lock?.[key])Object.assign(edge,fields(row,[previous?'end_state':'start_state','action']))
@@ -115,8 +116,8 @@ function deliveryShot(role,row,evidence){
   const shot={...fields(row,recordKeys[role]),...evidence}
   if(row.spatial_lock){
     const lock=row.spatial_lock
-    shot.spatial_lock=fields(lock,['axis_id','camera_side','match_in','match_out','door','camera_anchor','camera_facing'])
-    if(lock.positions)shot.spatial_lock.positions=list(lock.positions).map(p=>fields(p,['character_id','screen_side','facing','gaze_target']))
+    shot.spatial_lock=fields(lock,[...geometryKeys,'axis_id','camera_side','match_in','match_out','door','camera_anchor','camera_facing'])
+    if(lock.positions)shot.spatial_lock.positions=list(lock.positions).map(p=>fields(p,['character_id','world_mark','screen_side','move_evidence','exit_evidence','facing','gaze_target']))
   }
   return shot
 }
@@ -142,7 +143,7 @@ function relevantStates(rows,ids,order){
 function identityCard(row,role,targets,order){
   const item=fields(row,['id','asset_id','character_id','scene_id','prop_id','name','scene_name','kind','parentId','componentIds','state','quantity','anchors','initial_state','physical_material','locked'])
   if(row.state_timeline)item.state_timeline=relevantStates(list(row.state_timeline),targets,order)
-  if(row.spatial_topology_locked)item.spatial_topology_locked=fields(row.spatial_topology_locked,['landmark','doors','entry','window','key_light_direction'])
+  if(row.spatial_topology_locked)item.spatial_topology_locked=fields(row.spatial_topology_locked,['layout','landmark','doors','entry','window','key_light_direction'])
   if(row.scene_id)Object.assign(item,fields(row,['light_source','color_temperature','lighting_contrast','light_quality','shadow_detail','lighting_purpose']))
   if(role==='12')return item
   const spec=row.base_reference_sheet_spec || row.image_prompts || row.reference_sheet_spec || row
@@ -182,12 +183,12 @@ function reviewSegment(row){
   if(master){
     // Only the actual final text is reviewed. The master is a comparison key,
     // not a second candidate or a full replay of every production decision.
-    result.shot_master=fields(master,['id','scene_id','duration_sec','reference_ids'])
+    result.shot_master=fields(master,['id','scene_id','duration_sec','reference_ids',...geometryKeys])
     if(master.camera)result.shot_master.camera=compactPlan(master.camera,'12','camera_plan')
     if(master.sound)result.shot_master.sound=fields(master.sound,['mode','speaker','sourceMode','speechRoute','musicRoute','sfxRoute'])
     if(master.cut)result.shot_master.cut=fields(master.cut,['type','in','out'])
     if(master.door)result.shot_master.door=fields(master.door,['id','active_leaf','hinge_side','swing','view_side','actor_id','actor_side','motion','from','to'])
-    if(master.actors)result.shot_master.actors=list(master.actors).map(a=>fields(a,['character_id','screen_side','facing','gaze_target']))
+    if(master.actors)result.shot_master.actors=list(master.actors).map(a=>fields(a,['character_id','world_mark','screen_side','move_evidence','exit_evidence','facing','gaze_target']))
   }
   return result
 }
@@ -272,14 +273,14 @@ function roleSlice(role,source,outputs) {
     if(late(role.id))return deliveryShot(role.id,{...s,...fields(row,[...editKeys,'dialogue','dialogue_speaker','dialogue_character_id','dialogue_mode','duration_sec','script_anchor','source_location','source_shot_id'])},evidence)
     if(role.id==='08'){
       const shot=fields(s,['shot_id','id','scene_id','scene_name','action','prop_handoff','camera','lighting','global_env_lock'])
-      if(s.spatial_lock)shot.spatial_lock=fields(s.spatial_lock,['axis_id','camera_side','camera_anchor','camera_facing','door','reference_ids'])
+      if(s.spatial_lock)shot.spatial_lock=fields(s.spatial_lock,[...geometryKeys,'axis_id','camera_side','camera_anchor','camera_facing','door','reference_ids'])
       return {...shot,...evidence}
     }
     if(role.id==='09'){
       // A prop timeline needs every hand-off, not the entire camera setup per shot.
       const row=fields(s,['shot_id','id','scene_id','beat_id','event_ids','scene_block_id','character_ids','prop_ids','action','handoff','prop_handoff','prop_states','refs','asset_refs','prop_counts'])
       if(!row.action)row.action=s.image_description
-      if(s.spatial_lock)row.spatial_lock=fields(s.spatial_lock,['match_in','match_out','door'])
+      if(s.spatial_lock)row.spatial_lock=fields(s.spatial_lock,['match_in','match_out','door','asymmetry'])
       return {...row,...evidence}
     }
     return {...fields(s,shotKeys),...evidence}
@@ -499,7 +500,7 @@ function autoPrompt(role,project,outputs,input,stageContext,review){
     id==='04' && list(ctx.shots).some(s=>s.source_camera_note)?'【原镜分片】source_camera_note 的 sequence 是整组时序参考，previous 和 next 仅定位接点，禁止复演或提前表演邻片动作。原镜分配的音效不得提前或重复。按 part/total、本片动作、对白和前后接点分配机位，只有该动作发生的片段才采用对应特写。逐片填写独立 camera，保留已有本片明确指定的机位。':'',
     id==='04' && list(ctx.shots).some(s=>s.after_speech)?'【发言触发】after_speech 只在对应 after_dialogue_id 发言结束后执行。不得移到上一片或抢在触发句前，画外发言不改变出镜人。':'',
     id==='04' && notes.length?`【本场编剧动作】只继承对应节拍的接点，不跨场搬运或提前揭示：${JSON.stringify(notes)}`:'',
-    id==='04' && camera ? `【空间锁字段】${JSON.stringify(fields(camera,['spatial_lock','door','cut']))}`:'',
+    id==='04' && camera ? `【空间锁字段】${JSON.stringify(fields(camera,['spatial_lock','door','cut','geometry']))}`:'',
     ['04','05','06','10','11','12'].includes(id) ? `【目标】严格使用 shot_id=${JSON.stringify(targets)}，逐镜保留，不用序号代替 ID。只交本批，不输出相邻镜。`:'',
     ['04','05','06','10','11','12'].includes(id) && project.previous_shot ? `【前镜衔接，只读】${JSON.stringify(edgeForPrompt(project.previous_shot),omitLocalData)}`:'',
     ['04','05','06','10','11','12'].includes(id) && project.next_shot ? `【后镜衔接，只读】${JSON.stringify(edgeForPrompt(project.next_shot,false),omitLocalData)}`:'',

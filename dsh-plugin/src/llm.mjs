@@ -559,6 +559,11 @@ export class LlmBridge {
       messages: [{ role: "user", content: [{ type: "text", text: request.prompt }] }],
       temperature: request.temperature ?? (request.json ? Math.min(this.temperature, 0.2) : this.temperature),
     }
+    if (request.sceneImage) {
+      const image=request.sceneImage
+      if (!image.attachmentId || image.mediaType!=='image/png' || request.role_id!=='08')throw new LlmBridgeError('场景图片引用无效','INVALID_SCENE_IMAGE')
+      options.messages[0].content.push({type:'image',attachment:image})
+    }
     if (request.system) options.system = request.system
     if (request.responseFormat && typeof request.responseFormat === "object") options.response_format = request.responseFormat
     if (request.maxTokens) options.maxTokens = Number(request.maxTokens)

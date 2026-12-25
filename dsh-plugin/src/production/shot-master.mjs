@@ -283,13 +283,13 @@ export function buildShotMaster(source,clip,options={},lang='zh'){
   const lock=clip.spatial?.lock
   const names=new Map([...list(clip.bindings),...list(source.characters),...list(source.props),...list(source.scenes)].filter(r=>r?.name).map(r=>[r.id,{name:r.name,aliases:[r.name,...list(r.aliases)]}]))
   const camera=visualNames(masterCamera(clip),names)
-  const actors=list(lock?.positions).map(p=>({...pick(p,['character_id','screen_side']),...visualNames(pick(p,['facing','gaze_target']),names),name:names.get(p?.character_id)?.name}))
+  const actors=list(lock?.positions).map(p=>({...pick(p,['character_id','world_mark','screen_side']),...visualNames(pick(p,['facing','gaze_target']),names),name:names.get(p?.character_id)?.name}))
   const sound=pick(clip.audio,['speechRoute','mode','sourceMode','speaker','dialogue','timbre','accent','tone','rate','sfx','sfxRoute','music','musicRoute'])
   sound.dialogue??=clip.dialogue || '';sound.speaker??=clip.speaker || '';sound.mode??=clip.mode
   const cut={type:lock?.cut_type,in:lock?.match_in,out:lock?.match_out}
   const style=shotStyle(source.toneStyle || clip.toneStyle || options.toneStyle,camera,lang)
   return {id:clip.id,scene_id:clip.spatial?.sceneId || clip.shotIR?.director?.scene_id,duration_sec:clip.durationSec,owner,
-    actors,camera,action:visualNames(clip.action || '',names),sound,cut,style,door:lock?.door?structuredClone(lock.door):undefined,
+    ...(lock?.layout?{layout:lock.layout,view:lock.view,cuts:lock.cuts}:{}),...(lock?.asymmetry?{asymmetry:lock.asymmetry}:{}),actors,camera,action:visualNames(clip.action || '',names),sound,cut,style,door:lock?.door?structuredClone(lock.door):undefined,
     reference_ids:list(clip.bindings).map(b=>b.id)}
 }
 

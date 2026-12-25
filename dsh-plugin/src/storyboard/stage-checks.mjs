@@ -1,3 +1,4 @@
+import {spatialSequence,sceneSpaceErrors,geometryBrief,spaceErrors} from '../production/scene-space.mjs'
 import {craftErrors,sceneLight} from '../craft.mjs'
 import {lightContinuity,lightKeys,sceneLightErrors} from '../production/lighting.mjs'
 import {anchorMatches} from '../source-contract.mjs'
@@ -8,6 +9,17 @@ import {boardOpticsFields,boardOpticsBrief,motionDraft,shotOptics,opticsErrors} 
 const text = value => typeof value === 'string' && !!value.trim()
 const rowField = (path, fields) => path[0] === 'shots' && Number.isInteger(path[1]) && fields.includes(path[2])
 const cinemaFields = [...boardOpticsFields,'shot_size','angle','camera','composition','image_description','action','expression','lighting','sfx','transition','emotion','language_reason','narrative_purpose','blocking_summary']
+const spacePatch=(path,value)=>rowField(path,['spatial_lock']) &&
+  (path.length===3 && value && typeof value==='object' || path.length>3 &&
+  ['view','layout','positions','asymmetry','cuts','camera_anchor','camera_facing'].includes(path[3]))
+// Seed identifiers from the host only. A leaf repair can add a world
+// mark, a view or a layout, but cannot introduce a cast member or ID.
+const seedSpatial=rows=>!Array.isArray(rows)?rows:motionDraft(rows).map(s=>{
+  if(!s || s.spatial_lock?.positions || !spaceErrors(s).some(m=>/平面图|地标/.test(m)))return s
+  const ids=Array.isArray(s.character_ids)?s.character_ids.filter(k=>typeof k==='string'):
+    (Array.isArray(s.subjects)?s.subjects:[]).filter(p=>p?.posture && !p.offscreen && !['prop','object','voice','scene'].includes(p.kind)).map(p=>p.asset_id||p.character_id||p.id).filter(Boolean)
+  return {...s,spatial_lock:{...s.spatial_lock,positions:ids.map(character_id=>({character_id,screen_side:'auto'}))}}
+})
 const motionPatch=(path,value)=>path.length===4 && path[2]==='camera_motion' && ['primary','relation','start_framing','end_framing','speed','path'].includes(path[3]) && text(value)
 
 export function collectTickets(reports){
@@ -65,8 +77,8 @@ function physicalDetail(path,current,value){
 // Review the same chunk that will be bound and checkpointed. Do not expose the
 // upstream screenplay, relay, frame bindings or approved identifiers to patches.
 export async function reviewBreakdown({bridge,selection,signal,source,draft,target}) {
-  return reviewStage({bridge,selection,signal,source,draft:{...draft,shots:motionDraft(draft.shots)},stage:'breakdown',
-    instructions:boardOpticsBrief+'只审本段剧本。逐镜检查原文覆盖、对白、节拍、连续性、摄影和时长；保留场次、身份和对白。仅修镜头表现、起止状态、缺失的原文锚点及场景 opening_anchor，不得重排镜头。',
+  return reviewStage({bridge,selection,signal,source,draft:{...draft,shots:seedSpatial(draft.shots)},stage:'breakdown',
+    instructions:geometryBrief+boardOpticsBrief+'只审本段剧本。逐镜检查原文覆盖、对白、节拍、连续性、摄影和时长；保留场次、身份和对白。仅修镜头表现、起止状态、缺失的原文锚点及场景 opening_anchor，不得重排镜头。',
     validate(value) {
       const errors=[]
       if (!Array.isArray(value.shots) || !value.shots.length) return ['缺少本段镜头']
@@ -80,6 +92,7 @@ export async function reviewBreakdown({bridge,selection,signal,source,draft,targ
         if (!shot || !anchorMatches(source.chunk,shot)) errors.push(`shots[${i}].script_anchor 须逐字引用本场原文`)
         if (!target.allowed_durations.includes(shot?.duration_sec)) errors.push(`shots[${i}].duration_sec 只能取 ${target.allowed_durations.join('/')}`)
       }
+      for(const f of spatialSequence(value.shots))errors.push(f.id+' '+f.message)
       const board=value.shots.map((s,i)=>({...shotOptics(s||{}),shot_id:s?.shot_id||'shots['+i+']'}))
       for(const f of lightContinuity(board,board))errors.push(f.id+' '+f.message)
       for (const [i,scene] of (value.scenes || []).entries()) {
@@ -93,6 +106,7 @@ export async function reviewBreakdown({bridge,selection,signal,source,draft,targ
         return path.length===4 && ['time','location','core_state'].includes(sub) && text(value)
       }
       if (kind!=='shots')return false
+      if(spacePatch(path,value))return true
       if(motionPatch(path,value))return true
       if (path.length!==3) return physicalDetail(path,current,value)
       if (key==='duration_sec') return target.allowed_durations.includes(value)
@@ -123,7 +137,7 @@ export async function reviewAssets({bridge,selection,signal,source,payload,locke
     instructions:sceneLight+'只检查当前批静态资产，按剧本与档案核对中英文同义、人物独立锚点、场景空间和空镜、道具单件与材质比例。单人在中文 prompt 写明年龄感，未具名多人背景群演无年龄依据时保留未指定，禁止虚构。仍须核验锚点、服装与英文材质。不改名称、身份、数量、已锁定内容或引用。仅改 prompt、prompt_en、anchors 的单项、background_mode、lighting_tag 和场景光影字段。',
     validate(value) {
       const result=normalizeAssets(value,locked,{known,worldDefaults})
-      return kinds.flatMap(kind=>result[kind].flatMap((row,i)=>[...row.prompt_quality.issues,...(kind==='scenes'?sceneLightErrors(row):[])].map(issue=>`${kind}[${i}] ${row.name}: ${issue}`)))
+      return kinds.flatMap(kind=>result[kind].flatMap((row,i)=>[...row.prompt_quality.issues,...(kind==='scenes'?[...sceneLightErrors(row),...sceneSpaceErrors(row)]:[])].map(issue=>`${kind}[${i}] ${row.name}: ${issue}`)))
     },
     allowPatch(path,current,value) {
       if (!kinds.includes(path[0]) || !text(value)) return false
@@ -136,23 +150,24 @@ export async function reviewAssets({bridge,selection,signal,source,payload,locke
 
 // The compiler remains the sole authority for rendered vendor prompts, media
 // approval, signatures and IDs. Recompile every proposal, not just the winner.
-export async function reviewShots({bridge,selection,signal,source,raw,compile,plan}) {
+export async function reviewShots({bridge,selection,signal,source,raw,compile,plan,history=[]}) {
   const cache=new WeakMap()
   function compiled(draft) {
     if (!cache.has(draft)) cache.set(draft,compile(structuredClone(draft.shots)))
     return cache.get(draft)
   }
-  const result=await reviewStage({bridge,selection,signal,stage:'video_prompts',draft:{shots:motionDraft(raw)},
+  const result=await reviewStage({bridge,selection,signal,stage:'video_prompts',draft:{shots:seedSpatial(raw)},
     source:current=>({brief:source,outputs:compiled(current).shots.map(shot=>({
       shot_id:shot.shot_id,prompts:shot.prompts,
       pending_translations:shot.compilation_reports.filter(row=>row.requires_translation).map(({vendor_id,modality,translation_draft})=>({vendor_id,modality,translation_draft})),
     }))}),
-    instructions:boardOpticsBrief+'逐镜比较已编译的厂商正文与剧本/固定清单，检查动作、姿态、接触、光影与前镜连续性。只修 shots 的镜头表现及动作阶段、主体支撑和姿态等叶字段。不得改对白、事件、ID、时长、引用、厂商、模态、固定清单或直接写成稿。待独立翻译的正文按原语言审核。',
+    instructions:geometryBrief+boardOpticsBrief+'逐镜比较已编译的厂商正文与剧本/固定清单，检查动作、姿态、接触、光影与前镜连续性。只修 shots 的镜头表现及动作阶段、主体支撑和姿态等叶字段。不得改对白、事件、ID、时长、引用、厂商、模态、固定清单或直接写成稿。待独立翻译的正文按原语言审核。',
     validate(current) {
       const {shots}=compiled(current)
       if (!shots.length) return ['没有可用分镜']
+      const spatial=spatialSequence(shots,{history})
       return shots.flatMap((shot,i)=>{
-        const errors=[...shot.missing_fields,...shot.ir_missing_fields,...craftErrors("04",shot),...opticsErrors(shotOptics(shot))]
+        const errors=[...spatial.filter(f=>f.id===shot.shot_id).map(f=>f.message),...shot.missing_fields,...shot.ir_missing_fields,...craftErrors("04",shot),...opticsErrors(shotOptics(shot))]
         for (const report of shot.compilation_reports) {
           if (report.status!=='success' && !report.requires_translation) errors.push(...(report.errors?.length?report.errors:['厂商编译失败']))
         }
@@ -160,6 +175,7 @@ export async function reviewShots({bridge,selection,signal,source,raw,compile,pl
       })
     },
     allowPatch(path,current,value) {
+      if(spacePatch(path,value) && !plan?.[path[1]]?.spatial_lock)return true
       if (!text(value) || !rowField(path,[...cinemaFields,'start_state','end_state','action_phases','subjects','actions','camera_motion','facial_orientation'])) return false
       const key=path[2]
       if (plan && ['action','camera'].includes(key)) return false

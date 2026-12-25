@@ -1,8 +1,8 @@
 ---
 name: storyboard-and-prompt-engineer
-description: AI短剧防线三。把终版剧本按时长预算拆成含摄影设计的分镜，用四字段状态继承检查跨镜连贯，再把场次光影常量硬拼进每条视频提示词，并把高危衔接标成 I2V 延续帧。资产覆盖率通过之后使用。
+description: AI短剧防线三。把终版剧本按时长预算拆成含摄影设计的分镜，锁定人物、道具、背景在场景中的实际位置，按每个机位重算可见方位，复核轴线、动作和光影后编译投喂正文。资产覆盖率通过之后使用。
 whenToUse: A/B/C 资产表 coverage_qc.passed 为 true 之后。分镜、连贯性校验、提示词编译按顺序做；连贯性失败只打回分镜，不改剧本和资产。
-version: 2.1.0
+version: 2.2.0
 metadata:
   stage: Defense Line 3 - Storyboard, Continuity and Prompt Compilation
   role_type: producer_and_gatekeeper
@@ -63,34 +63,49 @@ metadata:
       "duration_sec": 4,
       "modality": "T2V",
       "shot_size_intent": "中近景",
-      "spatial_lock": { "camera_anchor": "柜台左前角", "camera_facing": "收银员正面" },
-      "bound_assets": ["CHAR_01", "PROP_01", "BG_路人01"],
+      "scene_id": "SC_01",
+      "spatial_lock": {
+        "layout": {
+          "points": {"收银位":[1,1],"柜台":[0,0],"西格":[-1,0],"北窗":[-1,2]},
+          "furniture":[{"name":"柜台","count":1,"places":["柜台"],"facing":"长边东西向，服务面朝南"}],
+          "slots":[{"place":"西格","item":"扫码器"}],
+          "landmarks":["北窗"]
+        },
+        "view":{"eye":[0,-4],"target":[0,0],"hfov":40},
+        "camera_anchor":"柜台正南", "camera_facing":"正北",
+        "axis_id":"柜台服务线", "camera_side":"A", "cut_type":"reestablish",
+        "match_in":"右手扶柜台", "match_out":"抬头看向顾客",
+        "positions":[{"character_id":"CHAR_01","world_mark":"收银位","screen_side":"auto","facing":"南","gaze_target":"顾客"}],
+        "asymmetry":[{"owner":"CHAR_01","part":"侧镜框","side":"right","feature":"一颗红灯","absent":"灯"}],
+        "reference_ids":["CHAR_01","SC_01","PROP_01"]
+      },
+      "bound_assets": ["CHAR_01", "PROP_01", "SC_01"],
       "start_state": {
-        "position_and_orientation": "谁在画左、朝向",
-        "action_endpoint": "本镜开始时动作已经停在哪",
-        "prop_state": "手持或随身道具及左右手",
-        "camera_inertia": "固定或上镜留下的运动方向"
+        "position_and_orientation": "收银员在收银位，面朝南，视线落在扫码器上",
+        "action_endpoint": "右手扶柜台",
+        "prop_state": "扫码器在西格，右侧镜框单颗红灯，左侧无灯",
+        "camera_inertia": "静止起幅"
       },
       "end_state": {
-        "position_and_orientation": "",
-        "action_endpoint": "",
-        "prop_state": "",
-        "camera_inertia": ""
+        "position_and_orientation": "收银员仍在收银位，面朝南",
+        "action_endpoint": "抬头看向顾客",
+        "prop_state": "扫码器仍在西格，右侧镜框单颗红灯，左侧无灯",
+        "camera_inertia": "推近后停稳"
       },
-      "compiled_prompt": "场景环境锁 + 参考图人物指代 + 同镜机位、景别、焦距、光圈、构图、入画范围、对焦、景深、运镜与光色 + 表情、动作、台词 + 影调风格",
+      "compiled_prompt": "场景环境锁 + 固定陈设与本机位入画投影 + 单侧细节 + 参考图人物指代 + 同镜机位、景别、焦距、光圈、构图、入画范围、对焦、景深、运镜与光色 + 表情、动作、台词 + 影调风格",
       "audio_track": "[对白] 或 [OS/画外音] 或 [音效/SFX]"
     }
   ]
 }
 ```
 
-`duration_sec` 遵守项目和目标模型支持的时长。示例中的摄影值只适用于这一镜，禁止作为默认值。`modality` 只能是 `T2V` 或 `I2V_延续帧`。
+`duration_sec` 遵守项目和目标模型支持的时长。示例中的摄影值只适用于这一镜，禁止作为默认值。`modality` 按厂商支持和实际交付选择 t2v、ref_video、multi_ref、i2v、start_end 或其他受支持模式。
 
 ## Step A：分镜导演
 
 1. **预算**　按取用时长、对白、动作先后关系和停稳时间规划一镜的主要视觉意图。动作和运镜挤占同一时段时，先简化运镜，仍然超时再拆镜。
-2. **状态继承**：第 N 镜的 `start_state` 必须逐字段来自第 N-1 镜的 `end_state`。第一镜的 `start_state` 来自该场剧本开场，不留空。
-   - `position_and_orientation`：左右站位和朝向。没有角色过轴的动作，禁止换到轴线另一侧。
+2. **状态继承**　第一镜按场次开场建立物理状态。连续时空承接上镜动作结果、手位和实际朝向。转回同场时找回各主体上一次真实落点。
+   - `position_and_orientation` 记录场内地标、身体朝向与视线对象。每次切机位另算屏幕位置。
    - `action_endpoint`：上镜停在「手刚握住门把手」，下镜就从推门开始。禁止时间黑洞。
    - `prop_state`：没有写放下、交接或损坏，道具的持有人、左右手和完好状态保持不变。
    - `camera_inertia`：急推之后禁止下一镜硬切成反方向急拉。
@@ -110,7 +125,14 @@ metadata:
 
 ## Step B：场记连贯性
 
-逐镜比较第 N-1 镜 `end_state` 与第 N 镜 `start_state` 的四个字段。越轴、道具凭空复原或消失、动作接不上：把 `shot_id` 写入 `rejected_shot_ids`，`continuity_qc.passed = false`，停止 Step C，退回 Step A。不要改剧本对白来掩盖接不上。
+### 固定场景，再计算取景
+
+1. 04 先按 `scene_id` 读取防线二的 `spatial_topology_locked.layout`。尚无平面图时在首镜建立，后续每镜携带相同的 `spatial_lock.layout`。东为 +x，北为 +y，统一单位。固定点用门、席位、桌格等命名。登记家具总数、各件点位与朝向、固定道具和背景地标。人工换图后仅用最新复核图。画外、虚焦、插镜、切回都不能删改全场库存。
+2. 04 用 `positions[].world_mark` 绑定角色与固定点。真实走位才改绑定，并在 `move_evidence` 引用本镜或前一出场的实际动作。若上一镜的人仍在视野内，继续交代其所在位置或确切遮挡。真正离开场地时在离场镜该人的 `exit_evidence` 引用离场动作，普通出画不会解除位置约束。可移动物件转手、离桌、损坏按动作状态链记录，禁止把会移动的物件锁成固定摆设。单侧细节以佩戴者或物体自身为准，写明有的一侧、数量和另一侧无何物。变化要有 `change_evidence`。
+3. 04 提供 `view.eye`、`target` 与水平视角 `hfov`（度）。05 核对机位文字、光轴、焦距、裁幅、景别和取景范围。令前向单位向量为 (dx,dy)，右向为 (dy,−dx)。地标相对相机的向量在两轴上分别求深度和横向距离。深度非正、横距绝对值超过深度乘 tan(hfov/2) 的点出画，其余按横距除以深度从左到右排。程序据此计算 `screen_side`，模型填 `auto`。投影接近时说明近远，由导演核对身高、遮挡、镜面和裁切，确定被遮住的地标写入 `view.hidden` 并逐点给理由。仅有平面坐标无法判定轮廓遮挡。
+4. 以西席 (−1,1)、东席 (1,1)、西格平板 (−1,0)、东墙书柜 (1,2) 为例。水平视角 75°，从 (0,−4) 朝原点拍，西客与平板画左，东客与书柜画右。从 (0,4) 朝原点拍，东客和书柜画左，西客和平板画右。机位只略偏向一侧时顺序可能不变。从 (5,1) 朝 (0,1) 侧拍，两人在画中，东客近、西客远。每种构图中，西客自身仅右侧镜框亮一颗红灯，左侧无灯。特写只写实际可见部分。
+5. 轴线单独核对。依据人物连线、动作轴、机位实际所在半平面及视线匹配判断越轴。同侧重构图用 `reframe`，越轴用 `reestablish` 写明可见的过渡或重新建立空间。禁止仅凭“反打”统一翻转，也禁止机械照搬上一镜的画左画右。换镜不移动窗户或主光，按本机位重写入光画面侧和投影。
+6. 逐镜核对动作接点、实际座次、视线对象、持物人、家具总数、背景点以及当前构图和摄影表。失败写入 `rejected_shot_ids`，置 `continuity_qc.passed` 为 false，退回责任岗定向修订后复核。保留原剧本。
 
 ## Step C：视频提示词工程师
 
@@ -120,11 +142,9 @@ metadata:
 
 1. **场次环境锁**：把 `era_env_lock.visual_tone` 与本场时间、光源合成一条 `scene_global_env_lock`。按厂商格式在正文保留这些事实。无依据不得改色温、光质、材质或年代光线。明确换时空或调光时在 lighting_change 记录触发，08 补对应空镜变体。
 2. **全局负面**：`anachronism_blacklist` 原样写入 `global_negative_prompt`。
-3. **高危衔接必须是 `I2V_延续帧`，禁止 `T2V`**：
-   - 同一空间里的连续动作切镜，例如推门进屋、转身拿东西。
-   - 构图几乎不变、只改表情或细微状态。
-   - 道具交互连续，且穿帮会破坏事实，例如递钱、开锁、揭盖。
-4. `I2V_延续帧` 的含义是截取上一镜尾帧作为下一镜首帧。人物动作只写变化，保留摄影设计，不重新描述已经在尾帧里的外貌和背景。
+3. **逐机位写入正文**　先交代全场固定数量和格位，再按当前取景逐一写人物、道具、家具、背景地标的画左、画中、画右、前后或出画关系，注明单侧约束。不要为了凑总数把画外物件画进来。检查构图、动作、起落幅和改写正文中没有相反描述。
+4. HappyWan 等支持时间轴文本的交付，每次切机位在 `spatial_lock.cuts` 写入如 `{"at":2,"eye":[0,4],"target":[0,0],"hfov":75,"anchor":"客座北侧","facing":"南墙"}`，与 `action_phases[].t` 起秒对齐。按时间段重写当前可见位置，禁止“同上”。单镜生成或无法表达切点时拆镜。仅在构图和动作接点兼容且需要延续时使用 `I2V_延续帧`，换机位按新构图独立起幅。
+
 5. 参考图镜头保留摄影设计，人物部分只写“参考图中的小禾/老板”等主体指代 + 本镜表情、动作、台词；不要重复静态人物提示词。只有明确发生换装、淋湿、受伤等状态改变时，才写相应变化及其剧情依据。
 
 编译结果不得新增资产表没有的人物、道具或场景，不得改 `physical_material`。
@@ -137,13 +157,21 @@ metadata:
 每个镜头固定三块。以下为普通单段模型的格式，具体排版、引用和时间码遵守下方厂商规则。
 
 1. 元信息：`### 镜头 N｜标题`、`- 时长：N 秒 ｜ 场景：…`、`- 对白：说话人：原文`（无对白写“无对白”）。
-2. 制作备注（给人看的，勿复制给模型）：挂图清单（`asset_id` 名称，按人物→场景→道具）、起幅方式（独立起幅 / 承接上一镜（Sxx）尾帧作首帧 / 首尾帧插值（先出两张静帧再插值））、尾帧输出（`@Sxx_尾帧`）、首尾帧插值时的强物理动作说明。
-3. 投喂正文（唯一一段，放 `text` 代码块，整段复制给视频模型）须包含本镜完整摄影设计，制作备注和状态字段不能替代。单段无换行；参考图一律用槽位标记——`@（人物参考图）`=角色定妆图、`@（资产参考图）`=场景/道具设定图、`@（上一镜尾帧）`=承接镜首帧、`@（首帧静帧）`/`@（尾帧静帧）`=插值静帧；每个挂图资产至少出现一次对应标记；不写 图1/@Image1/<Picture 1>/内部 ID/镜头编号/时间码/“首尾帧起始：”；段末固定 `影调风格：……。` 且只出现一次。
+2. 制作备注列明实际上传的素材和顺序，角色图、场景图和道具图若已合入静帧，只标为制图来源。尾帧输出编号只用于剪辑记录。禁止把路径、裸素材 ID、内部上镜编号或模式名写入视频正文。允许使用程序生成的固定 @ 别名。
+3. 投喂正文须包含本镜完整摄影设计。影调、时间码、引用和分段按厂商规则输出。每个发言绑定说话人和实际发声时窗，锁定台词跨镜拆开后必须能按顺序恢复。切点与单元合并必须同步修订镜号、台词、叠字和补拍表，叠加不重复计时，独立插入计入成片。
+4. 每镜先定实际输入。文生视频不挂图。普通参考按上传清单。独立图生只挂本镜成品首帧。只有同场、同机位、相同景别、主体与动作接点相符且明确连续接拍，才把上一镜实际尾帧作为本镜唯一首帧。双帧仅按本镜起势、落点的顺序挂两张成品静帧，写清中间动作和运镜。禁止跨切点插值。生成静帧用过的角色和道具原料不得再次挂入视频。
+5. 同场换机位沿用物理状态，按当前视线重算屏幕关系、遮挡和投影。固定背面拍摄无法表现正脸瞳孔。需要看见脸部变化时先给反应镜再切背影。道具转手、单侧指示灯变色须有事件和前后状态。片尾才能揭示的信息同时检查对白、叠字和画面。
 
+### 固定别名和防线三复验
+
+- 手工投喂版由程序从已核准的厂商原文编译。第一行按实际附件顺序写“绑定图 @CHAR_01_如来 ｜ @SCENE_01_议事厅 ｜ @PROP_03_紫金钵盂”，编号和短名以本项目为准。首处人物、场景、道具用相同别名内联，保留台词原句。静帧使用 @FRAME_ 前缀并区分首、尾及来源。全片锁一份映射。禁止只在备注列图、只在抬头列图或用匿名占位符。按首行顺序选择实际素材，同一别名不重复上传。
+- 每一处时间戳换机位都重写当前取景人物、物件和背景的投影。相向观察时重算两席左右，侧拍按前后、遮挡或画外处理。人物自身左右不随镜头反向。单侧部件描述同时包含数量与对侧否定。格栅的门窗性质、开合方式、能否通行和器物结构全场不变。
+- 导演把后期任务登记在 post_masks 数组。每项写 target、asset_id、region、action、text 和镜内 start_sec、end_sec。转场或遮挡中断时分段，时间随新剪辑重算，表格另列镜内与成片入出点。整镜估算标待定位，禁止补造精确秒数。独立字卡单独剪辑，不重复计入叠加时长。
+- 导出后执行 node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs 提示词包文件。JSON 交付核验实际引用、绑定顺序和首处内联，Markdown 读回核对别名、投喂原文与时间窗。失败退回对应岗位重编译，不得手动删除检查结果。
 
 ### 按厂商 dialect 与 LLM 改写
 
-- 投喂正文的写法由 `prompt_dialect`（来自 vendors.json 的 lang / prompt_template / timeline / prompt_counting / prompt_limits / negative_field / reference_syntax）决定，不得所有厂商共用一套：timeline 必填者保留时间码，h3_six_section 保留六段换行，reference_list/h3/multi_prompt 保留 @ImageN / <Picture N> / @Element1 编号语法；其余厂商用 @（人物参考图）/ @（资产参考图）等描述槽位；英文厂商写英文并以 Tone & Style 收尾；无 negative 字段的厂商不要另传 negative_prompt。
+- 厂商原稿 compiled_prompt 的写法由 `prompt_dialect`（来自 vendors.json 的 lang / prompt_template / timeline / prompt_counting / prompt_limits / negative_field / reference_syntax）决定，不得所有厂商共用一套：timeline 必填者保留时间码，h3_six_section 保留六段换行，reference_list/h3/multi_prompt 保留 @ImageN / <Picture N> / @Element1 编号语法；其余厂商在内部编译阶段使用描述槽位。导出 copy_prompt 时替换为固定别名，不将别名头传给 API；英文厂商写英文并以 Tone & Style 收尾；无 negative 字段的厂商不要另传 negative_prompt。
 - 可选 LLM 润色：`film_rewrite_storyboard_prompts`（或 Storyboard 路由 `/rewrite-prompts`）会把编译草稿改写为自然电影化正文，逐镜复核摄影参数、动作、台词与影调，校验不过不替换；原草稿保存在 `shot.prompt_rewrite`，回填项目时随 `parameters.storyboard.prompt_rewrite` 写入，`compileProjectPrompts` 只采用 status=success 的改写。
 
 ## 成文后终审

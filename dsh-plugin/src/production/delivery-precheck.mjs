@@ -1,0 +1,37 @@
+import {prepareCopies} from '../exporters/copy-prompt.mjs'
+import {unitFindings} from './unit-audit.mjs'
+import {parsePack} from './audit.mjs'
+import {maskSchedule,maskReadback} from './mask-schedule.mjs'
+
+export function precheckDelivery(input){
+  const failures=[],warnings=[]
+  let count=0
+  if(typeof input==='string'){
+    const clips=parsePack(input)
+    count=clips.length
+    failures.push(...maskReadback(input,clips))
+    for(const item of unitFindings(input)) (item.severity==='blocker'?failures:warnings).push((item.location && !item.claim.startsWith(item.location)?item.location+' ':'')+item.claim)
+    for(const c of clips){
+      if(!c.prompt || c.draft)failures.push(c.id+' 无有效投喂正文或仍是待修复草稿')
+      if(!c.unit && c.unitIssues?.some(i=>i.code==='copy_binding') && !failures.some(s=>s.startsWith(c.id+' ')))failures.push(c.id+' 绑定未通过')
+    }
+    if(clips.some(c=>c.unit)){
+      for(const i of maskSchedule(clips).issues)(i.severity==='blocker'?failures:warnings).push(i.message)
+    }
+  }else{
+    const pack=structuredClone(input?.prompt_pack??input)
+    if(Array.isArray(pack?.video_prompt_groups)){
+      const segments=pack.video_prompt_groups.flatMap(g=>g.segments)
+      count=segments.length
+      for(const seg of segments)if(!seg?.copy_prompt || !Array.isArray(seg.copy_bindings) || !seg.format_check?.ok)failures.push(seg?.shot_id+' 缺少已复核的投喂正文或绑定表')
+      prepareCopies(pack)
+      if(!pack.format_check?.ok)failures.push(...(pack.format_check?.errors?.length?pack.format_check.errors:['未通过交付校验']))
+      failures.push(...maskReadback(pack.mask_schedule,segments))
+      for(const m of pack.mask_schedule||[]){
+        if(m.estimated)warnings.push(m.shot_id+' 整镜估算待定位')
+      }
+    }
+  }
+  if(!count)failures.push('没有可复核镜头')
+  return {ok:!failures.length,count,failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+}

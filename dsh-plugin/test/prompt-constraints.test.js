@@ -222,3 +222,40 @@ test("production export requires real role records, manual decisions and an inde
   project.screenplays[0].version++
   assert.equal((await pack("stale",{bridge})).gate.status,"blocked")
 })
+
+test("a confirmed new plate invalidates exactly its scene and blocks stale or unverified maps",async t=>{
+  const store=await new StorageManager({dataDir:await temp(t)}).open()
+  const original=validShotIR({prompts:{text:'旧稿'},compiled_prompt:'旧稿',boundary_frames:{start:{prompt:'旧框'}},prompt_rewrite:{text:'过期'},
+    spatial_lock:{layout:{points:{旧桌:[0,1]}}},first_frame_image:'old',last_frame_image:'old',last_frame_sha256:'old'})
+  await store.saveProject({id:'plate',shots:[original,{...original,shot_id:'S2'},{...original,scene_id:'other',shot_id:'S3'}],
+    assets:{...assets,scenes:[{...assets.scenes[0],prompt:'旧桌'},{id:'other',name:'门厅'}]},meta:{may_proceed:true},
+    frame_images:[{shot_id:'S2',review_status:'approved'},{shot_id:'S3',review_status:'approved'}]})
+  const input={project_id:'plate',shot_id:'S1',asset_id:'SCENE_01',view:'scene',confirmed:true,face_count:0,png:png(1).toString('base64')}
+  const pending=await store.approveReference(input,async()=>{throw new Error('不支持图片')})
+  assert.equal(pending.meta.may_proceed,false)
+  assert.equal(pending.assets.scenes[0].prompt,'')
+  for(const row of pending.shots.slice(0,2)){
+    assert.equal(row.layout_status,'pending')
+    assert.equal(row.spatial_lock,null)
+    assert.deepEqual(row.prompt_rewrite,{})
+    assert.deepEqual(row.boundary_frames,{})
+    assert.equal(row.compiled_prompt,'')
+    assert.equal(row.last_frame_image,undefined)
+    assert.match(compileShotPrompt(row,{vendor,modality:'t2v'}).errors.join(),/参考图|空镜/)
+  }
+  assert.equal(pending.shots[2].compiled_prompt,'旧稿')
+  assert.deepEqual(pending.frame_images.map(r=>r.review_status),['pending','approved'])
+  await assert.rejects(store.approveReference(input),/版本/)
+  await assert.rejects(store.approveReference({...input,version:1,shot_id:'S3'}),/场景不一致/)
+  const layout={points:{门前:[0,0],北窗:[1,1]},furniture:[],slots:[],landmarks:['北窗']}
+  const next=await store.approveReference({...input,version:1},async()=>({layout,prompt:'北窗投下阴影',prompt_en:'Light from the north window',evidence:'北窗为格栅'}))
+  const scene=next.assets.scenes[0]
+  assert.deepEqual(scene.spatial_topology_locked,{layout,reference_sha256:scene.sha256})
+  assert.equal(next.shots[1].layout_status,'verified')
+  const row={...next.shots[1],spatial_lock:{layout,view:{eye:[0,-3],target:[0,0],hfov:70},positions:[{character_id:'C1',world_mark:'门前'}]}}
+  const options={vendor,modality:'t2v',assets:next.assets}
+  const out=compileShotPrompt(row,options)
+  assert.equal(out.status,'success',JSON.stringify(out.errors))
+  assert.match(out.compiled_prompt,/北窗在画右/)
+  assert.match(compileShotPrompt({...row,scene_reference_sha256:'old'},options).errors.join(),/参考图/)
+})

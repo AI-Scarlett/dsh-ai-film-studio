@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Offline creative regression matrix. No rendering, API calls, prompt substitutions or project writes. */
+import {parsePack} from '../dsh-plugin/src/production/audit.mjs'
 import { pathToFileURL } from 'node:url'
 import { vendorCapabilities } from '../dsh-plugin/src/storyboard/vendor-capabilities.mjs'
 import { compileShotPrompt } from '../dsh-plugin/src/storyboard/video-prompt-compiler.mjs'
@@ -91,7 +92,10 @@ export function inspectText({ profile, mode, shot, anchors, segment, markdown })
   const body = segment.compiled_prompt || ''
   const errors = [...(segment.format_check?.errors || [])]
   if (!body || segment.status !== 'success' || !segment.format_check?.ok) errors.push('未生成通过校验的正文')
-  if (!markdown.includes('```text\n' + body + '\n```') || !markdown.includes(profile.id)) errors.push('交付文件缺同一正文或模型标识')
+  if (!markdown.includes('```text\n' + segment.copy_prompt + '\n```') || !markdown.includes(profile.id)) errors.push('交付文件缺同一正文或模型标识')
+  const back=parsePack(markdown)[0]
+  if(back?.prompt!==body || back.unitIssues?.length)errors.push('固定别名不能还原厂商原文')
+  for(const {alias} of segment.copy_bindings)if(segment.copy_prompt.split(alias).length<3)errors.push('正文漏绑定 '+alias)
   if (segment.vendor_id !== profile.id || segment.mode !== mode || segment.duration_sec !== shot.duration_sec) errors.push('模型、模态或时长改变')
   for (const word of anchors) if (!body.includes(word)) errors.push(`遗漏动作事实：${word}`)
   for (const key of ['shot_size','angle','focal_length','aperture','camera_anchor','camera_height','focus_target','depth_of_field','color_temperature','lighting_contrast','light_quality','shadow_detail','composition','lighting']) {
@@ -107,6 +111,8 @@ export function inspectText({ profile, mode, shot, anchors, segment, markdown })
   if (profile.lang === 'en' && /\p{Script=Han}/u.test(body)) errors.push('英文原稿混入中文')
   if (/\b(?:C1|PROP_01|SCENE_01|shot_id|action_id|approved)\b|参考资产语义|Reference asset semantics|\[object Object\]/iu.test(body)) errors.push('正文泄漏内部字段')
   if (mode === 't2v' && /@|\[Image |<Picture |图\d/u.test(body)) errors.push('文生视频虚构参考图')
+  if (mode === 'i2v' && !/@（(?:首帧静帧|start frame still)）/u.test(body)) errors.push('独立首帧缺少实际槽位')
+  if (!['start_end','i2v'].includes(mode) && /@（(?:首帧静帧|尾帧静帧|上一镜尾帧|(?:start|end) frame still|previous shot end frame)）/u.test(body)) errors.push('非帧模式出现静帧槽位')
   if (mode === 'start_end' && (!/@（(?:首帧静帧|start frame still)）/u.test(body) || !/@（(?:尾帧静帧|end frame still)）/u.test(body))) errors.push('首尾帧过渡缺锚点')
   if (profile.id === 'minimax-h3@api' && body.split('\n').map(line => line.split(':')[0]).join('/') !== 'subject_definitions/summary/retention_analysis/detailed_description/overall_soundscape/non_diegetic_music') errors.push('六段标题缺失或顺序错误')
   if (modesWithImages.has(mode)) {

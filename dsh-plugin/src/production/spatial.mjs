@@ -1,3 +1,4 @@
+import {mappedLock} from './scene-space.mjs'
 import {spatialContract,spatialFindings,doorEvidence} from '../crew/spatial.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {ROLES} from '../crew/roles.mjs'
@@ -32,7 +33,7 @@ function inspect(clips,idx,lock,source){
   if(prev?.lock && prev.sceneId===s.sceneId){
     const old=prev.lock
     if(lock.cut_type==='match' && old.door && lock.door && old.door.view_side!==lock.door.view_side)errors.push('门内外反向机位不可标为同机接动作')
-    if(lock.cut_type!=='reestablish')for(const p of lock.positions){
+    if(!lock.view && lock.cut_type!=='reestablish')for(const p of lock.positions){
       const before=old.positions.find(a=>a.character_id===p.character_id)
       if(before && ['left','right'].includes(before.screen_side) && ['left','right'].includes(p.screen_side) && before.screen_side!==p.screen_side && !lock.transition_reason)errors.push('人物无过渡左右翻转')
     }
@@ -58,7 +59,7 @@ export function planSpatial(source,clips,edits={},approved=new Map()) {
     const embedded=!!raw?.eventIds?.length
     const required=risk || embedded || same || people.length>1
     const upstream=approved.get(c.id)
-    const lock=upstream || edit.spatialLock || null
+    const lock=mappedLock(upstream || edit.spatialLock || null)
     const s=c.spatial={sceneId,people,hinged:risk,required,lock,origin:upstream?'approved':lock?'confirmed':'source',camera:edit.camera || camera,action:c.action,
       transition:edit.transition || (!i?'首镜建立空间':same?'同场相邻，待判定接动作或换机位':'核对场景边界后重新构图'),continuity:'',layout:'',review:'',offscreenIds:[],blocked:false}
     const fail=(message,code='spatial_unresolved',role='04')=>{issues.push({severity:'error',code,clipId:c.id,responsible_agent:role,message});s.blocked=true}

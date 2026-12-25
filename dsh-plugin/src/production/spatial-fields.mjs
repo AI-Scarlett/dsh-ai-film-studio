@@ -1,3 +1,4 @@
+import {mappedLock,spaceText} from './scene-space.mjs'
 const printable=v=>typeof v==='string' && v.length<=300 && !/[\r\n`]/u.test(v)
 const side={left:'左',right:'右',center:'中央',offscreen:'画外',single:'单',inside:'内',outside:'外',inward:'向内',outward:'向外',hold:'保持',push:'推',pull:'拉',closed:'闭合',ajar:'留缝',open:'敞开'}
 export function safeLock(lock){
@@ -19,9 +20,11 @@ function crossing(who,facing,position,lock){
 }
 export function describeLock(lock,resolve=id=>id,{positionsOnly=false,omitCamera=false}={}){
   if(!safeLock(lock))return ''
+  lock=mappedLock(lock)
   const door=lock.door
   const positions=lock.positions.map(p=>{
     const who=resolve(p.character_id)
+    if(p.screen_side==='offscreen' && lock.layout)return ''
     if(p.screen_side==='offscreen')return `${who}在画外`
     const facing=resolve(p.facing),gaze=resolve(p.gaze_target)
     const path=crossing(who,facing,side[p.screen_side],lock)
@@ -29,8 +32,9 @@ export function describeLock(lock,resolve=id=>id,{positionsOnly=false,omitCamera
     // contain a complete sentence, several poses, or an ordered gaze.
     const pose=/^(?:朝|面|背|站|坐|蹲|跪|俯|侧|蜷|仰|身体|向|由|沿|从|顺|留在|略朝|斜朝|头脸|双脚|[左右双]手|与|和|对着|转向|正对|偏向|斜向|起幅|收幅|先朝|保持|顺着|(?:正?脸部?|头部?|上身|躯干)(?:朝|面向|转向))|[，；,;](?:身体|上身|面|朝|转向)/u
     const looking=/^(?:闭|看|注|视|望|盯|凝|目光|眼神|从|由|朝|向|随|转向|移向|落在|落向|起幅|收幅|先(?:看|望|盯|落|注|扫|朝|向|抬|低)|始终)/u
-    return [path || who+'在画'+side[p.screen_side],!path && facing && (pose.test(facing)?facing:'身体朝'+facing),
+    return [lock.layout?who:path || who+'在画'+side[p.screen_side],!path && facing && (pose.test(facing)?facing:'身体朝'+facing),
       gaze && !/^(?:未交代|未知|未说明|未指定|不适用|未提供|未注明)[。.]?$/u.test(gaze.trim()) && (looking.test(gaze)?gaze:'视线落向'+gaze)].filter(Boolean).join('，')
   })
-  return [!positionsOnly && !omitCamera && `机位${lock.camera_anchor}，朝${lock.camera_facing}`,...positions,door && `以门外朝内为准，摄影机在门${side[door.view_side]}，${side[door.active_leaf]}扇、${side[door.hinge_side]}铰链、${side[door.swing]}开；${resolve(door.actor_id)}在门${side[door.actor_side]}${side[door.motion]}，门${door.from===door.to?'保持'+side[door.from]:side[door.from]+'至'+side[door.to]}`,!positionsOnly && `起幅${lock.match_in}，收幅${lock.match_out}`].filter(Boolean).join('；')
+  const space=spaceText(lock,resolve,{includeMap:!lock.cuts?.length})
+  return [space,!positionsOnly && !omitCamera && `机位${lock.camera_anchor}，朝${lock.camera_facing}`,...positions,door && `以门外朝内为准，摄影机在门${side[door.view_side]}，${side[door.active_leaf]}扇、${side[door.hinge_side]}铰链、${side[door.swing]}开；${resolve(door.actor_id)}在门${side[door.actor_side]}${side[door.motion]}，门${door.from===door.to?'保持'+side[door.from]:side[door.from]+'至'+side[door.to]}`,!positionsOnly && `起幅${lock.match_in}，收幅${lock.match_out}`].filter(Boolean).join('；')
 }

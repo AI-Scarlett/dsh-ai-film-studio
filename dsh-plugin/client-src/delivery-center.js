@@ -87,6 +87,7 @@
         if (!file) return
         setError("")
         setImage(null)
+        setConfirmed(false)
         setPreview("")
         try {
           const info=await inspectImageHeader(file)
@@ -102,7 +103,7 @@
         setError("")
         try {
           const result=await postStoryboard("/keyframes/reference",{project_id:projectId,shot_id:shotKey,
-            asset_id:reference.assetId,version:reference.version,view,confirmed,face_count:faces,
+            asset_id:reference.assetId,version:reference.version,view,confirmed,face_count:faces,review_scene:view==="scene",
             source_image:sourceImage?{format:sourceImage.format,width:sourceImage.width,height:sourceImage.height}:null,
             png:preview.split(",")[1]})
           setImage(null)
@@ -113,14 +114,14 @@
         h("label",null,reference.version?"替换已确认参考图 v"+reference.version:"补充参考图",
           h("input",{type:"file",accept:"image/png,image/jpeg,image/webp",disabled:busy || !projectId,onChange:choose})),
         image && h("div",{className:"fs-col"},
-          h("select",{className:"fs-select",value:crop,onChange:e=>setCrop(Number(e.target.value))},
+          h("select",{className:"fs-select",value:crop,onChange:e=>{setConfirmed(false);setPreview("");setCrop(Number(e.target.value))}},
             ["整张单图","横排五视图 · 第 1 格","第 2 格","第 3 格","第 4 格","第 5 格"].map((s,i)=>h("option",{key:i,value:i},s))),
           h("select",{className:"fs-select",value:view,onChange:e=>{setView(e.target.value);setConfirmed(false)}},
             Object.entries({"":"选择用途",front:"正面",side:"侧面",back:"背面",outfit:"服装",scene:"空场景",prop:"单件道具"}).map(([k,v])=>h("option",{key:k,value:k},v))),
           preview && h("img",{src:preview,alt:"待确认裁切结果",style:{width:"100%",maxHeight:"300px",objectFit:"contain"}}),
           h("small",null,`${sourceImage?.format?.toUpperCase()||"图片"} 已转为 PNG 并通过尺寸检查；${faces===null?"未检测人脸数量，请人工核验":"检测到 "+faces+" 张人脸"}`),
           h("label",null,h("input",{type:"checkbox",checked:confirmed,onChange:e=>setConfirmed(e.target.checked)}),
-            "已核对用途和画面，非拼图或剧照。人物为单人、单角度、干净背景，全身或半身。"),
+            view==="scene"?"已核对无人空景，同意交给当前 DSH 模型核对家具和格位。换图后同场旧提示词和首尾帧需重新生成。":"已核对用途和画面，非拼图或剧照。人物为单人、单角度、干净背景，全身或半身。"),
           h(Btn,{disabled:busy || !view || !preview || !confirmed,onClick:save},"确认并写回这张图")),
         error && h("p",{className:"fs-error"},error))
     }

@@ -1,3 +1,4 @@
+import {mapShot,spaceErrors,spatialSequence,spatialBodyErrors} from '../production/scene-space.mjs'
 /**
  * Deterministic vendor compiler.
  * The model writes one intermediate shot; this module compiles per vendor/modality.
@@ -12,7 +13,7 @@ import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
 import { validateShotForDelivery } from "./validate-shot.mjs"
 import { assembleBody, dialogueContent, forbiddenBody, resolver } from "./prompt-body.mjs"
 import { clipAudioMode, supportsNativeAudio, voiceOverPrefix, dialogueText } from './audio-policy.mjs'
-import { resolveDialogueMode } from './prompt-linter.mjs'
+import { resolveDialogueMode, resolveFrameContinuity } from './prompt-linter.mjs'
 import { finalizePromptText } from '../exporters/final-prompt.mjs'
 import {lockShots,countText,countErrors} from '../prop-counts.mjs'
 import {referenceMode} from './modalities.mjs'
@@ -122,7 +123,15 @@ export function compileShotPrompt(shot, {
   if (!modality && deliveryKind==='prompt_text') modality=shot?.ai_mode || shot?.modality || referenceMode(capability?.modes)
   const warnings = []
   const errors = []
-  shot = {...shot}
+  shot = mapShot({...shot})
+  errors.push(...(shot.spatial_errors||[]))
+  const scene=assets.scenes?.find?.(r=>String(r.id||r.scene_id).replace(/^@/,'')===String(shot.scene_id||'').replace(/^@/,''))
+  errors.push(...spaceErrors(shot,scene,resolver(shot,assets,capability?.lang)))
+  if(prevShot?.scene_id && prevShot.scene_id===shot.scene_id){
+    errors.push(...spatialSequence([shot],{history:[prevShot]}).map(f=>f.message))
+  }
+  if(shot.spatial_lock?.cuts?.length && !(capability?.timeline==='required' && deliveryKind==='prompt_text'))
+    errors.push('该交付方式不能在同一条正文内分段换机位，须按切点拆镜')
   const lock=resolveWorldLock(shot.story_date && shot.world_defaults,world_defaults,shot.world_defaults,shot.era_env_lock)
   if(Object.values(lock).some(Boolean)) shot.world_defaults=lock
   if (deliveryKind==='prompt_text' && !shot.ai_mode) shot.ai_mode=normalizeModality(modality)
@@ -150,6 +159,32 @@ export function compileShotPrompt(shot, {
   const isSpecialDuration = resolvedDur.ok && resolvedDur.special !== null
   const duration = isSpecialDuration ? resolvedDur.special : Number(shot?.duration_sec)
   const original = shot
+  const decision=resolveFrameContinuity(shot,{prevShot,modality:mode,lang})
+  if (mode==='i2v' && decision.input==='first' && (shot.start_frame_ref || shot.pipeline_mode==='I2V_延续帧')) warnings.push(decision.reason+'，不承接上一镜尾帧')
+  if (decision.incompatible_previous) errors.push("上镜尾帧与本镜机位或接点不兼容，请按本镜构图重做首帧")
+  const inherited = decision.input==='previous_end'
+  // The predecessor's last image has its own review, hash and version. Never
+  // authorize that image with the independent start record of this shot.
+  const frameFor = boundary => inherited && boundary==='start'
+    ? listLatestFrame(frameImages,prevShot,'end') : listLatestFrame(frameImages,shot,boundary)
+  if (inherited) {
+    if (prevShot.stale || prevShot.invalidated_at) errors.push("引用的上一镜已失效，请重新核验接点")
+    const source = frameFor("start")
+    const file = prevShot.last_frame_image || source?.package_file || source?.file
+    shot = {...shot, first_frame_image:file, first_frame_sha256:prevShot.last_frame_sha256 || file?.sha256 || source?.sha256,
+      first_frame_review_status:prevShot.last_frame_review_status,first_frame_version:prevShot.last_frame_version,
+      start_frame_prompt:prevShot.end_frame_prompt}
+    if (!file && !source && promptTextOnly && !shot.start_frame_prompt)
+      warnings.push("首帧需从上一镜实际成片截取，截取前仅为接拍计划")
+  }
+  if (mode==='i2v' && !inherited && shot.first_frame_image && prevShot && shot.start_frame_ref && !shot.independent_start
+      && String(shot.start_frame_ref).match(/^@.+_(?:尾帧|end_frame)$/u) && !decision.incompatible_previous)
+    warnings.push('现有独立首帧优先，旧的上镜尾帧代号已停用')
+  if (mode==='start_end' && shot.spatial_lock?.cuts?.length) errors.push('首尾帧对只控制同一连续镜头，镜内换机位须拆镜或改用时间轴参考模式')
+  if (mode==='start_end') {
+    const a=frameFor('start')||shot.first_frame_image,b=frameFor('end')||shot.last_frame_image
+    if (a?.width && b?.width && (Number(a.width)!==Number(b.width) || Number(a.height)!==Number(b.height))) errors.push('首尾帧分辨率不一致')
+  }
   const line = dialogueContent(shot)
   audioMode = clipAudioMode(shot, capability, audioMode, Boolean(line))
   if (Array.isArray(shot.dialogue)) errors.push('多句结构化对白须先按说话人拆分为独立镜头')
@@ -206,7 +241,7 @@ export function compileShotPrompt(shot, {
   if (!concreteState(shot?.end_state)) errors.push(`${shot?.shot_id || "shot"}: end_state 缺失或含糊，须回环节 4 补齐`)
   if (!Array.isArray(shot?.subjects) || shot.subjects.length === 0) errors.push("subjects 缺失；至少提供本镜主体与实例数量")
   const requestedMedia = [...(shot.reference_images || []),...(shot.reference_assets || [])]
-  const frameOnly = ["t2v","start_end"].includes(mode) || (mode === "i2v" && (shot.first_frame_image || promptTextOnly))
+  const frameOnly = ["t2v","start_end","i2v"].includes(mode)
   if (frameOnly && requestedMedia.length && !promptTextOnly) {
     if (mode !== "t2v") errors.push("mutually exclusive fields: reference_images 与首尾帧不能混用")
     dropped.push({field:"reference_images", reason:"选择的模式只提交正文或指定首尾帧，参考图保留在分镜资料"})
@@ -219,7 +254,7 @@ export function compileShotPrompt(shot, {
   const promptFrameAssets = promptTextOnly && ["i2v", "start_end"].includes(mode)
     ? (mode === "start_end" ? ["start", "end"] : ["start"]).map(boundary => {
       const side = boundary === "start" ? "first" : "last"
-      const frame = listLatestFrame(frameImages, shot, boundary)
+      const frame = frameFor(boundary)
       const direct = shot[side + "_frame_image"] && typeof shot[side + "_frame_image"] === "object" ? shot[side + "_frame_image"] : null
       const recorded = frame || direct || shot[side + "_frame_asset"] || null
       return recorded ? {
@@ -347,6 +382,7 @@ export function compileShotPrompt(shot, {
   if (/字幕浮现|片尾字幕|根据真实事件改编/u.test(sourceText) && !String(shot?.text_in_frame || "").trim()) errors.push("on-screen text requires a registered text_in_frame field")
   const lintResult = lintCompiledPrompt(compiledPrompt,shot,{lang})
   if(shot.timeline_id) for(const term of shotTerms(shot,lang==='en')) if(!compiledPrompt.includes(term)) errors.push(`最终正文遗漏时间点 ${shot.timeline_id} 的锁定设定`)
+  if(!promptTextOnly)errors.push(...spatialBodyErrors(compiledPrompt,shot.spatial_lock,resolver(shot,assets,lang),lang))
   errors.push(...countErrors(compiledPrompt,shot.prop_counts,lang))
   errors.push(...visualIssues(lock,shot.action,shot.image_description,compiledPrompt))
   errors.push(...forbiddenBody(compiledPrompt),...lintResult.errors)
@@ -370,9 +406,9 @@ export function compileShotPrompt(shot, {
     cfg_scale: shot?.cfg_scale,
     ingredients_mode: shot?.ingredients_mode,
     generate_audio: capability.param_names?.generate_audio ? !silent : undefined,
-    reference_images: referenceRecords,
-    reference_videos: (shot?.reference_videos?.length ? shot.reference_videos : mode === "v2v" && (shot.source_video || shot.input_video) ? [shot.source_video || shot.input_video] : []).map((item) => typeof item === "string" ? { file: item } : item),
-    reference_audios: (shot?.reference_audios || []).map((item) => typeof item === "string" ? { file: item } : item),
+    reference_images: frameOnly ? [] : referenceRecords,
+    reference_videos: frameOnly && promptTextOnly ? [] : (shot?.reference_videos?.length ? shot.reference_videos : mode === "v2v" && (shot.source_video || shot.input_video) ? [shot.source_video || shot.input_video] : []).map((item) => typeof item === "string" ? { file: item } : item),
+    reference_audios: frameOnly && promptTextOnly ? [] : (shot?.reference_audios || []).map((item) => typeof item === "string" ? { file: item } : item),
     first_frame_image: ["i2v","start_end"].includes(mode) ? shot?.first_frame_image : undefined,
     last_frame_image: mode === "start_end" ? shot?.last_frame_image : undefined,
     boundary_frames: mode === "start_end" ? shot?.boundary_frames : undefined,
@@ -406,10 +442,18 @@ export function compileShotPrompt(shot, {
   const requiredBoundaries = mode === "start_end" ? ["start", "end"] : mode === "i2v" ? ["start"] : []
   for (const boundary of requiredBoundaries) {
     const side = boundary === "start" ? "first" : "last"
-    const frame = listLatestFrame(frameImages, shot, boundary)
+    const frame = frameFor(boundary)
     const rawFrame = shot[side + "_frame_image"]
     const direct = rawFrame && typeof rawFrame === "object" ? rawFrame : null
     const evidence = frame || direct
+    const boundHash = shot[side+"_frame_sha256"] || direct?.sha256
+    const approvedFile = frame?.package_file || frame?.file
+    if (direct?.boundary && direct.boundary!==(inherited?'end':boundary)) errors.push('首尾帧实际绑定顺序错误')
+    if (evidence?.shot_id && String(evidence.shot_id)!==String(inherited?decision.prev_shot_id:shot.shot_id||shot.id)) errors.push('静帧不属于指定镜头')
+    if (frame && ((boundHash && frame.sha256!==boundHash) ||
+        (approvedFile && rawFrame && approvedFile!==mapFile(rawFrame)) ||
+        (!approvedFile && frame.relative_path && rawFrame && !mapFile(rawFrame).replaceAll('\\','/').endsWith('/'+frame.relative_path))))
+      errors.push("实际帧与最新审核记录不匹配，须更新引用后重新编译")
     const hash = evidence?.sha256 || shot[side + "_frame_sha256"]
     const statusValue = evidence?.review_status || evidence?.status || shot[side + "_frame_review_status"]
     const approved = statusValue === "approved"
@@ -420,6 +464,8 @@ export function compileShotPrompt(shot, {
       const hasValidVersion = Number.isSafeInteger(version) ? version >= 1 : hasStringFrame
       const plan = shot[boundary+'_frame_prompt']
       const planned = typeof plan === 'string' ? plan : plan?.prompt || plan?.prompt_zh || plan?.prompt_en
+      if (inherited && !evidence && !hasStringFrame && !planned && !plan) continue
+      if (evidence?.file_verified===false) errors.push('静帧文件已失效')
       if (!evidence && !hasStringFrame && typeof planned==='string' && planned.trim() && !['failed','blocked','rejected'].includes(plan?.status)) {
         warnings.push(`${boundary==='start'?'首帧':'尾帧'}仅有静帧制作计划，生成视频前须实际出图并审核`)
       } else if ((!evidence && !hasStringFrame) || !hasValidStatus || !hasValidVersion || evidence?.invalidated_at) {
@@ -465,7 +511,8 @@ export function compileShotPrompt(shot, {
     modality: mode,
     delivery_kind: promptTextOnly ? "prompt_text" : "api_request_package",
     tone_style: finalized?.tone_style || resolvedToneStyle,
-    frame_continuity: finalized?.frame_continuity || frameContinuity,
+    frame_continuity: finalized?.frame_continuity || {mode:decision.mode,input:decision.input,reason:decision.reason,
+      prev_shot_id:decision.prev_shot_id,start_frame_ref:decision.start_frame_ref,end_frame_ref:decision.end_frame_ref},
     negative_prompt: requestValues.negative_prompt || negative.join(", "),
     request,
     text_overlay:shot.text_in_frame ? {text:shot.text_in_frame,delivery:shot.text_delivery} : null,
@@ -474,12 +521,13 @@ export function compileShotPrompt(shot, {
         const file=shot[side+"_frame_image"], sha256=shot[side+"_frame_sha256"]
         return file && sha256 && !requestValues[side+"_frame_image"] ? [{file,sha256,role:i?"end_frame":"start_frame",asset_id:shot.shot_id,archive_only:true}] : []
       }),
-      ...referenceRecords.map(item => ({ ...item,file:item.file || item.url })),
+      ...(frameOnly && !promptTextOnly && mode!=='t2v' ? requestedMedia.map(r=>({...typeof r==='string'?{file:r}:r,archive_only:true})) : []),
+      ...(frameOnly ? [] : referenceRecords).map(item => ({ ...item,file:item.file || item.url })),
       ...["videos","audios"].flatMap(kind => requestValues["reference_"+kind].map((item,i) => ({
         label:kind+" "+(i+1),file:item.file || item.path || item.url,asset_id:item.asset_id,role:item.role || kind,sha256:item.sha256
       }))),
-      ...(requestValues.first_frame_image ? [{ label: "First frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.first_frame_image === "string" ? shot.first_frame_image : shot.first_frame_image.file, role: "start_frame", sha256: shot.first_frame_sha256 || "" }] : []),
-      ...(requestValues.last_frame_image ? [{ label: "Last frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.last_frame_image === "string" ? shot.last_frame_image : shot.last_frame_image.file, role: "end_frame", sha256: shot.last_frame_sha256 || "" }] : []),
+      ...(requestValues.first_frame_image ? [{ label: "First frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.first_frame_image === "string" ? shot.first_frame_image : shot.first_frame_image.file, role: "start_frame", source_shot_id:inherited ? decision.prev_shot_id : shot.shot_id, sha256: shot.first_frame_sha256 || frameFor("start")?.sha256 || shot.first_frame_image?.sha256 || "" }] : []),
+      ...(requestValues.last_frame_image ? [{ label: "Last frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.last_frame_image === "string" ? shot.last_frame_image : shot.last_frame_image.file, role: "end_frame", sha256: shot.last_frame_sha256 || frameFor("end")?.sha256 || shot.last_frame_image?.sha256 || "" }] : []),
     ],
     preflight: { ...preflightResult, ok: promptTextOnly ? finalStatus === "success" : errors.length === 0, status: promptTextOnly ? preflightResult.status : errors.length ? "failed" : "success", errors: [...new Set(promptTextOnly ? errors : [...(preflightResult.errors || []), ...errors])] },
     shot_contract: shotContract,
@@ -508,7 +556,7 @@ export function compileShotPrompt(shot, {
 
 function listLatestFrame(frames, shot, boundary) {
   return (Array.isArray(frames) ? frames : []).filter(frame => String(frame?.shot_id) === String(shot?.shot_id || shot?.id)
-    && frame?.boundary === boundary).sort((a,b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0] || null
+    && frame?.boundary === boundary).sort((a,b) => Number(b.version||0)-Number(a.version||0) || String(b.created_at || "").localeCompare(String(a.created_at || "")))[0] || null
 }
 
 /** Shared per-shot compiler/cache used by single-shot and batch export paths. */
@@ -518,8 +566,8 @@ export function compileCachedShot(shot, options = {}) {
   const profile = capabilityFor(options.vendor, options.catalog)
   if(!options.modality && options.deliveryKind==='prompt_text') options={...options,modality:shot.ai_mode || shot.modality || referenceMode(profile?.modes)}
   const frameSnapshots = (Array.isArray(options.frameImages) ? options.frameImages : [])
-    .filter(frame => String(frame?.shot_id) === String(shot?.shot_id || shot?.id || ""))
-    .map(frame => ({ frame_id: frame.frame_id || "", boundary: frame.boundary || "", version: frame.version || 0, sha256: frame.sha256 || "", review_status: frame.review_status || "", invalidated_at: frame.invalidated_at || null }))
+    .filter(frame => String(frame?.shot_id) === String(shot?.shot_id || shot?.id || "") || (frame?.boundary==="end" && String(frame.shot_id)===String(options.prevShot?.shot_id || options.prevShot?.id)))
+    .map(frame => ({ shot_id:frame.shot_id, verified:frame.file_verified, bytes:frame.bytes, width:frame.width, height:frame.height, created_at:frame.created_at, file:frame.file || frame.relative_path, frame_id: frame.frame_id || "", boundary: frame.boundary || "", version: frame.version || 0, sha256: frame.sha256 || "", review_status: frame.review_status || "", invalidated_at: frame.invalidated_at || null }))
   const referenceSnapshots = [...(shot?.reference_images || []), ...(shot?.reference_assets || [])]
     .map(ref => typeof ref === "string" ? { file: ref } : { asset_id: ref?.asset_id || ref?.id || "", version: ref?.version || 0, sha256: ref?.sha256 || ref?.hash || "", status: ref?.status || "", invalidated_at: ref?.invalidated_at || null })
   const descriptor = {
@@ -529,7 +577,7 @@ export function compileCachedShot(shot, options = {}) {
     source_hash:contentHash(shot),
     previous_hash:contentHash(options.prevShot || null),
     global_style:options.globalStyle || '',
-    finalizer_version:5,
+    finalizer_version:6,
     world_defaults:options.world_defaults || null,
     shot_review_status: String(shot?.review_status || ""),
     shot_stale: Boolean(shot?.stale || shot?.invalidated_at),
@@ -548,7 +596,7 @@ export function compileCachedShot(shot, options = {}) {
     rules_version: PRODUCTION_RULES_VERSION,
   }
   const cacheKey = createHash("sha256").update(JSON.stringify(descriptor)).digest("hex")
-  const hasLocalReferences = [...(shot?.reference_images || []), ...(shot?.reference_assets || []), shot?.first_frame_image, shot?.last_frame_image]
+  const hasLocalReferences = [options.prevShot?.last_frame_image, ...(shot?.reference_images || []), ...(shot?.reference_assets || []), shot?.first_frame_image, shot?.last_frame_image]
     .some(ref => typeof ref === "string" ? Boolean(ref) : Boolean(ref?.file || ref?.path))
   let compiled = !hasLocalReferences ? options.compilationStore?.cachedCompilation?.(cacheKey) || null : null
   const cacheHit = Boolean(compiled)
@@ -584,6 +632,11 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
       duration_sec: source?.duration_sec ?? source?.duration_seconds ?? nested.duration_sec,
     }
   })
+  const placements=spatialSequence(normalizedList,{assets:project.assets?.scenes})
+  for(const f of placements){
+    const row=normalizedList.find(s=>s.shot_id===f.id)
+    if(row)row.spatial_errors=[...new Set([...(row.spatial_errors||[]),f.message])]
+  }
   const projectToneStyle = String(
     options.toneStyle
     || project?.tone_style
@@ -594,7 +647,7 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
     || ""
   ).trim()
   return lockShots(normalizedList,project.assets?.props || project.items).map((shot, idx) => {
-    const modality = modalityFallback || project.storyboard_meta?.modalities?.[0] || project.meta?.modalities?.[0] || shot.ai_mode || shot.modality
+    const modality = modalityFallback || shot.ai_mode || shot.modality || project.storyboard_meta?.modalities?.[0] || project.meta?.modalities?.[0]
     const prevShot = idx > 0 ? normalizedList[idx - 1] : null
     const shotToneStyle = String(shot?.tone_style || shot?.["影调风格"] || projectToneStyle || "").trim()
     const compiled = compileCachedShot(shot, {

@@ -1,3 +1,4 @@
+import {spaceText,views,spaceErrors,cameraConflicts} from '../production/scene-space.mjs'
 import {shotOptics} from '../production/optics.mjs'
 import { assetSheet } from './asset-sheet.mjs'
 import {countText,lockShots} from '../prop-counts.mjs'
@@ -82,11 +83,13 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
   const detail = english ? enState : zhState
   const optics=shotOptics(shot)
   const frame=boundary==='start'?optics.camera_motion?.start_framing:optics.camera_motion?.end_framing
-  const composition=[frame || optics.shot_size,optics.camera_angle,optics.camera_anchor,optics.camera_facing,optics.camera_height,
+  const view=boundary==='end'?views(shot.spatial_lock).at(-1):shot.spatial_lock?.view
+  const placement=spaceText(shot.spatial_lock,resolve,{view})
+  const composition=[placement,frame || optics.shot_size,optics.camera_angle,view?.anchor||optics.camera_anchor,view?.facing||optics.camera_facing,optics.camera_height,
     optics.focal_length,optics.aperture,optics.focus_target || optics.focus_point,optics.depth_of_field,
     optics.lighting_contrast,optics.light_quality,optics.shadow_detail,optics.lighting?.fill_light,
     optics.color_temperature || optics.white_balance || optics.lighting?.color_temperature,
-    optics.composition,optics.framing_must_include].flat().map(resolve).filter(Boolean).join(english?', ':'，')
+    view?.anchor?'':optics.composition,optics.framing_must_include].flat().map(resolve).filter(Boolean).join(english?', ':'，')
   const refs = unique([shot.scene_id, ...strings(shot.character_ids), ...strings(shot.prop_ids), ...strings(shot.refs), ...(Array.isArray(shot.subjects) ? shot.subjects.map(row => row?.asset_id) : [])].map(idOf))
   const task = compileImagePrompt({
     prompt_id: `${shot.shot_id || shot.id || 'shot'}_${boundary}_frame`, subject: context, scene,
@@ -97,6 +100,9 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
     reference_asset_ids: refs, locked_fields: shot.locked_fields, negative_constraints: shot.negative_constraints,
   }, { ...options, aspect: options.aspect || shot.aspect_ratio || '16:9', mode: 'keyframe' })
   if (!detail) task.missing.push(`${boundary}_state`)
+  const problems=spaceErrors(shot,options.assets?.scenes?.find?.(s=>idOf(s.id)===idOf(shot.scene_id)),resolve)
+  problems.push(...cameraConflicts([detail,composition].join('。'),shot.spatial_lock,resolve,view))
+  if(problems.length)return {...task,boundary,status:'blocked',missing:problems,prompt:'',prompt_zh:'',prompt_en:''}
   if(shot.quantity_errors?.length) return {...task,boundary,status:'blocked',missing:shot.quantity_errors,prompt:'',prompt_zh:'',prompt_en:''}
   return { ...task, boundary, shot_id: idOf(shot.shot_id || shot.id) }
 }

@@ -1,3 +1,4 @@
+import {mapShot,mappedLock,cameraConflicts,sceneSpaceErrors,spatialBodyErrors} from './scene-space.mjs'
 import {craftErrors} from '../craft.mjs'
 import {sceneLightErrors,frameLightErrors,lightContinuity,firstCameras,translatedLightErrors} from './lighting.mjs'
 import {bindCamera} from '../storyboard/staging.mjs'
@@ -9,7 +10,7 @@ import {unwrapDelivery} from '../crew/judgement.mjs'
 import {renderClip,nonSpeech} from './render.mjs'
 import {missingPropReferences,shotVisualState,foreignSlots} from '../crew/reference-coverage.mjs'
 import {actionFromCrew,soundForShot,masterBlocking} from './shot-master.mjs'
-import {planMarkdown} from './report.mjs'
+import {compileReport} from './report.mjs'
 import {auditDelivery,parsePack} from './audit.mjs'
 import {contentHash} from '../production-spec.mjs'
 import {describeLock,safeLock} from './spatial-fields.mjs'
@@ -99,7 +100,7 @@ export function previewCrewArchive(request={}) {
   audit.coverage.events={total:source.events.length,covered:null,verified:false,missing:[]}
   const execution=versions.map(({record:r,stamp})=>({id:stamp,name:r.role_name,status:r.status,detail:`${r.model} · ${r.project_id || r.source_ids?.project_id} · 审计 ${r.audit_status}`}))
   const result={source,master,clips,assets,issues,options:opts,execution,changes:[],musicTimeline:[],totalSec,tracks,voices:[...characters.values()].map(({value:v})=>({id:v.character_id,name:v.name,timbre:usable(v.voice_profile?.timbre)})),coverage:audit.coverage,revision:contentHash(versions),status:'blocked',approved:false}
-  result.markdown=planMarkdown(result)
+  result.markdown=compileReport(result)
   const back=parsePack(result.markdown)
   if(back.length!==clips.length || back.some((c,i)=>c.prompt!==clips[i].prompt))throw new Error('导出回读不一致，拒绝交付')
   return result
@@ -220,8 +221,9 @@ function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue){
     return spatial
   }
   for(const [role,row] of [['05',cam],['11',v],...img.map(x=>['10',x]),...performances.map(x=>['06',x])]) {
-    if(row.spatial_lock && !isDeepStrictEqual(lock,row.spatial_lock))issue(`${role} 与导演空间锁冲突`,'spatial_conflict',role)
+    if(row.spatial_lock && !isDeepStrictEqual(lock,mappedLock(row.spatial_lock)))issue(`${role} 与导演空间锁冲突`,'spatial_conflict',role)
   }
+  for(const msg of cameraConflicts([cam.composition,cam.camera_motion?.start_framing].join('。'),lock,resolve))issue(msg,'scene_geometry','05')
   const anchor=cameraAnchorError({spatial_lock:lock})
   if(anchor)issue('spatial_lock.camera_anchor：'+anchor,'camera_anchor',dir.spatial_lock?'04':cam.spatial_lock?'05':'04')
   for(const msg of defects)issue(msg,'optics','05')
@@ -243,6 +245,7 @@ export function validateFinal(c,text,source,options) {
   if(!profile || !c.dialect)return ['目标模型不可用']
   const check=lintPromptPackSegment({mode:c.modality,duration_sec:c.durationSec,compiled_prompt:text,reference_list:c.referenceList,prompt_dialect:c.dialect,prompt_measure:checkPromptLimit(text,profile,c.modality),tone_style:c.toneStyle})
   const errors=[...check.errors],visual=bodyText(text)
+  errors.push(...spatialBodyErrors(text,c.spatial?.lock,id=>c.bindings?.find(b=>b.id===id)?.name||c.shotMaster?.actors?.find(a=>a.character_id===id)?.name||id,c.dialect.lang))
   if(c.audio.speechRoute==='native' && !text.includes(c.dialogue))errors.push('原声对白缺失或变更')
   if(c.dialect.lang==='en'){
     const before=c.originalPrompt||c.prompt
@@ -327,16 +330,18 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
   const writers=list(records).filter(r=>r?.role_id==='11')
   const reviewedVideo=writers.length===1 && writers[0].auto_draft===true &&
     writers[0].generation_status==='completed' && writers[0].stage_reviewed===true
-  const directors=keys.map(id=>rowsFor('04',id)[0] || {shot_id:id})
+  const directors=keys.map(id=>mapShot(rowsFor('04',id)[0] || {shot_id:id}))
   const cameras=keys.map(id=>rowsFor('05',id)[0]).filter(Boolean)
   for(const f of lightContinuity(directors,cameras))add(f.id,f.message,'optics','error','05')
   const first=firstCameras(directors,cameras)
+  const layouts=new Map(directors.filter(s=>s.spatial_lock?.layout).map(s=>[s.scene_id,s.spatial_lock.layout]))
   for(const [sceneId,[{value:scene}]] of index.group('08','scenes','scene_id')){
+    for(const msg of sceneSpaceErrors(scene,layouts.get(sceneId)))add(first.get(sceneId)?.shot_id||'',sceneId+' '+msg,'scene_geometry','error','08')
     for(const msg of sceneLightErrors(scene,first.get(sceneId)))add(first.get(sceneId)?.shot_id||'',sceneId+' '+msg,'scene_light','error','08')
   }
   try {
     for(const f of spatialFindings('04',{shots:directors},directors))add(f.shot_id,f.message,f.code,'error','04')
-  }catch {add('','空间交付异常，未能验证所有接点','spatial_incomplete','warning','04')}
+  }catch {add('','空间交付异常，未能验证所有接点','spatial_incomplete','error','04')}
   for(const id of keys) {
     const plannedClip=planned.get(id) || {}
     const err=(message,code,role)=>add(id,message,code,'error',role)
@@ -346,7 +351,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       evidence[role]=rows.map(r=>({version:r.stamp,hash:contentHash(r.value)}))
       if(!rows.length && role!=='12')err(`缺少${role}交付，仅保留可恢复部分`,'missing_delivery',role)
     }
-    const dir=rowsFor('04',id)[0]||{},cam=rowsFor('05',id)[0]||{},performances=rowsFor('06',id),images=rowsFor('10',id),v=rowsFor('11',id)[0]||{},review=rowsFor('12',id)[0]
+    const dir=mapShot(rowsFor('04',id)[0]||{}),cam=rowsFor('05',id)[0]||{},performances=rowsFor('06',id),images=rowsFor('10',id),v=rowsFor('11',id)[0]||{},review=rowsFor('12',id)[0]
     for(const image of images)if(image.task_type==='I2V_KEYFRAME'){
       for(const msg of frameLightErrors(image.prompt,cam))err(msg,'frame_light','10')
     }
@@ -402,7 +407,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
         const prompt_en=safeText(task?.prompt_en || variant.prompt_en)
         if(!prompt)err(`所需变体 ${assetId} 缺少制作说明`,'variant_incomplete','10')
         if(!prompt_en)add(id,`变体 ${assetId} 无英文版本，未臆译`,'variant_incomplete','warning','10')
-        assets.set(assetId,{id:assetId,kind:variant.kind,name:clean(variant.name) || assetId,parentId:variant.parentId,componentIds:list(variant.componentIds),usage:'required',prompt,prompt_en,clipIds:[id],evidence:task?.prompt?'10':'plan'})
+        assets.set(assetId,{id:assetId,kind:variant.kind,boundary:variant.boundary,name:clean(variant.name) || assetId,parentId:variant.parentId,componentIds:list(variant.componentIds),usage:'required',prompt,prompt_en,clipIds:[id],evidence:task?.prompt?'10':'plan'})
       }
       const asset=assets.get(assetId)
       if(!asset){missingRef(assetId);continue}
@@ -414,7 +419,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
         if(item?.parentId)dependencies.add(item.parentId)
         for(const component of list(item?.componentIds))dependencies.add(component)
       }
-      bindings.push({id:assetId,kind:asset.kind,name:asset.name,parentId:asset.parentId,componentIds:asset.componentIds})
+      bindings.push({id:assetId,kind:asset.kind,boundary:asset.boundary||variant?.boundary,name:asset.name,parentId:asset.parentId,componentIds:asset.componentIds})
     }
     const act=performances.find(p=>p.character_id===original?.characterId || (speaker && resolve(p.character_id)===speaker)) || (!original?.characterId && mode!=='voice_over' && performances.length===1?performances[0]:null)
     const voice=actors.get(original?.characterId)?.[0]?.value?.voice_profile || {}
@@ -495,10 +500,10 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
   const voices=[...actors.values()].map(([{value:v}])=>({id:v.character_id,name:v.name,timbre:usable(v.voice_profile?.timbre),accent:usable(v.voice_profile?.accent),rate:usable(v.voice_profile?.speaking_rate)}))
   const result={mode:'auto',source,master:[...masters.values()],clips,assets:[...assets.values()],issues,options:opts,execution:index.execution,roleEvidence:index.evidence,changes:[],musicTimeline:list(musicTimeline),totalSec:audit.totalSec,generationSec:audit.generationSec,tracks,voices,coverage:audit.coverage,
     revision:contentHash([index.evidence,clips.map(c=>[c.id,c.fingerprint])]),status:issues.some(i=>i.severity==='error')?'blocked':'draft',approved:false}
-  result.markdown=planMarkdown(result)
+  result.markdown=compileReport(result)
   const back=parsePack(result.markdown)
   for(const [i,c] of clips.entries())if(back[i]?.id!==c.id || back[i]?.prompt!==c.prompt){add(c.id,'正文与导出回读不一致，草稿保留待复核','roundtrip');c.draftState='blocked'}
-  if(issues.some(i=>i.code==='roundtrip')){result.status='blocked';result.markdown=planMarkdown(result)}
+  if(issues.some(i=>i.code==='roundtrip')){result.status='blocked';result.markdown=compileReport(result)}
   return result
 }
 

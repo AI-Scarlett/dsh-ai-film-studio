@@ -17,12 +17,12 @@ for (const { profile, mode, segment, shot } of groups) {
   const { rules, sources, archived } = guides[profile.id]
   const title = `${profile.zh}${archived ? '（已停服，仅历史参考）' : ''}`
   const refs = segment.reference_list.map(ref => `\`${ref.slot}\` ${ref.name}`)
-  const frames = mode === 'start_end' || mode === 'multi_shot' ? '起幅：铃在胸前；落幅：铃在肩侧。按此顺序准备两张静帧。' : mode === 'i2v' ? '首帧：守塔人在窗前，铜铃置于胸前。' : ''
+  const frames = mode === 'start_end' ? '起幅：铃在胸前；落幅：铃在肩侧。按此顺序准备两张静帧。' : mode === 'i2v' ? '首帧：守塔人在窗前，铜铃置于胸前。' : ''
   table.push(`| ${title} | ${labels[mode]} | ${shot.duration_sec} 秒 | ${rules[0]} |`)
   sections.push(`## ${title} · ${labels[mode]}`, '', `- 厂商档案：\`${profile.id}\` ｜ ${shot.duration_sec} 秒 ｜ ${shot.aspect_ratio} ｜ ${shot.dialogue ? '原生对白' : '静音画面，后期配音'}`,
     `- 制作备注：${frames || refs.join('；') || '纯文本，不挂参考图。'}`,
     `- 观察点：${rules[1]}`, `- 公开依据：${sources.map(src => `[${src.title}](${src.url})`).join(' · ')}`, '',
-    '```text', segment.compiled_prompt, '```', '')
+    '```text', segment.copy_prompt, '```', '')
 }
 const output = [...table, '', ...sections].join('\n')
 const url = new URL('../docs/vendor-prompt-examples.md', import.meta.url)

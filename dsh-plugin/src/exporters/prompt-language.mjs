@@ -1,3 +1,4 @@
+import {prepareCopies} from './copy-prompt.mjs'
 import {createHash} from 'node:crypto'
 import { checkPromptLimit } from '../storyboard/prompt-dialect.mjs'
 import { capabilityFor } from '../storyboard/vendor-capabilities.mjs'
@@ -68,4 +69,5 @@ export async function localizePack(pack, requested, context) {
   const results=await Promise.allSettled(Array.from({length:Math.min(jobs.length,2)},worker))
   const failure=results.find(r=>r.status==='rejected')
   if(failure)throw failure.reason
+  prepareCopies(pack)
 }

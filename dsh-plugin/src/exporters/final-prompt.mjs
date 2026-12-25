@@ -1,3 +1,4 @@
+import {spatialBodyErrors} from '../production/scene-space.mjs'
 import { resolveFrameContinuity, resolveToneStyle } from "../storyboard/prompt-linter.mjs"
 import { checkPromptLimit, promptDialectFor } from "../storyboard/prompt-dialect.mjs"
 import {readStyle} from '../storyboard/style-lock.mjs'
@@ -167,15 +168,15 @@ export function finalizePromptText({ compiledPrompt, shot = {}, promptItem = {},
   const dialect = promptDialectFor(capability, mode)
   const lang = dialect.lang
   const tone = cleanStr(toneStyle || promptItem.tone_style || resolveToneStyle(shot, { lang })).replace(/^(?:影调风格|Tone & Style)[：:]\s*/iu, "").replace(/[。.\s]+$/u, "")
-  const frame = frameContinuity || promptItem.frame_continuity || resolveFrameContinuity(shot, { prevShot, lang, modality: mode })
-  const continuity = mode === "start_end" ? { ...frame, mode: "start_end_frames", reason: "按本镜首帧及尾帧插值" }
-    : mode && mode !== "i2v" ? { mode: "independent_start_frame", prev_shot_id: "", start_frame_ref: "", end_frame_ref: frame.end_frame_ref || "", reason: "按本镜独立生成" } : frame
+  // Re-evaluate against the actual predecessor. A saved cue may predate a recut.
+  const continuity = mode ? resolveFrameContinuity(shot,{prevShot,lang,modality:mode})
+    : frameContinuity || promptItem.frame_continuity || resolveFrameContinuity(shot,{prevShot,lang})
   const refs = referencesForDelivery(shot, promptItem, assets, assetIndex, dialect, capability, mode)
   const spec=deliveryOptics(shot,lang),resolve=resolver(shot,assets,lang)
   const camera=spec?.focal_length || spec?.aperture ? resolve(cameraInstructions(spec,shot.spatial_lock,lang)) : ''
   const text = alreadyFinal ? String(compiledPrompt || "") : formatDeliveryPrompt({ compiledPrompt, shot, promptItem, assets, assetIndex, toneStyle: tone, frameContinuity: continuity, dialect, referenceList: refs, camera })
   // Local paths, signed URLs and compiler-only cue strings never belong to portable notes.
-  const publicFrame = { mode: continuity.mode, reason: continuity.reason, prev_shot_id: continuity.prev_shot_id || "",
+  const publicFrame = { mode: continuity.mode, input: continuity.input, reason: continuity.reason, prev_shot_id: continuity.prev_shot_id || "",
     start_frame_ref: /^@[^/\\\s]+$/u.test(continuity.start_frame_ref) ? continuity.start_frame_ref : "",
     end_frame_ref: /^@[^/\\\s]+$/u.test(continuity.end_frame_ref) ? continuity.end_frame_ref : "" }
   const result = { compiled_prompt: text, reference_list: refs, prompt_dialect: dialect, prompt_measure: checkPromptLimit(text, capability, mode), frame_continuity: publicFrame, tone_style: tone }
@@ -185,6 +186,7 @@ export function finalizePromptText({ compiledPrompt, shot = {}, promptItem = {},
     const image=visualInstructions(text)
     for(const param of [spec.focal_length,spec.aperture])if(param && !image.includes(param))format.errors.push(`投喂正文缺少摄影参数 ${param}，须重新编译并复审`)
   }
+  format.errors.push(...spatialBodyErrors(text,shot.spatial_lock,resolve,lang))
   if (Number(capability.max_reference_images) > 0 && refs.length > capability.max_reference_images) format.errors.push(`挂图超过模型上限 ${capability.max_reference_images}`)
   if (mode === "multi_ref" && !refs.length && !shot.reference_videos?.length) format.errors.push("多参考模式缺少参考素材")
   format.ok = format.errors.length === 0
@@ -233,6 +235,8 @@ export function formatDeliveryPrompt({
   const prepend = lead => multiline ? text.replace(/^detailed_description:\s*/mu, () => `detailed_description: ${lead}`) : lead + text
   if (mode === "continue_prev_end_frame" && !text.includes(slots.previous_end_frame)) {
     text = prepend(slots.previous_end_frame)
+  } else if (continuity.input === "first" && !text.includes(slots.start_frame)) {
+    text = prepend(slots.start_frame)
   } else if (mode === "start_end_frames" && !text.includes(slots.start_frame) && !text.includes(slots.end_frame)) {
     text = prepend(lang === "en" ? `From ${slots.start_frame} transition naturally to ${slots.end_frame}. ` : `从${slots.start_frame}自然过渡至${slots.end_frame}。`)
   }
@@ -284,7 +288,8 @@ export function formatDeliveryPrompt({
   }
   if (timelineRequired && !rangePattern.test(text) && Number(shot.duration_sec) > 0 && !shot.action_phases?.length) {
     const full = dialect.timeline_style === "bracket" ? `[0s-${shot.duration_sec}s] ` : `0-${shot.duration_sec}s `
-    text = text.startsWith(slots.previous_end_frame) ? slots.previous_end_frame + full + text.slice(slots.previous_end_frame.length) : prepend(full)
+    const head = [slots.previous_end_frame,slots.start_frame].find(slot=>text.startsWith(slot))
+    text = head ? head + full + text.slice(head.length) : prepend(full)
   }
   rangePattern.lastIndex = 0
 
@@ -434,6 +439,18 @@ export function lintPromptPackSegment(segment = {}) {
   if (hasShotMarker(text) || /\b(?:char|scene|prop|CHAR|SCENE|PROP|BG|VOICE)_[A-Za-z0-9_]+|\bshot_id\b|\baction_id\b/u.test(text)) errors.push("投喂正文含内部 ID 或字段名")
   if (continuity.mode === "continue_prev_end_frame" && !(multiline ? text.includes(`detailed_description: ${slots.previous_end_frame}`) : text.startsWith(slots.previous_end_frame))) errors.push("承接上一镜的镜头正文必须以 @（上一镜尾帧） 开头")
   if (continuity.mode === "start_end_frames" && (!text.includes(slots.start_frame) || !text.includes(slots.end_frame))) errors.push("首尾帧插值镜头须同时出现 @（首帧静帧） 与 @（尾帧静帧）")
+  // Frame markers are actual upload positions. They cannot double as identity references.
+  const frames = [PROMPT_PACK_SLOT, PROMPT_PACK_SLOT_EN].flatMap(s=>[s.start_frame,s.end_frame,s.previous_end_frame])
+  const found = [...text.matchAll(/@（[^）]*）/gu)].map(m=>m[0]).filter(t=>frames.includes(t))
+  const pair = segment.mode==="start_end"
+  const first = segment.mode==="i2v"
+  const previous = continuity.mode==="continue_prev_end_frame"
+  const expected = pair ? [slots.start_frame,slots.end_frame] : first ? [previous?slots.previous_end_frame:slots.start_frame] : []
+  if (segment.mode && (found.length!==expected.length || found.some((s,i)=>s!==expected[i])))
+    errors.push("帧槽位与生成模式或起止顺序不一致，禁止重复、缺失或混用首尾帧")
+  if (first && !previous && !(multiline ? text.includes("detailed_description: "+slots.start_frame) : text.startsWith(slots.start_frame))) errors.push("单首帧起幅须在动作正文开头标明首帧静帧")
+  if ((pair || first) && (refs.length || /@（(?:人物参考图|资产参考图|character reference image|asset reference image)）/iu.test(text))) errors.push("帧模式禁止同时上传普通参考图，请把人物和场景合入静帧")
+  if (/@[\w.-]+_(?:尾帧|首帧|end_frame|start_frame)|I2V_延续帧/iu.test(text)) errors.push("正文残留帧编号或制作指令，须移到挂图清单")
   for (const match of text.matchAll(/@（[^）]*）/gu)) {
     if (!SLOT_TOKENS.includes(match[0])) errors.push(`投喂正文含未定义槽位标记 ${match[0]}`)
   }

@@ -376,8 +376,9 @@ export function planAssets(source={},clips=[],options={},continuity=new Map()) {
       return composites.get(stateKey)
     }
     const mode=options.modality || clip.modality
-    const noImages=mode==='t2v' || vendor?.max_reference_images===0
-    const first=mode==='i2v' || (!options.modality && !noImages && isShoeShot && (!vendor || vendor.modes.includes('i2v')))
+    const noImages=mode==='t2v' || (!['start_end','i2v'].includes(mode) && vendor?.max_reference_images===0)
+    const pair=mode==='start_end'
+    const first=mode==='i2v' || pair || (!mode && !noImages && isShoeShot && (!vendor || vendor.modes.includes('i2v')))
     let selected=chosen
     const framing=`${text} ${spatial.camera || ''}`
     const groupVisible = /同框|并排|围坐|合影|全家|一家|众人|站位|三人|四人|五人/u.test(framing) || !!clip.family && refs.has(clip.family.id) && /相拥|拥抱/u.test(text)
@@ -398,18 +399,29 @@ export function planAssets(source={},clips=[],options={},continuity=new Map()) {
       selected=[...chosen,plate]
     }
     if (first) {
-      const frame=compose('keyframe',chosen.map(a=>a.id),isShoeShot?'穿鞋接触首帧':'合成首帧')
-      selected=[frame]
-      warn('首帧须人工核验，不叠加普通参考图')
+      const seq=clip.shotIR?.video?.action_sequence || clip.action_sequence || {}
+      const composition=[spatial.camera,spatial.layout,spatial.continuity].filter(Boolean).join('，')
+      // Each frame is a separate still task, never an extra reference in the video call.
+      selected=(pair?['start','end']:['start']).map(boundary=>{
+        const begin=boundary==='start'
+        const name=begin?(isShoeShot?'穿鞋接触首帧':'合成首帧'):'合成尾帧'
+        const pose=stripSpeech((begin?seq.起势||seq.start:seq.落点||seq.end) || '')
+        const state=pose || (begin?'只呈现动作开始前一刻，结果尚未发生':'只呈现动作完成后稳定的落点')+'。动作依据为'+text
+        const components=chosen.map(a=>a.id)
+        const prompt=[name+'，单幅静态画面',composition,chosen.map(a=>a.name).join('、'),state,'保持场内位置、身份、光线和持物关系，不画动作过程、分屏或拼图'].filter(Boolean).join('。')
+        return derived('keyframe:'+clip.id+':'+boundary,name,'keyframe',prompt,{clipId:clip.id,componentIds:components,boundary})
+      })
+      if(pair && spatial.lock?.cuts?.length) fail('首尾帧对不能跨内部切点，请按摄影方案拆镜')
+      warn(pair?'按起幅和落幅分别制作并核验两张静帧，不叠加普通参考图':'首帧须核验，不叠加普通参考图')
     } else if(isShoeShot) warn('穿鞋接触高风险，保持指定模态，需复核手脚接触位置')
     if (noImages) selected=[]
-    if (vendor && selected.length>vendor.max_reference_images) {
+    if (!first && vendor && selected.length>vendor.max_reference_images) {
       const plate=compose('layout',chosen.map(a=>a.id),'合并站位及场景参考')
       selected=[plate]
       warn(`素材超出参考上限 ${vendor.max_reference_images}，改用合成参考图，需复核全部身份`)
     }
     let subject=0
-    bindings[clip.id]=selected.map((a,i)=>({id:a.id,name:a.name,kind:a.kind,picture:i+1,
+    bindings[clip.id]=selected.map((a,i)=>({id:a.id,name:a.name,kind:a.kind,picture:i+1,...(a.boundary?{boundary:a.boundary}:{}),
       ...(a.kind==='character'?{subject:++subject}:{}),aliases:[...a.aliases],parentId:a.parentId,componentIds:a.componentIds}))
     timeline.push({clipId:clip.id,eventIds:list(clip.eventIds),startSec:clip.startSec,endSec:clip.endSec,states,changes})
   }

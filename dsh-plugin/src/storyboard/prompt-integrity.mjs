@@ -1,3 +1,4 @@
+import {spatialBodyErrors} from '../production/scene-space.mjs'
 import { contentHash, PROMPT_COMPILER_VERSION, PRODUCTION_RULES_VERSION } from '../production-spec.mjs'
 import { dialogueContent, forbiddenBody, resolver, deliveryOptics, voiceTone } from './prompt-body.mjs'
 import { lintCompiledPrompt, resolveDialogueMode, localizeSpeakingRate } from './prompt-linter.mjs'
@@ -13,11 +14,11 @@ export function shotFacts(shot = {}) {
   const keys = ['shot_id','event_id','beat_id','scene_id','duration_sec','shot_size','angle','camera','camera_motion',
     'composition','image_description','action','actions','action_phases','handoff','subjects','start_state','end_state',
     'staging','edit_sec','edit_start_sec','edit_end_sec','speech_window',
-    'spatial_lock','spatial_topology_locked',...boardOpticsFields,'camera_angle','camera_spec','shot_camera_specs',
+    'spatial_lock','spatial_topology_locked','scene_reference_sha256',...boardOpticsFields,'camera_angle','camera_spec','shot_camera_specs',
     'dialogue','dialogue_mode','dialogue_speaker','speaker','voice_over','voice_profile','tone','vocal_direction','native_audio','expression',
     'performance','lighting','global_env_lock','sfx','music','tone_style','global_style','script_anchor','character_ids',
     'prop_ids','refs','prev_shot_id','start_frame_ref','end_frame_ref','first_frame_sha256','last_frame_sha256',
-    'text_in_frame','text_delivery','negative_prompt','facial_orientation','speech_rate','source_version']
+    'post_masks','text_in_frame','text_delivery','negative_prompt','facial_orientation','speech_rate','source_version']
   return Object.fromEntries(keys.filter(k => shot[k] !== undefined).map(k=>[k,shot[k]]))
 }
 
@@ -49,6 +50,7 @@ function lockedContent(text, shot, segment, dialect, assets) {
   if(shot.spatial_lock) for(const value of [describeLock(shot.spatial_lock,render,{omitCamera:true}),shot.focal_length,shot.aperture,shot.camera_height,shot.framing_must_include].map(render)) {
     if(value && !translated(value) && !compact(visual).includes(compact(value))) errors.push('改写丢失已锁定的摄影参数或空间接点')
   }
+  errors.push(...spatialBodyErrors(text,shot.spatial_lock,render,lang))
   const optics=deliveryOptics(shot,lang)
   if(optics.focal_length)errors.push(...photographyOmissions(text,optics,{lang,resolve:render}))
   errors.push(...audioLockErrors(text,shot,segment,dialect,assets))

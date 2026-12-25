@@ -1,3 +1,4 @@
+import {prepareCopies} from './exporters/copy-prompt.mjs'
 import {isDeepStrictEqual} from 'node:util'
 import {productionInputs,compareTurns,anchorMatches} from './source-contract.mjs'
 import { isApproved } from "./artifact-contracts.mjs"
@@ -161,6 +162,11 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
 
   const meta = project.storyboard_meta || project.meta || {}
   if (meta.partial) failures.push("分镜仍为部分生成结果")
+  if(promptPack?.video_prompt_groups && deliveryKind==='prompt_text'){
+    const segments=promptPack.video_prompt_groups.flatMap(g=>g.segments)
+    if(segments.some(s=>s.copy_bindings?.length && !s.copy_prompt))failures.push('固定资产别名正文缺失')
+    promptPack=prepareCopies(structuredClone(promptPack))
+  }
   const finalSegments = promptPack?.video_prompt_groups?.flatMap(group => group.segments) || []
   if (promptPack && deliveryKind === "prompt_text") {
     if (!promptPack.format_check?.ok) failures.push("最终提示词格式未通过：" + (promptPack.format_check?.errors || []).join("；"))
@@ -277,9 +283,14 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
     }
 
     const forShot = frameImages.filter((frame) => String(frame?.shot_id) === id)
-    const latestFrame = (boundary) => forShot
-      .filter((frame) => frame.boundary === boundary)
-      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0]
+    const sourceId = byShot.get(id)?.find(item=>item.frame_continuity?.input==='previous_end')?.frame_continuity.prev_shot_id
+    const previous = shots[index-1]
+    const continuing = effectiveModality==='i2v' && !!sourceId && sourceId===String(previous?.shot_id || previous?.id)
+    if (sourceId && !continuing) failures.push('镜头 '+id+' 引用的上镜尾帧与实际镜序不符')
+    const latestFrame = (boundary) => (continuing && boundary==="start"
+      ? frameImages.filter(f=>String(f.shot_id)===sourceId && f.boundary==="end")
+      : forShot.filter(f=>f.boundary===boundary))
+      .sort((a, b) => Number(b.version||0)-Number(a.version||0) || String(b.created_at || "").localeCompare(String(a.created_at || "")))[0]
 
     for (const boundary of deliveryKind === "prompt_text" ? [] : frameReq?.frames || []) {
       const label = boundary === "start" ? "首帧" : "尾帧"
@@ -290,6 +301,12 @@ export function evaluateDeliveryGate(project = {}, compiled = [], { modality = n
       }
       if (!/^[a-f0-9]{64}$/iu.test(String(frame.sha256 || "")) || frame.mime_type !== "image/png" || !Number(frame.bytes)) {
         failures.push(`镜头 ${id} ${label} 文件或 SHA-256 元数据无效`)
+      }
+      if (frame.invalidated_at) failures.push('镜头 '+id+' '+label+' 已失效')
+      const role=boundary==="start"?"start_frame":"end_frame"
+      for (const item of byShot.get(id)||[]) {
+        const attached=item.asset_manifest?.find(a=>!a.archive_only && a.role===role)
+        if (attached?.sha256 && attached.sha256!==frame.sha256) failures.push('镜头 '+id+' '+label+' 与编译时版本不一致')
       }
       if (frame.file_verified === false) failures.push(`镜头 ${id} ${label} 文件缺失或完整性校验失败`)
       if (frame.review_status !== "approved") failures.push(`镜头 ${id} ${label} 尚未通过人工检查`)

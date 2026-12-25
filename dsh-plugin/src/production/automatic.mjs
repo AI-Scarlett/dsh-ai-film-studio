@@ -23,7 +23,7 @@ import {scheduleRoles,sceneProgress} from './schedule.mjs'
 import {compareDrafts,creativeSettings} from './quality-compare.mjs'
 import {withRecovery,rememberTask,taskPending,recoverTasks} from './recovery.mjs'
 import {productionSnapshot,productionEvidence,snapshotChanges} from './production-evidence.mjs'
-import {planMarkdown} from './report.mjs'
+import {compileReport} from './report.mjs'
 import {runCrewRole} from '../crew/runner.mjs'
 import {ROLES} from '../crew/roles.mjs'
 import {autoDraftReadiness,shotLists,sourceKey,digest} from '../crew/workflow.mjs'
@@ -37,7 +37,7 @@ import {groundedFixes,invalidateForRepair,meterAttempt,queueRoutes,repairIdentit
 import {parseJsonLoose} from '../llm.mjs'
 import {checkpointSummary,draftArtifacts} from './draft-delivery.mjs'
 export {createRunStore,toolReceipt}
-export const AUTO_VERSION='production-auto/9'
+export const AUTO_VERSION='production-auto/10'
 const hashText=text=>createHash('sha256').update(text,'utf8').digest('hex')
 // Correct a cancelled import without granting a model tool filesystem access.
 // Coordinates are one-based lines and zero-based Unicode code points in the old text.
@@ -393,7 +393,7 @@ export async function runAutomatic(request={},ctx={}) {
       if(lastPreview && s.clips===lastPreview.clips && !s.retainedPrevious){
         lastPreview.issues=s.issues
         lastPreview.status=status
-        s.markdown=planMarkdown(lastPreview)
+        s.markdown=compileReport(lastPreview)
       }
       if(s.baseline && !s.retainedPrevious && (status==='cancelled'||status==='failed'||status==='paused'||s.progress.some(p=>p.status==='blocked')||error)){
         s.candidate={markdown:s.markdown,clips:s.clips,coverage:s.coverage,issues:s.issues,polish:s.polish,interrupted:true}
@@ -449,7 +449,7 @@ export async function runAutomatic(request={},ctx={}) {
         return !!i.responsible_agent && current.has(i.responsible_agent) && !['reference_missing','reference_gap'].includes(i.code)
       }))
       for(const c of preview.clips)if(waiting.has(c.id) && !distinct.some(i=>i.clipId===c.id && i.severity==='error'))c.draftState='pending'
-      if(distinct.length!==preview.issues.length){preview.issues=distinct;preview.markdown=planMarkdown(preview)}
+      if(distinct.length!==preview.issues.length){preview.issues=distinct;preview.markdown=compileReport(preview)}
       if(project && s.cutVersion>=4)s.spatialReceipts=spatialReceipts(project.shots,s.outputs,current,problems,distinct)
       lastPreview=preview
       s.markdown=preview.markdown;s.coverage=preview.coverage;s.clips=preview.clips;persist();return preview
@@ -801,9 +801,9 @@ export async function runAutomatic(request={},ctx={}) {
         // Compiler-proven errors already have a single writable owner. Send
         // them back before spending a translation or final-reader request.
         const blockers=candidate.issues.filter(i=>i.severity==='error' && i.clipId && !s.edits[i.clipId]?.prompt &&
-          ['sound_reference','staging_conflict','reference_missing','reference_gap','spatial_missing','camera_anchor','optics','spatial_conflict','action_incomplete','action_unresolved','camera_conflict'].includes(i.code))
-        const tickets=blockers.map(i=>({owner:i.responsible_agent || (i.code==='camera_conflict'?'11':''),code:i.code,
-          message:i.message,shot_ids:[i.clipId],severity:'error'})).filter(t=>['03','04','05','06','10','11'].includes(t.owner))
+          ['sound_reference','staging_conflict','reference_missing','reference_gap','scene_geometry','spatial_missing','camera_anchor','optics','spatial_conflict','action_incomplete','action_unresolved','camera_conflict'].includes(i.code))
+        const tickets=blockers.map(i=>({owner:i.responsible_agent || (['camera_conflict','scene_geometry'].includes(i.code)?'11':''),code:i.code,
+          message:i.message,shot_ids:[i.clipId],severity:'error'})).filter(t=>['03','04','05','06','08','10','11'].includes(t.owner))
         if(tickets.length && dispatchError('12',{code:'STAGE_REVIEW_BLOCKED',report:{tickets:tickets.slice(0,24)}})){
           progress('12','pending','成文预检发现动作、挂图或机位冲突，已转原岗位')
           return
@@ -1038,7 +1038,7 @@ export async function runAutomatic(request={},ctx={}) {
         if(nonRoutable || repairExhausted() || !repairs.size || regression || Object.keys(s.partial).length){
           if(repairExhausted() && repairs.size)final.issues.push({severity:'error',code:'repair_limit',message:'已达到自动返工轮次上限，待复核剩余问题。'})
           s.issues=final.issues
-          if(final.issues.some(i=>['stale_review','repeat_repair','repair_limit'].includes(i.code)))s.markdown=final.markdown=planMarkdown(final)
+          if(final.issues.some(i=>['stale_review','repeat_repair','repair_limit'].includes(i.code)))s.markdown=final.markdown=compileReport(final)
           if(regression){
             s.candidate={markdown:final.markdown,revision:final.revision,clips:final.clips,issues:final.issues,polish:s.polish,coverage:final.coverage}
             s.retainedPrevious=true

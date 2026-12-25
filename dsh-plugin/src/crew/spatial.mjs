@@ -1,3 +1,5 @@
+import {maskBrief} from '../production/mask-schedule.mjs'
+import {geometryBrief,cutBrief,mapShot,spatialSequence,viewChanged,sceneSpaceErrors} from '../production/scene-space.mjs'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { opticsErrors,photographyBrief } from '../production/optics.mjs'
 
@@ -49,9 +51,9 @@ const jobFields={
 }
 export function spatialContract(roleId) {
   if (!jobFields[roleId]) return null
-  return {version:1,assignment:jobFields[roleId],
+  return {version:2,geometry:geometryBrief+cutBrief+(['04','11','12'].includes(roleId)?maskBrief:''),assignment:jobFields[roleId],
     scope:'每镜交付机位参照物、朝向和完整摄影设计。空间锁在相邻同场、多人、平开门交互或有上游空间锁时必填。只记录确实入画/使用的参考；未提供依据则列待核问题，不能杜撰资产或默认通过。总片长是预算提示，超出可建议调整或增补镜头，不得删戏、改对白或挤压动作。',
-    spatial_lock:{axis_id:'稳定的动作轴或人物连线ID',camera_side:'A|B|neutral',camera_anchor:'相对于固定建筑/桌角的机位',camera_facing:'镜头朝向的实物或人物',cut_type:'match|reframe|reestablish',match_in:'接续前镜的可见落点',match_out:'本镜末态',positions:[{character_id:'人物ID',screen_side:'left|center|right|offscreen',facing:'身体朝向',gaze_target:'视线对象'}],reference_ids:['本镜必要的资产ID，无挂图填空数组']},
+    spatial_lock:{axis_id:'稳定的动作轴或人物连线ID',camera_side:'A|B|neutral',camera_anchor:'相对于固定建筑/桌角的机位',camera_facing:'镜头朝向的实物或人物',cut_type:'match|reframe|reestablish',match_in:'接续前镜的可见落点',match_out:'本镜末态',positions:[{character_id:'人物ID',world_mark:'固定地标名',screen_side:'有平面图填auto，单人简镜可填left|center|right|offscreen',facing:'身体朝向',gaze_target:'视线对象'}],reference_ids:['本镜必要的资产ID，无挂图填空数组']},
     cut:'同场match保持同一轴与侧别，match_in逐字继承前镜match_out。改变构图用reframe，改变轴或越轴用reestablish，附transition_reason与可见过渡。',
     door:'仅平开门交互加 spatial_lock.door={id,active_leaf:left|right|single,hinge_side:left|right,swing:inward|outward,view_side:inside|outside,actor_id,actor_side:inside|outside,motion:push|pull|hold,from:closed|ajar|open,to:closed|ajar|open}。左右固定以门外朝门内为准。绕固定铰链转动，不平移。手先触自由边/把手，避让扫掠区后过门，动作完成才松手。未转动（敲门）用hold。'
   }
@@ -118,8 +120,9 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
   const base=list(shots).map(s=>({...s,...s?.parameters?.storyboard,shot_id:sid(s)}))
   const timeline=base.map(shot=>{
     const director=directors.get(sid(shot))
-    return {...shot,...director,spatial_lock:director?.spatial_lock || shot.spatial_lock}
+    return mapShot({...shot,...director,spatial_lock:director?.spatial_lock || shot.spatial_lock})
   })
+  if(roleId==='04')for(const f of spatialSequence(timeline))findings.push({shot_id:f.id,code:'scene_geometry',field:'spatial_lock',responsible_agent:'04',message:f.id+' '+f.message})
   const lastDoor=new Map()
   for(const [i,s] of timeline.entries()) {
     const id=sid(s),prev=timeline[i-1],lock=s.spatial_lock
@@ -164,7 +167,8 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
         if(lock.cut_type==='match' && old.match_out!==lock.match_in) report('unmatched_cut','前镜收幅与起幅接点不一致','spatial_lock.match_in')
         if(lock.cut_type!=='match' && !present(lock.transition_reason)) report('missing_transition','重新构图或建轴须说明过渡','spatial_lock.transition_reason')
         if(lock.cut_type==='match' && old.door && lock.door && old.door.view_side!==lock.door.view_side) report('view_flip','门内外反向机位须重构图或建轴','spatial_lock.cut_type')
-        if(!present(lock.transition_reason)) for(const p of list(lock.positions)) {
+        if(lock.view && old.view && viewChanged(old,lock) && lock.cut_type==='match') report('scene_geometry','观察点改变须明确 reframe 或 reestablish 并写理由')
+        if(!lock.view && !present(lock.transition_reason)) for(const p of list(lock.positions)) {
           const before=list(old.positions).find(a=>a?.character_id===p?.character_id)
           if(leftRight.includes(before?.screen_side) && leftRight.includes(p?.screen_side) && before.screen_side!==p.screen_side) report('position_flip',`${p.character_id} 从 ${sid(prev)} 的 ${before.screen_side} 无过渡翻至 ${p.screen_side}，核对人物走位或重构图接点。`,'spatial_lock.positions')
         }
@@ -177,15 +181,16 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
           const action=String(s.action || '')
           if(/敲.{0,6}门/u.test(action) && !/开门|推开|拉开|打开|关门|开启/u.test(action) && door.from!==door.to) report('door_move','单纯敲门不得改变门扇开度','spatial_lock.door')
           if(/门缝由窄变宽|(?:推开|拉开|打开|开启).{0,6}门/u.test(action) && door.from===door.to) report('door_still','开门动作缺少开度变化','spatial_lock.door')
-          const key=JSON.stringify([door.id,door.active_leaf]),last=lastDoor.get(key)
+          const key=JSON.stringify([s.scene_id,door.id,door.active_leaf]),last=lastDoor.get(key)
           if(last && (last.hinge_side!==door.hinge_side || last.swing!==door.swing)) report('door_flip','同一门扇铰链侧或内外开向翻转','spatial_lock.door')
           if(last && !s.discontinuity_reason && last.to!==door.from) report('door_jump','门扇开度与上次收幅不连续','spatial_lock.door.from')
           lastDoor.set(key,door)
         }
       }
-      if(original.spatial_lock && !equal(original.spatial_lock,directors.get(id)?.spatial_lock)) report('lock_changed','导演改写或丢失上游已定空间锁')
+      if(original.spatial_lock && !equal(mapShot(original).spatial_lock,mapShot(directors.get(id))?.spatial_lock)) report('lock_changed','导演改写或丢失上游已定空间锁')
     } else if(roleId==='08') {
       const topology=rows.find(row=>clean(row?.scene_id)===clean(s.scene_id))?.spatial_topology_locked
+      if(lock.layout)for(const msg of sceneSpaceErrors(rows.find(row=>clean(row?.scene_id)===clean(s.scene_id)),lock.layout))report('scene_geometry',msg,'spatial_topology_locked.layout')
       topologyConflicts(clean(topology?.landmark),lock,framing.get(id),report)
       if(!topology || !Object.values(topology).some(v=>present(v))) report('missing_topology','场景缺少固定地标与空间拓扑','spatial_topology_locked')
       if(lock.door) {
@@ -199,7 +204,7 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       const candidates=rows.filter(row=>sid(row)===id)
       if(!candidates.length) report('missing_delivery','缺少该镜空间交付')
       for(const row of candidates) {
-        if(!equal(lock,row.spatial_lock)) report('lock_changed','空间锁与04不一致或丢失')
+        if(!equal(lock,mapShot(row)?.spatial_lock)) report('lock_changed','空间锁与04不一致或丢失')
         if(['10','11'].includes(roleId)) {
           const field=roleId==='10'?'reference_slots':'asset_refs'
           const refs=list(row[field]).map(v=>clean(v?.asset_id || v?.id || v))

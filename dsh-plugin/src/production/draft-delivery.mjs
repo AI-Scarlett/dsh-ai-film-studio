@@ -1,3 +1,4 @@
+import {spaceText} from './scene-space.mjs'
 import {voiceCarryovers} from './oii-evidence.mjs'
 import {opticsErrors,opticsSlate} from './optics.mjs'
 // Read-only artifact projections. A checkpoint is not an approved role version.
@@ -79,6 +80,8 @@ function shotDocument(s,id,key,title,labels){
       if(v)lines.push('**'+name+'**　'+(field==='dialogue' && c.speaker?c.speaker+'　':'')+v)
     }
     if(id==='04'){
+      const placement=spaceText(r.spatial_lock)
+      if(placement)lines.push('**本机位空间关系** '+placement)
       const row=cameras && cameras.get(c.id)
       const lens=row && {...row,shot_size:row.shot_size || r.shot_size_intent,spatial_lock:r.spatial_lock}
       if(!lens || opticsErrors(lens,{shotSize:r.shot_size_intent}).length){

@@ -30,11 +30,11 @@ function failure(field,reason) {
 
 async function reviewOne(item,shot,previous,{scenePrevious,minScore,bridge,selection,signal,reviewCache,confirmedReview,visualEvents,maxReviewCostUsd}) {
   const id = shotId(shot)
-  const input = {events:eventsForShot(visualEvents,shot),shot_id:id,original:intent(shot),previous_end:previous?.end_state,previous_shot_id:previous&&shotId(previous),scene_previous_end:scenePrevious?.end_state,scene_previous_id:scenePrevious&&shotId(scenePrevious),prompt:item.compiled_prompt,modality:item.modality,
+  const input = {events:eventsForShot(visualEvents,shot),shot_id:id,original:intent(shot),spatial_lock:shot.spatial_lock,previous_view:previous?.spatial_lock?.view,previous_end:previous?.end_state,previous_shot_id:previous&&shotId(previous),scene_previous_end:scenePrevious?.end_state,scene_previous_id:scenePrevious&&shotId(scenePrevious),prompt:item.compiled_prompt,modality:item.modality,
     vendor:item.vendor_id, dialect:item.prompt_dialect?.summary, reference_list:item.reference_list, tone_style:item.tone_style, prompt_measure:item.prompt_measure}
   const notices=[...(item.warnings || [])]
   const side=value=>/左|\bleft\b/iu.test(value)?"L":/右|\bright\b/iu.test(value)?"R":""
-  if (previous && previous.scene_id===shot.scene_id && !shot.discontinuity_reason && !shot.axis_change_reason && !shot.transition) {
+  if (!shot.spatial_lock?.view && previous && previous.scene_id===shot.scene_id && !shot.discontinuity_reason && !shot.axis_change_reason && !shot.transition) {
     for (const s of shot.subjects || []) {
       const prior=previous.subjects?.find(p=>(p.asset_id || p.id)===(s.asset_id || s.id))
       const before=side(prior?.relative_position),after=side(s.relative_position)

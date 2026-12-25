@@ -16,7 +16,7 @@ import {vendorAllowedDurations} from '../storyboard/engine.mjs'
 import {checkPromptLimit,promptLimitIssues} from '../storyboard/prompt-dialect.mjs'
 import {lintPromptPackSegment} from '../exporters/final-prompt.mjs'
 import {readStyle,restoreStyle} from '../storyboard/style-lock.mjs'
-import {planMarkdown} from './report.mjs'
+import {compileReport} from './report.mjs'
 import {planSpatial,proposeSpatial,executionOf,safeLock} from './spatial.mjs'
 import {crewProgress} from '../crew/workflow.mjs'
 import {resolveProductionOptions,sourceVendorIssues} from './defaults.mjs'
@@ -234,7 +234,7 @@ export async function planProduction(request,ctx={}) {
         issues.push(fault(`导演指定参考 ${id} 未进入实际挂图，退回10号复核`,c.id,'spatial_binding'));c.spatial.blocked=true
       }
     }
-    if(c.bindings[0]?.kind==='keyframe') c.modality='i2v'
+    if(c.bindings.length===1 && c.bindings[0]?.kind==='keyframe') c.modality='i2v'
     const {issues:renderIssues=[],...rendered}=renderClip(source,c,opts)
     Object.assign(c,rendered)
     const edit=edits[c.id]
@@ -271,6 +271,6 @@ export async function planProduction(request,ctx={}) {
     ...(plan.sceneBudgets?{speechBudget:plan.speechBudget,sceneBudgets:plan.sceneBudgets}:{}),
     coverage:audit.coverage,issues:unique,options:opts,status:unique.some(v=>v.severity==='error')?'blocked':'draft',approved:false}
   result.execution=executionOf(result)
-  result.markdown=planMarkdown(result)
+  result.markdown=compileReport(result)
   return result
 }

@@ -77,7 +77,7 @@ export function missingVisuals(project,data){
 }
 // Compact drafts omit inherited lock copies. Gate concrete contradictions,
 // not absent duplicate fields. Group by shot: the repair queue keys by shot ID.
-const handoffCodes=new Set(['axis_flip','position_flip','view_flip','door_geometry','door_move','door_still','door_jump','door_flip','door_topology',
+const handoffCodes=new Set(['scene_geometry','axis_flip','position_flip','view_flip','door_geometry','door_move','door_still','door_jump','door_flip','door_topology',
   'speaker_visibility','offscreen_reference','camera_landmark','prop_visibility','prop_custody_gap'])
 function checkHandoff(id,data,project,outputs,ready,add){
   if(id==='12')for(const row of array(data.reviews))for(const msg of craftErrors(id,row))add('review_evidence',msg,id,shotId(row))

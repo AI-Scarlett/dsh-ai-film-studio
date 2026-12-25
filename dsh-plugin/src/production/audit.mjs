@@ -1,3 +1,5 @@
+import {readCopy} from '../exporters/copy-prompt.mjs'
+import {readLongUnits} from './unit-audit.mjs'
 import {attachmentIssues} from './attachment-plan.mjs'
 import {stagingDefects} from '../storyboard/staging.mjs'
 import {speechWindow} from './speech-clock.mjs'
@@ -65,11 +67,18 @@ export function parsePack(markdown) {
   const text=String(markdown ?? '').replace(/\r\n?/gu,'\n')
   const vendor=text.match(/(?:厂商档案|视频厂商档案)[：:]\s*`?([\w.-]+@[\w.-]+)/u)?.[1]
   let cursor=0
+  if(/^#{3,5}\s+\**U\d+\b/imu.test(text)){
+    const units=readLongUnits(text)
+    if(units.length)return units
+  }
   const blocks=!/^###\s+镜头/mu.test(text)
   return text.split(blocks?/^# +块 +(?=\d+)/mu:/^###\s+镜头\s*/mu).slice(1).map((block,i)=>{
     const part=blocks?block:block.split(/^##\s+/mu)[0]
     const header=part.split('```')[0]
-    const prompt=clean(part.match(/^```(?:text|txt)?[ \t]*\n([\s\S]*?)^```/mu)?.[1])
+    const pasted=clean(part.match(/^```(?:text|txt)?[ \t]*\n([\s\S]*?)^```/mu)?.[1])
+    const restored=readCopy(header,pasted)
+    if(!blocks && !restored.copy_prompt && !restored.unitIssues && (refs(header).length || /- 模态：(?:i2v|start_end)|模态：(?:i2v|start_end)/u.test(header)))restored.unitIssues=[{code:'copy_binding',severity:'blocker',message:'有附件但缺少投喂正文绑定头与内联标记'}]
+    const {prompt}=restored
     const id=blocks?'B'+header.match(/^\d+/u)[0]:header.match(/镜号[：:]\s*([^\s｜]+)/u)?.[1] || header.match(/^([A-Za-z][\w.-]*)/u)?.[1] || `S${String(i+1).padStart(2,'0')}`
     const durationSec=Number(header.match(/(?:时长[：:]|｜)\s*约?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/iu)?.[1] || 0)
     const range=header.match(/(?:时间范围|时间轴)[：:]\s*([\d:]+(?:\.\d+)?)\s*[-–~至]\s*([\d:]+(?:\.\d+)?)/u)
@@ -99,7 +108,7 @@ export function parsePack(markdown) {
     const voiceText=tagged?prompt.split(/^(?:detailed_description|integrated_multimodal_description):/mu).at(-1).split(/<d>/iu)[0]:sound.split(/[“「"]/u)[0]
     const mode=!dialogue?'none':/画外音|旁白|voice.over|off.screen/iu.test(voiceText)?'voice_over':'on_screen'
     const modality=header.match(/(?:模态[：:]|｜)\s*(ref_video|i2v|t2v|multi_ref|multi_shot|start_end|v2v)/u)?.[1]
-    return {id,imported:true,audio,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,...timing,...(cut?{editSec:Number(cut[1])}:{}),prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
+    return {id,...restored,imported:true,audio,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,...timing,...(cut?{editSec:Number(cut[1])}:{}),prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
   })
 }
 
@@ -204,6 +213,7 @@ export function auditDelivery(source={},clips=[],options={}) {
   if(!queue.length) report('empty_delivery','未找到可审计镜头')
   for(const [index,c] of queue.entries()) {
     const add=(code,msg,severity='error',dialogueId='')=>report(code,msg,c.id,dialogueId,severity)
+    for(const item of c.unitIssues||[])add(item.code,item.message,item.severity==='review'?'warning':'error')
     if(!c.id || seen.has(c.id)) add('clip_id','镜号重复或为空')
     seen.add(c.id)
     const vendor=options.vendor || c.vendor
@@ -249,7 +259,7 @@ export function auditDelivery(source={},clips=[],options={}) {
       }
     }
     const tagged=c.imported?taggedSpeech(payload,edit):undefined
-    const actual=[...(tagged?.pieces||[]),...spoken(sound)]
+    const actual=c.unit?c.turns.map(t=>t.text):[...(tagged?.pieces||[]),...spoken(sound)]
     const pieces=post ? [clean(audio.dialogue)].filter(Boolean) : planOnly ? [clean(c.dialogue)].filter(Boolean) : actual
     if(post && actual.length && !planOnly) add('duplicate_audio','后期对白重复写入原生声音')
     if((audio.speechRoute==='none' || ['mute','ambience'].includes(audio.mode)) && (pieces.length || list(c.dialogueIds).length)) add('audio_route','无对白通道中存在对白')

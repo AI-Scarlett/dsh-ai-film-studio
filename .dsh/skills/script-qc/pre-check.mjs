@@ -1,3 +1,6 @@
+import {dialogueLines} from '../../../dsh-plugin/src/production/dialogue-lines.mjs'
+export {dialogueLines}
+
 /**
  * Defense line 1, zero-cost script gate.
  * Dialogue over 18 hanzi, literary diction, slang and anachronisms fail closed.
@@ -9,16 +12,6 @@ function hanCount(text) {
   return (String(text).match(/[\u4e00-\u9fff]/g) ?? []).length
 }
 
-function dialogueLines(script) {
-  return String(script).split(/\r?\n/).flatMap((line, index) => {
-    const marked = line.split("[对白]").slice(1)
-    return marked.map((chunk) => ({
-      line: index + 1,
-      text: chunk.split(/\[(?:OS|音效|SFX)/)[0].trim(),
-    }))
-  }).filter((item) => item.text)
-}
-
 /**
  * @param {string} script
  * @param {{ anachronismBlacklist?: string[], forbiddenSlang?: string[], lockedDialogueLines?: number[] }} [locks]
@@ -26,10 +19,15 @@ function dialogueLines(script) {
 export function precheckScript(script, locks = {}) {
   const failures = [], warnings = []
   const text = String(script ?? "")
-  for (const item of dialogueLines(text)) {
+  const turns=dialogueLines(text)
+  const markedLocks=turns.some(t=>t.locked)
+  if (!turns.length && !locks.allowSilent) failures.push({rule:"DIALOGUE_UNREADABLE",detail:"未识别到发言，无法核验对白。已确认的无对白剧本可设置 allowSilent"})
+  if (!markedLocks && locks.lockedDialogueLines?.some(n=>!turns.some(t=>t.line===n)))
+    failures.push({rule:"LOCKED_LINE_MISSING",detail:"锁定行未匹配到对白，请按原文物理行号核对"})
+  for (const item of turns) {
     const words = hanCount(item.text)
     // Locked source lines go to a performance/timing review, never to automatic shortening.
-    const notices = locks.lockedDialogueLines?.includes(item.line) ? warnings : failures
+    const notices = (item.locked || (!markedLocks && locks.lockedDialogueLines?.includes(item.line))) ? warnings : failures
     if (words > 18) {
       notices.push({ rule: "DIALOGUE_TOO_LONG", line: item.line, detail: `${words} 字：${item.text}` })
     }
@@ -43,5 +41,5 @@ export function precheckScript(script, locks = {}) {
   for (const word of locks.anachronismBlacklist ?? []) {
     if (word && text.includes(word)) failures.push({ rule: "ANACHRONISM", detail: word })
   }
-  return { ok: failures.length === 0, failures, warnings }
+  return { ok: failures.length === 0, failures, warnings, dialogueCount:turns.length, lockedCount:turns.filter(t=>t.locked || (!markedLocks && locks.lockedDialogueLines?.includes(t.line))).length }
 }

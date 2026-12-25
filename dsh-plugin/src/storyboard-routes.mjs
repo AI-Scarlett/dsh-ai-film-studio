@@ -9,6 +9,7 @@ import {auditGate} from "./audit-status.mjs"
 import { LlmBridgeError } from "./llm.mjs"
 import { normalizeSelection, runProductionAudit } from "./ai.mjs"
 import { readJsonBody } from "./proxy.mjs"
+import {readSceneLayout,sceneProjectPatch} from './storyboard/scene-reference.mjs'
 import { authorizeOwnerRequest } from "./request-auth.mjs"
 import { buildLanguageBrief } from "./storyboard/language.mjs"
 import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditStore } from "./production-constraints.mjs"
@@ -216,7 +217,24 @@ export async function generateStoryboard({
   if (!shotsModel) throw httpError("请先给「分镜镜头」选择模型", "LLM_NO_MODEL", 409)
 
   const useLocked = meta.useLockedAssets !== false
-  const locked = useLocked ? structuredClone(store.lockedAssetLists()) : { ...EMPTY_ASSETS }
+  const locked = useLocked ? structuredClone(store.lockedAssetLists()) : structuredClone(EMPTY_ASSETS)
+  // The project's latest admitted plate takes precedence over a global asset
+  // or an old draft, even when reuse of the global library is disabled.
+  const storedBoard=meta.projectId && store.getProject?.(meta.projectId)
+  const plates=(storedBoard?.assets?.scenes||[]).filter(r=>r.view==='scene' && r.approval_source==='host_review' && r.sha256)
+  for(const plate of plates){
+    if(plate.layout_status!=='verified' || plate.spatial_topology_locked?.reference_sha256!==plate.sha256)
+      throw httpError('请先重新核准最新空景 '+plate.name,'SCENE_LAYOUT_PENDING',409)
+    locked.scenes=[...locked.scenes.filter(r=>r.name!==plate.name && r.id!==plate.id),plate]
+    for(const item of plan)if(item?.scene_id===plate.id || item?.scene_name===plate.name){
+      if(item.scene_reference_sha256!==plate.sha256){
+        for(const field of ['spatial_lock','global_env_lock','composition','subjects','image_description','start_state','end_state'])delete item[field]
+      }
+      item.spatial_topology_locked=plate.spatial_topology_locked
+      item.scene_reference_sha256=plate.sha256
+      item.layout_status=plate.layout_status
+    }
+  }
   const learned = store.enabledLearned()
   const outcomeHints = typeof store.outcomeAdjustedHints === "function"
     ? store.outcomeAdjustedHints({ vendor: axes.vendors.map((item) => item.id).join(","), genre: (meta.genres || []).join(","), modality: axes.modalities.join(",") })
@@ -438,6 +456,12 @@ export async function generateStoryboard({
   let assets = covered
     ? (assetBatches.length > 1 ? reindexAssets(covered.assets) : covered.assets)
     : (assetBatches.length > 1 ? reindexAssets(merged) : merged)
+  for(const plate of plates){
+    const index=assets.scenes.findIndex(r=>r.name===plate.name)
+    if(index<0)assets.scenes.push(plate)
+    else assets.scenes[index]=plate
+    if(assets.scenes.some(r=>r.id===plate.id && r.name!==plate.name))throw httpError('空景编号冲突，请核对场景身份','SCENE_ID_CONFLICT',409)
+  }
   const assetQualityFailures = []
   for (const character of assets.characters || []) {
     if (character.prompt_quality?.valid) continue
@@ -480,7 +504,7 @@ export async function generateStoryboard({
     const compile=rows=>batch?normalizePlannedShots(rows,options):normalizeShots(rows,options)
     if (bridge.stageReview!==true) return compile(raw)
     if (!Array.isArray(raw) || !raw.length || (batch && raw.length!==batch.length)) throw new LlmBridgeError('镜头回包数量不符','LLM_EMPTY')
-    const {normalized,report}=await reviewShots({bridge,selection:shotsModel,signal,raw,compile,plan:batch,
+    const {normalized,report}=await reviewShots({bridge,selection:shotsModel,signal,raw,compile,plan:batch,history:shots,
       source:{request:request.evidence,budget:axes.budget,audio:axes.audio}})
     recordReview(report)
     return normalized
@@ -804,7 +828,7 @@ export async function learnPromptGenes({ bridge, store, taxonomy = {}, sample, s
 }
 
 /** HTTP route `/film-studio/storyboard/*`. */
-export function createStoryboardHandler({ bridge, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null, readProject = null, crewStore=null, crewReady=null, automatic=null }) {
+export function createStoryboardHandler({ bridge, attachments, connection, rules, store, ready, audit = null, config = {}, logger, syncProject = null, readProject = null, crewStore=null, crewReady=null, automatic=null }) {
   const maxScriptChars = Number(config.maxScriptChars ?? 24_000)
   const maxShotsPerScene = Number(config.maxShotsPerScene ?? 24)
   return async function handle(req, res, peer) {
@@ -1016,14 +1040,22 @@ export function createStoryboardHandler({ bridge, connection, rules, store, read
         return
       }
       if (path==="/keyframes/reference") {
-        const updated=await store.approveReference(body)
+        const inspect=body.view==='scene' && body.review_scene===true?async png=>{
+          return readSceneLayout({bridge,attachments,projectId:body.project_id,png,signal:controller.signal})
+        }:undefined
+        const updated=await store.approveReference(body,inspect)
         const filmId=updated.meta?.filmProjectId || updated.meta?.projectId
         const shot=updated.shots.find(s=>String(s.shot_id || s.id)===String(body.shot_id))
+        const scene=body.view==='scene'?updated.assets.scenes.find(s=>String(s.id).replace(/^@/,'')===String(body.asset_id).replace(/^@/,'')):undefined
+        const changed=scene?updated.shots.filter(s=>s.scene_reference_sha256===scene.sha256 &&
+          String(s.scene_id||scene.id).replace(/^@/,'')===String(scene.id).replace(/^@/,'')):[shot]
+        const scenePatch=scene && filmId && syncProject && readProject
+          ? sceneProjectPatch(await readProject(filmId),scene):{}
         if (filmId && syncProject) await syncProject(filmId,{
-          storyboard_meta:{...updated.meta,board_id:updated.id},storyboard_shots:[shot],
+          ...scenePatch,storyboard_meta:{...updated.meta,board_id:updated.id},storyboard_shots:changed,
           storyboard_frame_images:(updated.frame_images || []).map(({prompt,...frame})=>frame),
         })
-        return sendJson(res,200,{ok:true,result:{shot,frame_images:updated.frame_images || []}})
+        return sendJson(res,200,{ok:true,result:{shot,changed,scene,frame_images:updated.frame_images || []}})
       }
       if (path === "/keyframes/generate") {
         // Host opt-in AND a separate explicit operation. Never called by the text pipeline.
