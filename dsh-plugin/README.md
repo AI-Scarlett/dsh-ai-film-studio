@@ -6,7 +6,7 @@ Automatic drafts include a downloadable creative review. It records the purpose 
 
 The camera view now determines screen position at each cut. The set plan preserves seats, furniture, object locations and openings. Copyable prompts list stable image aliases on the first line and repeat them at first mention. Select the matching images in the target app. API requests retain the vendor's native slots. The delivery pack also checks frame reuse and lists local and edited mask times.
 
-**Build 0.18.8** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.8) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.8/dsh-ai-film-studio-0.18.8.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.8/dsh-ai-film-studio-0.18.8.zip.sha256) · MIT License
+**Build 0.18.9** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.9) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.9/dsh-ai-film-studio-0.18.9.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.9/dsh-ai-film-studio-0.18.9.zip.sha256) · MIT License
 
 **Compatibility boundary:** DSH 0.3.0-rc.1 WebServer owner-Peer and official Plugin Manager contracts are supported, with legacy authentication fallback retained. Only `web` is declared in `compatibility.profiles`; DSH Desktop runtime acceptance has not been performed.
 
@@ -39,15 +39,15 @@ The effective value for a field is character override first, then project defaul
 
 ## Install in DSH
 
-For automatic updates use the full commit-pinned source from the v0.18.8 Release notes in DSH Plugin Manager. The tag below is for fixed installations only:
+For automatic updates use the full commit-pinned source from the v0.18.9 Release notes in DSH Plugin Manager. The tag below is for fixed installations only:
 
 ```text
-github:AI-Scarlett/dsh-ai-film-studio#v0.18.8
+github:AI-Scarlett/dsh-ai-film-studio#v0.18.9
 ```
 
-Release assets and SHA-256 are listed at [the 0.18.8 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.8); the download archive does not itself install or mutate a DSH Profile.
+Release assets and SHA-256 are listed at [the 0.18.9 release page](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.9); the download archive does not itself install or mutate a DSH Profile.
 
-When an upgrade is available but the current source is not updatable, use the copyable commit source shown by the checker or the [v0.18.8 release notes](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.8). No migration is required just to check the current version.
+When an upgrade is available but the current source is not updatable, use the copyable commit source shown by the checker or the [v0.18.9 release notes](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.9). No migration is required just to check the current version.
 
 DSH's `updateBundle()` API only updates Git bundles pinned to a full commit. Existing tag-pinned installations need this one-time manual migration; after that, Film Studio updates the current Profile through DSH's official plugin manager.
 

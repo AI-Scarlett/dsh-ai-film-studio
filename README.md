@@ -60,11 +60,23 @@
 
 从发布包的 `package/` 目录运行 `node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs 提示词包.md`，可复核导出的正文和绑定，也可传入结构化 JSON。待修复的正文应重新编译。
 
-**当前构建 0.18.8** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.8) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.8/dsh-ai-film-studio-0.18.8.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.8/dsh-ai-film-studio-0.18.8.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.8/release/0.18.8/manifest.json) · MIT License
+导入外部 Markdown 时，主单元标题可写 \`#### U1 开场 [8s] [00:00–00:08]\`。正文以 \`[00:00-00:08]\` 标注镜内时间。把发言人放在冒号前，中文别名后加空格。多段源镜写作 \`映射原镜：S01–S02, S04–S05\`。补拍用 \`#### 应急单镜 A · S04（4s）\` 单列，不计入主片时间。检查结果的 \`coverage\` 分别报告主单元、补拍、叠层、独立插入数。
+
+外部后期表使用七列，镜内秒数从所属单元起算。独立插入占成片时间，透明叠层只在宿主单元内显示。
+
+\`\`\`text
+### post_masks 后期遮罩与独立插入表
+| UI / 遮罩 ID | 性质 | 关联源镜/单元 | 镜内 | 成片入出 | 区域 | 合成 |
+| --- | --- | --- | --- | --- | --- | --- |
+| UI_01 | 透明叠层 | S02（U1） | 2.00–4.00s | 00:02–00:04 | 桌面 | 跟踪字卡 |
+| UI_02 | 独立插入 | S03 | 0.00–1.50s | 00:08–00:09.50 | 全屏 | 标题 |
+\`\`\`
+
+**当前构建 0.18.9** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.9) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.9/dsh-ai-film-studio-0.18.9.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.9/dsh-ai-film-studio-0.18.9.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.9/release/0.18.9/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.8 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.8 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.9 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.9 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

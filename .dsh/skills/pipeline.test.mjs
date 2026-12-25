@@ -103,3 +103,12 @@ test("flat inventory does not certify a core-prop budget or an unreadable bible"
   assert.equal(r.inventoryProps,3)
   for(const k of ["CORE_PROPS_UNMAPPED","ERA_LOCK_SHAPE","NARRATIVE_UNREADABLE"])assert.ok(r.failures.some(f=>f.rule===k))
 })
+
+test("use declared episode duration when no explicit timing option was supplied",()=>{
+  const source=bible()
+  source.project_setup.duration_per_episode_sec=180
+  assert.ok(precheckStoryBible(source).failures.some(f=>f.rule==="WORD_COUNT"))
+  assert.ok(precheckStoryBible(source,{durationSec:source.five_act_narrative.body.length/12}).ok)
+  source.project_setup.duration_per_episode_sec=0
+  assert.ok(precheckStoryBible(source).failures.some(f=>f.rule==="INVALID_DURATION"))
+})

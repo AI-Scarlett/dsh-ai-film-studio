@@ -225,11 +225,25 @@ export function auditDelivery(source={},clips=[],options={}) {
     const edit=Number(c.editSec ?? dur)
     if(!Number.isFinite(edit) || edit<=0 || edit>dur) add('edit_duration',`剪辑需 ${edit} 秒，生成 ${dur} 秒；请核对取用区间或拆镜`)
     if(Number.isFinite(edit) && edit>0)totalSec=Math.round((totalSec+edit)*1000)/1000
+    // Inserts affect program time only, never generation time.
+    const advance=items=>{
+      for(const item of list(items)){
+        if(!Number.isFinite(item.startSec) || !Number.isFinite(item.endSec) ||
+          Math.abs(item.startSec-lastEnd)>0.0005 || !(item.endSec>item.startSec)){
+          add('timeline_gap','独立插入段未连续衔接')
+          continue
+        }
+        totalSec=Math.round((totalSec+item.endSec-item.startSec)*1000)/1000
+        lastEnd=item.endSec
+      }
+    }
+    if(c.unit && c.imported)advance(c.insertsBefore)
     if(c.editSec!=null && (c.startSec==null || c.endSec==null))add('timeline_gap','缺少成片起止时码')
     if(c.startSec!=null && c.endSec!=null) {
       if(!Number.isFinite(Number(c.startSec)) || !Number.isFinite(Number(c.endSec)) || Math.abs(c.endSec-c.startSec-edit)>0.0005 || Math.abs(c.startSec-lastEnd)>0.0005) add('timeline_gap','时间码不连续或与片长不符')
       lastEnd=c.endSec
     }
+    if(c.unit && c.imported)advance(c.insertsAfter)
     if(!planOnly) {
       if(!c.imported && (Array.isArray(c.bindings)||Array.isArray(c.referenceList)))
         for(const reason of attachmentIssues(c))add('attachment_mismatch',reason)

@@ -1,16 +1,22 @@
 import {prepareCopies} from '../exporters/copy-prompt.mjs'
-import {unitFindings} from './unit-audit.mjs'
+import {readSections,unitFindings} from './unit-audit.mjs'
 import {parsePack} from './audit.mjs'
 import {maskSchedule,maskReadback} from './mask-schedule.mjs'
 
 export function precheckDelivery(input){
   const failures=[],warnings=[]
-  let count=0
+  let count=0,coverage
   if(typeof input==='string'){
-    const clips=parsePack(input)
+    const parsed=/^#{3,5}\s+\**U\d+\b/imu.test(input)?readSections(input):null
+    const clips=parsed?.units.length?parsed.units:parsePack(input)
+    if(parsed?.units.length)coverage={
+      units:clips.length,pickups:parsed.pickups.length,
+      overlays:clips.reduce((n,c)=>n+c.post_masks.length,0),
+      inserts:clips.reduce((n,c)=>n+c.insertsBefore.length+(c.insertsAfter?.length||0),0),
+    }
     count=clips.length
     failures.push(...maskReadback(input,clips))
-    for(const item of unitFindings(input)) (item.severity==='blocker'?failures:warnings).push((item.location && !item.claim.startsWith(item.location)?item.location+' ':'')+item.claim)
+    for(const item of unitFindings(input,parsed)) (item.severity==='blocker'?failures:warnings).push((item.location && !item.claim.startsWith(item.location)?item.location+' ':'')+item.claim)
     for(const c of clips){
       if(!c.prompt || c.draft)failures.push(c.id+' 无有效投喂正文或仍是待修复草稿')
       if(!c.unit && c.unitIssues?.some(i=>i.code==='copy_binding') && !failures.some(s=>s.startsWith(c.id+' ')))failures.push(c.id+' 绑定未通过')
@@ -33,5 +39,5 @@ export function precheckDelivery(input){
     }
   }
   if(!count)failures.push('没有可复核镜头')
-  return {ok:!failures.length,count,failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+  return {ok:!failures.length,count,...(coverage?{coverage}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
 }

@@ -82,8 +82,12 @@ export function precheckStoryBible(bible, options = {}) {
   const seconds = action / STORY_TIME.actionCharsPerSecond
     + dialogue / STORY_TIME.dialogueCharsPerSecond
     + monologue / STORY_TIME.monologueCharsPerSecond
-  const perEpisode = Number(options.durationSec ?? options.duration_per_episode_sec)
-  const episodes = Math.max(1, Number(options.episodeCount ?? options.episode_count) || 1)
+  const setup=bible?.project_setup ?? {}
+  const declared=options.durationSec ?? options.duration_per_episode_sec ?? setup.duration_per_episode_sec
+  const perEpisode = Number(declared)
+  const episodes = Math.max(1, Number(options.episodeCount ?? options.episode_count ?? setup.episode_count) || 1)
+  if (declared!=null && (!Number.isFinite(perEpisode) || perEpisode<=0))
+    failures.push({rule:"INVALID_DURATION",detail:"单集秒数必须为正数"})
   if ((Number.isFinite(perEpisode) && perEpisode > 0) || options.checkDuration) {
     const target = (Number.isFinite(perEpisode) && perEpisode > 0 ? perEpisode : 90) * episodes
     if (seconds < target * 0.85 || seconds > target * 1.15) {
