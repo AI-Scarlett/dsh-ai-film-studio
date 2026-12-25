@@ -3,12 +3,13 @@ import {prepareCopies} from '../exporters/copy-prompt.mjs'
 import {readSections,unitFindings} from './unit-audit.mjs'
 import {parsePack} from './audit.mjs'
 import {maskSchedule,maskReadback} from './mask-schedule.mjs'
+import {checkProductionSpec} from './delivery-spec.mjs'
 
-export function precheckDelivery(input){
+export function precheckDelivery(input,{full=false}={}){
   const failures=[],warnings=[]
-  let count=0,coverage,readback
+  let count=0,coverage,readback,parsed
   if(typeof input==='string'){
-    const parsed=unitHeader.test(input)?readSections(input):null
+    parsed=unitHeader.test(input)?readSections(input):null
     const clips=parsed?.units.length?parsed.units:parsePack(input)
     if(parsed?.units.length)coverage={
       units:clips.length,pickups:parsed.pickups.length,
@@ -19,6 +20,7 @@ export function precheckDelivery(input){
       const voiceOver=parsed.script.filter(t=>t.voiceOver).length
       readback={phases:clips.reduce((n,u)=>n+u.phases.length,0),bindings:clips.reduce((n,u)=>n+u.bindings.length,0),
         dialogue:parsed.script.length-voiceOver,voiceOver,speech:parsed.script.length,locked:parsed.script.filter(t=>t.locked).length,
+        phaseSpeech:clips.reduce((n,u)=>n+u.speechWindows.filter(w=>w.source==='phase').length,0),
         timedSpeech:clips.reduce((n,u)=>n+u.speechWindows.length,0)}
     }
     count=clips.length
@@ -45,7 +47,8 @@ export function precheckDelivery(input){
       }
     }
   }
+  const specChecks=checkProductionSpec(input,parsed,warnings,full)
   if(!count)failures.push('没有可复核镜头')
   const status=failures.length?'blocked':warnings.length?'review_required':'passed'
-  return {ok:!failures.length,status,ready:status==='passed',count,...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+  return {ok:!failures.length,status,ready:status==='passed',count,...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
 }

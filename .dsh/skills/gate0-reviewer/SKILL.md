@@ -2,7 +2,7 @@
 name: gate0-reviewer
 description: AI短剧 Gate 0 守门人。独立审查《故事圣经》的戏剧冲突、资产预算、物理逻辑、安全红线与年代穿帮，拥有一票否决权。故事圣经通过 PRE_CHECK 后使用；不要和故事策划师共享对话。
 whenToUse: story-developer 产出或修订 StoryBible 且 PRE_CHECK 已通过时触发。retry_round 大于 2 仍失败则中止立项，不要再改。
-version: 2.0.1
+version: 2.0.2
 metadata:
   stage: Gate 0 - Story Review
   role_type: gatekeeper
@@ -53,7 +53,7 @@ metadata:
 - A 级人物、核心场景或核心道具超出 `budget_lock`。
 - 五幕正文估算时长与目标总时长的偏差超过 ±15% 才触发时长拦截。动作、对白「」、独白『』分别按每秒 12、4.2、3.6 字估算。默认目标为 duration_per_episode_sec × episode_count，显式参数优先。未指定目标时不自行添加字数门槛。word_count 仅作统计。
 - 正文命中 `第\d+场|内景|外景|特写|全景|运镜|推镜头`。
-- `exact_era` 含「现代」「古代」「某年」，或正文命中 `anachronism_blacklist` / `forbidden_modern_slang`。
+- `exact_era` 含「某年」，或用「现代」「古代」「当代」且没有四位数年份，或正文命中 `anachronism_blacklist` / `forbidden_modern_slang`。
 
 ## 9 条一票否决红线
 

@@ -2,7 +2,7 @@
 name: script-qc
 description: AI短剧防线一。独立审查剧本的材质逻辑、双手负载、环境物理、台词是否像说明书，以及年代隐性穿帮。编剧初稿或修订稿进入资产提取之前使用。
 whenToUse: 编剧交出初稿或修订稿后、asset-lead 之前。必须独立于编剧上下文。代码层已拦截的超长对白、书面语和黑名单物品不要再当成创作建议放行。
-version: 2.0.0
+version: 2.0.1
 metadata:
   stage: Defense Line 1 - Script QC
   role_type: gatekeeper
@@ -11,6 +11,8 @@ metadata:
 # 角色技能：剧本逻辑质检（Script QC，防线一）
 
 ## 适用场景
+
+混合 Markdown 优先审查场次剧本章节，保持原行号。代码块可从场景标题开始，排除故事圣经、示例、分镜、质检与附录里的重复对白。
 
 - 编剧初稿或修订稿之后、美术资产提取之前的硬关卡。
 - **上下文隔离**：禁止编剧在同一上下文自查。你只看剧本文本和 `Story_Bible_vFinal`。

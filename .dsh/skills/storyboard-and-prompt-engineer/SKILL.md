@@ -2,7 +2,7 @@
 name: storyboard-and-prompt-engineer
 description: AI短剧防线三。把终版剧本按时长预算拆成含摄影设计的分镜，锁定人物、道具、背景在场景中的实际位置，按每个机位重算可见方位，复核轴线、动作和光影后编译投喂正文。资产覆盖率通过之后使用。
 whenToUse: A/B/C 资产表 coverage_qc.passed 为 true 之后。分镜、连贯性校验、提示词编译按顺序做；连贯性失败只打回分镜，不改剧本和资产。
-version: 2.2.0
+version: 2.3.0
 metadata:
   stage: Defense Line 3 - Storyboard, Continuity and Prompt Compilation
   role_type: producer_and_gatekeeper
@@ -167,6 +167,8 @@ metadata:
 - 手工投喂版由程序从已核准的厂商原文编译。第一行按实际附件顺序写“绑定图 @CHAR_01_如来 ｜ @SCENE_01_议事厅 ｜ @PROP_03_紫金钵盂”，编号和短名以本项目为准。首处人物、场景、道具用相同别名内联，保留台词原句。静帧使用 @FRAME_ 前缀并区分首、尾及来源。全片锁一份映射。禁止只在备注列图、只在抬头列图或用匿名占位符。按首行顺序选择实际素材，同一别名不重复上传。
 - 每一处时间戳换机位都重写当前取景人物、物件和背景的投影。相向观察时重算两席左右，侧拍按前后、遮挡或画外处理。人物自身左右不随镜头反向。单侧部件描述同时包含数量与对侧否定。格栅的门窗性质、开合方式、能否通行和器物结构全场不变。
 - 导演把后期任务登记在 post_masks 数组。每项写 target、asset_id、region、action、text 和镜内 start_sec、end_sec。转场或遮挡中断时分段，时间随新剪辑重算，表格另列镜内与成片入出点。整镜估算标待定位，禁止补造精确秒数。独立字卡单独剪辑，不重复计入叠加时长。
+- 完整交付文件执行 node pre-check.bundle.mjs --full --strict film.md。可单独复制此文件离线运行。每镜填全 lighting_contrast、light_quality、shadow_detail，并逐项核验起止状态。场景灯光、双语生图提示词、资产登记与正文引用缺项须复核。警告不改变结构检查 ok，只有 ready 为真才通过本地检查。
+- 逐句给出发声起止点，支持 1s–3s、1秒–3秒、00:01–00:03。用“成片”明确全片时码。没有独立发声窗时，按所在动作段估算并标明待试读。readback.timedSpeech 包含估算，readback.phaseSpeech 单列估算条数。画外音与待后配录音单独核对。
 - 导出后执行 node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs --strict 提示词包文件。交付原件须完整读回，按 coverage 和 readback 核实单元、动作窗、绑定、叠字、对白、画外音和锁定数。退出 1 修正硬错误，退出 2 保留待复核状态并逐条提供试读、贴屏、遮挡或时间依据。不得用自述 PASS、删除警告或删减原词替代复核。JSON 交付核验实际引用、绑定顺序和首处内联，Markdown 读回核对别名、投喂原文与时间窗。失败退回对应岗位重编译，不得手动删除检查结果。
 
 ### 按厂商 dialect 与 LLM 改写

@@ -12,7 +12,7 @@ const packageJson = JSON.parse(await readFile(join(root, "package.json"), "utf8"
 // Public workflow files are explicit in the package allowlist. Never ship
 // a profile, local settings or any other content from a .dsh directory.
 const publicSkills = new Set(packageJson.files
-  .filter(name => /^\.dsh\/skills\/(?:pipeline(?:\.md|\.test\.mjs)|[a-z0-9-]+\/(?:SKILL\.md|pre-check\.mjs))$/u.test(name))
+  .filter(name => /^\.dsh\/skills\/(?:pipeline(?:\.md|\.test\.mjs)|[a-z0-9-]+\/(?:SKILL\.md|pre-check(?:\.bundle)?\.mjs))$/u.test(name))
   .map(name => 'package/' + name))
 function checkArchiveNames(names) {
   for (const name of names) {

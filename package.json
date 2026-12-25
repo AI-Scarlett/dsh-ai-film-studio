@@ -1,6 +1,6 @@
 {
   "name": "dsh-ai-film-studio",
-  "version": "0.18.11",
+  "version": "0.18.12",
   "description": "DSH short-drama workbench with evidence-backed end-to-end production constraints, AI screenplay review, breakdown, virtual crew, and Storyboard Studio prompt generation.",
   "icon": "./dsh-plugin/icon.png",
   "license": "MIT",
@@ -29,6 +29,7 @@
     ".dsh/skills/story-developer/pre-check.mjs",
     ".dsh/skills/storyboard-and-prompt-engineer/SKILL.md",
     ".dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs",
+    ".dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs",
     "dsh-plugin/test",
     "dsh-plugin/client-src",
     "dsh-plugin/src",
@@ -86,6 +87,11 @@
     "test:updater": "node --test dsh-plugin/test/updater.test.js",
     "test": "node scripts/run-tests.mjs",
     "release:artifact": "node scripts/release-artifact.mjs",
-    "verify:release:artifact": "node scripts/release-artifact.mjs verify"
+    "verify:release:artifact": "node scripts/release-artifact.mjs verify",
+    "build:precheck": "node scripts/build-precheck.mjs",
+    "verify:precheck": "node scripts/build-precheck.mjs --check"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
   }
 }

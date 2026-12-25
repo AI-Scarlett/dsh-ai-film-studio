@@ -72,6 +72,20 @@
 | UI_02 | 独立插入 | S03 | 0.00–1.50s | 00:08–00:09.50 | 全屏 | 标题 |
 \`\`\`
 
+### 独立离线预检
+
+从发布包取出单个文件 `package/.dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs`。运行只需要 Node.js，已单独验证 Node 18.20.4。完整工作室仍要求 Node 22 或以上。
+
+~~~sh
+node pre-check.bundle.mjs --full --strict film.md
+~~~
+
+完整交付使用 `--full`，自动核对逐镜光影、起止状态、场景灯光、双语提示词、覆盖率记录和正文资产引用。缺少资料时输出警告。片段可省略 `--full`，程序根据实际章节和结构字段识别全案。JSON 支持 shots、shot_camera_specs、a_tier_assets、scene_lighting、image_prompts 和 coverage_qc。只交分镜而没有可投喂正文时仍会报告缺少可复核镜头。编号与字段检查不能证明自然语言中的每项实体都已登记。
+
+逐句时窗可写 1–3s、1秒–3秒、00:01.0–00:03.0。默认相对单元起点，全片时码需注明“成片”。`readback.timedSpeech` 包含按所在动作段估算的条目，`readback.phaseSpeech` 单列估算数。估算或缺时窗会提示复核。
+
+开发者在仓库运行 `npm ci`、`npm run build:precheck` 和 `npm run verify:precheck` 重建并校对离线文件。esbuild 仅用于构建。
+
 ### 交付文件复核
 
 对准备交给制作人员的最终文件执行以下命令。
@@ -85,11 +99,11 @@ node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs --strict film.md
 - 外部单元用 `### U1 [6s]` 或 `### 单元 U1（6 秒）`，正文放在 text 代码块。每个动作段标 `[0-3s]` 或 `[00:00-00:03]`。叠字表分别注明任务编号、所属单元、镜内秒数、成片入出点、区域和文案。跨镜贴屏需分段定位。
 - 剧本用 `角色：[对白] 原词` 或 `角色：[OS/画外音] 原词`，锁定标记放句末。后期录音单独注明声源、逐字原词、入出点。纯文字预检无法验证实际口型和屏幕可读性。
 
-**当前构建 0.18.11** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.11) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.11/dsh-ai-film-studio-0.18.11.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.11/dsh-ai-film-studio-0.18.11.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.11/release/0.18.11/manifest.json) · MIT License
+**当前构建 0.18.12** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.12) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.12/dsh-ai-film-studio-0.18.12.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.12/dsh-ai-film-studio-0.18.12.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.12/release/0.18.12/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.11 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.11 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.12 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.12 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

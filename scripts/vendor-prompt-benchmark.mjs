@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { vendorCapabilities } from '../dsh-plugin/src/storyboard/vendor-capabilities.mjs'
 import { compileShotPrompt } from '../dsh-plugin/src/storyboard/video-prompt-compiler.mjs'
 import { buildStructuredPromptPack, renderPromptPackMarkdown } from '../dsh-plugin/src/exporters/prompt-pack-markdown.mjs'
-import guides from '../dsh-plugin/src/storyboard/data/prompt-guides.json' with { type: 'json' }
+import guides from '../dsh-plugin/src/storyboard/prompt-guides.mjs'
 
 // Paired Chinese/English input is authored, not an automatic translation claim.
 const scenarios = [

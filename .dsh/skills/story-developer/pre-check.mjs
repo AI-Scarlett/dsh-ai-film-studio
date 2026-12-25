@@ -1,12 +1,8 @@
-import {ACT_KEYS} from '../../../dsh-plugin/src/production/story-acts.mjs'
+import {ACT_KEYS,shotVocabulary,vagueEra,storyParts} from '../../../dsh-plugin/src/production/story-acts.mjs'
 /**
  * Stage 1 PRE_CHECK for StoryBible.
  * Returns { ok, failures[] }. Callers reject before invoking gate0-reviewer.
  */
-
-const SHOT_LEAK = /第\d+场|内景|外景|内\/外|特写|全景|运镜|推镜头/
-
-const VAGUE_ERA = /^(现代|古代|某年|当代|近世)$/
 
 export function countHanAndWords(text) {
   const raw = String(text ?? "")
@@ -81,9 +77,7 @@ export function precheckStoryBible(bible, options = {}) {
   if(acts && ACT_KEYS.some(k=>Object.hasOwn(acts,k)) && ACT_KEYS.some(k=>!String(acts[k]||'').trim()))
     failures.push({rule:'NARRATIVE_INCOMPLETE',detail:'五幕缺少正文'})
   if (!text.trim()) failures.push({rule:"NARRATIVE_UNREADABLE",detail:"缺少五幕正文，无法核验叙事与时长"})
-  const dialogue = [...text.matchAll(/「([^」]*)」/g)].map((item) => item[1]).join("").replace(/\s/g, "").length
-  const monologue = [...text.matchAll(/『([^』]*)』/g)].map((item) => item[1]).join("").replace(/\s/g, "").length
-  const action = text.replace(/「[^」]*」/g, "").replace(/『[^』]*』/g, "").replace(/\s/g, "").length
+  const {action,dialogue,monologue} = storyParts(text)
   const seconds = action / STORY_TIME.actionCharsPerSecond
     + dialogue / STORY_TIME.dialogueCharsPerSecond
     + monologue / STORY_TIME.monologueCharsPerSecond
@@ -100,12 +94,12 @@ export function precheckStoryBible(bible, options = {}) {
     }
   }
 
-  if (SHOT_LEAK.test(text)) {
+  if (shotVocabulary.test(text)) {
     failures.push({ rule: "SHOT_VOCAB", detail: "正文出现场次号、内外景或景别运镜词" })
   }
 
   const era = String(bible?.era_env_lock?.exact_era ?? "").trim()
-  if (!era || VAGUE_ERA.test(era) || /现代|古代/.test(era)) {
+  if (vagueEra(era)) {
     failures.push({ rule: "VAGUE_ERA", detail: `exact_era=${era || "空"}` })
   }
 

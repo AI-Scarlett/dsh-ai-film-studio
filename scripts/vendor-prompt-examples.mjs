@@ -2,7 +2,7 @@
 /** Regenerate comparison docs only from locally accepted, unedited delivery text. */
 import { readFile, writeFile } from 'node:fs/promises'
 import { runMatrix } from './vendor-prompt-benchmark.mjs'
-import guides from '../dsh-plugin/src/storyboard/data/prompt-guides.json' with { type: 'json' }
+import guides from '../dsh-plugin/src/storyboard/prompt-guides.mjs'
 
 const groups = runMatrix().filter(row => row.representative)
 const failures = groups.filter(r => r.errors.length)

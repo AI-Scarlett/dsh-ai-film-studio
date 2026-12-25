@@ -1,4 +1,4 @@
-import guides from "./data/prompt-guides.json" with {type:"json"}
+import guides from './prompt-guides.mjs'
 /** Vendor/model/channel capability registry. All delivery constraints come from vendors.json. */
 import { mapVendorRequest,validateVendorProfile } from "./vendor-preflight.mjs"
 import { readFileSync } from "node:fs"

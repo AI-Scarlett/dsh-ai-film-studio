@@ -69,13 +69,20 @@ export function splitUnits(lines){
 
 // Both clock pairs and seconds are local to the prompt. Parse time-like
 // brackets before validating numbers so malformed ranges cannot disappear.
+export function timeValue(value){
+  const t=value.replace(/\s*(?:秒|s)$/iu,'')
+  return /^\d+(?:\.\d{1,3})?$/u.test(t)?Number(t):clockSeconds(t)
+}
 export function phaseWindows(prompt){
-  const markers=[...prompt.matchAll(/\[\s*(\d[\d.:]*s?)\s*[-–—~至]\s*([\d.:]*s?)\s*\]/giu)]
+  const audio=/^[ \t]*(?:声音设计|音效设计|音轨|Sound|Audio)[：:]/imu.exec(prompt)
+  const visual=prompt.slice(0,audio?.index)
+  const markers=[...visual.matchAll(/\[\s*(\d[\d.:]*(?:[ \t]*(?:s|秒))?)\s*[-–—~至]\s*([\d.:]*(?:[ \t]*(?:s|秒))?)\s*\]/giu)]
   const phases=[]
-  const value=t=>/^\d+(?:\.\d{1,3})?s?$/iu.test(t)?parseFloat(t):clockSeconds(t)
   for(const [i,m] of markers.entries()){
-    const body=prompt.slice(m.index+m[0].length,markers[i+1]?.index).split(/^\s*(?:声音设计|音效设计|音轨|Sound|Audio)[：:]/imu)[0].trim()
-    phases.push({from:m[1],to:m[2],start:value(m[1]),end:value(m[2]),body})
+    const offset=m.index+m[0].length
+    const fragment=visual.slice(offset,markers[i+1]?.index)
+    phases.push({from:m[1],to:m[2],start:timeValue(m[1]),end:timeValue(m[2]),body:fragment.trim(),
+      offset,limit:offset+fragment.length})
   }
   return phases
 }

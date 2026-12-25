@@ -5,7 +5,7 @@
  * per brand.
  */
 
-import guides from './data/prompt-guides.json' with { type: 'json' }
+import guides from './prompt-guides.mjs'
 import { measurePrompt } from './prompt-measure.mjs'
 
 const TEMPLATE_LABELS = Object.freeze({

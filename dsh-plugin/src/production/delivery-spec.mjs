@@ -1,0 +1,209 @@
+// Production evidence is separate from the format of the executable prompt.
+// A partial prompt is valid input. Select full mode for a complete handoff,
+// or infer it from a storyboard, asset register or production fields.
+import {splitUnits} from './import-units.mjs'
+
+const light={
+  lighting_contrast:'(?:光影)?反差',
+  light_quality:'(?:软硬)?光质',
+  shadow_detail:'阴影(?:落点)?(?:与?补光)?',
+}
+const state={
+  position_and_orientation:'位置(?:与?朝向)?|起',
+  action_endpoint:'动作(?:接点|起点|终点|落点)|接',
+  prop_state:'道具(?:状态)?',
+  camera_inertia:'(?:运镜|镜头)?惯性',
+}
+const present=v=>typeof v==='string' && !!v.trim() && !/^(?:[-—–/]+|待补(?:充)?|未填|TBD|N\/A|null|undefined)$/iu.test(v.trim())
+const clean=s=>s.replace(/[\x60*\\]/gu,'').trim()
+const cells=s=>clean(s).replace(/^\||\|$/gu,'').split('|').map(c=>c.trim())
+const rows=v=>Array.isArray(v)?v:[]
+const asset=/\b(?:(?:SCENE|SC|CHAR|PROP|ASSET)_\d+(?:_[\p{L}\p{N}_]+)?|BG_[\p{L}\p{N}_]+)/iu
+const canon=s=>String(s??'').replace(/^@/u,'').replace(/^SC_/iu,'SCENE_')
+const base=id=>id.match(/^(?:SCENE|CHAR|PROP|ASSET)_\d+/u)?.[0]??id
+const scene=id=>id.startsWith('SCENE_')
+const variants=/^SCENE_\d+_(?:DAY|DAWN|DUSK|NIGHT|EVENING|MORNING)(?:_|$)/u
+const idOf=s=>canon(String(s??'').match(asset)?.[0])
+function compatible(a,b){
+  if(a===b)return true
+  if(base(a)!==base(b))return false
+  if(variants.test(a) && variants.test(b))return false
+  return a===base(a)||b===base(b)||scene(a) && (variants.test(a)||variants.test(b))
+}
+
+function readFields(text,schema){
+  const fields={}
+  for(const [key,pattern] of Object.entries(schema)){
+    const re=new RegExp('(?:^|[\\s；;｜|，、（：:])(?:'+key+'|'+pattern+')(?:[ \\t]*[：:=][ \\t]*|[ \\t]+)([^\\n｜|；;]*)','imu')
+    fields[key]=text.match(re)?.[1]?.trim()
+  }
+  return fields
+}
+function inspectShot(reg,id,camera,states){
+  reg.shots++
+  const check=(label,schema,data)=>{
+    const missing=Object.keys(schema).filter(k=>!present(data?.[k]))
+    if(missing.length)reg.warn(id+' '+label+' 缺少 '+missing.join('、'))
+  }
+  check('摄影光影',light,camera)
+  for(const [label,values] of Object.entries(states))check('状态继承 '+label,state,values)
+}
+function statesOf(text){
+  const parts=[...text.matchAll(/(?:start_state|end_state|起始状态|结束状态)\s*[:：=]/giu)]
+  if(!parts.length)return {'':readFields(text,state)}
+  const out={start_state:{},end_state:{}}
+  for(const [i,m] of parts.entries()){
+    const key=/start|起始/iu.test(m[0])?'start_state':'end_state'
+    out[key]=readFields(text.slice(m.index+m[0].length,parts[i+1]?.index),state)
+  }
+  return out
+}
+function addImage(reg,id,zh,en){
+  if(!id)return
+  const pair=reg.images.get(id)||{}
+  if(present(zh) && /\p{Script=Han}/u.test(zh))pair.zh=true
+  if(present(en) && /[a-z]{2}/iu.test(en))pair.en=true
+  reg.images.set(id,pair)
+}
+function references(reg,prompt){
+  // A binding header declares files. It cannot prove that the body used them.
+  const body=String(prompt??'').replace(/^(?:绑定图\s|References\s*[@：:])[^\n]*/imu,'')
+  for(const m of body.matchAll(/(?<![a-zA-Z0-9_.])@([\p{L}\p{N}_]+)/gu)){
+    const id=canon(m[1])
+    if(!/^(?:U\d+_|FRAME_|LAYOUT_|DETAIL_|VAR_|Image\d|Element\d)/iu.test(id))reg.used.add(id)
+  }
+}
+function readTable(reg,headers,row){
+  const find=re=>headers.findIndex(h=>re.test(h))
+  const get=re=>row[find(re)]
+  const idCol=find(/^(?:资产\s*(?:ID|编号|别名|名)|ID|别名|asset_id)$/iu)
+  const idValue=row[idCol]||''
+  const id=idOf(idValue)||(idValue.startsWith('@')?canon(idValue):'')
+  if(id){
+    const zh=get(/中文|prompt_zh/iu),en=get(/英文|English|prompt_en/iu)
+    if(zh!=null||en!=null)addImage(reg,id,zh,en)
+    if(zh==null && en==null || find(/类型|类别|层级|名称|材质|视觉/u)>=0)reg.assets.add(id)
+  }
+  const location=idOf(get(/^(?:场景|scene_id)/iu))
+  if(location && find(/主光|光源|色温|反差|光质/u)>=0){
+    const missing=['主光|光源','色温','反差','光质','阴影'].filter(name=>!present(get(new RegExp(name,'u'))))
+    if(missing.length)reg.warn(location+' 场景灯光登记表缺少 '+missing.join('、'))
+    reg.lights.push(location)
+  }
+  const shot=get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^S\d+\b/iu)?.[0]
+  if(!shot)return
+  const pairs=headers.map((h,i)=>h+'：'+(row[i]||'')).join('\n')
+  const camera=readFields(pairs,light)
+  const column=find(/反差.*光质.*阴影/u)
+  if(column>=0){
+    const parts=(row[column]||'').split(/\s*\/\s*/u)
+    const start=parts.findIndex(v=>/反差/u.test(v))
+    for(const [i,k] of Object.keys(light).entries())camera[k]=start<0?undefined:parts[start+i]
+  }
+  const inheritance=get(/状态继承/u)
+  inspectShot(reg,shot,camera,statesOf(inheritance??pairs))
+}
+function markdown(reg,parsed){
+  let headers=null,current='',imageSection=false
+  for(const raw of parsed.visible){
+    const line=clean(raw)
+    if(!line.startsWith('|'))headers=null
+    if(!line || line.startsWith('>'))continue
+    if(line.startsWith('|')){
+      const row=cells(line)
+      if(!headers)headers=row
+      else if(!/^:?-+/u.test(row[0]))readTable(reg,headers,row)
+      continue
+    }
+    if(/^#+\s/u.test(line)){
+      if(/^#{1,2}\s/u.test(line))imageSection=/生图|资产提示词|双语|空景提示词/u.test(line)
+      current=idOf(line)
+      continue
+    }
+    const lang=line.match(/^(?:-\s*)?(?:(\S+)\s+)?(中文|英文|English|CN|EN|ZH)(?:\s*(?:生图)?(?:提示词|Prompt))?\s*[：:]\s*(.*)$/iu)
+    if(lang && (current || imageSection)){
+      const id=idOf(lang[1])||current
+      if(/中文|CN|ZH/iu.test(lang[2]))addImage(reg,id,lang[3])
+      else addImage(reg,id,null,lang[3])
+    }
+    if(/coverage_qc\.passed\s*[:=]\s*false|missing_entities\s*[:=]\s*\[\s*[^\]\s]|覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line))reg.negative=true
+    if(/coverage_qc\.passed\s*[:=]\s*true|覆盖率\s*[:：]?\s*100(?:\.0+)?%/iu.test(line))reg.evidence=true
+  }
+  for(const u of parsed.units){
+    const board=clean(u.board||'')
+    const markers=[...board.matchAll(/^\s*-\s*(S\d+)\s*[｜|]/gmu)]
+    for(const [i,m] of markers.entries()){
+      const text=board.slice(m.index,markers[i+1]?.index)
+      inspectShot(reg,m[1],readFields(text,light),statesOf(text))
+    }
+    if(!board){
+      const meta=clean(u.metadata)
+      inspectShot(reg,u.id,readFields(meta,light),statesOf(meta))
+    }
+    references(reg,u.prompt)
+  }
+}
+function structured(reg,input){
+  const doc={...input,...input.prompt_pack,...input.storyboard}
+  const cameras=new Map(rows(doc.shot_camera_specs).map(x=>[x?.shot_id,x]))
+  const segments=rows(doc.video_prompt_groups).flatMap(g=>rows(g?.segments))
+  const shots=rows(doc.shots).length?doc.shots:segments
+  for(const s of shots){
+    const id=s?.shot_id||s?.id
+    const camera=cameras.get(id)??s?.camera??s?.camera_spec??s
+    const states=s?.state_inheritance??s
+    inspectShot(reg,id||'未编号镜头',camera,{start_state:states?.start_state,end_state:states?.end_state})
+    cameras.delete(id)
+  }
+  for(const [id,camera] of cameras)inspectShot(reg,id||'未编号镜头',camera,{'':null})
+  const assets=doc.asset_bible??doc.assets??doc
+  for(const item of [...rows(assets),...rows(assets.a_tier_assets),...rows(assets.b_tier_extras),...rows(doc.asset_table)]){
+    const id=canon(typeof item==='string'?item:item?.id||item?.asset_id||item?.alias)
+    if(id)reg.assets.add(id)
+    if(item?.prompt_zh||item?.prompt_en)addImage(reg,id,item.prompt_zh,item.prompt_en)
+  }
+  for(const row of rows(doc.image_prompts??doc.asset_prompts))
+    addImage(reg,canon(row?.asset_id||row?.id),row?.prompt_zh??row?.zh,row?.prompt_en??row?.en)
+  for(const l of rows(doc.scene_lighting??doc.scene_lighting_registry??assets.scene_lighting)){
+    if(!l?.scene_id)continue
+    const id=canon(l.scene_id)
+    reg.lights.push(id)
+    if(!present(l.key_light)||!present(l.color_temperature)||Object.keys(light).some(k=>!present(l[k])))
+      reg.warn(id+' 场景灯光登记表缺少主光、色温或光影字段')
+  }
+  const qc=doc.coverage_qc??assets.coverage_qc
+  reg.evidence=qc?.passed===true && Array.isArray(qc.missing_entities)
+  reg.negative=qc?.passed===false || !!qc?.missing_entities?.length
+  for(const s of new Set([...shots,...segments]))
+    references(reg,s?.copy_prompt??s?.compiled_prompt??s?.prompt)
+}
+export function checkProductionSpec(input,parsed,warnings,full=false){
+  const text=typeof input==='string'
+  if(!input)return
+  if(text){
+    if(!full && !/(?:^#{1,6} .*?(?:资产(?:清单|登记|表)|场景灯光登记|状态继承|全案交付|光影连续性|分镜表|摄影设计)|^\|.*(?:资产\s*(?:ID|编号)|镜号.*(?:光质|状态继承))|lighting_contrast|light_quality|shadow_detail|position_and_orientation|action_endpoint|camera_inertia|prop_state|start_state|end_state|四字段状态继承|摄影\s*12\+3)/imu.test(input))return
+    parsed??=splitUnits(input.split(/\r?\n/u))
+  }else if(!full){
+    const fields=['shots','shot_camera_specs','a_tier_assets','asset_bible','assets','asset_table','coverage_qc','scene_lighting','image_prompts']
+    if(![input,input.prompt_pack,input.storyboard].some(d=>d && fields.some(k=>k in Object(d))))return
+  }
+  const reg={assets:new Set(),used:new Set(),lights:[],images:new Map(),shots:0,warn:s=>warnings.push(s)}
+  if(text)markdown(reg,parsed)
+  else structured(reg,input)
+  if(!reg.shots)reg.warn('未读到逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承')
+  const assets=[...reg.assets],used=[...reg.used],lights=[...reg.lights],images=[...reg.images.keys()]
+  const missing=(ids,targets)=>ids.filter(id=>!targets.some(t=>compatible(id,t)))
+  const absent=missing(used,assets),unused=missing(assets,used)
+  if(!assets.length)reg.warn('缺少可核对的资产登记表')
+  if(absent.length)reg.warn('投喂正文引用未登记资产 '+absent.map(id=>'@'+id).join('、'))
+  if(unused.length)reg.warn('资产表中未在投喂正文引用，请确认用途 '+unused.join('、'))
+  if(!reg.evidence||reg.negative)reg.warn('资产覆盖率回溯缺失或未通过，请核对 coverage_qc 与 missing_entities')
+  if(!lights.length)reg.warn('缺少场景灯光登记表')
+  const required=[...new Set([...assets,...used.filter(id=>variants.test(id))])]
+  const missingLight=missing(required.filter(scene),lights)
+  if(missingLight.length)reg.warn('场景灯光未登记 '+missingLight.join('、'))
+  const bilingual=images.filter(id=>reg.images.get(id).zh && reg.images.get(id).en)
+  const missingPrompt=missing(required.filter(id=>!id.startsWith('BG_')),bilingual)
+  if(missingPrompt.length||!images.length)reg.warn('缺少中英双语生图提示词 '+missingPrompt.join('、'))
+  return {shots:reg.shots,assets:assets.length,referenced:used.length,unregistered:absent,unused,lightingRows:lights.length,bilingual:bilingual.length}
+}

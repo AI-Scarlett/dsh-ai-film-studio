@@ -9,25 +9,50 @@ const speakerName=/^[\p{L}\p{N}·_ ]{1,24}$/u
 const ignore=/^(?:动作|音效|说明|场景|结论|画面|对白|提示词|Sound|LOCKS|备注|质检|审核|示例|台词|对白统计|时长|证据)$/iu
 const cleanName=name=>name.replace(/[（(][^）)]*[）)]\s*$/u,'').trim()
 const quotes=/“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/gu
+// Preserve original line indices for evidence. Prefer a named screenplay
+// section, then recognizable scene fences, then plain script input.
+function scriptRows(lines){
+  const rows=[],sections=[]
+  let fence=null
+  const scene=/^\s*(?:#{1,6}\s*)?(?:第\s*[\d一二三四五六七八九十百零〇]+\s*场|场景\s*[\d一二三四五六七八九十百零〇]+|【人物】|(?:INT|EXT)\.)/iu
+  for(const [index,raw] of lines.entries()){
+    const delimiter=raw.match(/^\s*(\x60{3,}|~{3,})[ \t]*(.*)$/u)
+    if(delimiter){
+      if(!fence)fence={lang:delimiter[2].trim(),token:delimiter[1],scene:false,prompt:false}
+      else if(delimiter[1].startsWith(fence.token) && !delimiter[2].trim())fence=null
+      continue
+    }
+    const head=!fence && raw.match(/^\s*(#{1,6})\s+(.+)$/u)
+    if(head){
+      const level=head[1].length,title=head[2].replace(/[*_\x60]/gu,'')
+      sections.length=level
+      const skip=level>1 && /附录|示例|质检|审核|审查|分镜|提示词|回溯|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title)
+      const named=!skip && /(?:场次|分场|拍摄|正片|完整|终版)剧本|(?:^|[、\s.])剧本(?:$|正文|[（(：:\s])|screenplay|screenwriter/iu.test(title)
+      const possible=scene.test(raw)||/^四、\s*$/u.test(title)
+      if(named && !sections.some(s=>s.appendix))sections.length=0
+      sections[level]={skip,named,possible,appendix:/附录|示例/u.test(title)}
+      continue
+    }
+    if(sections.some(s=>s.skip))continue
+    if(fence){
+      if(!/^(?:text|txt|剧本|screenplay|markdown|md)?$/iu.test(fence.lang))continue
+      if(scene.test(raw) || /^(?:剧本|screenplay)$/iu.test(fence.lang))fence.scene=true
+      if(/^\s*(?:绑定图 |References @|\[\s*\d[\d.:]*\s*(?:s|秒)?\s*[-–—])/iu.test(raw))fence.prompt=true
+    }
+    if(raw.trim() && !/^\s*[|>#]/u.test(raw))rows.push({index,raw,fence,possible:sections.some(s=>s.possible),named:sections.some(s=>s.named)})
+  }
+  const available=rows.filter(r=>!r.fence?.prompt)
+  const named=available.some(r=>r.named)
+  const scope=named?'named':available.some(r=>r.possible)?'possible':null
+  const scoped=scope?available.filter(r=>r[scope]):available
+  const framed=scoped.some(r=>r.fence?.scene)
+  return framed?scoped.filter(r=>r.fence?.scene || named && r.fence):scoped
+}
+
 export function dialogueLines(script) {
   const lines=String(script).split(/\r?\n/u)
   const result=[]
-  const fencedScript=/^\x60{3}(?:text|txt|剧本|screenplay)?[ \t]*\r?\n(?:第[^\n]{1,14}场|【人物】)/imu.test(script)
-  let fence=false,skip=false,section=''
-  for(const [index,raw] of lines.entries()){
-    if(/^\s*\x60{3}/u.test(raw)){
-      if(!fence){
-        const lang=raw.trim().slice(3).trim()
-        const body=[]
-        for(let j=index+1;j<lines.length && !/^\s*\x60{3}/u.test(lines[j]);j++)body.push(lines[j])
-        skip=!/^(?:text|txt|剧本|screenplay)?$/iu.test(lang) || /附录|示例|质检报告/u.test(section) ||
-          body.some(s=>/^\s*(?:绑定图 |References @|\[\d+(?::\d+)?(?:\.\d+)?s?\s*[-–—])/u.test(s))
-      }
-      fence=!fence
-      continue
-    }
-    if(!fence && /^#{1,6}\s/u.test(raw)){section=raw;continue}
-    if(fencedScript && !fence || fence && skip || /^\s*[|>]/u.test(raw))continue
+  for(const {index,raw} of scriptRows(lines)){
     const line=raw.replace(/\\?\*{1,2}/gu,'').trim().replace(/^(?:[-+•]|\d+[.、])\s*/u,'')
     const locked=/\bLOCKED\b/iu.test(line)
     const add=(speaker,text,os=false)=>{

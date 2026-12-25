@@ -11,9 +11,7 @@ import { resolveWorldLock, worldIssues } from './world-lock.mjs'
 import { formatWorldDefaultsBrief } from './character-profile.mjs'
 import {evidenceWindow} from './story-batches.mjs'
 
-const SCENE_BOUNDARY = /第\s*\d+\s*场|内景|外景|特写|全景|运镜|推镜头/u
-const VAGUE_ERA = /现代|古代|当代|某年/
-import {ACT_KEYS, namedActs} from './production/story-acts.mjs'
+import {ACT_KEYS, namedActs, shotVocabulary, vagueEra, storyParts} from './production/story-acts.mjs'
 import {speechLength} from './production/dialogue-lines.mjs'
 const GATE0_RULES = ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"]
 const MAX_GATE0_ROUNDS = 2
@@ -114,31 +112,17 @@ export function narrativeLengthBand(input = {}) {
   const silentCeiling = duration.maxTotal
   return { ...duration, dialogue, monologue, action: { min: Math.round(silentFloor * STORY_TIME.actionCharsPerSecond), max: Math.round(silentCeiling * STORY_TIME.actionCharsPerSecond) }, min: dialogue.min, max: dialogue.max + monologue.max + Math.round(silentCeiling * STORY_TIME.actionCharsPerSecond), rates: STORY_TIME }
 }
-function quoteBodies(text, pattern) { return [...String(text || "").matchAll(pattern)].map((item) => item[1] || "") }
 const REDUNDANT_SIGHT = /(?:我看见|我看到|你看|看见你|看着你).{0,12}(?:手里|拿着|站着|坐着|脸色|衣服|门|窗|雨|灯)/
 function compactSpeech(value) { return String(value || "").replace(/\s/g, "") }
 export function classifyStoryTime(text) {
-  const source = String(text || "")
-  const turns = quoteBodies(source, /「([^」]*)」/g).map(compactSpeech).filter(Boolean)
-  const monologueTurns = quoteBodies(source, /『([^』]*)』/g).map(compactSpeech).filter(Boolean)
-  const marked = source.replace(/「[^」]*」/g, "").replace(/『[^』]*』/g, "")
-  return { action: marked.replace(/\s/g, "").length, dialogue: turns.join("").length, monologue: monologueTurns.join("").length, turns, monologueTurns }
+  return storyParts(text)
 }
 
 export function classifyStoryTimeCompatible(text) {
-  const source = String(text || "")
-  const paragraphs = source.split(/\n+/).map((line) => line.trim()).filter(Boolean)
-  const turns = [], monologueTurns = []
-  const residual = []
-  for (const line of paragraphs) {
-    const quote = line.match(/^[^：:]{1,18}[：:]\s*[“"]([^”"]+)[”"]$/u)
-    if (quote) { turns.push(compactSpeech(quote[1])); continue }
-    const os = line.match(/^(?:.*(?:旁白|画外音|OS)[^：:]*[：:]\s*)[“"]([^”"]+)[”"]$/u)
-    if (os) { monologueTurns.push(compactSpeech(os[1])); continue }
-    residual.push(line)
-  }
-  if (!turns.length && !monologueTurns.length) return classifyStoryTime(source)
-  return { action: residual.join("").replace(/\s/g, "").length, dialogue: turns.join("").length, monologue: monologueTurns.join("").length, turns, monologueTurns }
+  // Legacy standalone speaker rows exclude the label from action time.
+  const source=String(text||"").replace(/^([^：:\n]{1,18})[：:][ \t]*(?:“([^”\n]+)”|"([^"\n]+)")[ \t]*$/gmu,
+    (_,label,a,b)=>/旁白|画外音|\bOS\b/iu.test(label)?'『'+(a??b)+'』':'「'+(a??b)+'」')
+  return storyParts(source)
 }
 export function inspectDialogueTurns(turns, input = {}) {
   const room = dialogueRoom(input), lines = Array.isArray(turns) ? turns.map(compactSpeech).filter(Boolean) : []
@@ -246,7 +230,7 @@ export function validateStoryBible(bible, input = {}, {legacy=false,registry={},
   // A preserved manuscript is timed from structured performances below.
   // Never expand or truncate it just to meet a prose character-count band.
   if(!prose){
-    if (/[“"][^“”"]+[”"]/.test(body)) errors.push({ code: "SPEECH_MARKUP", field: "five_act_narrative", message: "对白用「」，独白用『』。" })
+    if (/"[^"]+"/.test(body)) errors.push({ code: "SPEECH_MARKUP", field: "five_act_narrative", message: "对白用「」，独白用『』。" })
     const silent = /无声|无对白|默片|纯动作/.test([input.content_type,input.requirement,input.format_type].join(' '))
     if (!classified.action || (!silent && !classified.dialogue && !classified.monologue)) errors.push({ code: "SPEECH_MARKUP", field: "five_act_narrative", message: "五幕需同时有动作正文和对白/独白。" })
     if (timing.totalSeconds < band.minTotal * .85 || timing.totalSeconds > band.maxTotal * 1.15) errors.push({ code: "LENGTH", field: "five_act_narrative", message: `估算成片${Math.round(timing.totalSeconds)}秒超出预算。` })
@@ -270,9 +254,9 @@ export function validateStoryBible(bible, input = {}, {legacy=false,registry={},
     for(const message of problems)
       errors.push({code:'CHARACTER_BIOS',field:'character_bios',message})
   }
-  if (SCENE_BOUNDARY.test(body)) errors.push({ code: "BOUNDARY", field: "five_act_narrative", message: "故事圣经不能含场次/镜头标记" })
+  if (shotVocabulary.test(body)) errors.push({ code: "BOUNDARY", field: "five_act_narrative", message: "故事圣经不能含场次/镜头标记" })
   const exactEra = String(bible?.era_env_lock?.exact_era || "")
-  if (!exactEra || (VAGUE_ERA.test(exactEra) && !/架空|虚构|平行世界/u.test(exactEra))) errors.push({ code: "VAGUE_ERA", field: "era_env_lock.exact_era", message: "请确认具体年代与季节；架空作品保留自定义纪年" })
+  if (!exactEra || (vagueEra(exactEra) && !/架空|虚构|平行世界/u.test(exactEra))) errors.push({ code: "VAGUE_ERA", field: "era_env_lock.exact_era", message: "请确认具体年代与季节；架空作品保留自定义纪年" })
   const expected=resolveWorldLock(input).exact_era
   if (expected && exactEra && !exactEra.includes(expected) && !expected.includes(exactEra)) errors.push({code:'ERA_LOCK_CONFLICT',field:'era_env_lock.exact_era',message:`请保留项目设定「${expected}」`})
   const forbidden = [...stringList(bible?.era_env_lock?.era_tech_rules?.anachronism_blacklist), ...stringList(bible?.era_env_lock?.era_dialogue_rules?.forbidden_terms)]
