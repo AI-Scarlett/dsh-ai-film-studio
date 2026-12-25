@@ -14,11 +14,11 @@
 
 ## 代码校验
 
-- 分镜与投喂包交付前运行 storyboard-and-prompt-engineer/pre-check.mjs。逐段核对绑定头、内联别名、帧输入与遮罩时间，失败时退回重编译。
+- 分镜与投喂包交付前对最终 Markdown 或 JSON 运行 storyboard-and-prompt-engineer/pre-check.mjs --strict。只有 ready=true 且与实际镜头、叠字、资产和声音清单一致才标记程序通过。status=review_required 须逐项试读或复核，不得按 ok 单独放行。逐段核对绑定头、内联别名、帧输入与遮罩时间，失败时退回重编译。
 
 - 圣经资产数量、五幕估算时长、场次/景别词、模糊年代、黑名单：`story-developer/pre-check.mjs` 的 `precheckStoryBible`。默认使用 project_setup 的单集时长和集数，显式调用参数优先。时长估算只针对五幕正文，须另做对白试读。
 - 对白超过 18 字、书面语、热词、跨时代物品：`script-qc/pre-check.mjs` 的 `precheckScript`。
-- 剧本同时识别 [对白] 及角色具名的 Markdown 引号台词。内联 LOCKED 优先，旧版 lockedDialogueLines 按原始行号。零命中退回解析，明确无声剧本设 allowSilent。扁平圣经须标明 core_props，完整道具清单不能充当预算清单。
+- 剧本识别 [对白]、[OS/画外音]、[OS]、[旁白] 及角色具名的 Markdown 引号台词。分列对白、画外音、发声合计和全部锁定行。内联 LOCKED 优先，旧版 lockedDialogueLines 按原始行号。零命中退回解析，明确无声剧本设 allowSilent。扁平圣经须标明 core_props，完整道具清单不能充当预算清单。
 - 场内世界点位由 `dsh-plugin/src/production/scene-space.mjs` 按机位投影并核对投喂正文。材质、动作、视线与真实遮挡由对应岗位结合剧情和画面复核。
 
 ## 熔断

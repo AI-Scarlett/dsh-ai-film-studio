@@ -1,4 +1,4 @@
-import {dialogueLines} from '../../../dsh-plugin/src/production/dialogue-lines.mjs'
+import {dialogueLines,speechLength} from '../../../dsh-plugin/src/production/dialogue-lines.mjs'
 export {dialogueLines}
 
 /**
@@ -7,10 +7,6 @@ export {dialogueLines}
  */
 
 const LITERARY = /竟然|倘若|宛如|不可理喻|毋庸置疑|显而易见|罢了|不禁/
-
-function hanCount(text) {
-  return (String(text).match(/[\u4e00-\u9fff]/g) ?? []).length
-}
 
 /**
  * @param {string} script
@@ -25,9 +21,9 @@ export function precheckScript(script, locks = {}) {
   if (!markedLocks && locks.lockedDialogueLines?.some(n=>!turns.some(t=>t.line===n)))
     failures.push({rule:"LOCKED_LINE_MISSING",detail:"锁定行未匹配到对白，请按原文物理行号核对"})
   for (const item of turns) {
-    const words = hanCount(item.text)
+    const words = speechLength(item.text)
     // Locked source lines go to a performance/timing review, never to automatic shortening.
-    const notices = (item.locked || (!markedLocks && locks.lockedDialogueLines?.includes(item.line))) ? warnings : failures
+    const notices = (item.voiceOver || item.locked || (!markedLocks && locks.lockedDialogueLines?.includes(item.line))) ? warnings : failures
     if (words > 18) {
       notices.push({ rule: "DIALOGUE_TOO_LONG", line: item.line, detail: `${words} 字：${item.text}` })
     }
@@ -41,5 +37,5 @@ export function precheckScript(script, locks = {}) {
   for (const word of locks.anachronismBlacklist ?? []) {
     if (word && text.includes(word)) failures.push({ rule: "ANACHRONISM", detail: word })
   }
-  return { ok: failures.length === 0, failures, warnings, dialogueCount:turns.length, lockedCount:turns.filter(t=>t.locked || (!markedLocks && locks.lockedDialogueLines?.includes(t.line))).length }
+  return { ok: failures.length === 0, failures, warnings, dialogueCount:turns.filter(t=>!t.voiceOver).length,voiceOverCount:turns.filter(t=>t.voiceOver).length,speechCount:turns.length, lockedCount:turns.filter(t=>t.locked || (!markedLocks && locks.lockedDialogueLines?.includes(t.line))).length }
 }

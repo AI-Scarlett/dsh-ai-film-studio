@@ -131,3 +131,21 @@ test("producer and Gate 0 follow duration rather than a fixed narrative word lim
     assert.ok(precheckStoryBible(source).failures.some(f=>f.rule==='WORD_COUNT'))
   }
 })
+
+test('spoken lines count locked voiceovers separately and exclude SFX and QA references',()=>{
+  const result=precheckScript('甲：[对白] 车来了。\n[OS/画外音] 乙：我到了。 LOCKED\n[音效/SFX] 风声。\n- 统计 \x60[对白]\x60 行')
+  assert.equal(result.ok,true)
+  assert.equal(result.dialogueCount,1)
+  assert.equal(result.voiceOverCount,1)
+  assert.equal(result.speechCount,2)
+  assert.equal(result.lockedCount,1)
+})
+test('named five-act input is timed and incomplete sections are reported',()=>{
+  const one=bible()
+  const text=one.five_act_narrative.body
+  one.five_act_narrative=Object.fromEntries(['act_1_setup','act_2_escalation','act_3_twist','act_4_climax','act_5_resolution'].map(k=>[k,text]))
+  const r=precheckStoryBible(one)
+  assert.ok(r.ok && r.estimatedSeconds>0 && r.missingProjectFields.includes('visual_events'))
+  delete one.five_act_narrative.act_4_climax
+  assert.ok(!precheckStoryBible(one).ok)
+})

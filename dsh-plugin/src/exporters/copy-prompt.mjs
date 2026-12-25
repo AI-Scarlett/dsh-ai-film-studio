@@ -7,7 +7,7 @@ const safe=v=>String(v??'').normalize('NFKC').replace(/[^\p{L}\p{N}_]+/gu,'_').r
 const hash=v=>createHash('sha256').update(v).digest('hex')
 const prefix={characters:'CHAR',character:'CHAR',scenes:'SCENE',scene:'SCENE',props:'PROP',prop:'PROP',keyframe:'FRAME',layout:'LAYOUT',detail:'DETAIL',variant:'VAR'}
 const quotes=/“[^”\n]*”|「[^」\n]*」|"[^"\n]*"|<d>[\s\S]*?<\/d>/giu
-const token=/@(?:CHAR|SCENE|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu
+const token=/@(?:CHAR|SCENE|SC|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu
 const plain=s=>s.replace(quotes,'')
 export function assetAlias(ref){
   const kind=prefix[ref.kind]||'ASSET'

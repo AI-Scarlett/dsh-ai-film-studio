@@ -13,7 +13,8 @@ import {evidenceWindow} from './story-batches.mjs'
 
 const SCENE_BOUNDARY = /第\s*\d+\s*场|内景|外景|特写|全景|运镜|推镜头/u
 const VAGUE_ERA = /现代|古代|当代|某年/
-const ACT_KEYS = ["act_1_setup", "act_2_escalation", "act_3_twist", "act_4_climax", "act_5_resolution"]
+import {ACT_KEYS, namedActs} from './production/story-acts.mjs'
+import {speechLength} from './production/dialogue-lines.mjs'
 const GATE0_RULES = ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"]
 const MAX_GATE0_ROUNDS = 2
 
@@ -141,9 +142,9 @@ export function classifyStoryTimeCompatible(text) {
 }
 export function inspectDialogueTurns(turns, input = {}) {
   const room = dialogueRoom(input), lines = Array.isArray(turns) ? turns.map(compactSpeech).filter(Boolean) : []
-  const longTurns = lines.filter((line) => line.length > room.turn && line.length <= room.hardTurn)
-  const hardTurns = lines.filter((line) => line.length > room.hardTurn), longExchanges = []
-  for (let index = 0; index < lines.length - 1; index += 1) { const chars = lines[index].length + lines[index + 1].length; if (chars > room.exchange) longExchanges.push({ index, chars, text: `${lines[index]} / ${lines[index + 1]}` }) }
+  const longTurns = lines.filter((line) => speechLength(line) > room.turn && speechLength(line) <= room.hardTurn)
+  const hardTurns = lines.filter((line) => speechLength(line) > room.hardTurn), longExchanges = []
+  for (let index = 0; index < lines.length - 1; index += 1) { const chars = speechLength(lines[index]) + speechLength(lines[index + 1]); if (chars > room.exchange) longExchanges.push({ index, chars, text: `${lines[index]} / ${lines[index + 1]}` }) }
   return { room, longTurns, hardTurns, longExchanges, redundantSight: lines.filter((line) => REDUNDANT_SIGHT.test(line)) }
 }
 export function estimateStorySeconds(parts) {
@@ -157,13 +158,13 @@ export function estimateStorySeconds(parts) {
   return { actionSeconds, dialogueSeconds, monologueSeconds, totalSeconds: actionSeconds + dialogueSeconds + monologueSeconds }
 }
 function textLength(value) { return String(value || "").replace(/\s/g, "").length }
-export function narrativeText(acts) { return ACT_KEYS.map((key) => acts?.[key] || "").join("\n") }
+export function narrativeText(input) { const acts=namedActs(input); return ACT_KEYS.map((key) => acts?.[key] || "").join("\n") }
 function stringList(value) { return Array.isArray(value) ? value.map((item) => String(item || "").trim()).filter(Boolean) : [] }
 // Segmentation can change paragraph breaks, never words, names or punctuation.
 const sameProse=(a,b)=>typeof a==='string' && typeof b==='string' && a.replace(/\r?\n/gu,'')===b.replace(/\r?\n/gu,'')
 export function validateStoryBible(bible, input = {}, {legacy=false,registry={},prose}={}) {
   const errors = [], budget = storyBudget(input), assets = bible?.world_and_assets || {}
-  const characters = Array.isArray(assets.characters) ? assets.characters : [], scenes = Array.isArray(assets.core_scenes) ? assets.core_scenes : [], props = Array.isArray(assets.core_props) ? assets.core_props : [], acts = bible?.five_act_narrative || {}
+  const characters = Array.isArray(assets.characters) ? assets.characters : [], scenes = Array.isArray(assets.core_scenes) ? assets.core_scenes : [], props = Array.isArray(assets.core_props) ? assets.core_props : [], acts = namedActs(bible?.five_act_narrative) || {}
   const visualEvents = Array.isArray(bible?.visual_events) ? bible.visual_events : []
   if (!visualEvents.length) errors.push({ code: "SCHEMA", field: "visual_events", message: "visual_events 必须至少包含一个剧情事件" })
   for (const [kind, rows, idFields] of [

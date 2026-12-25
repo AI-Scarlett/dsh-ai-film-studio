@@ -1,3 +1,4 @@
+import {unitHeader} from './import-units.mjs'
 import {prepareCopies} from '../exporters/copy-prompt.mjs'
 import {readSections,unitFindings} from './unit-audit.mjs'
 import {parsePack} from './audit.mjs'
@@ -5,14 +6,20 @@ import {maskSchedule,maskReadback} from './mask-schedule.mjs'
 
 export function precheckDelivery(input){
   const failures=[],warnings=[]
-  let count=0,coverage
+  let count=0,coverage,readback
   if(typeof input==='string'){
-    const parsed=/^#{3,5}\s+\**U\d+\b/imu.test(input)?readSections(input):null
+    const parsed=unitHeader.test(input)?readSections(input):null
     const clips=parsed?.units.length?parsed.units:parsePack(input)
     if(parsed?.units.length)coverage={
       units:clips.length,pickups:parsed.pickups.length,
       overlays:clips.reduce((n,c)=>n+c.post_masks.length,0),
       inserts:clips.reduce((n,c)=>n+c.insertsBefore.length+(c.insertsAfter?.length||0),0),
+    }
+    if(coverage){
+      const voiceOver=parsed.script.filter(t=>t.voiceOver).length
+      readback={phases:clips.reduce((n,u)=>n+u.phases.length,0),bindings:clips.reduce((n,u)=>n+u.bindings.length,0),
+        dialogue:parsed.script.length-voiceOver,voiceOver,speech:parsed.script.length,locked:parsed.script.filter(t=>t.locked).length,
+        timedSpeech:clips.reduce((n,u)=>n+u.speechWindows.length,0)}
     }
     count=clips.length
     failures.push(...maskReadback(input,clips))
@@ -39,5 +46,6 @@ export function precheckDelivery(input){
     }
   }
   if(!count)failures.push('没有可复核镜头')
-  return {ok:!failures.length,count,...(coverage?{coverage}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+  const status=failures.length?'blocked':warnings.length?'review_required':'passed'
+  return {ok:!failures.length,status,ready:status==='passed',count,...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
 }

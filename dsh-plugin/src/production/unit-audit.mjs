@@ -1,3 +1,5 @@
+import {timedSpeech} from './import-speech.mjs'
+import {splitUnits,unitHeader,phaseWindows} from './import-units.mjs'
 // Import external timed U-sections as evidence. Never execute pasted commands,
 // annex examples, quality checklists or emergency replacement prompts.
 import {aliasErrors,readCopy} from '../exporters/copy-prompt.mjs'
@@ -12,12 +14,15 @@ import {layoutErrors} from './scene-space.mjs'
 // never satisfy the main edit's lock.
 function readTurns(text,cast){
   const turns=[]
+  // Preserve the voice route when a speaker has an explicit audio label.
+  text=text.replace(/([\p{L}\p{N}·_]+)[：:]\s*\[(OS(?:\/画外音)?|旁白|画外音|对白)\]\s*([“「"])/giu,
+    (_,name,kind,quote)=>(kind==='对白'?'':'画外音 ')+name+'：'+quote)
   const pattern=/([\p{L}\p{N}·_]{1,48})(?:[（(][^）)\n]*[）)])?[ \t]*[：:][ \t]*[“「"]([^”」"\n]+)[”」"]/gu
   let last=0
   for(const m of text.matchAll(pattern)){
     const tag=m[1]
-    const context=text.slice(Math.max(last,m.index-150),m.index+tag.length)
-      .replace(/\[[^\]\n]{1,40}\]/gu,'').split(/\n|[。！？；]/u).at(-1)
+    const fragment=text.slice(Math.max(last,m.index-150),m.index+tag.length).split(/\n|[。！？；]/u).at(-1)
+    const context=fragment.replace(/\[[^\]\n]{1,40}\]/gu,'')
     last=m.index+m[0].length
     if(/^(?:Sound|SFX|音效|拟音|环境声|环境音)$/iu.test(tag))continue
     let speaker=tag
@@ -33,7 +38,23 @@ function readTurns(text,cast){
         if(clause===tag && !/^(?:微笑|嘴角|语调|像|低声|轻声|大声|含笑|笑|怒|缓缓|轻轻|冷冷|点头|摇头|开口|沉声)/u.test(tag))break
       }
     }else if(cast.has(tag))speaker=cast.get(tag)
-    turns.push({speaker,text:m[2]})
+    const voiceOver=/画外音|旁白|\bOS\b/iu.test(fragment)
+    if(!cast.has(speaker) && /说|喊|答|问|嘟囔|开口|低语|画外音|旁白/u.test(tag)){
+      // Use a named subject only. In "A asks B", B is not the speaker.
+      const subjects=[...context.matchAll(/@CHAR_\d+(?:_[\p{L}\p{N}]+)?/gu)]
+      let subject=subjects.at(-1)
+      if(subjects.length===2 && /(?:冲向|扑向|走向|面向|向|抓住|搂住|抱住|望向|拦住)[^，。]{0,24}$/u.test(context.slice(0,subject.index)))subject=subjects[0]
+      if(subject && !/(?:问|对|朝|向|看着|望向)\s*$/u.test(context.slice(0,subject.index))){
+        const mapped=cast.get(subject[0])||cast.get(subject[0].split('_')[2])
+        if(mapped)speaker=mapped
+      }
+    }
+    if(!cast.has(speaker) && /说出|开口|哭喊|喊出|回答/u.test(tag)){
+      const subject=context.split(/[，,]/u)[0].trim()
+      const name=[...cast.keys()].find(n=>subject.startsWith(n))
+      if(name)speaker=cast.get(name)
+    }
+    turns.push({speaker,text:m[2],...(voiceOver?{voiceOver:true}:{})})
   }
   return turns
 }
@@ -42,7 +63,7 @@ function readTurns(text,cast){
 // original export and its signed read-back remain byte-for-byte strict.
 function separateAliases(prompt,names){
   const [head,...body]=prompt.split('\n')
-  const fixed=body.join('\n').replace(/@(?:CHAR|SCENE|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu,word=>{
+  const fixed=body.join('\n').replace(/@(?:CHAR|SCENE|SC|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu,word=>{
     if(names.includes(word))return word
     const matches=names.filter(name=>word.startsWith(name))
     if(matches.length!==1)return word
@@ -54,46 +75,16 @@ function separateAliases(prompt,names){
 }
 const plain = s=>s.replace(/[\\*\x60]/gu,'').trim()
 const norm = s=>s.normalize('NFKC').replace(/[\s\p{P}]/gu,(c,i,t)=>c==='.' && /\d/u.test(t[i-1]) && /\d/u.test(t[i+1])?c:'')
-const packHeader=/^#{3,5}\s+(U\d+)\b(.*)$/iu
 const timeRange=/(\d+:\d{2}(?:\.\d+)?)\s*[-–—~至]\s*(\d+:\d{2}(?:\.\d+)?)/u
-const assetId=/(?:CHAR|SCENE|PROP)_\d+/gu
+const assetId=/(?:CHAR|SCENE|SC|PROP)_\d+/gu
 
 export function readLongUnits(text) {
   return readSections(text).units
 }
 export function readSections(text) {
   const lines=text.split(/\r?\n/u)
-  const units=[],pickups=[],visible=[]
-  let pending=null, fence=false, payload=null
-  for(const [i,line] of lines.entries()){
-    visible.push(fence || /^ {0,3}\x60{3}/u.test(line)?'':line)
-    if (/^ {0,3}\x60{3}/u.test(line)) {
-      if(fence && payload){
-        pending.prompt=payload.join('\n').trim()
-        pending=null
-      }
-      payload=!fence && pending && /^ {0,3}\x60{3}(?:text|txt)?\s*$/iu.test(line)?[]:null
-      fence=!fence
-      continue
-    }
-    if(fence){payload?.push(line);continue}
-    if(/^#{1,6}\s/u.test(line)){
-      pending=null
-      const heading=plain(line)
-      const pickup=heading.match(/^#{3,5}\s+(?:应急单镜|补拍镜头|补拍单镜|补拍)\s*.*?\b(S\d+)\b(.*)$/iu)
-      const m=pickup || heading.match(packHeader)
-      if(!m)continue
-      const range=m[2].match(timeRange)
-      const duration=m[2].match(/(?:^|[\s[【（(])(\d+(?:\.\d+)?)\s*(?:s\b|秒)/iu)
-      const startSec=pickup?0:range?seconds(range[1]):units.at(-1)?.endSec??0
-      const durationSec=Number(duration?.[1]||0)
-      pending={id:m[1].toUpperCase(),unit:true,imported:true,header:line,headerLine:i+1,prompt:'',metadata:'',
-        durationSec,startSec,endSec:range?seconds(range[2]):startSec+durationSec,dialogueIds:[],eventIds:[]}
-      if(pickup){pending.pickup=true;pickups.push(pending)}else units.push(pending)
-    }else if(pending) pending.metadata+=line+'\n'
-  }
-  const source=visible.join('\n')
-  const script=dialogueLines(source)
+  const {units,pickups,visible,missingGroups}=splitUnits(lines)
+  const script=dialogueLines(text)
   const namesInScript=[...new Set(script.map(t=>t.speaker).filter(Boolean))]
   const cast=new Map(namesInScript.sort((a,b)=>b.length-a.length).map(x=>[x,x]))
   for(const u of units){
@@ -103,6 +94,12 @@ export function readSections(text) {
       if(!cast.has(name) && full.length===1 && name.length>=2)cast.set(name,full[0])
     }
   }
+  for(const row of visible){
+    const cells=plain(row).split('|').map(c=>c.trim())
+    const id=cells.findIndex(c=>/^CHAR_\d+$/u.test(c))
+    const name=cells[id+1]?.split(/[（(]/u)[0].trim()
+    if(id>0 && name && cast.has(name))cast.set('@'+cells[id],name)
+  }
   const spoken=text=>readTurns(text,cast)
   const seen=new Set(),owners=new Map(),aliases=new Map()
   for(const [i,u] of [...units,...pickups].entries()){
@@ -111,7 +108,7 @@ export function readSections(text) {
     const spec=plain(u.header+'\n'+u.metadata+'\n'+firstLine+'\n'+(prompt.split('\n')[1]?.match(/^\[([^\]]+)\]/u)?.[1]||''))
     const refLine=prompt.match(/References\s*[:：]([^\n]+)/iu)?.[1]||''
     const header=/^(?:绑定图 |References @)/u.test(firstLine)?firstLine:''
-    const names=[...header.matchAll(/@(?:CHAR|SCENE|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu)].map(m=>m[0])
+    const names=[...header.matchAll(/@(?:CHAR|SCENE|SC|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu)].map(m=>m[0])
     const declared=plain(u.metadata).match(/(?:挂图清单|绑定图|References)\s*[：:]([^\n]+)/iu)?.[1]||''
     const refs=[...new Set([...([refLine,declared,header].join(' ')).matchAll(assetId)].map(m=>m[0]))]
     const prev=spec.match(/@(U\d+)_(?:尾帧|end_frame)/iu)?.[1].toUpperCase()
@@ -120,21 +117,26 @@ export function readSections(text) {
     const turns=spoken(prompt)
     const issues=[]
     const add=(code,message,severity='blocker')=>issues.push({code,message,severity})
-    if(!prompt || !u.durationSec || !Number.isFinite(u.durationSec) || !(u.endSec>u.startSec))add('unit_incomplete','缺少可读投喂正文、时长或有效时间窗')
+    if(!Number.isFinite(u.startSec+u.endSec) || !prompt || !u.durationSec || !Number.isFinite(u.durationSec) || !(u.endSec>u.startSec))add('unit_incomplete','缺少可读投喂正文、时长或有效时间窗')
     if(seen.has(u.id))add('unit_duplicate','单元编号重复')
     seen.add(u.id)
     if(u.durationSec && Math.abs(u.endSec-u.startSec-u.durationSec)>.001)
       add('unit_duration','标称 '+u.durationSec+' 秒，源窗 '+(u.endSec-u.startSec).toFixed(2)+' 秒，须标明实际取用和独立插入时长','review')
-    const missing=refs.filter(id=>!names.some(n=>n.startsWith('@'+id+'_')))
+    const missing=refs.filter(id=>!names.some(n=>n==='@'+id || n.startsWith('@'+id+'_')))
+    if(names.some(n=>/^@SC_|^@(?:CHAR|PROP|SCENE)_\d+$/u.test(n)))
+      add('alias_legacy','已按原名读取简写资产，交付前需核对完整别名和场景变体','review')
     if(missing.length || frameMode && !names.some(n=>n.startsWith('@FRAME_')))add('copy_binding','缺少固定别名绑定头或实际输入帧 '+missing.join('、'))
-    if(!names.length && /@(?:CHAR|PROP|SCENE|FRAME)_/u.test(prompt))add('copy_binding','内联资产缺首行绑定头')
+    if(!names.length && /@(?:CHAR|PROP|SCENE|SC|FRAME)_/u.test(prompt))add('copy_binding','内联资产缺首行绑定头')
     if(names.length){
       const separated=separateAliases(prompt,names)
       if(separated!==prompt)add('alias_spacing','中文动作紧接别名，请在别名后加空格以明确边界','review')
       const problems=aliasErrors(separated,names.map(alias=>({alias})))
       if(problems.length)add('copy_inline',problems.join('，'))
       for(const name of names){
-        const id=name.match(assetId)?.[0]
+        const code=name.match(assetId)?.[0]?.replace(/^SC_/u,'SCENE_')
+        // DAY/NIGHT/DAWN are different images of the same location.
+        const variant=name.match(/^@SC(?:ENE)?_\d+_(DAY|NIGHT|DAWN|DUSK)(?:_|$)/u)?.[1]
+        const id=variant?code+'_'+variant:code
         if(!id)continue
         if(aliases.has(id)&&aliases.get(id)!==name)add('copy_drift',id+' 全片别名不一致')
         aliases.set(id,name)
@@ -144,29 +146,40 @@ export function readSections(text) {
     if(frameMode && refs.length)add('frame_reference_conflict','帧模式正文同时列普通参考图，须区分静帧制图来源和实际视频上传槽')
     if(!u.pickup && prev && prev!==units[i-1]?.id)add('frame_source','尾帧引用并非紧邻上一个单元')
     if(prev && modality==='start_end')add('frame_source','承接尾帧与独立起止帧同时声明')
-    const phases=[...prompt.matchAll(/\[(\d+:\d+(?:\.\d+)?)\s*[-–—]\s*(\d+:\d+(?:\.\d+)?)\](.*?)(?=\[\d+:\d+(?:\.\d+)?\s*[-–—]|$)/gmu)]
+    if(u.board){
+      const storyboard=[...plain(u.board).matchAll(/^(?:-\s*|\|\s*)S\d+\s*[｜|]\s*(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)s/gmu)]
+      const base=+storyboard[0]?.[1]===0?0:u.startSec
+      if(storyboard.length && (storyboard.some((row,n)=>+row[2]<=+row[1] || Math.abs(+row[1]-(n?+storyboard[n-1][2]:base))>.001)
+        || Math.abs(+storyboard.at(-1)[2]-base-u.durationSec)>.001))
+        add('unit_board_clock','分镜时窗断开、重叠或与投喂单元时长不符')
+    }
+    const phases=phaseWindows(prompt)
+    u.phases=phases
+    u.speechWindows=timedSpeech(u,turns,cast,add)
+    if(!phases.length && prompt)add('unit_phase','缺少可核验的动作时间段')
+    if(missingGroups.length && i===0)for(const g of missingGroups)add('unit_missing',g.id+' 有分镜但未找到投喂正文')
     let t=0
     const unmapped=[],masks=[]
-    for(const [,from,to,body] of phases){
-      const lines=spoken(body)
-      const budget=computeDialogueMinDuration({dialogue:lines.map(t=>t.text).join('，')})
-      if(budget.min_duration_sec>seconds(to)-seconds(from)+0.001)
+    for(const {from,to,start,end,body} of phases){
+      const lines=spoken(body).filter(t=>!u.speechWindows.some(w=>norm(w.text)===norm(t.text)))
+      const budget=computeDialogueMinDuration({dialogue:lines.length?'发言：'+lines.map(t=>t.text).join('，'):'',speech_rate:/缓慢|温厚平缓|慢拍|哽咽/u.test(body)?'slow':'normal'})
+      if(budget.min_duration_sec>end-start+0.001)
         add('speech_budget',from+'–'+to+' 对白建议预留 '+budget.min_duration_sec+' 秒，需试读或核对跨镜声音','review')
       const visual=body.replace(/“[^”]*”|「[^」]*」|"[^"]*"/gu,'')
       const newView=/景别[：:]|反打|过肩|越肩|硬切|切至|切到|切回/u.test(visual)
       if(newView && /双人|三人|多人|双前景|过肩|越肩|对坐/u.test(visual) && !(/画(?:面)?左/u.test(visual) && /画(?:面)?右/u.test(visual)) && !/画外|被遮挡|前后重叠/u.test(visual))unmapped.push(from)
       const mask=visual.match(/(?:遮罩|后期叠字|跟踪替字)[：:]\s*([^。；，,]{1,60})/u)
-      if(mask)masks.push({target:mask[1],start_sec:seconds(from),end_sec:seconds(to),action:'后期遮罩'})
+      if(mask)masks.push({target:mask[1],start_sec:start,end_sec:end,action:'后期遮罩'})
       else if(/后期叠字|无字(?:面板|光幕|表格)|空白表格/u.test(visual) && !/后期遮罩秒数表/u.test(text))add('mask_pending',from+'–'+to+' 是画面时窗，缺少后期遮罩对象、跟踪区域或确切入出点','review')
-      if(!Number.isFinite(seconds(from)+seconds(to)) || Math.abs(seconds(from)-t)>.001 || seconds(to)<=seconds(from))add('unit_phase','单元内部时间码断开、重叠或逆序')
-      t=seconds(to)
-      if(/硬切|切至|切到|(?:，|。)切(?=[\p{Script=Han}])/u.test(body))
+      if(!body || !Number.isFinite(start+end) || Math.abs(start-t)>.001 || end<=start)add('unit_phase','单元内部时间码断开、重叠或逆序')
+      t=end
+      if(/硬切|切至|切到|(?:，|。)切(?=[\p{Script=Han}])/u.test(visual.replace(/^(?:硬切|切至|切到)/u,'')))
         add('cut_window','同一时间段又切换视点，需注明切点和新构图','review')
     }
     if(unmapped.length)add('cut_projection','多人或肩后机位缺少明确画左、画右或遮挡关系，需按平面图复核 '+unmapped.join('、'),'review')
     u.post_masks=masks
     if(phases.length && u.durationSec && Math.abs(t-u.durationSec)>.001)add('unit_phase','内部时间码终点与生成时长不符')
-    if(phases.length>1 && turns.length && !phases.some(m=>spoken(m[3]).length))
+    if(!u.speechWindows.length && phases.length>1 && turns.length && !phases.some(m=>spoken(m.body).length))
       add('speech_window','对白未绑定到动作时间段，需说明各句发声时窗或后期音轨','review')
     const mapping=plain(u.metadata).match(/映射原镜\s*[:：]\s*([^｜|\n（(]+)/iu)?.[1]
     u.sourceShots=[]
@@ -207,7 +220,7 @@ export function unitFindings(text,parsed) {
       }
     }
   }
-  if(!/^#{3,5}\s+\**U\d+\b/imu.test(text))return out
+  if(!unitHeader.test(text))return out
   const {units,pickups,visible,script,spoken,owners}=parsed||readSections(text)
   const push=(category,claim,evidence,location,severity='blocker')=>{
     out.push({category,claim,evidence:evidence.slice(0,900),location,severity})
@@ -282,11 +295,32 @@ export function unitFindings(text,parsed) {
     }
     return false
   }
-  for(const t of script.filter(t=>t.locked && t.speaker)){
+  // A timed post-production take can be scheduled before its audio
+  // exists. Keep the lock unresolved for review, never count it as verified.
+  const postCues=visible.filter(line=>/后配|后期配|对齐|配入/u.test(line) && /原声|画外音|旁白|配音/u.test(line))
+    .map(line=>({line,range:line.match(timeRange)}))
+    .filter(c=>c.range && seconds(c.range[1])<seconds(c.range[2]) && units.some(u=>
+      seconds(c.range[1])>=u.startSec && seconds(c.range[2])<=u.endSec && /后期配|后配/u.test(u.prompt)))
+  for(const t of script){
+    const track=sound.filter(r=>!!r.voiceOver===!!t.voiceOver)
+    const matched=t.speaker?carries(track,t):track.some(r=>norm(r.text)===norm(t.text))
+    if(!t.locked){
+      if(!matched && t.voiceOver)push('voice_pending','画外音原词未在投喂段匹配，请核实后配音轨',lines[t.line-1],'L'+t.line,'review')
+      continue
+    }
+    if(!matched && t.voiceOver && postCues.length && !track.some(r=>norm(r.text)===norm(t.text))){
+      const cue=postCues.find(c=>!c.used && (t.speaker && c.line.includes(t.speaker) ||
+        /原声/u.test(c.line) && /原声/u.test(lines[t.line-1])))
+      if(cue){
+        cue.used=true
+        push('voice_pending',(t.speaker||'画外音')+'锁定原声已安排 '+cue.range[0]+' 后配，需按剧本逐字复核音轨',lines[t.line-1],'L'+t.line,'review')
+        continue
+      }
+    }
     const missing=[]
-    if(board.length && !carries(board,t))missing.push('分镜')
-    if(!carries(sound,t))missing.push('投喂')
-    if(missing.length)push('locked_dialogue_changed',t.speaker+'的锁定原话在'+missing.join('与')+'未完整匹配，须核对发言人、分句或后期音轨',lines[t.line-1],'L'+t.line)
+    if(!t.voiceOver && board.length && !carries(board,t))missing.push('分镜')
+    if(!matched)missing.push(t.voiceOver?'画外音轨':'投喂')
+    if(missing.length)push('locked_dialogue_changed',(t.speaker||'未署名画外音')+'的锁定原话在'+missing.join('与')+'未完整匹配，须核对发言人、分句或后期音轨',lines[t.line-1],'L'+t.line)
   }
   return out
 }

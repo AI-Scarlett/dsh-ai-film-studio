@@ -1,3 +1,4 @@
+import {unitHeader} from './import-units.mjs'
 import {readCopy} from '../exporters/copy-prompt.mjs'
 import {readLongUnits} from './unit-audit.mjs'
 import {attachmentIssues} from './attachment-plan.mjs'
@@ -67,7 +68,7 @@ export function parsePack(markdown) {
   const text=String(markdown ?? '').replace(/\r\n?/gu,'\n')
   const vendor=text.match(/(?:厂商档案|视频厂商档案)[：:]\s*`?([\w.-]+@[\w.-]+)/u)?.[1]
   let cursor=0
-  if(/^#{3,5}\s+\**U\d+\b/imu.test(text)){
+  if(unitHeader.test(text)){
     const units=readLongUnits(text)
     if(units.length)return units
   }

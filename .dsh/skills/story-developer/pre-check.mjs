@@ -1,3 +1,4 @@
+import {ACT_KEYS} from '../../../dsh-plugin/src/production/story-acts.mjs'
 /**
  * Stage 1 PRE_CHECK for StoryBible.
  * Returns { ok, failures[] }. Callers reject before invoking gate0-reviewer.
@@ -34,6 +35,7 @@ function narrativeText(bible) {
   const narrative = bible?.five_act_narrative
   if (typeof narrative === "string") return narrative
   if (narrative && typeof narrative.body === "string") return narrative.body
+  if (narrative && ACT_KEYS.some(k=>Object.hasOwn(narrative,k)))return ACT_KEYS.map(k=>narrative[k]||'').join('\n')
   if (narrative && Array.isArray(narrative.acts)) {
     return narrative.acts.map((act) => act?.body ?? act?.text ?? "").join("\n")
   }
@@ -75,6 +77,9 @@ export function precheckStoryBible(bible, options = {}) {
   }
 
   const text = narrativeText(bible)
+  const acts=bible?.five_act_narrative
+  if(acts && ACT_KEYS.some(k=>Object.hasOwn(acts,k)) && ACT_KEYS.some(k=>!String(acts[k]||'').trim()))
+    failures.push({rule:'NARRATIVE_INCOMPLETE',detail:'五幕缺少正文'})
   if (!text.trim()) failures.push({rule:"NARRATIVE_UNREADABLE",detail:"缺少五幕正文，无法核验叙事与时长"})
   const dialogue = [...text.matchAll(/「([^」]*)」/g)].map((item) => item[1]).join("").replace(/\s/g, "").length
   const monologue = [...text.matchAll(/『([^』]*)』/g)].map((item) => item[1]).join("").replace(/\s/g, "").length
@@ -113,5 +118,6 @@ export function precheckStoryBible(bible, options = {}) {
     failures.push({ rule: "ERA_LEXICON", detail: `命中 ${hit.join("、")}` })
   }
 
-  return { ok: failures.length === 0, failures, counts, inventoryProps:inventory.length }
+  const missingProjectFields=['version','visual_events','asset_bible','character_bios'].filter(k=>bible?.[k]==null)
+  return { ok: failures.length === 0, failures, counts, inventoryProps:inventory.length, estimatedSeconds:seconds, missingProjectFields }
 }

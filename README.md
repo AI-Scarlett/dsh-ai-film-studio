@@ -72,11 +72,24 @@
 | UI_02 | 独立插入 | S03 | 0.00–1.50s | 00:08–00:09.50 | 全屏 | 标题 |
 \`\`\`
 
-**当前构建 0.18.10** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.10) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.10/dsh-ai-film-studio-0.18.10.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.10/dsh-ai-film-studio-0.18.10.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.10/release/0.18.10/manifest.json) · MIT License
+### 交付文件复核
+
+对准备交给制作人员的最终文件执行以下命令。
+
+```sh
+node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs --strict film.md
+```
+
+- 退出码 0 表示本地预检通过。退出码 1 表示结构或内容有阻断问题。退出码 2 表示仍需核对语速、后配、贴屏、时钟或其他提示。
+- 默认模式保留原有退出码。自动流程请判断 `ready` 和 `status`，不要只看 `ok`。有警告时 `ok` 可以为真，`ready` 仍为假。程序通过只代表已执行的本地检查。
+- 外部单元用 `### U1 [6s]` 或 `### 单元 U1（6 秒）`，正文放在 text 代码块。每个动作段标 `[0-3s]` 或 `[00:00-00:03]`。叠字表分别注明任务编号、所属单元、镜内秒数、成片入出点、区域和文案。跨镜贴屏需分段定位。
+- 剧本用 `角色：[对白] 原词` 或 `角色：[OS/画外音] 原词`，锁定标记放句末。后期录音单独注明声源、逐字原词、入出点。纯文字预检无法验证实际口型和屏幕可读性。
+
+**当前构建 0.18.11** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.11) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.11/dsh-ai-film-studio-0.18.11.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.11/dsh-ai-film-studio-0.18.11.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.11/release/0.18.11/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.10 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.10 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.11 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.11 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

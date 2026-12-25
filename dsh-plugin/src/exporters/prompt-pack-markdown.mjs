@@ -1,3 +1,4 @@
+import {precheckDelivery} from '../production/delivery-precheck.mjs'
 import {opticsErrors,shotOptics} from '../production/optics.mjs'
 import { assetSheet } from '../storyboard/asset-sheet.mjs'
 import {maskSchedule,maskTable} from '../production/mask-schedule.mjs'
@@ -609,7 +610,17 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
     lines.push('<details>', '<summary>制作附录：图片、声音与剪辑（不复制到视频正文）</summary>', '', appendix, '</details>', '')
   }
   const {passed, total} = structured.compile_summary || {}
-  const success = total > 0 && passed === total && structured.format_check?.ok && !structured.draft
+  let success = total > 0 && passed === total && structured.format_check?.ok && !structured.draft
+  if(success){
+    // Check what was actually rendered, including translation and receipts.
+    const result=precheckDelivery(lines.join('\n'))
+    const expected=structured.video_prompt_groups.reduce((n,g)=>n+g.segments.length,0)
+    if(!result.ready || result.count!==expected){
+      success=false
+      lines.push('> 交付回读待复核。'+(result.count!==expected?'镜头数量与结构化记录不一致。':'')+
+        [...result.failures,...result.warnings].slice(0,3).join('。'),'')
+    }
+  }
   lines.push('本地校验不代表厂商已接受请求、媒体已生成或项目已获审批。', '',
     total ? `**编译状态**：${passed}/${total} 个片段通过本地检查；提示词包 status=${success ? 'success' : 'draft'}。` : '**编译状态**：未编译。')
 
