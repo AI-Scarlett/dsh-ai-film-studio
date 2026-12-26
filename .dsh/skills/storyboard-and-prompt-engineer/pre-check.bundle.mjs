@@ -3,9 +3,11 @@
 // dsh-plugin/src/production/precheck-cli.mjs
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-function runPrecheck(url, check, flags = []) {
+function isPrecheckEntry(url) {
   const entry = process.argv[1];
-  if (!entry || !existsSync(entry) || pathToFileURL(realpathSync(entry)).href !== url) return;
+  return !!entry && existsSync(entry) && pathToFileURL(realpathSync(entry)).href === url;
+}
+function executePrecheck(check, flags = []) {
   const args = process.argv.slice(2);
   const files = args.filter((a) => a === "-" || !a.startsWith("-"));
   const invalid = args.find((a) => a !== "-" && a.startsWith("-") && a !== "--strict" && !flags.includes(a));
@@ -39,27 +41,32 @@ function namedActs(input) {
   if (!validActArray(input?.acts) || ACT_KEYS.some((k) => Object.hasOwn(input, k))) return input;
   return Object.fromEntries(ACT_KEYS.map((k, i) => [k, input.acts[i]?.body ?? input.acts[i]?.text ?? ""]));
 }
-var panoramaNouns = /全景(?:式咖啡[厅馆]|声(?:影院|影厅|电影院)|式?(?:(?:落地|天)?(?:玻璃)?窗|玻璃|阳台|露台|地图|图像))/gu;
+var panoramaNouns = /全景(?:声(?:家庭影院|影院|影厅|电影院)|式?(?:咖啡[厅馆]|餐厅|观景台|(?:落地|天)?(?:玻璃)?窗|玻璃|阳台|露台|地图|图像))/gu;
 var cameraWords = /第\s*\d+\s*场|内景|外景|内\/外|特写|全景|中景|近景|远景(?!规划|目标|展望)|俯拍|仰拍|运镜|[推拉]镜头|摇镜|跟拍/u;
+var cameraMove = /镜头[ \t]*(?:(?:缓缓|缓慢|慢慢|徐徐|逐渐|快速|迅速|突然|轻轻|平稳|慢速|匀速)地?[ \t]*)?(?:[向往朝][左右上下前后][ \t]*)?(?:推[至到向近进远]|拉[至到向近远开回]|摇[至到向过]|移[至到向近开]|平移|横移|跟随|跟进|上摇|下摇|左摇|右摇)/u;
 var speech = /「[^「」\n]*」|“[^“”\n]*”|『[^『』\n]*』|‘[^‘’\n]*’|"[^"\n]*"/gu;
 function hasShotVocabulary(text) {
-  return cameraWords.test(String(text ?? "").replace(speech, " ").replace(panoramaNouns, " "));
+  const prose = String(text ?? "").replace(speech, "。").replace(panoramaNouns, "。");
+  return cameraWords.test(prose) || cameraMove.test(prose);
 }
 var shotVocabulary = Object.freeze({ test: hasShotVocabulary });
-function shortYearHint(value2) {
-  const era = String(value2 ?? "").normalize("NFKC");
-  if (!/古代/u.test(era)) return "";
-  const year = era.match(/(?:^|[^\d.])([1-9]\d?)\s*年(?!代)/u)?.[1];
-  return year ? "若“" + year + "年”指具体年份，请按原文写成“公元" + year + "年”或“公元前" + year + "年”，也可用西元或西元前。" : "";
-}
 var calendarYear = /(?:^|[^\d.])(?=\d*[1-9])\d{4}\s*年(?!代)/u;
 var historicalYear = /(?:公元\s*前?\s*|西元\s*前?\s*|纪元前\s*)[1-9]\d{0,3}\s*年(?!代)/u;
+var regnalYear = /(?:建元|元狩|元鼎|元封|太初|建武|永平|建安|黄初|章武|建兴|太康|永和|开皇|大业|武德|贞观|永徽|开元|天宝|大历|元和|会昌|建隆|太平兴国|庆历|熙宁|元丰|元祐|靖康|建炎|绍兴|淳熙|至元|至正|洪武|建文|永乐|洪熙|宣德|正统|景泰|天顺|成化|弘治|正德|嘉靖|隆庆|万历|泰昌|天启|崇祯|顺治|康熙|雍正|乾隆|嘉庆|道光|咸丰|同治|光绪|宣统)\s*(?:元|[1-9]\d?|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])\s*年(?!代)/u;
+function preciseYear(era) {
+  return calendarYear.test(era) || historicalYear.test(era) || /古代/u.test(era) && (regnalYear.test(era) || /(?:^|[^\d.])[1-9]\d{2}\s*年(?!代)/u.test(era));
+}
+function shortYearHint(value2) {
+  const era = String(value2 ?? "").normalize("NFKC");
+  if (!/古代/u.test(era) || preciseYear(era)) return "";
+  const year = era.match(/(?:^|[^\d.])([1-9]\d?)\s*年(?!代)/u)?.[1];
+  return year ? "若“" + year + "年”指具体年份，请按原文写成“公元" + year + "年”或“公元前" + year + "年”，也可用西元或西元前。若为年号纪年，请保留年号。" : "";
+}
 function vagueEra(value2) {
   const era = String(value2 ?? "").normalize("NFKC").trim();
   if (!era || /某年|^近世$/u.test(era)) return true;
   if (!/现代|古代|当代/u.test(era)) return false;
-  const ancient = /古代/u.test(era) && /(?:^|[^\d.])[1-9]\d{2}\s*年(?!代)/u.test(era);
-  return !(calendarYear.test(era) || historicalYear.test(era) || ancient);
+  return !preciseYear(era);
 }
 function storyParts(text) {
   const turns = [], monologueTurns = [];
@@ -2836,10 +2843,15 @@ function precheckDelivery(input, { full = false, all = false } = {}) {
 }
 
 // .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs
-runPrecheck(import.meta.url, (raw, args) => precheckDelivery(
-  raw.trimStart().startsWith("{") ? JSON.parse(raw) : raw,
-  { full: args.includes("--full"), all: args.includes("--all") }
-), ["--full", "--all"]);
+function runDeliveryCli() {
+  executePrecheck((raw, args) => precheckDelivery(
+    raw.trimStart().startsWith("{") ? JSON.parse(raw) : raw,
+    { full: args.includes("--full"), all: args.includes("--all") }
+  ), ["--full", "--all"]);
+}
+if (isPrecheckEntry(import.meta.url)) runDeliveryCli();
 export {
-  precheckDelivery
+  isPrecheckEntry,
+  precheckDelivery,
+  runDeliveryCli
 };

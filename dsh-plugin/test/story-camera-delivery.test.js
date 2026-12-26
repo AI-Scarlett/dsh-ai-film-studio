@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {precheckStoryBible} from '../../.dsh/skills/story-developer/pre-check.mjs'
+import {shortYearHint} from '../src/production/story-acts.mjs'
 import {validateStoryBible} from '../src/story-development.mjs'
 import {precheckDelivery} from '../src/production/delivery-precheck.mjs'
 
@@ -27,7 +28,8 @@ test('precise historical dates, including early dates, are not vague eras',()=>{
     assert.ok(storyResults('雪落。',era).includes('VAGUE_ERA'),era)
 })
 test('panoramic venues are ordinary nouns and do not mask an adjacent camera instruction',()=>{
-  for(const place of ['全景式咖啡厅','全景式咖啡馆','全景声影院','杜比全景声影厅']){
+  for(const place of ['全景式咖啡厅','全景式咖啡馆','全景声影院','杜比全景声影厅',
+    '杜比全景声家庭影院','全景餐厅','全景式餐厅','全景观景台','全景式观景台']){
     const body='她走进'+place+'，轻声说：“别拉镜头。”'
     assert.ok(!storyResults(body).includes('SHOT_VOCAB'),place)
     for(const line of ['全景：'+body,body+'拉镜头。',body+'切至近景。'])
@@ -35,6 +37,30 @@ test('panoramic venues are ordinary nouns and do not mask an adjacent camera ins
   }
   for(const line of ['全景式运镜。','全景式拍摄咖啡厅。','全景，声响传来。','切到全景，咖啡厅亮灯。'])
     assert.ok(storyResults(line).includes('SHOT_VOCAB'),line)
+})
+test('camera-first moves require the camera subject and stay outside quoted speech',()=>{
+  for(const move of ['镜头推至门边','镜头拉远','镜头摇向窗台','镜头移到屋外','镜头缓缓推近',
+    '镜头 缓慢地 拉远','镜头向左平移','镜头慢慢摇向她','镜头快速推进']){
+    const place='全景式观景台上，'
+    assert.ok(storyResults(place+move+'。').includes('SHOT_VOCAB'),move)
+    assert.ok(!storyResults(place+'她说：“'+move+'。”').includes('SHOT_VOCAB'),move)
+  }
+  for(const text of ['他们把椅子移到窗前，缓缓推近桌子。','他擦净镜头，拉远了椅子。','镜头盖移到包里。',
+    '镜头上沾了水。','她举起镜头。孩子摇向左边。','擦擦镜头\n移到窗旁。','全景餐厅里，她将窗帘拉开。'])
+    assert.ok(!storyResults(text).includes('SHOT_VOCAB'),text)
+})
+test('named era years are explicit and agree with the standalone correction helper',()=>{
+  for(const era of ['古代（建安13年）','古代（贞观12年）','古代（东汉建安十三年）','古代（唐贞观 １２ 年）',
+    '古代（康熙元年）','古代（乾隆二十一年）','古代（公元96年）','古代（公元前13年）',
+    '古代（公元 前 ９ 年）','古代（西元前12年）','古代（纪元前 2 年）']){
+    assert.ok(!storyResults('雪落。',era).includes('VAGUE_ERA'),era)
+    assert.equal(shortYearHint(era),'',era)
+  }
+  for(const era of ['古代（建安）','古代（贞观0年）','古代（建安13年代）','古代（建安第几年）',
+    '古代（唐朝12年）','古代（在长安生活13年）','古代（某年，公元前9年）','古代（96年）'])
+    assert.ok(storyResults('雪落。',era).includes('VAGUE_ERA'),era)
+  assert.equal(shortYearHint('古代（某年，公元前9年）'),'')
+  assert.match(shortYearHint('古代（96年）'),/公元96年/u)
 })
 test('short ancient years need an era prefix and both validators explain the correction',()=>{
   for(const year of ['9','96','９６']){

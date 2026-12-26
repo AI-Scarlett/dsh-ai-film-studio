@@ -2,9 +2,17 @@
 import {existsSync, readFileSync, realpathSync} from 'node:fs'
 import {pathToFileURL} from 'node:url'
 
-export function runPrecheck(url,check,flags=[]){
+export function isPrecheckEntry(url){
   const entry=process.argv[1]
-  if(!entry || !existsSync(entry) || pathToFileURL(realpathSync(entry)).href!==url)return
+  return !!entry && existsSync(entry) && pathToFileURL(realpathSync(entry)).href===url
+}
+
+export function runPrecheck(url,check,flags=[]){
+  if(isPrecheckEntry(url))executePrecheck(check,flags)
+}
+
+// Wrappers can explicitly request CLI execution after importing a bundle.
+export function executePrecheck(check,flags=[]){
   const args=process.argv.slice(2)
   const files=args.filter(a=>a==='-'||!a.startsWith('-'))
   const invalid=args.find(a=>a!=='-' && a.startsWith('-') && a!=='--strict' && !flags.includes(a))

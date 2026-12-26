@@ -156,3 +156,40 @@ test('standalone precheck runs from one file with stdin, strict exit statuses an
     assert.deepEqual(JSON.parse(r.stdout),check(input,{full:true}))
   }
 })
+
+test('delivery wrappers explicitly forward CLI options exactly once, imports stay silent',async t=>{
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const {fileURLToPath}=await import('node:url')
+  const {spawnSync}=await import('node:child_process')
+  const dir=new URL('../../.dsh/skills/storyboard-and-prompt-engineer/',import.meta.url)
+  const temp=mkdtempSync(join(tmpdir(),'film wrapper-'))
+  t.after(()=>rmSync(temp,{recursive:true,force:true}))
+  const file=join(temp,'交付 包.md')
+  writeFileSync(file,pack)
+  const entries=['pre-check.mjs','pre-check.bundle.mjs','pre-check.js','pre-check.bundle.js'].map(name=>new URL(name,dir))
+  const wrapper=join(temp,'reader.cjs')
+  writeFileSync(wrapper,"import("+JSON.stringify(entries[1].href)+").then(m=>m.runDeliveryCli())")
+  const exec=(args,input='')=>spawnSync(process.execPath,args,{input,encoding:'utf8',cwd:temp,timeout:15000})
+  const imports=exec(['--input-type=module','-e',entries.map(u=>'import '+JSON.stringify(u.href)).join('\n')],pack)
+  assert.deepEqual([imports.status,imports.stdout,imports.stderr],[0,'',''])
+  const all=check(pack,{all:true})
+  assert.equal(all.status,'blocked')
+  const review=pack.replace('低反差','')
+  for(const path of [...entries.map(u=>fileURLToPath(u)),wrapper]){
+    for(const [args,input,status,expected] of [
+      [['--all','--strict',file],'',1,all],
+      [['--full','--strict','-'],review,2,check(review,{full:true})],
+      [['--full','--strict','-'],pack,0,check(pack,{full:true})],
+      [['--all','--strict','-'],'',1,null]
+    ]){
+      const r=exec([path,...args],input)
+      assert.equal(r.stderr,'',path)
+      assert.equal(r.status,status,path)
+      const report=JSON.parse(r.stdout)
+      if(expected)assert.deepEqual(report,expected,path)
+      else assert.equal(report.failures[0].rule,'PRECHECK_INPUT',path)
+    }
+  }
+})
