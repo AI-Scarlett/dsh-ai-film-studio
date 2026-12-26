@@ -7,12 +7,15 @@ export function namedActs(input) {
 }
 
 // Shared by the standalone story gate and the project validator.
-const cameraWords=/第\s*\d+\s*场|内景|外景|内\/外|特写|全景(?!式?(?:(?:落地|天)?(?:玻璃)?窗|玻璃|阳台|露台|地图|图像))|中景|近景|远景(?!规划|目标|展望)|俯拍|仰拍|运镜|[推拉]镜头|摇镜|跟拍/u
+// Exempt complete nouns only. A direction elsewhere in the same line
+// must still be checked, even when it contains the same word “全景”.
+const panoramaNouns=/全景(?:式咖啡[厅馆]|声(?:影院|影厅|电影院)|式?(?:(?:落地|天)?(?:玻璃)?窗|玻璃|阳台|露台|地图|图像))/gu
+const cameraWords=/第\s*\d+\s*场|内景|外景|内\/外|特写|全景|中景|近景|远景(?!规划|目标|展望)|俯拍|仰拍|运镜|[推拉]镜头|摇镜|跟拍/u
 // Only matched pairs on one line can delimit speech. Use a space to avoid
 // forming a new camera term by concatenating the surrounding prose.
 const speech=/「[^「」\n]*」|“[^“”\n]*”|『[^『』\n]*』|‘[^‘’\n]*’|"[^"\n]*"/gu
 export function hasShotVocabulary(text){
-  return cameraWords.test(String(text??'').replace(speech,' '))
+  return cameraWords.test(String(text??'').replace(speech,' ').replace(panoramaNouns,' '))
 }
 
 // Keep the previous .test(text) entry point for existing skill clients.
@@ -20,6 +23,13 @@ export const shotVocabulary=Object.freeze({test:hasShotVocabulary})
 
 // A year in historical prose can predate 1000. Require a calendar marker for
 // the shortest dates so durations such as “现代生活3年” do not pass as dates.
+export const shortYearRule='古代的一位或两位数年份须注明公元或公元前，也可用西元或西元前。'
+export function shortYearHint(value){
+  const era=String(value??'').normalize('NFKC')
+  if(!/古代/u.test(era))return ''
+  const year=era.match(/(?:^|[^\d.])([1-9]\d?)\s*年(?!代)/u)?.[1]
+  return year?'若“'+year+'年”指具体年份，请按原文写成“公元'+year+'年”或“公元前'+year+'年”，也可用西元或西元前。':''
+}
 const calendarYear=/(?:^|[^\d.])(?=\d*[1-9])\d{4}\s*年(?!代)/u
 const historicalYear=/(?:公元\s*前?\s*|西元\s*前?\s*|纪元前\s*)[1-9]\d{0,3}\s*年(?!代)/u
 export function vagueEra(value){

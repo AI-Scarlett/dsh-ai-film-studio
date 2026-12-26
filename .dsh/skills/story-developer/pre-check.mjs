@@ -1,4 +1,4 @@
-import {ACT_KEYS,hasShotVocabulary,vagueEra,storyParts} from '../../../dsh-plugin/src/production/story-acts.mjs'
+import {ACT_KEYS,hasShotVocabulary,vagueEra,shortYearHint,storyParts} from '../../../dsh-plugin/src/production/story-acts.mjs'
 /**
  * Stage 1 PRE_CHECK for StoryBible.
  * Returns { ok, failures[] }. Callers reject before invoking gate0-reviewer.
@@ -100,7 +100,7 @@ export function precheckStoryBible(bible, options = {}) {
 
   const era = String(bible?.era_env_lock?.exact_era ?? "").trim()
   if (vagueEra(era)) {
-    failures.push({ rule: "VAGUE_ERA", detail: `exact_era=${era || "空"}` })
+    failures.push({ rule: "VAGUE_ERA", detail: [`exact_era=${era || "空"}`, shortYearHint(era)].filter(Boolean).join("。") })
   }
 
   const tech = bible?.era_env_lock?.era_tech_rules ?? {}

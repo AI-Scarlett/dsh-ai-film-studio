@@ -26,6 +26,34 @@ test('precise historical dates, including early dates, are not vague eras',()=>{
   for(const era of ['古代唐朝','现代生活3年','当代 2020年代','古代某年','现代12026年','古代（公元0年）','现代 755年'])
     assert.ok(storyResults('雪落。',era).includes('VAGUE_ERA'),era)
 })
+test('panoramic venues are ordinary nouns and do not mask an adjacent camera instruction',()=>{
+  for(const place of ['全景式咖啡厅','全景式咖啡馆','全景声影院','杜比全景声影厅']){
+    const body='她走进'+place+'，轻声说：“别拉镜头。”'
+    assert.ok(!storyResults(body).includes('SHOT_VOCAB'),place)
+    for(const line of ['全景：'+body,body+'拉镜头。',body+'切至近景。'])
+      assert.ok(storyResults(line).includes('SHOT_VOCAB'),line)
+  }
+  for(const line of ['全景式运镜。','全景式拍摄咖啡厅。','全景，声响传来。','切到全景，咖啡厅亮灯。'])
+    assert.ok(storyResults(line).includes('SHOT_VOCAB'),line)
+})
+test('short ancient years need an era prefix and both validators explain the correction',()=>{
+  for(const year of ['9','96','９６']){
+    const exact_era='古代（'+year+'年）'
+    const input={era_env_lock:{exact_era}}
+    const pre=precheckStoryBible(input).failures.find(f=>f.rule==='VAGUE_ERA')
+    const app=validateStoryBible(input).errors.find(e=>e.code==='VAGUE_ERA')
+    for(const msg of [pre?.detail,app?.message]){
+      assert.ok(msg.includes('公元'+year.normalize('NFKC')+'年'))
+      assert.ok(msg.includes('公元前'+year.normalize('NFKC')+'年'))
+      assert.match(msg,/西元/u)
+    }
+    for(const prefix of ['公元','公元前','西元','西元前'])
+      assert.ok(!storyResults('冬雪初落。','古代（'+prefix+year+'年）').includes('VAGUE_ERA'),prefix+year)
+  }
+  for(const era of ['古代（96年）','古代（公元0年）','古代（96年代）','现代生活3年'])
+    assert.ok(storyResults('冬雪初落。',era).includes('VAGUE_ERA'),era)
+  assert.doesNotMatch(precheckStoryBible({era_env_lock:{exact_era:'现代'}}).failures.find(f=>f.rule==='VAGUE_ERA').detail,/公元/u)
+})
 const fields={shot_size:'中景',focal_length:'50mm',aperture:'f/2.8',camera_height:'1.6m',camera_angle:'平视',
   composition:'人物居中',framing_must_include:['杯子'],focus_target:'指尖',depth_of_field:'浅景深',
   lighting:{key_light:'左侧窗光'},color_temperature:'5000K',camera_motion:{primary:'固定'}}
