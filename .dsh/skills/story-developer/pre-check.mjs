@@ -1,4 +1,4 @@
-import {ACT_KEYS,shotVocabulary,vagueEra,storyParts} from '../../../dsh-plugin/src/production/story-acts.mjs'
+import {ACT_KEYS,hasShotVocabulary,vagueEra,storyParts} from '../../../dsh-plugin/src/production/story-acts.mjs'
 /**
  * Stage 1 PRE_CHECK for StoryBible.
  * Returns { ok, failures[] }. Callers reject before invoking gate0-reviewer.
@@ -94,7 +94,7 @@ export function precheckStoryBible(bible, options = {}) {
     }
   }
 
-  if (shotVocabulary.test(text)) {
+  if (hasShotVocabulary(text)) {
     failures.push({ rule: "SHOT_VOCAB", detail: "正文出现场次号、内外景或景别运镜词" })
   }
 

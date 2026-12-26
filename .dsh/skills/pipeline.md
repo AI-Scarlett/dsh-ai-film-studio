@@ -16,6 +16,9 @@
 
 完整制片文件使用 storyboard-and-prompt-engineer/pre-check.bundle.mjs --full --strict，片段复核可省略 --full。核对 specChecks 中的镜头、资产与光影记录，逐项解释未登记或未用的资产。
 
+- specChecks.units 统计主单元，shotRows 统计独立分镜记录，unitSpecs 统计仅在单元层面核对的摄影记录。readback.phases 只计投喂正文的动作段。一个单元内可以有多段动作，缺少独立镜号行时 shotRows 为 0。旧版 specChecks.shots 已拆分。
+- 完整交付按镜号核查 12 项基础摄影与 3 项光影参数。只有单元摄影表时按单元核查。单元资料无法证明每次切镜都已独立填写。缺项按编号列为待复核。
+
 - 分镜与投喂包交付前对最终 Markdown 或 JSON 运行 storyboard-and-prompt-engineer/pre-check.mjs --strict。只有 ready=true 且与实际镜头、叠字、资产和声音清单一致才标记程序通过。status=review_required 须逐项试读或复核，不得按 ok 单独放行。逐段核对绑定头、内联别名、帧输入与遮罩时间，失败时退回重编译。
 
 - 圣经资产数量、五幕估算时长、场次/景别词、模糊年代、黑名单：`story-developer/pre-check.mjs` 的 `precheckStoryBible`。默认使用 project_setup 的单集时长和集数，显式调用参数优先。时长估算只针对五幕正文，须另做对白试读。

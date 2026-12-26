@@ -53,7 +53,7 @@ metadata:
 - A 级人物、核心场景或核心道具超出 `budget_lock`。
 - 五幕正文估算时长与目标总时长的偏差超过 ±15% 才触发时长拦截。动作、对白「」、独白『』分别按每秒 12、4.2、3.6 字估算。默认目标为 duration_per_episode_sec × episode_count，显式参数优先。未指定目标时不自行添加字数门槛。word_count 仅作统计。
 - 正文命中 `第\d+场|内景|外景|特写|全景|运镜|推镜头`。
-- `exact_era` 含「某年」，或用「现代」「古代」「当代」且没有四位数年份，或正文命中 `anachronism_blacklist` / `forbidden_modern_slang`。
+- `exact_era` 含「某年」，或用「现代」「古代」「当代」且没有明确年份（认可古代的三位数年份及带公元或公元前的短年份），或正文命中 `anachronism_blacklist` / `forbidden_modern_slang`。
 
 ## 9 条一票否决红线
 

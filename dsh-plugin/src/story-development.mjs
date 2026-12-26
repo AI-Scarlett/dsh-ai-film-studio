@@ -11,7 +11,7 @@ import { resolveWorldLock, worldIssues } from './world-lock.mjs'
 import { formatWorldDefaultsBrief } from './character-profile.mjs'
 import {evidenceWindow} from './story-batches.mjs'
 
-import {ACT_KEYS, namedActs, shotVocabulary, vagueEra, storyParts} from './production/story-acts.mjs'
+import {ACT_KEYS, namedActs, hasShotVocabulary, vagueEra, storyParts} from './production/story-acts.mjs'
 import {speechLength} from './production/dialogue-lines.mjs'
 const GATE0_RULES = ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"]
 const MAX_GATE0_ROUNDS = 2
@@ -254,7 +254,7 @@ export function validateStoryBible(bible, input = {}, {legacy=false,registry={},
     for(const message of problems)
       errors.push({code:'CHARACTER_BIOS',field:'character_bios',message})
   }
-  if (shotVocabulary.test(body)) errors.push({ code: "BOUNDARY", field: "five_act_narrative", message: "故事圣经不能含场次/镜头标记" })
+  if (hasShotVocabulary(body)) errors.push({ code: "BOUNDARY", field: "five_act_narrative", message: "故事圣经不能含场次/镜头标记" })
   const exactEra = String(bible?.era_env_lock?.exact_era || "")
   if (!exactEra || (vagueEra(exactEra) && !/架空|虚构|平行世界/u.test(exactEra))) errors.push({ code: "VAGUE_ERA", field: "era_env_lock.exact_era", message: "请确认具体年代与季节；架空作品保留自定义纪年" })
   const expected=resolveWorldLock(input).exact_era

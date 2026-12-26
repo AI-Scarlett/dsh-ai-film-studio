@@ -6,11 +6,11 @@ import { pathToFileURL } from "node:url";
 
 // dsh-plugin/src/production/import-schedule.mjs
 var near = (a, b) => Math.abs(a - b) < 5e-4;
-function clockSeconds(value) {
-  const m = value.match(/^(\d+):([0-5]\d(?:\.\d{1,3})?)$/u);
+function clockSeconds(value2) {
+  const m = value2.match(/^(\d+):([0-5]\d(?:\.\d{1,3})?)$/u);
   return m ? Number(m[1]) * 60 + Number(m[2]) : NaN;
 }
-var pair = (value, local) => String(value || "").split(/\s*[-–—~至]\s*/u).map((v) => local ? v.replace(/(?:秒|s)$/iu, "") : v).map((v) => local && /^\d+(?:\.\d{1,3})?$/u.test(v) ? Number(v) : clockSeconds(v));
+var pair = (value2, local) => String(value2 || "").split(/\s*[-–—~至]\s*/u).map((v) => local ? v.replace(/(?:秒|s)$/iu, "") : v).map((v) => local && /^\d+(?:\.\d{1,3})?$/u.test(v) ? Number(v) : clockSeconds(v));
 var cells = (line) => line.replace(/[\x60*\\]/gu, "").trim().replace(/^\||\|$/gu, "").split("|").map((x) => x.trim());
 function columns(row) {
   const find = (re) => row.findIndex((v) => re.test(v));
@@ -247,8 +247,8 @@ function splitUnits(lines) {
   }
   return { units, pickups, visible, missingGroups };
 }
-function timeValue(value) {
-  const t = value.replace(/\s*(?:秒|s)$/iu, "");
+function timeValue(value2) {
+  const t = value2.replace(/\s*(?:秒|s)$/iu, "");
   return /^\d+(?:\.\d{1,3})?$/u.test(t) ? Number(t) : clockSeconds(t);
 }
 function phaseWindows(prompt) {
@@ -488,10 +488,10 @@ var SPEED_ZH = Object.freeze({
   fast: "节奏利落"
 });
 var DIALOGUE_MODES = Object.freeze(["on_screen", "voice_over", "none"]);
-var textOf = (value) => {
-  if (Array.isArray(value)) return value.map(textOf).join(" ");
-  if (value && typeof value === "object") return Object.values(value).map(textOf).join(" ");
-  return String(value ?? "").trim();
+var textOf = (value2) => {
+  if (Array.isArray(value2)) return value2.map(textOf).join(" ");
+  if (value2 && typeof value2 === "object") return Object.values(value2).map(textOf).join(" ");
+  return String(value2 ?? "").trim();
 };
 function computeDialogueMinDuration(shot = {}) {
   const rawLine = String(shot?.dialogue?.line ?? shot?.dialogue?.text ?? shot?.dialogue ?? "").trim();
@@ -1221,8 +1221,8 @@ function maskReadback(input, clips) {
     timeline.set(id, { start, duration: duration2 });
     cursor = ms(start + duration2);
   }
-  const pair2 = (value) => {
-    const match = value?.match(/^(\d+):([0-5]\d(?:\.\d{1,3})?)–(\d+):([0-5]\d(?:\.\d{1,3})?)$/u);
+  const pair2 = (value2) => {
+    const match = value2?.match(/^(\d+):([0-5]\d(?:\.\d{1,3})?)–(\d+):([0-5]\d(?:\.\d{1,3})?)$/u);
     return match ? [Number(match[1]) * 60 + Number(match[2]), Number(match[3]) * 60 + Number(match[4])] : [];
   };
   const markdown2 = typeof input === "string";
@@ -1246,6 +1246,8 @@ function maskReadback(input, clips) {
 
 // dsh-plugin/src/production/lighting.mjs
 var lightKeys = ["lighting_contrast", "light_quality", "shadow_detail", "lighting_change"];
+var lightSource = (o) => o.light_source || o.lighting?.key_light || (typeof o.lighting === "string" ? o.lighting : "");
+var temperature = (o) => o.color_temperature || o.white_balance || o.lighting?.color_temperature;
 
 // dsh-plugin/src/production/optics.mjs
 var movementBrief = "静机明确固定机位，以构图和入画范围说明全程保持的画面，省略运动字段。移动镜头只选一个主运动，camera_motion 必填 start_framing 起幅、speed 速度节奏、path 何时因何可见变化沿何方向移动、end_framing 停在哪里及落幅构图。运动窗口服从本镜取用时间，主体动不等于摄影机动。";
@@ -1896,6 +1898,96 @@ function parsePack(markdown2) {
   });
 }
 
+// dsh-plugin/src/production/delivery-camera.mjs
+var cameraLabels = {
+  shot_size: "景别",
+  focal_length: "焦距|焦段",
+  aperture: "光圈",
+  camera_height: "机高|机位高度|摄影机高度",
+  camera_angle: "角度|拍摄角度|机位角度|angle",
+  composition: "构图",
+  framing_must_include: "必入画|入画必含|必须入画|入画范围|必含",
+  focus_target: "焦点|对焦(?:主体|目标)?|focus_point",
+  depth_of_field: "景深",
+  lighting: "主光(?:方向)?|光向|光源(?:方向)?|光源及方向|灯光|light_source|lighting\\.key_light",
+  color_temperature: "色温(?:冷暖)?|冷暖|white_balance",
+  camera_motion: "运镜|镜头运动|主运镜|camera_motion\\.primary"
+};
+var value = (v) => typeof v === "string" && v.trim() && !/^(?:具体对焦主体|景深和清晰范围|必须入画的接触点|色温或冷暖|拍摄角度|光源与方向|构图|相对高度|自动|待补(?:充)?|待确认|待定|待核|未填|未提供|未知|默认|同上|略|无|不详|[-—–/…]+|TBD|N\/?A|null|undefined)[。.]?$/iu.test(v.trim());
+var kelvin = /(?<![\d.])[1-9]\d{2,4}\s*(?:K(?:elvin)?|开尔文)(?![a-z])/iu;
+var tone = /暖|冷|中性|日光平衡|warm|cool|cold|neutral|daylight/iu;
+var hasTemperature = (v) => value(v) && (kelvin.test(v) || tone.test(v));
+function missingCameraFields(raw) {
+  const c = raw ?? {};
+  const normalized = {
+    ...c,
+    camera_angle: c.camera_angle ?? c.angle,
+    focus_target: c.focus_target ?? c.focus_point,
+    lighting: lightSource(c),
+    color_temperature: temperature(c),
+    camera_motion: typeof c.camera_motion === "string" ? c.camera_motion : c.camera_motion?.primary
+  };
+  return Object.keys(cameraLabels).filter((key) => {
+    const v = normalized[key];
+    if (key === "framing_must_include" && Array.isArray(v)) return !v.length || !v.every(value);
+    if (!value(v)) return true;
+    if (key === "focal_length") return !/(?<![-−.\d])(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)\s*(?:mm|毫米)/iu.test(v);
+    if (key === "aperture") return !/f\s*\/\s*(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)/iu.test(v);
+    if (key === "color_temperature") return !hasTemperature(v);
+    if (key === "lighting") {
+      const source = v.replace(new RegExp(kelvin, "giu"), "").replace(/[+，、\s/]/gu, "");
+      return !value(source) || /^(?:偏?[冷暖]|中性|warm|cool|cold|neutral)$/iu.test(source);
+    }
+    return false;
+  });
+}
+var byLabel = Object.entries(cameraLabels).map(([key, alias]) => [key, new RegExp("^(?:" + key + "|" + alias + ")$", "iu")]);
+var keyOf = (label2) => byLabel.find(([, re]) => re.test(label2.trim()))?.[0];
+function framingCell(out, text) {
+  const parts = text.split(/[；;]/u).map((s) => s.trim());
+  for (const [i, part] of parts.entries()) {
+    const frame = part.match(/^(?:必入画|入画必含|必须入画|必含)[：:\s]*(.*)$/u);
+    const focus = part.match(/^(?:对焦(?:于|主体|目标)?|焦点(?:在|落在)?|聚焦(?:于)?)[：:\s]*(.*)$/u);
+    if (frame) out.framing_must_include = frame[1];
+    if (focus) out.focus_target = focus[1];
+    if (/景深/u.test(part)) out.depth_of_field = part.replace(/^景深[：:\s]*/u, "");
+    if (!i && !frame && !focus && !/景深/u.test(part)) out.composition = part;
+  }
+}
+function projection(text) {
+  return text?.split(/[，,。；;：:]/u).find((part) => !/目光|视线|看向|望向|朝向|机位|镜头/u.test(part) && /[\p{L}\p{N}）)](?:居|位于|落在|在|占)?画面?[左中右]|画面?[左中右][（(][^）)]+[）)]/u.test(part));
+}
+function readCameraTable(headers, row) {
+  const out = {};
+  for (const [i, header] of headers.entries()) {
+    const cell = row[i] ?? "";
+    const keys = header.split(/[／/]/u).map(keyOf);
+    if (keys.length === 1) {
+      if (keys[0]) out[keys[0]] = cell;
+      continue;
+    }
+    const parts = cell.split(/(?<![fF])[／/]/u).map((p) => p.trim());
+    if (keys.includes("composition") && (parts.length === 1 || /[；;]/u.test(cell))) {
+      framingCell(out, cell);
+      if (!out.composition) {
+        const column = headers.findIndex((h) => /屏幕投影|画面位置|画面落位/u.test(h));
+        out.composition = projection(row[column]);
+      }
+    } else if (keys[0] === "lighting" && keys[1] === "color_temperature") {
+      out.lighting = parts[0];
+      const joined = parts.length < keys.length && (parts.length === 1 || /反差|对比/u.test(parts[1]));
+      out.color_temperature = joined ? parts[0] : parts[1];
+    } else {
+      for (const [j, k] of keys.entries()) if (k) out[k] = parts[j];
+    }
+  }
+  return combinedTemperature(out);
+}
+function combinedTemperature(fields3) {
+  if (fields3.color_temperature == null && hasTemperature(fields3.lighting)) fields3.color_temperature = fields3.lighting;
+  return fields3;
+}
+
 // dsh-plugin/src/production/delivery-spec.mjs
 var light = {
   lighting_contrast: "(?:光影)?反差",
@@ -1932,8 +2024,16 @@ function readFields(text, schema) {
   }
   return fields3;
 }
-function inspectShot(reg, id, camera, states) {
-  reg.shots++;
+function readCamera(text) {
+  return combinedTemperature(readFields(text, { ...cameraLabels, ...light }));
+}
+function hasCameraData(camera) {
+  return [...Object.keys(cameraLabels), ...Object.keys(light)].some((k) => camera?.[k] != null && camera[k] !== "");
+}
+function inspectShot(reg, id, camera, states, scope = "shotRows") {
+  if (scope) reg[scope]++;
+  const fields3 = missingCameraFields(camera);
+  if (fields3.length) reg.warn(id + " 基础摄影 缺少或无效 " + fields3.join("、"));
   const check = (label2, schema, data) => {
     const missing = Object.keys(schema).filter((k) => !present(data?.[k]));
     if (missing.length) reg.warn(id + " " + label2 + " 缺少 " + missing.join("、"));
@@ -1985,7 +2085,7 @@ function readTable(reg, headers, row) {
   const shot = get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^S\d+\b/iu)?.[0];
   if (!shot) return;
   const pairs = headers.map((h, i) => h + "：" + (row[i] || "")).join("\n");
-  const camera = readFields(pairs, light);
+  const camera = { ...readFields(pairs, light), ...readCameraTable(headers, row) };
   const column = find(/反差.*光质.*阴影/u);
   if (column >= 0) {
     const parts = (row[column] || "").split(/\s*\/\s*/u);
@@ -1994,8 +2094,10 @@ function readTable(reg, headers, row) {
   }
   const inheritance = get(/状态继承/u);
   inspectShot(reg, shot, camera, statesOf(inheritance ?? pairs));
+  return shot;
 }
 function markdown(reg, parsed) {
+  const checkedRows = /* @__PURE__ */ new Set();
   let headers = null, current = "", imageSection = false;
   for (const raw of parsed.visible) {
     const line = clean4(raw);
@@ -2004,7 +2106,7 @@ function markdown(reg, parsed) {
     if (line.startsWith("|")) {
       const row = cells2(line);
       if (!headers) headers = row;
-      else if (!/^:?-+/u.test(row[0])) readTable(reg, headers, row);
+      else if (!/^:?-+/u.test(row[0]) && readTable(reg, headers, row)) checkedRows.add(line);
       continue;
     }
     if (/^#+\s/u.test(line)) {
@@ -2021,16 +2123,17 @@ function markdown(reg, parsed) {
     if (/coverage_qc\.passed\s*[:=]\s*false|missing_entities\s*[:=]\s*\[\s*[^\]\s]|覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line)) reg.negative = true;
     if (/coverage_qc\.passed\s*[:=]\s*true|覆盖率\s*[:：]?\s*100(?:\.0+)?%/iu.test(line)) reg.evidence = true;
   }
+  reg.units = parsed.units.length;
   for (const u of parsed.units) {
-    const board = clean4(u.board || "");
-    const markers = [...board.matchAll(/^\s*-\s*(S\d+)\s*[｜|]/gmu)];
+    const board = clean4(u.board || u.metadata || "");
+    const markers = [...board.matchAll(/^\s*-\s*(S\d+)\s*[｜|]/gimu)];
     for (const [i, m] of markers.entries()) {
       const text = board.slice(m.index, markers[i + 1]?.index);
-      inspectShot(reg, m[1], readFields(text, light), statesOf(text));
+      inspectShot(reg, m[1], readCamera(text), statesOf(text));
     }
-    if (!board) {
-      const meta = clean4(u.metadata);
-      inspectShot(reg, u.id, readFields(meta, light), statesOf(meta));
+    if (!markers.length && !board.split("\n").some((line) => checkedRows.has(line.trim()))) {
+      const camera = readCamera(board);
+      inspectShot(reg, u.id, camera, statesOf(board), hasCameraData(camera) ? "unitSpecs" : null);
     }
     references(reg, u.prompt);
   }
@@ -2039,12 +2142,15 @@ function structured(reg, input) {
   const doc = { ...input, ...input.prompt_pack, ...input.storyboard };
   const cameras = new Map(rows2(doc.shot_camera_specs).map((x) => [x?.shot_id, x]));
   const segments = rows2(doc.video_prompt_groups).flatMap((g) => rows2(g?.segments));
-  const shots = rows2(doc.shots).length ? doc.shots : segments;
+  reg.units = rows2(doc.units).length || rows2(doc.video_prompt_groups).length;
+  const shots = rows2(doc.shots).length ? doc.shots : segments.length ? segments : rows2(doc.units);
   for (const s of shots) {
-    const id = s?.shot_id || s?.id;
+    const id = s?.shot_id || s?.id || s?.unit_id;
     const camera = cameras.get(id) ?? s?.camera ?? s?.camera_spec ?? s;
     const states = s?.state_inheritance ?? s;
-    inspectShot(reg, id || "未编号镜头", camera, { start_state: states?.start_state, end_state: states?.end_state });
+    const isShot = shots === doc.shots || shots === segments && s?.shot_id && !/^U\d+$/iu.test(id);
+    const kind = isShot ? "shotRows" : hasCameraData(camera) ? "unitSpecs" : null;
+    inspectShot(reg, id || "未编号镜头", camera, { start_state: states?.start_state, end_state: states?.end_state }, kind);
     cameras.delete(id);
   }
   for (const [id, camera] of cameras) inspectShot(reg, id || "未编号镜头", camera, { "": null });
@@ -2073,16 +2179,16 @@ function checkProductionSpec(input, parsed, warnings, full = false) {
   const text = typeof input === "string";
   if (!input) return;
   if (text) {
-    if (!full && !/(?:^#{1,6} .*?(?:资产(?:清单|登记|表)|场景灯光登记|状态继承|全案交付|光影连续性|分镜表|摄影设计)|^\|.*(?:资产\s*(?:ID|编号)|镜号.*(?:光质|状态继承))|lighting_contrast|light_quality|shadow_detail|position_and_orientation|action_endpoint|camera_inertia|prop_state|start_state|end_state|四字段状态继承|摄影\s*12\+3)/imu.test(input)) return;
     parsed ??= splitUnits(input.split(/\r?\n/u));
+    if (!full && !/(?:^#{1,6} .*?(?:资产(?:清单|登记|表)|场景灯光登记|状态继承|全案交付|光影连续性|分镜表|摄影设计)|^\|.*(?:资产\s*(?:ID|编号)|镜号.*(?:景别|焦距|光质|状态继承))|shot_size|focal_length|framing_must_include|camera_motion|lighting_contrast|light_quality|shadow_detail|position_and_orientation|action_endpoint|camera_inertia|prop_state|start_state|end_state|四字段状态继承|摄影\s*12\+3)/imu.test(parsed.visible.join("\n"))) return;
   } else if (!full) {
     const fields3 = ["shots", "shot_camera_specs", "a_tier_assets", "asset_bible", "assets", "asset_table", "coverage_qc", "scene_lighting", "image_prompts"];
     if (![input, input.prompt_pack, input.storyboard].some((d) => d && fields3.some((k) => k in Object(d)))) return;
   }
-  const reg = { assets: /* @__PURE__ */ new Set(), used: /* @__PURE__ */ new Set(), lights: [], images: /* @__PURE__ */ new Map(), shots: 0, warn: (s) => warnings.push(s) };
+  const reg = { assets: /* @__PURE__ */ new Set(), used: /* @__PURE__ */ new Set(), lights: [], images: /* @__PURE__ */ new Map(), units: 0, shotRows: 0, unitSpecs: 0, warn: (s) => warnings.push(s) };
   if (text) markdown(reg, parsed);
   else structured(reg, input);
-  if (!reg.shots) reg.warn("未读到逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承");
+  if (!reg.shotRows && !reg.unitSpecs) reg.warn("未读到基础摄影 12 项、逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承");
   const assets = [...reg.assets], used = [...reg.used], lights = [...reg.lights], images = [...reg.images.keys()];
   const missing = (ids2, targets) => ids2.filter((id) => !targets.some((t) => compatible(id, t)));
   const absent = missing(used, assets), unused = missing(assets, used);
@@ -2097,7 +2203,7 @@ function checkProductionSpec(input, parsed, warnings, full = false) {
   const bilingual = images.filter((id) => reg.images.get(id).zh && reg.images.get(id).en);
   const missingPrompt = missing(required.filter((id) => !id.startsWith("BG_")), bilingual);
   if (missingPrompt.length || !images.length) reg.warn("缺少中英双语生图提示词 " + missingPrompt.join("、"));
-  return { shots: reg.shots, assets: assets.length, referenced: used.length, unregistered: absent, unused, lightingRows: lights.length, bilingual: bilingual.length };
+  return { units: reg.units, shotRows: reg.shotRows, unitSpecs: reg.unitSpecs, assets: assets.length, referenced: used.length, unregistered: absent, unused, lightingRows: lights.length, bilingual: bilingual.length };
 }
 
 // dsh-plugin/src/production/delivery-precheck.mjs

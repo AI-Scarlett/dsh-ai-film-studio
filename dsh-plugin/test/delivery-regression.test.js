@@ -69,6 +69,8 @@ test('script headings keep source line numbers, excluding other sections and cod
 })
 
 const meta=[
+  'shot_size: 中景｜focal_length: 50mm｜aperture: f/2.8｜camera_height: 1.5m｜camera_angle: 平视｜composition: 人在画左',
+  'framing_must_include: 手指｜focus_target: 杯子｜depth_of_field: 浅景深｜lighting: 左侧窗光｜color_temperature: 5000K｜camera_motion: 固定机位',
   'lighting_contrast: 低反差｜light_quality: 柔光｜shadow_detail: 墙面补光',
   'start_state：位置=窗边朝北；动作起点=抬手；道具=握杯；惯性=静止',
   'end_state：位置=窗边朝北；动作终点=放手；道具=杯在桌上；惯性=静止',
@@ -128,9 +130,9 @@ test('script with just an ordinal heading or an unfenced scene keeps only its ow
 test('combined camera table requires all values and scene variants do not stand in for each other',()=>{
   const doc=pack.replace(meta,'').replace('### 单元 U1',[
     '### 单元 U1（00:00–00:06）',
-    '| 镜号 | 秒数 | 主光 / 反差 / 光质 / 阴影 | 四字段状态继承 |',
-    '| --- | --- | --- | --- |',
-    '| S01 | 0–6s | 顶光 / 低反差 / 柔光 / 墙面补光 | 起：朝北；接：放杯；道具：杯在桌上；惯性：静止 |',
+    '| 镜号 | 秒数 | 景别 / 焦距 / 光圈 / 机高 / 角度 | 构图 / 必含 / 对焦 / 景深 | 运镜 | 主光 / 色温 / 反差 / 光质 / 阴影 | 四字段状态继承 |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+    '| S01 | 0–6s | 中景 / 50mm / f/2.8 / 1.5m / 平视 | 人在画左；必含手指；对焦杯子；浅景深 | 固定机位 | 顶光 / 5000K / 低反差 / 柔光 / 墙面补光 | 起：朝北；接：放杯；道具：杯在桌上；惯性：静止 |',
     '### 单元 U1'].join('\n'))
   assert.ok(check(doc).ready,JSON.stringify(check(doc)))
   assert.match(warnings(doc.replace('柔光 / 墙面补光','柔光 / ')),/shadow_detail/u)

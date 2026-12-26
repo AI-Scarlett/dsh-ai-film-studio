@@ -1,6 +1,7 @@
 // Production evidence is separate from the format of the executable prompt.
 // A partial prompt is valid input. Select full mode for a complete handoff,
 // or infer it from a storyboard, asset register or production fields.
+import {cameraLabels,missingCameraFields,readCameraTable,combinedTemperature} from './delivery-camera.mjs'
 import {splitUnits} from './import-units.mjs'
 
 const light={
@@ -39,8 +40,16 @@ function readFields(text,schema){
   }
   return fields
 }
-function inspectShot(reg,id,camera,states){
-  reg.shots++
+function readCamera(text){
+  return combinedTemperature(readFields(text,{...cameraLabels,...light}))
+}
+function hasCameraData(camera){
+  return [...Object.keys(cameraLabels),...Object.keys(light)].some(k=>camera?.[k]!=null && camera[k]!=='')
+}
+function inspectShot(reg,id,camera,states,scope='shotRows'){
+  if(scope)reg[scope]++
+  const fields=missingCameraFields(camera)
+  if(fields.length)reg.warn(id+' 基础摄影 缺少或无效 '+fields.join('、'))
   const check=(label,schema,data)=>{
     const missing=Object.keys(schema).filter(k=>!present(data?.[k]))
     if(missing.length)reg.warn(id+' '+label+' 缺少 '+missing.join('、'))
@@ -93,7 +102,7 @@ function readTable(reg,headers,row){
   const shot=get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^S\d+\b/iu)?.[0]
   if(!shot)return
   const pairs=headers.map((h,i)=>h+'：'+(row[i]||'')).join('\n')
-  const camera=readFields(pairs,light)
+  const camera={...readFields(pairs,light),...readCameraTable(headers,row)}
   const column=find(/反差.*光质.*阴影/u)
   if(column>=0){
     const parts=(row[column]||'').split(/\s*\/\s*/u)
@@ -102,8 +111,10 @@ function readTable(reg,headers,row){
   }
   const inheritance=get(/状态继承/u)
   inspectShot(reg,shot,camera,statesOf(inheritance??pairs))
+  return shot
 }
 function markdown(reg,parsed){
+  const checkedRows=new Set()
   let headers=null,current='',imageSection=false
   for(const raw of parsed.visible){
     const line=clean(raw)
@@ -112,7 +123,7 @@ function markdown(reg,parsed){
     if(line.startsWith('|')){
       const row=cells(line)
       if(!headers)headers=row
-      else if(!/^:?-+/u.test(row[0]))readTable(reg,headers,row)
+      else if(!/^:?-+/u.test(row[0]) && readTable(reg,headers,row))checkedRows.add(line)
       continue
     }
     if(/^#+\s/u.test(line)){
@@ -129,16 +140,18 @@ function markdown(reg,parsed){
     if(/coverage_qc\.passed\s*[:=]\s*false|missing_entities\s*[:=]\s*\[\s*[^\]\s]|覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line))reg.negative=true
     if(/coverage_qc\.passed\s*[:=]\s*true|覆盖率\s*[:：]?\s*100(?:\.0+)?%/iu.test(line))reg.evidence=true
   }
+  reg.units=parsed.units.length
   for(const u of parsed.units){
-    const board=clean(u.board||'')
-    const markers=[...board.matchAll(/^\s*-\s*(S\d+)\s*[｜|]/gmu)]
+    const board=clean(u.board||u.metadata||'')
+    const markers=[...board.matchAll(/^\s*-\s*(S\d+)\s*[｜|]/gimu)]
     for(const [i,m] of markers.entries()){
       const text=board.slice(m.index,markers[i+1]?.index)
-      inspectShot(reg,m[1],readFields(text,light),statesOf(text))
+      inspectShot(reg,m[1],readCamera(text),statesOf(text))
     }
-    if(!board){
-      const meta=clean(u.metadata)
-      inspectShot(reg,u.id,readFields(meta,light),statesOf(meta))
+    // An inline table was already checked in the visible-row pass.
+    if(!markers.length && !board.split('\n').some(line=>checkedRows.has(line.trim()))){
+      const camera=readCamera(board)
+      inspectShot(reg,u.id,camera,statesOf(board),hasCameraData(camera)?'unitSpecs':null)
     }
     references(reg,u.prompt)
   }
@@ -147,12 +160,15 @@ function structured(reg,input){
   const doc={...input,...input.prompt_pack,...input.storyboard}
   const cameras=new Map(rows(doc.shot_camera_specs).map(x=>[x?.shot_id,x]))
   const segments=rows(doc.video_prompt_groups).flatMap(g=>rows(g?.segments))
-  const shots=rows(doc.shots).length?doc.shots:segments
+  reg.units=rows(doc.units).length || rows(doc.video_prompt_groups).length
+  const shots=rows(doc.shots).length?doc.shots:segments.length?segments:rows(doc.units)
   for(const s of shots){
-    const id=s?.shot_id||s?.id
+    const id=s?.shot_id||s?.id||s?.unit_id
     const camera=cameras.get(id)??s?.camera??s?.camera_spec??s
     const states=s?.state_inheritance??s
-    inspectShot(reg,id||'未编号镜头',camera,{start_state:states?.start_state,end_state:states?.end_state})
+    const isShot=shots===doc.shots || (shots===segments && s?.shot_id && !/^U\d+$/iu.test(id))
+    const kind=isShot?'shotRows':hasCameraData(camera)?'unitSpecs':null
+    inspectShot(reg,id||'未编号镜头',camera,{start_state:states?.start_state,end_state:states?.end_state},kind)
     cameras.delete(id)
   }
   for(const [id,camera] of cameras)inspectShot(reg,id||'未编号镜头',camera,{'':null})
@@ -181,16 +197,16 @@ export function checkProductionSpec(input,parsed,warnings,full=false){
   const text=typeof input==='string'
   if(!input)return
   if(text){
-    if(!full && !/(?:^#{1,6} .*?(?:资产(?:清单|登记|表)|场景灯光登记|状态继承|全案交付|光影连续性|分镜表|摄影设计)|^\|.*(?:资产\s*(?:ID|编号)|镜号.*(?:光质|状态继承))|lighting_contrast|light_quality|shadow_detail|position_and_orientation|action_endpoint|camera_inertia|prop_state|start_state|end_state|四字段状态继承|摄影\s*12\+3)/imu.test(input))return
     parsed??=splitUnits(input.split(/\r?\n/u))
+    if(!full && !/(?:^#{1,6} .*?(?:资产(?:清单|登记|表)|场景灯光登记|状态继承|全案交付|光影连续性|分镜表|摄影设计)|^\|.*(?:资产\s*(?:ID|编号)|镜号.*(?:景别|焦距|光质|状态继承))|shot_size|focal_length|framing_must_include|camera_motion|lighting_contrast|light_quality|shadow_detail|position_and_orientation|action_endpoint|camera_inertia|prop_state|start_state|end_state|四字段状态继承|摄影\s*12\+3)/imu.test(parsed.visible.join('\n')))return
   }else if(!full){
     const fields=['shots','shot_camera_specs','a_tier_assets','asset_bible','assets','asset_table','coverage_qc','scene_lighting','image_prompts']
     if(![input,input.prompt_pack,input.storyboard].some(d=>d && fields.some(k=>k in Object(d))))return
   }
-  const reg={assets:new Set(),used:new Set(),lights:[],images:new Map(),shots:0,warn:s=>warnings.push(s)}
+  const reg={assets:new Set(),used:new Set(),lights:[],images:new Map(),units:0,shotRows:0,unitSpecs:0,warn:s=>warnings.push(s)}
   if(text)markdown(reg,parsed)
   else structured(reg,input)
-  if(!reg.shots)reg.warn('未读到逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承')
+  if(!reg.shotRows && !reg.unitSpecs)reg.warn('未读到基础摄影 12 项、逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承')
   const assets=[...reg.assets],used=[...reg.used],lights=[...reg.lights],images=[...reg.images.keys()]
   const missing=(ids,targets)=>ids.filter(id=>!targets.some(t=>compatible(id,t)))
   const absent=missing(used,assets),unused=missing(assets,used)
@@ -205,5 +221,5 @@ export function checkProductionSpec(input,parsed,warnings,full=false){
   const bilingual=images.filter(id=>reg.images.get(id).zh && reg.images.get(id).en)
   const missingPrompt=missing(required.filter(id=>!id.startsWith('BG_')),bilingual)
   if(missingPrompt.length||!images.length)reg.warn('缺少中英双语生图提示词 '+missingPrompt.join('、'))
-  return {shots:reg.shots,assets:assets.length,referenced:used.length,unregistered:absent,unused,lightingRows:lights.length,bilingual:bilingual.length}
+  return {units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,referenced:used.length,unregistered:absent,unused,lightingRows:lights.length,bilingual:bilingual.length}
 }
