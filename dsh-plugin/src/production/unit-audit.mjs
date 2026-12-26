@@ -1,3 +1,4 @@
+import {indexBoard} from './board-readback.mjs'
 import {timedSpeech} from './import-speech.mjs'
 import {splitUnits,unitHeader,phaseWindows} from './import-units.mjs'
 // Import external timed U-sections as evidence. Never execute pasted commands,
@@ -101,7 +102,7 @@ export function readSections(text) {
     if(id>0 && name && cast.has(name))cast.set('@'+cells[id],name)
   }
   const spoken=text=>readTurns(text,cast)
-  const seen=new Set(),owners=new Map(),aliases=new Map()
+  const seen=new Set(),boardIds=new Map(),owners=new Map(),aliases=new Map()
   for(const [i,u] of [...units,...pickups].entries()){
     const prompt=u.prompt
     const firstLine=prompt.split('\n')[0]
@@ -146,16 +147,10 @@ export function readSections(text) {
     if(frameMode && refs.length)add('frame_reference_conflict','帧模式正文同时列普通参考图，须区分静帧制图来源和实际视频上传槽')
     if(!u.pickup && prev && prev!==units[i-1]?.id)add('frame_source','尾帧引用并非紧邻上一个单元')
     if(prev && modality==='start_end')add('frame_source','承接尾帧与独立起止帧同时声明')
-    if(u.board){
-      const storyboard=[...plain(u.board).matchAll(/^(?:-\s*|\|\s*)S\d+\s*[｜|]\s*(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)s/gmu)]
-      const base=+storyboard[0]?.[1]===0?0:u.startSec
-      if(storyboard.length && (storyboard.some((row,n)=>+row[2]<=+row[1] || Math.abs(+row[1]-(n?+storyboard[n-1][2]:base))>.001)
-        || Math.abs(+storyboard.at(-1)[2]-base-u.durationSec)>.001))
-        add('unit_board_clock','分镜时窗断开、重叠或与投喂单元时长不符')
-    }
     const phases=phaseWindows(prompt)
     u.phases=phases
-    u.speechWindows=timedSpeech(u,turns,cast,add)
+    if(!u.pickup)indexBoard(u,plain(u.board||u.metadata),boardIds,add)
+    u.speechWindows=timedSpeech(u,turns,cast,add,script)
     if(!phases.length && prompt)add('unit_phase','缺少可核验的动作时间段')
     if(missingGroups.length && i===0)for(const g of missingGroups)add('unit_missing',g.id+' 有分镜但未找到投喂正文')
     let t=0
@@ -167,7 +162,7 @@ export function readSections(text) {
         add('speech_budget',from+'–'+to+' 对白建议预留 '+budget.min_duration_sec+' 秒，需试读或核对跨镜声音','review')
       const visual=body.replace(/“[^”]*”|「[^」]*」|"[^"]*"/gu,'')
       const newView=/景别[：:]|反打|过肩|越肩|硬切|切至|切到|切回/u.test(visual)
-      if(newView && /双人|三人|多人|双前景|过肩|越肩|对坐/u.test(visual) && !(/画(?:面)?左/u.test(visual) && /画(?:面)?右/u.test(visual)) && !/画外|被遮挡|前后重叠/u.test(visual))unmapped.push(from)
+      if(newView && /(?:双人|三人|多人)(?!床|沙发|座椅|餐桌|桌|位沙发)|双前景|过肩|越肩|对坐/u.test(visual) && !(/画(?:面)?左/u.test(visual) && /画(?:面)?右/u.test(visual)) && !/画外|被遮挡|前后重叠/u.test(visual))unmapped.push(from)
       const mask=visual.match(/(?:遮罩|后期叠字|跟踪替字)[：:]\s*([^。；，,]{1,60})/u)
       if(mask)masks.push({target:mask[1],start_sec:start,end_sec:end,action:'后期遮罩'})
       else if(/后期叠字|无字(?:面板|光幕|表格)|空白表格/u.test(visual) && !/后期遮罩秒数表/u.test(text))add('mask_pending',from+'–'+to+' 是画面时窗，缺少后期遮罩对象、跟踪区域或确切入出点','review')
@@ -287,6 +282,32 @@ export function unitFindings(text,parsed) {
   }
   const board=shots.flatMap(s=>s.turns)
   const sound=units.flatMap(u=>u.turns)
+  // Consume each spoken occurrence once. Adjacent fragments from one
+  // speaker can restore a sentence, or a single take can cover several.
+  const tracks=[false,true].map(voice=>sound.filter(r=>!!r.voiceOver===voice)
+    .map(r=>({speaker:r.speaker,rest:norm(r.text)})))
+  const take=(rows,t)=>{
+    const target=norm(t.text)
+    if(!target)return false
+    for(let i=0;i<rows.length;i++){
+      if(!rows[i].rest)continue
+      let remaining=target
+      for(let j=i;j<rows.length;j++){
+        const row=rows[j]
+        if(!row.rest || (t.speaker && row.speaker!==t.speaker) || row.speaker!==rows[i].speaker)break
+        if(row.rest.startsWith(remaining)){
+          if(rows.slice(0,i).some(r=>r.rest))
+            push('speech_order','请核对发言顺序或未对应的前句',t.text,'L'+t.line,'review')
+          for(let n=i;n<j;n++)rows[n].rest=''
+          row.rest=row.rest.slice(remaining.length)
+          return true
+        }
+        if(!remaining.startsWith(row.rest))break
+        remaining=remaining.slice(row.rest.length)
+      }
+    }
+    return false
+  }
   const carries=(rows,t)=>{
     let span=''
     for(const row of rows){
@@ -303,16 +324,22 @@ export function unitFindings(text,parsed) {
       seconds(c.range[1])>=u.startSec && seconds(c.range[2])<=u.endSec && /后期配|后配/u.test(u.prompt)))
   for(const t of script){
     const track=sound.filter(r=>!!r.voiceOver===!!t.voiceOver)
-    const matched=t.speaker?carries(track,t):track.some(r=>norm(r.text)===norm(t.text))
+    const matched=take(tracks[Number(!!t.voiceOver)],t)
     if(!t.locked){
+      if(!matched && !t.voiceOver)push('speech_missing',(t.speaker||'未署名')+'的普通对白未按原词和发言人匹配，请核对删句、换人或分句',lines[t.line-1],'L'+t.line,'review')
       if(!matched && t.voiceOver)push('voice_pending','画外音原词未在投喂段匹配，请核实后配音轨',lines[t.line-1],'L'+t.line,'review')
       continue
     }
     if(!matched && t.voiceOver && postCues.length && !track.some(r=>norm(r.text)===norm(t.text))){
-      const cue=postCues.find(c=>!c.used && (t.speaker && c.line.includes(t.speaker) ||
-        /原声/u.test(c.line) && /原声/u.test(lines[t.line-1])))
+      const cue=postCues.find(c=>!c.used && (
+        t.speaker && c.line.includes(t.speaker) ||
+        /原声/u.test(lines[t.line-1]) && /父亲|爸爸|爸/u.test(t.text) && /(?:父亲|爸爸)(?:修复|生前)?原声/u.test(c.line)))
+
       if(cue){
         cue.used=true
+        const span=seconds(cue.range[2])-seconds(cue.range[1])
+        const minimum=computeDialogueMinDuration({dialogue:'发言：'+t.text}).min_duration_sec
+        if(span+.001<minimum)push('voice_duration','锁定后配时窗过短，建议预留 '+minimum+' 秒',cue.line,'L'+t.line,'review')
         push('voice_pending',(t.speaker||'画外音')+'锁定原声已安排 '+cue.range[0]+' 后配，需按剧本逐字复核音轨',lines[t.line-1],'L'+t.line,'review')
         continue
       }
@@ -321,6 +348,11 @@ export function unitFindings(text,parsed) {
     if(!t.voiceOver && board.length && !carries(board,t))missing.push('分镜')
     if(!matched)missing.push(t.voiceOver?'画外音轨':'投喂')
     if(missing.length)push('locked_dialogue_changed',(t.speaker||'未署名画外音')+'的锁定原话在'+missing.join('与')+'未完整匹配，须核对发言人、分句或后期音轨',lines[t.line-1],'L'+t.line)
+  }
+  if(script.length){
+    for(const row of tracks.flat()){
+      if(row.rest)push('speech_extra','投喂仍有未对应剧本的发言，请核实重复或改词',row.rest,row.speaker||'未署名','review')
+    }
   }
   return out
 }

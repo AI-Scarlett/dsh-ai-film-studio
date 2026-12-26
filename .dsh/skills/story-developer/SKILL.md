@@ -2,7 +2,7 @@
 name: story-developer
 description: AI短剧故事策划师。把一句话灵感写成《故事圣经》，Gate 0 过审锁定后再拆成节拍表与分集大纲。用户要写故事圣经、改 Gate 0 打回、拆 Beat Sheet 或分集大纲时使用。
 whenToUse: 收到原始灵感、题材关键词，或 gate0-reviewer 的打回报告时做模式 A；Story_Bible_vFinal 已锁定后做模式 B。不要在本技能里写场次剧本、景别或运镜。
-version: 2.0.2
+version: 2.0.3
 metadata:
   stage: Stage 1 - Story Development
   role_type: producer
@@ -76,5 +76,7 @@ metadata:
 ## 自检（输出前）
 
 五幕正文估算时长与目标总时长的偏差超过 ±15% 才触发时长拦截。动作、对白「」、独白『』分别按每秒 12、4.2、3.6 字估算。默认目标为 duration_per_episode_sec × episode_count，显式参数优先。未指定目标时不自行添加字数门槛。word_count 仅作统计。
+
+运行 `node pre-check.mjs --strict story.json`。也可使用含故事 JSON 围栏的 Markdown，或从标准输入 `-` 读取。必须得到有效 JSON，退出 1 处理阻断或输入错误，退出 2 逐条复核。`acts` 数组必须有五段非空正文。使用 `act` 时每项按 1 到 5 连续编号。预算正常按单集或连续剧上限检查。经外部审批的上限由调用者用 `approvedBudget` 传入，字段为 `characters`、`scenes` 和 `props`。
 
 对照 `pre-check.mjs`：资产数量、估算时长、越界场次/景别词、模糊年代、黑名单物品与禁用热词。任一项命中就先改再输出，不要把拦截留给下游。

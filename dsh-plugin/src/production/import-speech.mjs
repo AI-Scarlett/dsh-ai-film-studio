@@ -16,7 +16,7 @@ function explicitRange(prefix,u){
 function minimum(text,slow){
   return computeDialogueMinDuration({dialogue:'发言：'+text,speech_rate:slow?'slow':'normal'}).min_duration_sec
 }
-export function timedSpeech(u,turns,cast,add){
+export function timedSpeech(u,turns,cast,add,script=[]){
   const windows=[]
   const phases=u.phases?.[0]?.offset!=null?u.phases:phaseWindows(u.prompt)
   const instructions=(u.metadata||'').replace(/[\x60*\\]/gu,'')
@@ -44,8 +44,15 @@ export function timedSpeech(u,turns,cast,add){
   // single utterance across cuts. Match only overlapping, same-route text.
   const audio=candidates.filter(c=>!c.phase && c.range)
   for(const {text,prefix,phase,range} of candidates){
-    if(phase && !range && audio.some(c=>c.range.start<phase.end && c.range.end>phase.start &&
-      os.test(c.prefix)===os.test(prefix) && norm(c.text).includes(norm(text))))continue
+    if(phase && !range){
+      const overlapping=audio.filter(c=>c.range.start<phase.end && c.range.end>phase.start &&
+        os.test(c.prefix)===os.test(prefix))
+      if(overlapping.some(c=>norm(c.text).includes(norm(text))))continue
+      if(overlapping.length && /(?:说完?|喊道|问道|低语|对白)[：:\s]*$/u.test(prefix)){
+        const locked=overlapping.some(c=>script.some(t=>t.locked && norm(t.text)===norm(c.text)))
+        add('speech_conflict',phase.start+'s 动作段台词与'+(locked?'锁定':'')+'音轨原文不一致',locked?'blocker':'review')
+      }
+    }
     const turn=turns.find(t=>!used.has(t) && norm(t.text)===norm(text))
     const row=declared.find(t=>!t.used && norm(t.text)===norm(text))
     const voiceOver=os.test(prefix)||!!turn?.voiceOver
@@ -65,7 +72,7 @@ export function timedSpeech(u,turns,cast,add){
         add('speech_cue','音轨表与正文的时窗或声源不一致 '+start+'–'+end+'s')
       if(turn && row.speaker && cast.has(turn.speaker) && row.speaker!==turn.speaker)
         add('speech_speaker','音轨表与投喂正文发言人不一致 '+start+'–'+end+'s')
-      if(turn && row.speaker && !cast.has(turn.speaker) && /说|答|问|喊|画外音|旁白|嘟囔/u.test(turn.speaker))turn.speaker=row.speaker
+      if(turn && row.speaker && !cast.has(turn.speaker) && /说|答|问|喊|淡回|画外音|旁白|嘟囔/u.test(turn.speaker))turn.speaker=row.speaker
     }
     const label=(voiceOver?'画外音':'对白')+' '+start+'–'+end+'s'
     if(!(start>=0 && end>start && end<=u.durationSec)){
@@ -84,7 +91,16 @@ export function timedSpeech(u,turns,cast,add){
       if(!shared.has(phase))shared.set(phase,[])
       shared.get(phase).push({min,explicit})
     }
-    windows.push({start,end,text,voiceOver,source:explicit?'explicit':'phase'})
+    const speaker=row?.speaker || (cast.has(turn?.speaker)?turn.speaker:'')
+    windows.push({start,end,text,voiceOver,speaker,source:explicit?'explicit':'phase'})
+  }
+  const tracks=new Map()
+  for(const w of windows.filter(w=>w.source==='explicit').sort((a,b)=>a.start-b.start)){
+    const key=(w.voiceOver?'画外音':'对白')+w.speaker
+    const prev=tracks.get(key)
+    if(prev && prev.end>w.start+.001)
+      add('speech_overlap',key+' 发声时窗重叠 '+w.start+'–'+Math.min(prev.end,w.end)+'s，请核实声道与入出点','review')
+    if(!prev || prev.end<w.end)tracks.set(key,w)
   }
   for(const [p,rows] of shared){
     if(rows.length>1 && rows.some(r=>!r.explicit) && rows.reduce((s,r)=>s+r.min,0)>p.end-p.start+.001)

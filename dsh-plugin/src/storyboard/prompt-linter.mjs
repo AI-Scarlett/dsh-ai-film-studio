@@ -1,3 +1,4 @@
+import {speechCounts} from '../production/dialogue-lines.mjs'
 import {viewChanged} from '../production/scene-space.mjs'
 /**
  * Deterministic pre-compile & post-assembly prompt linter, style override arbiter,
@@ -327,19 +328,18 @@ export function computeDialogueMinDuration(shot = {}) {
     .replace(/^[^：:\n]{1,24}[：:]\s*/u, "")
     .replace(/（[^）]*）|\([^)]*\)/gu, "")
     .trim()
-  const zhChars = (cleaned.match(/[\p{Script=Han}]/gu) || []).length
-  const enWords = (cleaned.replace(/[\p{Script=Han}\s]/gu, "").match(/[\p{L}\p{N}]+/gu) || []).length
+  const {chars:zhChars,words:enWords}=speechCounts(cleaned)
   const emotionalSignal = /哽咽|哭腔|低语|压抑|独白|儿童|童声|child|soft child|crying|sob|tear|泪|哭|颤抖/iu.test(
     textOf([shot?.tone, shot?.speech_tone, shot?.voice_profile?.timbre, shot?.expression, shot?.emotion])
   ) || String(shot?.voice_profile?.speaking_rate || shot?.speech_rate || "").toLowerCase() === "slow"
   const zhRate = emotionalSignal ? 3.0 : 3.8
   const enRate = emotionalSignal ? 2.2 : 2.8
   const bufferSec = 1.5
-  const speechSec = zhChars > 0 ? Math.ceil(zhChars / zhRate) : Math.ceil(enWords / enRate)
+  const speechSec = Math.ceil(zhChars / zhRate + enWords / enRate)
   const minDurationSec = zhChars > 0 || enWords > 0 ? bufferSec + speechSec : 0
   return {
     has_dialogue: zhChars > 0 || enWords > 0,
-    char_count: zhChars || enWords,
+    char_count: zhChars + enWords,
     is_chinese: zhChars > 0,
     emotional_or_child: emotionalSignal,
     rate: zhChars > 0 ? zhRate : enRate,

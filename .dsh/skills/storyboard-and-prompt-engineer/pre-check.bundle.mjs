@@ -1,8 +1,397 @@
 // Generated with npm run build:precheck. MIT. Do not edit by hand.
 
-// .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs
+// dsh-plugin/src/production/precheck-cli.mjs
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+function runPrecheck(url, check, flags = []) {
+  const entry = process.argv[1];
+  if (!entry || !existsSync(entry) || pathToFileURL(realpathSync(entry)).href !== url) return;
+  const args = process.argv.slice(2);
+  const files = args.filter((a) => a === "-" || !a.startsWith("-"));
+  const invalid = args.find((a) => a !== "-" && a.startsWith("-") && a !== "--strict" && !flags.includes(a));
+  let result;
+  try {
+    if (invalid || files.length > 1) throw Error("用法 node pre-check.mjs [--strict] " + flags.map((f) => "[" + f + "]").join(" ") + " [文件或 -]");
+    const raw = readFileSync(!files.length || files[0] === "-" ? 0 : files[0], "utf8").replace(/^\uFEFF/u, "");
+    if (!raw.trim()) throw Error("输入为空，请提供文件或标准输入");
+    result = check(raw, args);
+  } catch (error) {
+    result = { ok: false, failures: [{ rule: "PRECHECK_INPUT", detail: error.message }], warnings: [] };
+  }
+  const status = !result.ok ? "blocked" : result.warnings?.length ? "review_required" : "passed";
+  const output = { ...result, status, ready: status === "passed" };
+  console.log(JSON.stringify(output, null, 2));
+  process.exitCode = !output.ok ? 1 : args.includes("--strict") && !output.ready ? 2 : 0;
+}
+
+// dsh-plugin/src/production/story-acts.mjs
+var GATE0_RULES = ["DRAMA_SLOW_OPENING", "DRAMA_TALK_ONLY", "DRAMA_NO_FORESHADOW", "DRAMA_FLAT_ENDING", "AI_BUDGET_EXCEEDED", "AI_PHYSICS_PITFALL", "AI_MATERIAL_LOGIC_ERR", "AI_SAFETY_VIOLATION", "AI_ERA_ANACHRONISM"];
+var ACT_KEYS = ["act_1_setup", "act_2_escalation", "act_3_twist", "act_4_climax", "act_5_resolution"];
+function validActArray(acts) {
+  if (!Array.isArray(acts) || acts.length !== ACT_KEYS.length) return false;
+  const numbered = acts.some((a) => a?.act != null);
+  return ACT_KEYS.every((_, i) => {
+    const row = acts[i], body = row?.body ?? row?.text;
+    return typeof body === "string" && !!body.trim() && (!numbered || String(row.act) === String(i + 1));
+  });
+}
+function namedActs(input) {
+  if (!validActArray(input?.acts) || ACT_KEYS.some((k) => Object.hasOwn(input, k))) return input;
+  return Object.fromEntries(ACT_KEYS.map((k, i) => [k, input.acts[i]?.body ?? input.acts[i]?.text ?? ""]));
+}
+var panoramaNouns = /全景(?:式咖啡[厅馆]|声(?:影院|影厅|电影院)|式?(?:(?:落地|天)?(?:玻璃)?窗|玻璃|阳台|露台|地图|图像))/gu;
+var cameraWords = /第\s*\d+\s*场|内景|外景|内\/外|特写|全景|中景|近景|远景(?!规划|目标|展望)|俯拍|仰拍|运镜|[推拉]镜头|摇镜|跟拍/u;
+var speech = /「[^「」\n]*」|“[^“”\n]*”|『[^『』\n]*』|‘[^‘’\n]*’|"[^"\n]*"/gu;
+function hasShotVocabulary(text) {
+  return cameraWords.test(String(text ?? "").replace(speech, " ").replace(panoramaNouns, " "));
+}
+var shotVocabulary = Object.freeze({ test: hasShotVocabulary });
+function shortYearHint(value2) {
+  const era = String(value2 ?? "").normalize("NFKC");
+  if (!/古代/u.test(era)) return "";
+  const year = era.match(/(?:^|[^\d.])([1-9]\d?)\s*年(?!代)/u)?.[1];
+  return year ? "若“" + year + "年”指具体年份，请按原文写成“公元" + year + "年”或“公元前" + year + "年”，也可用西元或西元前。" : "";
+}
+var calendarYear = /(?:^|[^\d.])(?=\d*[1-9])\d{4}\s*年(?!代)/u;
+var historicalYear = /(?:公元\s*前?\s*|西元\s*前?\s*|纪元前\s*)[1-9]\d{0,3}\s*年(?!代)/u;
+function vagueEra(value2) {
+  const era = String(value2 ?? "").normalize("NFKC").trim();
+  if (!era || /某年|^近世$/u.test(era)) return true;
+  if (!/现代|古代|当代/u.test(era)) return false;
+  const ancient = /古代/u.test(era) && /(?:^|[^\d.])[1-9]\d{2}\s*年(?!代)/u.test(era);
+  return !(calendarYear.test(era) || historicalYear.test(era) || ancient);
+}
+function storyParts(text) {
+  const turns = [], monologueTurns = [];
+  const action = String(text ?? "").replace(/「([^」]*)」|“([^”]*)”|『([^』]*)』/gu, (_, spoken2, curly, thought) => {
+    const body = (spoken2 ?? curly ?? thought).replace(/\s/gu, "");
+    if (body) (thought === void 0 ? turns : monologueTurns).push(body);
+    return "";
+  }).replace(/\s/gu, "").length;
+  return { action, dialogue: turns.join("").length, monologue: monologueTurns.join("").length, turns, monologueTurns };
+}
+
+// dsh-plugin/src/production/story-precheck.mjs
+function budgetCaps(formatType) {
+  return formatType === "serial" ? { characters: 5, scenes: 4, props: 2 } : { characters: 3, scenes: 2, props: 2 };
+}
+var STORY_TIME = {
+  actionCharsPerSecond: 12,
+  dialogueCharsPerSecond: 4.2,
+  monologueCharsPerSecond: 3.6
+};
+function listOf(value2) {
+  return Array.isArray(value2) ? value2 : [];
+}
+function narrativeText(bible) {
+  const narrative = bible?.five_act_narrative;
+  if (typeof narrative === "string") return narrative;
+  if (narrative && ACT_KEYS.some((k) => Object.hasOwn(narrative, k))) return ACT_KEYS.map((k) => narrative[k] || "").join("\n");
+  if (narrative && Array.isArray(narrative.acts)) {
+    return narrative.acts.map((act) => act?.body ?? act?.text ?? "").join("\n");
+  }
+  return typeof narrative?.body === "string" ? narrative.body : "";
+}
+function precheckStoryBible(bible, options = {}) {
+  const failures = [];
+  const formatType = options.formatType ?? bible?.project_setup?.format_type ?? "single";
+  const caps = budgetCaps(formatType);
+  for (const key of Object.keys(caps)) {
+    const override = options.approvedBudget?.[key];
+    if (Number.isInteger(override) && override >= 0) caps[key] = override;
+  }
+  const lock = bible?.project_setup?.budget_lock ?? {};
+  for (const [field, key] of [["a_tier_characters", "characters"], ["core_scenes", "scenes"], ["core_props", "props"]]) {
+    if (lock[field] != null && (!Number.isInteger(lock[field]) || lock[field] < 0 || lock[field] > caps[key]))
+      failures.push({ rule: "BUDGET_LOCK", detail: field + " 非法或超过授权上限 " + caps[key] });
+  }
+  const assets = bible?.world_and_assets ?? {};
+  const characters = listOf(assets.characters ?? assets.a_tier_characters ?? bible?.characters);
+  const scenes = listOf(assets.core_scenes ?? bible?.core_scenes ?? bible?.scenes);
+  const props = listOf(assets.core_props ?? bible?.core_props);
+  const inventory = listOf(assets.props ?? bible?.props);
+  if (!props.length && inventory.length) failures.push({ rule: "CORE_PROPS_UNMAPPED", detail: "全量道具 " + inventory.length + " 件，需列出 core_props，不能用总数代替核心道具预算" });
+  if (!scenes.length) failures.push({ rule: "SCENE_UNREADABLE", detail: "未识别场景清单" });
+  if (typeof bible?.era_env_lock === "string") failures.push({ rule: "ERA_LOCK_SHAPE", detail: "时代锁需提供 exact_era，不能用说明文字代替" });
+  const counts = {
+    characters: characters.length,
+    scenes: scenes.length,
+    props: props.length
+  };
+  if (counts.characters > (lock.a_tier_characters ?? caps.characters)) {
+    failures.push({ rule: "BUDGET_CHARACTERS", detail: `${counts.characters} 超过 A 级人物上限` });
+  }
+  if (counts.scenes > (lock.core_scenes ?? caps.scenes)) {
+    failures.push({ rule: "BUDGET_SCENES", detail: `${counts.scenes} 超过核心场景上限` });
+  }
+  if (counts.props > (lock.core_props ?? caps.props) || counts.props < 1) {
+    failures.push({ rule: "BUDGET_PROPS", detail: `核心道具 ${counts.props} 件，必须是 1–2 件` });
+  }
+  const text = narrativeText(bible);
+  const acts = bible?.five_act_narrative;
+  if (acts && Object.hasOwn(acts, "acts") && !validActArray(acts.acts))
+    failures.push({ rule: "NARRATIVE_INCOMPLETE", detail: "acts 需恰有五幕非空正文，标号时须按 1 至 5 连续排列" });
+  if (acts && ACT_KEYS.some((k) => Object.hasOwn(acts, k)) && ACT_KEYS.some((k) => !String(acts[k] || "").trim()))
+    failures.push({ rule: "NARRATIVE_INCOMPLETE", detail: "五幕缺少正文" });
+  if (!text.trim()) failures.push({ rule: "NARRATIVE_UNREADABLE", detail: "缺少五幕正文，无法核验叙事与时长" });
+  const { action, dialogue, monologue } = storyParts(text);
+  const seconds2 = action / STORY_TIME.actionCharsPerSecond + dialogue / STORY_TIME.dialogueCharsPerSecond + monologue / STORY_TIME.monologueCharsPerSecond;
+  const setup = bible?.project_setup ?? {};
+  const declared = options.durationSec ?? options.duration_per_episode_sec ?? setup.duration_per_episode_sec;
+  const perEpisode = Number(declared);
+  const episodes = Math.max(1, Number(options.episodeCount ?? options.episode_count ?? setup.episode_count) || 1);
+  if (declared != null && (!Number.isFinite(perEpisode) || perEpisode <= 0))
+    failures.push({ rule: "INVALID_DURATION", detail: "单集秒数必须为正数" });
+  if (Number.isFinite(perEpisode) && perEpisode > 0 || options.checkDuration) {
+    const target = (Number.isFinite(perEpisode) && perEpisode > 0 ? perEpisode : 90) * episodes;
+    if (seconds2 < target * 0.85 || seconds2 > target * 1.15) {
+      failures.push({ rule: "WORD_COUNT", detail: `估算 ${Math.round(seconds2)} 秒，目标 ${Math.round(target * 0.85)}–${Math.round(target * 1.15)} 秒` });
+    }
+  }
+  if (hasShotVocabulary(text)) {
+    failures.push({ rule: "SHOT_VOCAB", detail: "正文出现场次号、内外景或景别运镜词" });
+  }
+  const era = String(bible?.era_env_lock?.exact_era ?? "").trim();
+  if (vagueEra(era)) {
+    failures.push({ rule: "VAGUE_ERA", detail: [`exact_era=${era || "空"}`, shortYearHint(era)].filter(Boolean).join("。") });
+  }
+  const tech = bible?.era_env_lock?.era_tech_rules ?? {};
+  const dialogueRules = bible?.era_env_lock?.era_dialogue_rules ?? {};
+  const blacklist = listOf(tech.anachronism_blacklist);
+  const slang = listOf(dialogueRules.forbidden_modern_slang);
+  const hit = [...blacklist, ...slang].filter((word) => word && text.includes(word));
+  if (hit.length) {
+    failures.push({ rule: "ERA_LEXICON", detail: `命中 ${hit.join("、")}` });
+  }
+  const missingProjectFields = ["version", "visual_events", "asset_bible", "character_bios"].filter((k) => bible?.[k] == null);
+  return { ok: failures.length === 0, failures, counts, inventoryProps: inventory.length, estimatedSeconds: seconds2, missingProjectFields };
+}
+function findBible(text) {
+  for (const block of text.matchAll(/^ {0,3}\x60{3}json[ \t]*\r?\n([\s\S]*?)^ {0,3}\x60{3}[ \t]*\r?$/gimu)) {
+    try {
+      const obj = JSON.parse(block[1]);
+      if (obj?.five_act_narrative) return obj;
+    } catch {
+    }
+  }
+}
+function scriptLocks(bible) {
+  const era = bible?.era_env_lock;
+  return {
+    anachronismBlacklist: era?.era_tech_rules?.anachronism_blacklist,
+    forbiddenSlang: era?.era_dialogue_rules?.forbidden_modern_slang ?? era?.era_dialogue_rules?.forbidden_terms
+  };
+}
+
+// dsh-plugin/src/production/dialogue-lines.mjs
+function speechCounts(text) {
+  const raw = String(text).normalize("NFKC").replace(/(\d+(?:\.\d+)?)%/gu, "百分之$1").replace(/(?<=\d)\.(?=\d)/gu, "点");
+  const chars = (raw.match(/[\p{Script=Han}\d]/gu) || []).length;
+  const words = (raw.replace(/[\p{Script=Han}\d]/gu, " ").match(new RegExp("\\p{L}+(?:['’]\\p{L}+)*", "gu")) || []).length;
+  return { chars, words };
+}
+function speechLength(text) {
+  const { chars, words } = speechCounts(text);
+  return chars + words;
+}
+var marker = /\[(对白|OS(?:\/画外音)?|画外音|旁白)\]/iu;
+var speakerName = /^[\p{L}\p{N}·_ ]{1,24}$/u;
+var ignore = /^(?:动作|音效|说明|场景|结论|画面|对白|提示词|Sound|LOCKS|备注|质检|审核|示例|台词|对白统计|时长|证据)$/iu;
+var cleanName = (name) => name.replace(/[（(][^）)]*[）)]\s*$/u, "").trim();
+var quotes = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/gu;
+function scriptRows(lines) {
+  const rows3 = [], sections2 = [];
+  let fence = null;
+  const scene2 = /^\s*(?:#{1,6}\s*)?(?:第\s*[\d一二三四五六七八九十百零〇]+\s*场|场景\s*[\d一二三四五六七八九十百零〇]+|【人物】|(?:INT|EXT)\.)/iu;
+  for (const [index, raw] of lines.entries()) {
+    const delimiter = raw.match(/^\s*(\x60{3,}|~{3,})[ \t]*(.*)$/u);
+    if (delimiter) {
+      if (!fence) fence = { lang: delimiter[2].trim(), token: delimiter[1], scene: false, prompt: false };
+      else if (delimiter[1].startsWith(fence.token) && !delimiter[2].trim()) fence = null;
+      continue;
+    }
+    const head = !fence && raw.match(/^\s*(#{1,6})\s+(.+)$/u);
+    if (head) {
+      const level = head[1].length, title = head[2].replace(/[*_\x60]/gu, "");
+      sections2.length = level;
+      const skip = level > 1 && /附录|示例|质检|审核|审查|分镜|提示词|回溯|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title);
+      const named2 = !skip && /(?:场次|分场|拍摄|正片|完整|终版)剧本|(?:^|[、\s.])剧本(?:$|正文|[（(：:\s])|screenplay|screenwriter/iu.test(title);
+      const possible = scene2.test(raw) || /^四、\s*$/u.test(title);
+      if (named2 && !sections2.some((s) => s.appendix)) sections2.length = 0;
+      sections2[level] = { skip, named: named2, possible, appendix: /附录|示例/u.test(title) };
+      continue;
+    }
+    if (!fence && /^---+\s*$/u.test(raw) && sections2.some((s) => s.named) && !sections2.some((s) => s.appendix)) sections2.length = sections2.findIndex((s) => s?.named) + 1;
+    if (sections2.some((s) => s.skip)) continue;
+    if (fence) {
+      if (!/^(?:text|txt|剧本|screenplay|markdown|md)?$/iu.test(fence.lang)) continue;
+      if (scene2.test(raw) || /^(?:剧本|screenplay)$/iu.test(fence.lang)) fence.scene = true;
+      if (/^\s*(?:绑定图 |References @|\[\s*\d[\d.:]*\s*(?:s|秒)?\s*[-–—])/iu.test(raw)) fence.prompt = true;
+    }
+    if (raw.trim() && !/^\s*[|>#]/u.test(raw)) rows3.push({ index, raw, fence, possible: sections2.some((s) => s.possible), named: sections2.some((s) => s.named) });
+  }
+  const available = rows3.filter((r) => !r.fence?.prompt);
+  const named = available.some((r) => r.named);
+  const scope = named ? "named" : available.some((r) => r.possible) ? "possible" : null;
+  const scoped = scope ? available.filter((r) => r[scope]) : available;
+  const framed = scoped.some((r) => r.fence?.scene);
+  return framed ? scoped.filter((r) => r.fence?.scene || named && (r.fence || marker.test(r.raw) || /^\s*△/u.test(r.raw))) : scoped;
+}
+function labelledParts(raw) {
+  const marks = [...raw.matchAll(new RegExp(marker, "giu"))];
+  if (marks.length < 2) return [raw];
+  const offsets = [0];
+  for (const m of marks.slice(1)) {
+    const prefix2 = raw.slice(0, m.index);
+    const speaker = prefix2.match(/(?:^|[\s。！？；!?.”」])([\p{L}\p{N}·_]{1,24}(?:[（(][^）)]*[）)])?\s*[：:]\s*)$/u);
+    offsets.push(m.index - (speaker?.[1].length || 0));
+  }
+  return offsets.map((start, i) => raw.slice(start, offsets[i + 1]));
+}
+function dialogueLines(script) {
+  const lines = String(script).split(/\r?\n/u);
+  const result = [];
+  for (const { index, raw: row } of scriptRows(lines)) for (const raw of labelledParts(row)) {
+    const line = raw.replace(/\\?\*{1,2}/gu, "").trim().replace(/^(?:[-+•]|\d+[.、])\s*/u, "");
+    const locked = /\bLOCKED\b/iu.test(line);
+    const add = (speaker2, text, os2 = false) => {
+      text = text.trim();
+      if (text) result.push({ line: index + 1, locked, speaker: speaker2, text, ...os2 ? { voiceOver: true } : {} });
+    };
+    const mark2 = line.match(marker);
+    if (mark2) {
+      const prefix2 = line.slice(0, mark2.index).trim();
+      if (prefix2 && !/[：:]$/u.test(prefix2)) continue;
+      let name = cleanName(prefix2.replace(/[：:]$/u, ""));
+      if (name && (!speakerName.test(name) || ignore.test(name))) continue;
+      const os2 = mark2[1] !== "对白";
+      let text = line.slice(mark2.index + mark2[0].length).split(/\[(?:OS|对白|音效|SFX|旁白|画外音)|\x60?LOCKED\b/iu)[0].trim();
+      if (!name) {
+        const inner = text.match(/^([\p{L}\p{N}·_ ]{1,24}(?:[（(][^）)]*[）)])?)[：:]\s*(.+)$/u);
+        if (inner && !/(?:点|分|秒)$|^(?:凌晨|上午|下午|早晨|晚上)/u.test(inner[1])) {
+          name = cleanName(inner[1]);
+          text = inner[2];
+        }
+      }
+      const pieces = [...text.matchAll(quotes)];
+      if (os2 && pieces.length && /^(?:.*(?:童声|语音|说|喊|念|声响|录音|一句))?[「“"『]/u.test(text))
+        text = pieces.map((m) => m.slice(1).find(Boolean)).join("");
+      add(name, text, os2);
+      continue;
+    }
+    const speaker = line.match(/^([\p{L}\p{N}·_ ]{1,24}?)(?:[（(][^）)]*[）)])?\s*[：:]\s*([“「『"].*)$/u);
+    if (!speaker || ignore.test(speaker[1].trim())) continue;
+    for (const m of speaker[2].matchAll(quotes)) add(speaker[1].trim(), m.slice(1).find(Boolean));
+  }
+  return result;
+}
+
+// dsh-plugin/src/production/script-precheck.mjs
+var LITERARY = /竟然|倘若|宛如|不可理喻|毋庸置疑|显而易见|罢了|不禁/;
+function precheckScript(script, locks = {}) {
+  const failures = [], warnings = [];
+  const text = String(script ?? "");
+  const turns = dialogueLines(text);
+  const markedLocks = turns.some((t) => t.locked);
+  if (!turns.length && !locks.allowSilent) failures.push({ rule: "DIALOGUE_UNREADABLE", detail: "未识别到发言，无法核验对白。已确认的无对白剧本可设置 allowSilent" });
+  if (!markedLocks && locks.lockedDialogueLines?.some((n) => !turns.some((t) => t.line === n)))
+    failures.push({ rule: "LOCKED_LINE_MISSING", detail: "锁定行未匹配到对白，请按原文物理行号核对" });
+  for (const item of turns) {
+    const words = speechLength(item.text);
+    const notices = item.voiceOver || item.locked || !markedLocks && locks.lockedDialogueLines?.includes(item.line) ? warnings : failures;
+    if (words > 18) {
+      notices.push({ rule: "DIALOGUE_TOO_LONG", line: item.line, detail: `${words} 字：${item.text}` });
+    }
+    if (LITERARY.test(item.text)) {
+      notices.push({ rule: "LITERARY_DICTION", line: item.line, detail: item.text });
+    }
+  }
+  const rows3 = scriptRows(text.split(/\r?\n/u));
+  for (const [rule, words] of [["FORBIDDEN_SLANG", locks.forbiddenSlang], ["ANACHRONISM", locks.anachronismBlacklist]]) {
+    for (const word of words ?? []) {
+      const hit = word && rows3.find((row) => row.raw.includes(word));
+      if (hit) failures.push({ rule, line: hit.index + 1, detail: word });
+    }
+  }
+  return {
+    ok: failures.length === 0,
+    failures,
+    warnings,
+    ...locks.lockedDialogueLines?.length ? { lockSource: markedLocks ? "inline" : "lines" } : {},
+    dialogueCount: turns.filter((t) => !t.voiceOver).length,
+    voiceOverCount: turns.filter((t) => t.voiceOver).length,
+    speechCount: turns.length,
+    lockedCount: turns.filter((t) => t.locked || !markedLocks && locks.lockedDialogueLines?.includes(t.line)).length
+  };
+}
+
+// dsh-plugin/src/production/board-readback.mjs
+var camera = [
+  ["焦距", /(\d+(?:\.\d+)?)\s*(?:mm|毫米)/iu],
+  ["光圈", /f\s*\/\s*(\d+(?:\.\d+)?)/iu],
+  ["机高", /(?:机高|机位高度|\/)\s*[:：=]?\s*(\d+(?:\.\d+)?)\s*(?:m(?!m)|米)/iu]
+];
+var epsilon = 1e-3;
+function compareValues(shot, body, review) {
+  for (const [label2, pattern] of camera) {
+    const a = shot.source.match(pattern), b = body.match(pattern);
+    if (a && b && +a[1] !== +b[1]) review(shot.id + " " + label2 + "与投喂不一致（" + a[1] + " / " + b[1] + "）");
+  }
+}
+function compareProjection(id, headers, row, names, warn) {
+  const projection2 = row[headers.findIndex((h) => /屏幕投影|投影重算|画面落位/u.test(h))];
+  const composition = row[headers.findIndex((h) => /构图/u.test(h))];
+  if (!projection2 || !composition) return;
+  const gaze = /(?:视线|目光)[^，；。]{0,8}?画面?([左右])/u;
+  const conflict = (a, b) => a && b && a[1] !== b[1];
+  if (conflict(composition.match(gaze), projection2.match(gaze))) warn(id + " 构图与投影的视线方向相反");
+  for (const name of names) {
+    const side = (text) => {
+      for (const part of text.split(/[，、；。：]/u)) {
+        const start = part.indexOf(name);
+        if (start < 0) continue;
+        const tail = part.slice(start + name.length);
+        if (/视线|目光|朝向|望向|看向/u.test(tail)) continue;
+        const match = tail.match(/^[^左右画]{0,12}?(?:居|占|在|位于|落在)?画面?([左右])/u);
+        if (match) return match;
+      }
+    };
+    if (conflict(side(composition), side(projection2))) warn(id + " " + name + "在构图与屏幕投影中的左右位置相反");
+  }
+}
+function indexBoard(unit, source, seen, add) {
+  const matches = [...source.matchAll(/^(?:-\s*|\|\s*)(S\d+)\s*[｜|]\s*(\d+(?:\.\d+)?)\s*[-–—~至]\s*(\d+(?:\.\d+)?)s/gimu)];
+  if (!matches.length) return;
+  const offset = +matches[0][2] === 0 ? 0 : unit.startSec;
+  const shots = matches.map((m, i) => ({
+    id: m[1].toUpperCase(),
+    number: Number(m[1].slice(1)),
+    start: +m[2] - offset,
+    end: +m[3] - offset,
+    source: source.slice(m.index, matches[i + 1]?.index).split(/\n\s*\n/u)[0]
+  }));
+  unit.boardShots = shots;
+  const review = (message) => add("board_consistency", message, "review");
+  if (shots.some((s, i) => s.end <= s.start || Math.abs(s.start - (shots[i - 1]?.end ?? 0)) > epsilon) || Math.abs(shots.at(-1).end - unit.durationSec) > epsilon)
+    add("unit_board_clock", "分镜时窗断开、重叠或与投喂单元时长不符");
+  for (const shot of shots) {
+    if (seen.has(shot.number)) add("board_duplicate", shot.id + " 镜号重复，首次出现在 " + seen.get(shot.number));
+    else seen.set(shot.number, unit.id);
+    const phase = unit.phases.find((p) => Math.abs(p.start - shot.start) < epsilon);
+    if (!phase) review(shot.id + " 分镜切点 " + shot.start + "s 与投喂动作段未对齐");
+    else compareValues(shot, phase.body, review);
+  }
+}
+function checkSourceShots(unit, source, issue, local) {
+  const shots = unit.boardShots;
+  if (!shots?.length || !source) return;
+  const range2 = source.match(/\bS(\d+)(?:\s*[-–—~至]\s*S?(\d+))?/iu);
+  if (!range2) return;
+  const first = Number(range2[1]), last = Number(range2[2] ?? range2[1]);
+  const expected = local ? shots.filter((s) => s.end > local.start + epsilon && s.start < local.end - epsilon) : shots;
+  if (expected.length !== last - first + 1 || expected.some((s, i) => s.number !== first + i))
+    issue((local ? "贴屏目标" : "总览") + "镜号 " + range2[0] + " 与分镜和时窗不符");
+}
 
 // dsh-plugin/src/production/import-schedule.mjs
 var near = (a, b) => Math.abs(a - b) < 5e-4;
@@ -27,6 +416,20 @@ function columns(row) {
     asset: find(/绑定资产/u),
     action: find(/动作/u)
   };
+}
+function invalidRegion(region) {
+  const tuple = region.match(/\[\s*([+\-.\d,\s]+)\s*\]/u);
+  if (tuple) {
+    const parts = tuple[1].split(",").map((v) => v.trim() ? Number(v) : NaN);
+    const [x, y, right, bottom] = parts;
+    return parts.length !== 4 || !parts.every(Number.isFinite) || !(x >= 0 && x < right && right <= 1 && y >= 0 && y < bottom && bottom <= 1);
+  }
+  const fields3 = [...region.matchAll(/\b([xywh])\s*[:：=]\s*([+\-.\d]+)\s*%/giu)];
+  if (fields3.length) {
+    const { x, y, w, h } = Object.fromEntries(fields3.map(([, k, v]) => [k.toLowerCase(), Number(v)]));
+    return !(x >= 0 && y >= 0 && w > 0 && h > 0 && x + w <= 100 && y + h <= 100);
+  }
+  return false;
 }
 function checkLayer(unit, job, line) {
   const { start_sec: start, end_sec: end, text, target, region, asset_id, action } = job;
@@ -72,7 +475,7 @@ function attachSchedule(lines, units) {
     if (!line.trim().startsWith("|")) continue;
     const row = cells(line);
     if (row[0] === "单元" && row.some((c) => /成片入出/u.test(c)) && row.some((c) => /时长/u.test(c))) {
-      overview = { span: row.findIndex((c) => /成片入出/u.test(c)), length: row.findIndex((c) => /时长/u.test(c)), refs: row.findIndex((c) => /绑定顺序|挂图顺序/u.test(c)) };
+      overview = { shots: row.findIndex((c) => /包含镜号|镜号范围|源镜号/u.test(c)), span: row.findIndex((c) => /成片入出/u.test(c)), length: row.findIndex((c) => /时长/u.test(c)), refs: row.findIndex((c) => /绑定顺序|挂图顺序/u.test(c)) };
       continue;
     }
     if (overview && /^U\d+$/iu.test(row[0])) {
@@ -81,6 +484,7 @@ function attachSchedule(lines, units) {
       const length = Number(row[overview.length]?.replace(/\s*(?:秒|s)$/iu, ""));
       if (!unit2 || rest.length || !near(start2, unit2.startSec) || !near(end2, unit2.endSec) || !near(length, unit2.durationSec))
         issue(row[0] + " 单元总览与实际投喂单元或时间窗不符", line, unit2);
+      if (unit2) checkSourceShots(unit2, row[overview.shots], (message) => issue(message, line, unit2));
       const tags = (t) => t?.match(/@[\p{L}\p{N}_]+/gu)?.join(" ") || "";
       if (unit2 && overview.refs >= 0 && tags(row[overview.refs]) !== tags(unit2.prompt.split("\n")[0]))
         issue(row[0] + " 总览与绑定图顺序不一致", line, unit2);
@@ -125,6 +529,11 @@ function attachSchedule(lines, units) {
         bad("遮罩缺少所属单元或镜内与成片时间不符");
         continue;
       }
+      checkSourceShots(unit, source, bad, { start, end });
+      if (schema.action >= 0 && !action) bad("缺少叠加动作");
+      if (invalidRegion(region)) bad("遮罩矩形越界、倒置或尺寸无效");
+      const prop = [asset2, region].join(" ").match(/\bPROP_\d+/iu)?.[0];
+      if (prop && !unit.bindings.some((b2) => b2.id === prop)) bad("贴屏载体 " + prop + " 未绑定到本单元");
       const job = { target: id, action: action || kind, asset_id: asset2 || region.match(/PROP_\d+/u)?.[0] || "", region, text: detail, start_sec: start, end_sec: end };
       unit.post_masks.push(job);
       checkLayer(unit, job, line);
@@ -272,6 +681,105 @@ function phaseWindows(prompt) {
   return phases;
 }
 
+// dsh-plugin/src/production/handoff-check.mjs
+var sections = {
+  故事圣经: /故事圣经|story[-_ ]bible/iu,
+  独立审查: /^(?:[一二三四五六七八九十0-9]+[、. ]\s*)?(?:gate\s*0|独立审查)|gate0-reviewer/iu,
+  节拍或大纲: /节拍|大纲/u,
+  场次剧本: /^(?!.*(?:质检|审核|复盘|附录)).*(?:场次剧本|分场剧本|拍摄剧本|screenwriter|(?:^|、)剧本(?:正文)?$)/iu,
+  剧本质检: /剧本质检|剧本逻辑质检|script-qc/iu,
+  资产清单: /资产(?:表|清单|提取|登记)|asset-lead/iu,
+  双语提示: /双语|生图提示/u,
+  分镜: /分镜|storyboard/iu
+};
+var clean2 = (s) => s.replace(/[*\x60]/gu, "").trim();
+function gateCheck(lines, bible, failures, warnings) {
+  const sources = [];
+  const collect = (v) => {
+    if (typeof v === "string") sources.push(v);
+    else if (v && typeof v === "object") Object.values(v).forEach(collect);
+  };
+  for (const [key, value2] of Object.entries(bible ?? {}))
+    if (!["state_transitions", "character_bios", "story_body"].includes(key)) collect(value2);
+  const acts = namedActs(bible?.five_act_narrative);
+  const scope = { DRAMA_SLOW_OPENING: ACT_KEYS[0], DRAMA_FLAT_ENDING: ACT_KEYS[4] };
+  const seen = /* @__PURE__ */ new Set(), invalid = [];
+  let evidence = -1, verified = 0;
+  for (const raw of lines) {
+    if (!raw.trim().startsWith("|")) continue;
+    const cells3 = raw.trim().split("|").map(clean2);
+    const header = cells3.findIndex((c) => /evidence|证据|依据|支撑原文/iu.test(c));
+    const rule = cells3.find((c) => GATE0_RULES.includes(c));
+    if (!rule) {
+      if (header >= 0) evidence = header;
+      continue;
+    }
+    if (seen.has(rule)) warnings.push("Gate 0 重复规则 " + rule);
+    seen.add(rule);
+    if (cells3.includes("FAIL")) failures.push("Gate 0 " + rule + " 明确未通过");
+    else if (!cells3.includes("PASS")) warnings.push("Gate 0 " + rule + " 未给出有效结论");
+    const value2 = cells3[evidence] || "";
+    const strings = scope[rule] ? [acts?.[scope[rule]]] : sources;
+    if ([...value2].length < 2 || [...value2].length > 60 || !strings.some((s) => typeof s === "string" && s.includes(value2)))
+      invalid.push(rule);
+    else verified++;
+  }
+  const absent = GATE0_RULES.filter((id) => !seen.has(id));
+  if (absent.length) warnings.push("Gate 0 缺少规则 " + absent.join("、"));
+  if (invalid.length) warnings.push("Gate 0 证据需从单个原文字段连续摘录 2–60 字，说明另列。请复核 " + invalid.join("、"));
+  return { rules: seen.size, verified };
+}
+function verifyBodies(lines, bible, warnings, failures) {
+  const marks = lines.flatMap((s, i) => {
+    const m = s.match(/^(?:#{2,5}\s+|\*\*)第([一二三四五六七八九\d]+)幕/u);
+    return m ? [{ i, n: "一二三四五".indexOf(m[1]) + 1 || Number(m[1]) }] : [];
+  });
+  if (!marks.length) {
+    warnings.push("未识别可与附录核对的五幕正文");
+    return;
+  }
+  if (marks.length !== 5 || marks.some(({ n }, i) => n !== i + 1)) failures.push("正文五幕缺项、重复或顺序不正确");
+  const acts = namedActs(bible?.five_act_narrative);
+  for (const { i, n } of marks) {
+    let body = "";
+    for (let j = i + 1; j < lines.length; j++) {
+      if (/^(?:\*\*第|##|---)/u.test(lines[j])) break;
+      body += lines[j].trim();
+    }
+    if (!body) failures.push("第" + n + "幕正文为空");
+    else if (acts?.[ACT_KEYS[n - 1]] && body !== acts[ACT_KEYS[n - 1]].replace(/\r?\n/gu, ""))
+      warnings.push("第" + n + "幕正文与故事 JSON 不一致");
+  }
+}
+function checkHandoff(input, parsed, all, failures, warnings) {
+  if (typeof input !== "string") {
+    if (all) failures.push("全案检查需要含章节和故事附录的 Markdown，结构化制片包请使用 --full");
+    return;
+  }
+  const { visible } = parsed ?? splitUnits(input.split(/\r?\n/u));
+  const heads = visible.flatMap((raw, i) => /^#{1,3}\s+/u.test(raw) ? [{ i, title: clean2(raw.replace(/^#+\s+/u, "")) }] : []);
+  const find = (re) => heads.find((h) => re.test(h.title));
+  const gate = find(sections.独立审查);
+  if (!all && !gate && !find(sections.故事圣经) && !find(/全案交付包|全量交付包/u)) return;
+  for (const [name, re] of Object.entries(sections)) if (!find(re)) failures.push("全案缺少章节 " + name);
+  const bible = findBible(input);
+  const story = bible ? precheckStoryBible(bible) : null;
+  if (!story) warnings.push("全案缺少可解析的故事圣经 JSON，无法核验五幕及审查依据");
+  else for (const error of story.failures) failures.push("故事 " + error.rule + " " + error.detail);
+  const storyHead = find(sections.故事圣经);
+  const storyEnd = heads.find((h) => h.i > storyHead?.i && /^##\s/u.test(visible[h.i]))?.i;
+  verifyBodies(storyHead ? visible.slice(storyHead.i, storyEnd) : [], bible, warnings, failures);
+  const script = precheckScript(input, {
+    ...scriptLocks(bible),
+    allowSilent: !!find(/剧本.*(?:无对白|无声剧本)/u)
+  });
+  for (const row of script.failures) failures.push("剧本 " + (row.line ? "L" + row.line + " " : "") + row.rule + " " + row.detail);
+  for (const row of script.warnings) warnings.push("剧本 L" + row.line + " " + row.rule + " " + row.detail);
+  const end = heads.find((h) => h.i > gate?.i && /^##\s/u.test(visible[h.i]))?.i;
+  const gate0 = gateCheck(gate ? visible.slice(gate.i, end) : [], bible, failures, warnings);
+  return { story: story?.ok ?? null, gate0, script: script.ok, speech: script.speechCount };
+}
+
 // dsh-plugin/src/exporters/copy-prompt.mjs
 import { createHash } from "node:crypto";
 var list = (v) => Array.isArray(v) ? v : [];
@@ -279,9 +787,9 @@ var esc = (v) => String(v).replace(/[.*+?^$()|[\]{}\\]/gu, "\\$&");
 var safe = (v) => String(v ?? "").normalize("NFKC").replace(/[^\p{L}\p{N}_]+/gu, "_").replace(/^_+|_+$/gu, "");
 var hash = (v) => createHash("sha256").update(v).digest("hex");
 var prefix = { characters: "CHAR", character: "CHAR", scenes: "SCENE", scene: "SCENE", props: "PROP", prop: "PROP", keyframe: "FRAME", layout: "LAYOUT", detail: "DETAIL", variant: "VAR" };
-var quotes = /“[^”\n]*”|「[^」\n]*」|"[^"\n]*"|<d>[\s\S]*?<\/d>/giu;
+var quotes2 = /“[^”\n]*”|「[^」\n]*」|"[^"\n]*"|<d>[\s\S]*?<\/d>/giu;
 var token = /@(?:CHAR|SCENE|SC|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu;
-var plain = (s) => s.replace(quotes, "");
+var plain = (s) => s.replace(quotes2, "");
 function assetAlias(ref) {
   const kind = prefix[ref.kind] || "ASSET";
   const key = safe(ref.id);
@@ -345,7 +853,7 @@ function copyPayload(seg, source = seg.compiled_prompt, lang = seg.prompt_dialec
   if (new Set(rows3.map((r) => r.alias)).size !== rows3.length) errors.push("同镜资产别名冲突，须使用不同编号");
   const phrases = [...byPhrase.keys()].sort((a, b) => b.length - a.length);
   if (!phrases.length) return { text: native, rows: rows3, errors: [...errors, "缺少可内联的命名或槽位"] };
-  const matcher = new RegExp(quotes.source + "|" + phrases.map((x) => (/^[a-z0-9]/iu.test(x) ? "(?<![a-zA-Z0-9_])" : "") + esc(x) + (/[a-z0-9]$/iu.test(x) ? "(?![a-zA-Z0-9_])" : "")).join("|"), "gu");
+  const matcher = new RegExp(quotes2.source + "|" + phrases.map((x) => (/^[a-z0-9]/iu.test(x) ? "(?<![a-zA-Z0-9_])" : "") + esc(x) + (/[a-z0-9]$/iu.test(x) ? "(?![a-zA-Z0-9_])" : "")).join("|"), "gu");
   const seen = /* @__PURE__ */ new Set(), patches = [];
   const body = native.replace(matcher, (part, pos) => {
     const candidates = byPhrase.get(part);
@@ -374,7 +882,7 @@ function readCopy(header, text) {
     if (data.manifest && data.manifest !== header.match(/挂图清单[：:](.*)/u)?.[1]) throw Error();
     if (data.hash !== hash(text) || aliasErrors(text, data.names.map((alias) => ({ alias }))).length) throw Error();
     let i = 0;
-    const prompt = text.slice(text.indexOf("\n") + 1).replace(new RegExp(quotes.source + "|" + token.source + " ?", "gu"), (word) => {
+    const prompt = text.slice(text.indexOf("\n") + 1).replace(new RegExp(quotes2.source + "|" + token.source + " ?", "gu"), (word) => {
       if (!word.startsWith("@")) return word;
       const [alias, original, space] = data.patches[i++];
       if (word.trimEnd() !== alias) throw Error();
@@ -497,109 +1005,24 @@ function computeDialogueMinDuration(shot = {}) {
   const rawLine = String(shot?.dialogue?.line ?? shot?.dialogue?.text ?? shot?.dialogue ?? "").trim();
   if (!rawLine) return { has_dialogue: false, char_count: 0, rate: 0, buffer_sec: 0, min_duration_sec: 0 };
   const cleaned = rawLine.replace(/^[^：:\n]{1,24}[：:]\s*/u, "").replace(/（[^）]*）|\([^)]*\)/gu, "").trim();
-  const zhChars = (cleaned.match(/[\p{Script=Han}]/gu) || []).length;
-  const enWords = (cleaned.replace(/[\p{Script=Han}\s]/gu, "").match(/[\p{L}\p{N}]+/gu) || []).length;
+  const { chars: zhChars, words: enWords } = speechCounts(cleaned);
   const emotionalSignal = /哽咽|哭腔|低语|压抑|独白|儿童|童声|child|soft child|crying|sob|tear|泪|哭|颤抖/iu.test(
     textOf([shot?.tone, shot?.speech_tone, shot?.voice_profile?.timbre, shot?.expression, shot?.emotion])
   ) || String(shot?.voice_profile?.speaking_rate || shot?.speech_rate || "").toLowerCase() === "slow";
   const zhRate = emotionalSignal ? 3 : 3.8;
   const enRate = emotionalSignal ? 2.2 : 2.8;
   const bufferSec = 1.5;
-  const speechSec = zhChars > 0 ? Math.ceil(zhChars / zhRate) : Math.ceil(enWords / enRate);
+  const speechSec = Math.ceil(zhChars / zhRate + enWords / enRate);
   const minDurationSec = zhChars > 0 || enWords > 0 ? bufferSec + speechSec : 0;
   return {
     has_dialogue: zhChars > 0 || enWords > 0,
-    char_count: zhChars || enWords,
+    char_count: zhChars + enWords,
     is_chinese: zhChars > 0,
     emotional_or_child: emotionalSignal,
     rate: zhChars > 0 ? zhRate : enRate,
     buffer_sec: bufferSec,
     min_duration_sec: minDurationSec
   };
-}
-
-// dsh-plugin/src/production/dialogue-lines.mjs
-function speechLength(text) {
-  return (String(text).match(new RegExp("\\p{Script=Han}|[a-zA-Z]+(?:['’][a-zA-Z]+)*|\\d", "gu")) || []).length;
-}
-var marker = /\[(对白|OS(?:\/画外音)?|画外音|旁白)\]/iu;
-var speakerName = /^[\p{L}\p{N}·_ ]{1,24}$/u;
-var ignore = /^(?:动作|音效|说明|场景|结论|画面|对白|提示词|Sound|LOCKS|备注|质检|审核|示例|台词|对白统计|时长|证据)$/iu;
-var cleanName = (name) => name.replace(/[（(][^）)]*[）)]\s*$/u, "").trim();
-var quotes2 = /“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/gu;
-function scriptRows(lines) {
-  const rows3 = [], sections = [];
-  let fence = null;
-  const scene2 = /^\s*(?:#{1,6}\s*)?(?:第\s*[\d一二三四五六七八九十百零〇]+\s*场|场景\s*[\d一二三四五六七八九十百零〇]+|【人物】|(?:INT|EXT)\.)/iu;
-  for (const [index, raw] of lines.entries()) {
-    const delimiter = raw.match(/^\s*(\x60{3,}|~{3,})[ \t]*(.*)$/u);
-    if (delimiter) {
-      if (!fence) fence = { lang: delimiter[2].trim(), token: delimiter[1], scene: false, prompt: false };
-      else if (delimiter[1].startsWith(fence.token) && !delimiter[2].trim()) fence = null;
-      continue;
-    }
-    const head = !fence && raw.match(/^\s*(#{1,6})\s+(.+)$/u);
-    if (head) {
-      const level = head[1].length, title = head[2].replace(/[*_\x60]/gu, "");
-      sections.length = level;
-      const skip = level > 1 && /附录|示例|质检|审核|审查|分镜|提示词|回溯|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title);
-      const named2 = !skip && /(?:场次|分场|拍摄|正片|完整|终版)剧本|(?:^|[、\s.])剧本(?:$|正文|[（(：:\s])|screenplay|screenwriter/iu.test(title);
-      const possible = scene2.test(raw) || /^四、\s*$/u.test(title);
-      if (named2 && !sections.some((s) => s.appendix)) sections.length = 0;
-      sections[level] = { skip, named: named2, possible, appendix: /附录|示例/u.test(title) };
-      continue;
-    }
-    if (sections.some((s) => s.skip)) continue;
-    if (fence) {
-      if (!/^(?:text|txt|剧本|screenplay|markdown|md)?$/iu.test(fence.lang)) continue;
-      if (scene2.test(raw) || /^(?:剧本|screenplay)$/iu.test(fence.lang)) fence.scene = true;
-      if (/^\s*(?:绑定图 |References @|\[\s*\d[\d.:]*\s*(?:s|秒)?\s*[-–—])/iu.test(raw)) fence.prompt = true;
-    }
-    if (raw.trim() && !/^\s*[|>#]/u.test(raw)) rows3.push({ index, raw, fence, possible: sections.some((s) => s.possible), named: sections.some((s) => s.named) });
-  }
-  const available = rows3.filter((r) => !r.fence?.prompt);
-  const named = available.some((r) => r.named);
-  const scope = named ? "named" : available.some((r) => r.possible) ? "possible" : null;
-  const scoped = scope ? available.filter((r) => r[scope]) : available;
-  const framed = scoped.some((r) => r.fence?.scene);
-  return framed ? scoped.filter((r) => r.fence?.scene || named && r.fence) : scoped;
-}
-function dialogueLines(script) {
-  const lines = String(script).split(/\r?\n/u);
-  const result = [];
-  for (const { index, raw } of scriptRows(lines)) {
-    const line = raw.replace(/\\?\*{1,2}/gu, "").trim().replace(/^(?:[-+•]|\d+[.、])\s*/u, "");
-    const locked = /\bLOCKED\b/iu.test(line);
-    const add = (speaker2, text, os2 = false) => {
-      text = text.trim();
-      if (text) result.push({ line: index + 1, locked, speaker: speaker2, text, ...os2 ? { voiceOver: true } : {} });
-    };
-    const mark2 = line.match(marker);
-    if (mark2) {
-      const prefix2 = line.slice(0, mark2.index).trim();
-      if (prefix2 && !/[：:]$/u.test(prefix2)) continue;
-      let name = cleanName(prefix2.replace(/[：:]$/u, ""));
-      if (name && (!speakerName.test(name) || ignore.test(name))) continue;
-      const os2 = mark2[1] !== "对白";
-      let text = line.slice(mark2.index + mark2[0].length).split(/\[(?:OS|对白|音效|SFX|旁白|画外音)|\x60?LOCKED\b/iu)[0].trim();
-      if (!name) {
-        const inner = text.match(/^([\p{L}\p{N}·_ ]{1,24}(?:[（(][^）)]*[）)])?)[：:]\s*(.+)$/u);
-        if (inner && !/(?:点|分|秒)$|^(?:凌晨|上午|下午|早晨|晚上)/u.test(inner[1])) {
-          name = cleanName(inner[1]);
-          text = inner[2];
-        }
-      }
-      const pieces = [...text.matchAll(quotes2)];
-      if (os2 && pieces.length && /^(?:.*(?:童声|语音|说|喊|念|声响|录音|一句))?[「“"『]/u.test(text))
-        text = pieces.map((m) => m.slice(1).find(Boolean)).join("");
-      add(name, text, os2);
-      continue;
-    }
-    const speaker = line.match(/^([\p{L}\p{N}·_ ]{1,24}?)(?:[（(][^）)]*[）)])?\s*[：:]\s*([“「『"].*)$/u);
-    if (!speaker || ignore.test(speaker[1].trim())) continue;
-    for (const m of speaker[2].matchAll(quotes2)) add(speaker[1].trim(), m.slice(1).find(Boolean));
-  }
-  return result;
 }
 
 // dsh-plugin/src/production/import-speech.mjs
@@ -616,7 +1039,7 @@ function explicitRange(prefix2, u) {
 function minimum(text, slow) {
   return computeDialogueMinDuration({ dialogue: "发言：" + text, speech_rate: slow ? "slow" : "normal" }).min_duration_sec;
 }
-function timedSpeech(u, turns, cast, add) {
+function timedSpeech(u, turns, cast, add, script = []) {
   const windows = [];
   const phases = u.phases?.[0]?.offset != null ? u.phases : phaseWindows(u.prompt);
   const instructions = (u.metadata || "").replace(/[\x60*\\]/gu, "");
@@ -642,7 +1065,14 @@ function timedSpeech(u, turns, cast, add) {
   }
   const audio = candidates.filter((c) => !c.phase && c.range);
   for (const { text, prefix: prefix2, phase, range: range2 } of candidates) {
-    if (phase && !range2 && audio.some((c) => c.range.start < phase.end && c.range.end > phase.start && os.test(c.prefix) === os.test(prefix2) && norm(c.text).includes(norm(text)))) continue;
+    if (phase && !range2) {
+      const overlapping = audio.filter((c) => c.range.start < phase.end && c.range.end > phase.start && os.test(c.prefix) === os.test(prefix2));
+      if (overlapping.some((c) => norm(c.text).includes(norm(text)))) continue;
+      if (overlapping.length && /(?:说完?|喊道|问道|低语|对白)[：:\s]*$/u.test(prefix2)) {
+        const locked = overlapping.some((c) => script.some((t) => t.locked && norm(t.text) === norm(c.text)));
+        add("speech_conflict", phase.start + "s 动作段台词与" + (locked ? "锁定" : "") + "音轨原文不一致", locked ? "blocker" : "review");
+      }
+    }
     const turn = turns.find((t) => !used.has(t) && norm(t.text) === norm(text));
     const row = declared.find((t) => !t.used && norm(t.text) === norm(text));
     const voiceOver = os.test(prefix2) || !!turn?.voiceOver;
@@ -662,7 +1092,7 @@ function timedSpeech(u, turns, cast, add) {
         add("speech_cue", "音轨表与正文的时窗或声源不一致 " + start + "–" + end + "s");
       if (turn && row.speaker && cast.has(turn.speaker) && row.speaker !== turn.speaker)
         add("speech_speaker", "音轨表与投喂正文发言人不一致 " + start + "–" + end + "s");
-      if (turn && row.speaker && !cast.has(turn.speaker) && /说|答|问|喊|画外音|旁白|嘟囔/u.test(turn.speaker)) turn.speaker = row.speaker;
+      if (turn && row.speaker && !cast.has(turn.speaker) && /说|答|问|喊|淡回|画外音|旁白|嘟囔/u.test(turn.speaker)) turn.speaker = row.speaker;
     }
     const label2 = (voiceOver ? "画外音" : "对白") + " " + start + "–" + end + "s";
     if (!(start >= 0 && end > start && end <= u.durationSec)) {
@@ -681,7 +1111,16 @@ function timedSpeech(u, turns, cast, add) {
       if (!shared.has(phase)) shared.set(phase, []);
       shared.get(phase).push({ min, explicit });
     }
-    windows.push({ start, end, text, voiceOver, source: explicit ? "explicit" : "phase" });
+    const speaker = row?.speaker || (cast.has(turn?.speaker) ? turn.speaker : "");
+    windows.push({ start, end, text, voiceOver, speaker, source: explicit ? "explicit" : "phase" });
+  }
+  const tracks = /* @__PURE__ */ new Map();
+  for (const w of windows.filter((w2) => w2.source === "explicit").sort((a, b) => a.start - b.start)) {
+    const key = (w.voiceOver ? "画外音" : "对白") + w.speaker;
+    const prev = tracks.get(key);
+    if (prev && prev.end > w.start + 1e-3)
+      add("speech_overlap", key + " 发声时窗重叠 " + w.start + "–" + Math.min(prev.end, w.end) + "s，请核实声道与入出点", "review");
+    if (!prev || prev.end < w.end) tracks.set(key, w);
   }
   for (const [p, rows3] of shared) {
     if (rows3.length > 1 && rows3.some((r) => !r.explicit) && rows3.reduce((s, r) => s + r.min, 0) > p.end - p.start + 1e-3)
@@ -781,7 +1220,7 @@ function readSections(text) {
     if (id > 0 && name && cast.has(name)) cast.set("@" + cells3[id], name);
   }
   const spoken2 = (text2) => readTurns(text2, cast);
-  const seen = /* @__PURE__ */ new Set(), owners = /* @__PURE__ */ new Map(), aliases2 = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set(), boardIds = /* @__PURE__ */ new Map(), owners = /* @__PURE__ */ new Map(), aliases2 = /* @__PURE__ */ new Map();
   for (const [i, u] of [...units, ...pickups].entries()) {
     const prompt = u.prompt;
     const firstLine = prompt.split("\n")[0];
@@ -814,8 +1253,8 @@ function readSections(text) {
       if (problems.length) add("copy_inline", problems.join("，"));
       for (const name of names) {
         const code = name.match(assetId)?.[0]?.replace(/^SC_/u, "SCENE_");
-        const variant = name.match(/^@SC(?:ENE)?_\d+_(DAY|NIGHT|DAWN|DUSK)(?:_|$)/u)?.[1];
-        const id = variant ? code + "_" + variant : code;
+        const variant2 = name.match(/^@SC(?:ENE)?_\d+_(DAY|NIGHT|DAWN|DUSK)(?:_|$)/u)?.[1];
+        const id = variant2 ? code + "_" + variant2 : code;
         if (!id) continue;
         if (aliases2.has(id) && aliases2.get(id) !== name) add("copy_drift", id + " 全片别名不一致");
         aliases2.set(id, name);
@@ -825,15 +1264,10 @@ function readSections(text) {
     if (frameMode && refs2.length) add("frame_reference_conflict", "帧模式正文同时列普通参考图，须区分静帧制图来源和实际视频上传槽");
     if (!u.pickup && prev && prev !== units[i - 1]?.id) add("frame_source", "尾帧引用并非紧邻上一个单元");
     if (prev && modality === "start_end") add("frame_source", "承接尾帧与独立起止帧同时声明");
-    if (u.board) {
-      const storyboard = [...plain2(u.board).matchAll(/^(?:-\s*|\|\s*)S\d+\s*[｜|]\s*(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)s/gmu)];
-      const base2 = +storyboard[0]?.[1] === 0 ? 0 : u.startSec;
-      if (storyboard.length && (storyboard.some((row, n) => +row[2] <= +row[1] || Math.abs(+row[1] - (n ? +storyboard[n - 1][2] : base2)) > 1e-3) || Math.abs(+storyboard.at(-1)[2] - base2 - u.durationSec) > 1e-3))
-        add("unit_board_clock", "分镜时窗断开、重叠或与投喂单元时长不符");
-    }
     const phases = phaseWindows(prompt);
     u.phases = phases;
-    u.speechWindows = timedSpeech(u, turns, cast, add);
+    if (!u.pickup) indexBoard(u, plain2(u.board || u.metadata), boardIds, add);
+    u.speechWindows = timedSpeech(u, turns, cast, add, script);
     if (!phases.length && prompt) add("unit_phase", "缺少可核验的动作时间段");
     if (missingGroups.length && i === 0) for (const g of missingGroups) add("unit_missing", g.id + " 有分镜但未找到投喂正文");
     let t = 0;
@@ -845,7 +1279,7 @@ function readSections(text) {
         add("speech_budget", from + "–" + to + " 对白建议预留 " + budget.min_duration_sec + " 秒，需试读或核对跨镜声音", "review");
       const visual = body.replace(/“[^”]*”|「[^」]*」|"[^"]*"/gu, "");
       const newView = /景别[：:]|反打|过肩|越肩|硬切|切至|切到|切回/u.test(visual);
-      if (newView && /双人|三人|多人|双前景|过肩|越肩|对坐/u.test(visual) && !(/画(?:面)?左/u.test(visual) && /画(?:面)?右/u.test(visual)) && !/画外|被遮挡|前后重叠/u.test(visual)) unmapped.push(from);
+      if (newView && /(?:双人|三人|多人)(?!床|沙发|座椅|餐桌|桌|位沙发)|双前景|过肩|越肩|对坐/u.test(visual) && !(/画(?:面)?左/u.test(visual) && /画(?:面)?右/u.test(visual)) && !/画外|被遮挡|前后重叠/u.test(visual)) unmapped.push(from);
       const mask = visual.match(/(?:遮罩|后期叠字|跟踪替字)[：:]\s*([^。；，,]{1,60})/u);
       if (mask) masks.push({ target: mask[1], start_sec: start, end_sec: end, action: "后期遮罩" });
       else if (/后期叠字|无字(?:面板|光幕|表格)|空白表格/u.test(visual) && !/后期遮罩秒数表/u.test(text)) add("mask_pending", from + "–" + to + " 是画面时窗，缺少后期遮罩对象、跟踪区域或确切入出点", "review");
@@ -977,6 +1411,29 @@ function unitFindings(text, parsed) {
   }
   const board = shots.flatMap((s) => s.turns);
   const sound = units.flatMap((u) => u.turns);
+  const tracks = [false, true].map((voice2) => sound.filter((r) => !!r.voiceOver === voice2).map((r) => ({ speaker: r.speaker, rest: norm2(r.text) })));
+  const take = (rows3, t) => {
+    const target = norm2(t.text);
+    if (!target) return false;
+    for (let i = 0; i < rows3.length; i++) {
+      if (!rows3[i].rest) continue;
+      let remaining = target;
+      for (let j = i; j < rows3.length; j++) {
+        const row = rows3[j];
+        if (!row.rest || t.speaker && row.speaker !== t.speaker || row.speaker !== rows3[i].speaker) break;
+        if (row.rest.startsWith(remaining)) {
+          if (rows3.slice(0, i).some((r) => r.rest))
+            push("speech_order", "请核对发言顺序或未对应的前句", t.text, "L" + t.line, "review");
+          for (let n = i; n < j; n++) rows3[n].rest = "";
+          row.rest = row.rest.slice(remaining.length);
+          return true;
+        }
+        if (!remaining.startsWith(row.rest)) break;
+        remaining = remaining.slice(row.rest.length);
+      }
+    }
+    return false;
+  };
   const carries = (rows3, t) => {
     let span = "";
     for (const row of rows3) {
@@ -988,15 +1445,19 @@ function unitFindings(text, parsed) {
   const postCues = visible.filter((line) => /后配|后期配|对齐|配入/u.test(line) && /原声|画外音|旁白|配音/u.test(line)).map((line) => ({ line, range: line.match(timeRange) })).filter((c) => c.range && clockSeconds(c.range[1]) < clockSeconds(c.range[2]) && units.some((u) => clockSeconds(c.range[1]) >= u.startSec && clockSeconds(c.range[2]) <= u.endSec && /后期配|后配/u.test(u.prompt)));
   for (const t of script) {
     const track = sound.filter((r) => !!r.voiceOver === !!t.voiceOver);
-    const matched = t.speaker ? carries(track, t) : track.some((r) => norm2(r.text) === norm2(t.text));
+    const matched = take(tracks[Number(!!t.voiceOver)], t);
     if (!t.locked) {
+      if (!matched && !t.voiceOver) push("speech_missing", (t.speaker || "未署名") + "的普通对白未按原词和发言人匹配，请核对删句、换人或分句", lines[t.line - 1], "L" + t.line, "review");
       if (!matched && t.voiceOver) push("voice_pending", "画外音原词未在投喂段匹配，请核实后配音轨", lines[t.line - 1], "L" + t.line, "review");
       continue;
     }
     if (!matched && t.voiceOver && postCues.length && !track.some((r) => norm2(r.text) === norm2(t.text))) {
-      const cue2 = postCues.find((c) => !c.used && (t.speaker && c.line.includes(t.speaker) || /原声/u.test(c.line) && /原声/u.test(lines[t.line - 1])));
+      const cue2 = postCues.find((c) => !c.used && (t.speaker && c.line.includes(t.speaker) || /原声/u.test(lines[t.line - 1]) && /父亲|爸爸|爸/u.test(t.text) && /(?:父亲|爸爸)(?:修复|生前)?原声/u.test(c.line)));
       if (cue2) {
         cue2.used = true;
+        const span = clockSeconds(cue2.range[2]) - clockSeconds(cue2.range[1]);
+        const minimum2 = computeDialogueMinDuration({ dialogue: "发言：" + t.text }).min_duration_sec;
+        if (span + 1e-3 < minimum2) push("voice_duration", "锁定后配时窗过短，建议预留 " + minimum2 + " 秒", cue2.line, "L" + t.line, "review");
         push("voice_pending", (t.speaker || "画外音") + "锁定原声已安排 " + cue2.range[0] + " 后配，需按剧本逐字复核音轨", lines[t.line - 1], "L" + t.line, "review");
         continue;
       }
@@ -1005,6 +1466,11 @@ function unitFindings(text, parsed) {
     if (!t.voiceOver && board.length && !carries(board, t)) missing.push("分镜");
     if (!matched) missing.push(t.voiceOver ? "画外音轨" : "投喂");
     if (missing.length) push("locked_dialogue_changed", (t.speaker || "未署名画外音") + "的锁定原话在" + missing.join("与") + "未完整匹配，须核对发言人、分句或后期音轨", lines[t.line - 1], "L" + t.line);
+  }
+  if (script.length) {
+    for (const row of tracks.flat()) {
+      if (row.rest) push("speech_extra", "投喂仍有未对应剧本的发言，请核实重复或改词", row.rest, row.speaker || "未署名", "review");
+    }
   }
   return out;
 }
@@ -1158,7 +1624,7 @@ var ALLOWED_EVIDENCE_TYPES = Object.freeze([
 // dsh-plugin/src/production/mask-schedule.mjs
 var list3 = (v) => Array.isArray(v) ? v : [];
 var ms = (v) => Math.round(v * 1e3) / 1e3;
-var clean2 = (v) => String(v ?? "").trim().replace(/[|\r\n\x60]/gu, " ");
+var clean3 = (v) => String(v ?? "").trim().replace(/[|\r\n\x60]/gu, " ");
 var maskBrief = "遮罩、跟踪替字、无字占位和后期叠字逐项登记在本镜 post_masks:[{target:对象,asset_id:资产号,region:跟踪区域,action:遮盖或替换,text:后期内容,start_sec:镜内入秒,end_sec:镜内出秒}]。按物件实际可见区间分段，换机位重新定位。遮罩不占额外时长，独立插入镜另排时间。无时间依据留空并复核，禁止把遮罩说明或替换文字送进视频正文。";
 function editStart(c, cursor) {
   const time = String(c.time_range || "").match(/^\s*(\d+:\d{2}(?:\.\d+)?)\s*[-–—]/u)?.[1];
@@ -1184,7 +1650,7 @@ function maskSchedule(shots, source = {}) {
       if (shots.findLastIndex((s) => list3(s.eventIds).includes(task.eventIds?.[0])) === index && !jobs.some((j) => j?.text === task.text)) jobs.push({ ...task, target: task.target || task.label, action: task.action || "后期字卡" });
     }
     for (const job of jobs) {
-      const target = clean2(job?.target || job?.asset_id);
+      const target = clean3(job?.target || job?.asset_id);
       const estimate = job?.start_sec == null && job?.end_sec == null;
       const from = estimate ? 0 : job?.start_sec, to = estimate ? duration2 : job?.end_sec;
       if (!target || ![start, from, to, duration2].every(Number.isFinite) || start < 0 || from < 0 || ms(to) <= ms(from) || to > duration2) {
@@ -1194,10 +1660,10 @@ function maskSchedule(shots, source = {}) {
       const row = {
         shot_id: id,
         target,
-        asset_id: clean2(job?.asset_id),
-        region: clean2(job?.region),
-        action: clean2(job?.action) || "遮罩",
-        text: clean2(job?.text),
+        asset_id: clean3(job?.asset_id),
+        region: clean3(job?.region),
+        action: clean3(job?.action) || "遮罩",
+        text: clean3(job?.text),
         start_sec: ms(from),
         end_sec: ms(to),
         program_in: ms(start + from),
@@ -1808,7 +2274,7 @@ var stagedMovements = new RegExp(movements.source + "|掏出|举起|捡起|弯�
 var owner = Object.freeze({ timing: "00", dialogue: "00", voice: "03", scene_id: "04", actors: "04", cut: "04", door: "04", camera: "05", delivery: "06", reference_ids: "10", action: "11" });
 
 // dsh-plugin/src/production/audit.mjs
-var clean3 = (s) => String(s ?? "").trim();
+var clean4 = (s) => String(s ?? "").trim();
 var quotes3 = /“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|"([^"\n]+)"/gu;
 var spoken = (s) => [...s.matchAll(quotes3)].flatMap((m) => {
   const text = m.slice(1).find(Boolean), before = s.slice(0, m.index), after = s.slice(m.index + m[0].length);
@@ -1860,7 +2326,7 @@ function parsePack(markdown2) {
   return text.split(blocks ? /^# +块 +(?=\d+)/mu : /^###\s+镜头\s*/mu).slice(1).map((block, i) => {
     const part = blocks ? block : block.split(/^##\s+/mu)[0];
     const header = part.split("```")[0];
-    const pasted = clean3(part.match(/^```(?:text|txt)?[ \t]*\n([\s\S]*?)^```/mu)?.[1]);
+    const pasted = clean4(part.match(/^```(?:text|txt)?[ \t]*\n([\s\S]*?)^```/mu)?.[1]);
     const restored = readCopy(header, pasted);
     if (!blocks && !restored.copy_prompt && !restored.unitIssues && (refs(header).length || /- 模态：(?:i2v|start_end)|模态：(?:i2v|start_end)/u.test(header))) restored.unitIssues = [{ code: "copy_binding", severity: "blocker", message: "有附件但缺少投喂正文绑定头与内联标记" }];
     const { prompt } = restored;
@@ -1988,6 +2454,97 @@ function combinedTemperature(fields3) {
   return fields3;
 }
 
+// dsh-plugin/src/production/asset-readback.mjs
+var canon = (s) => String(s ?? "").replace(/^@/u, "").replace(/^SC_/iu, "SCENE_");
+var base = (id) => id.match(/^(?:SCENE|CHAR|PROP|ASSET)_\d+/u)?.[0] ?? id;
+var scene = (id) => id.startsWith("SCENE_");
+var period = /^SCENE_\d+_(DAY|DAWN|DUSK|NIGHT|EVENING|MORNING|NOON|AFTERNOON|MIDNIGHT)(?:_|$)/u;
+var variant = (id) => id.match(period)?.[1];
+var variantId = (id) => variant(id) ? base(id) + "_" + variant(id) : id;
+function compatible(a, b) {
+  if (a === b) return true;
+  if (base(a) !== base(b)) return false;
+  if (variant(a) && variant(b)) return variant(a) === variant(b);
+  return a === base(a) || b === base(b) || scene(a) && !!(variant(a) || variant(b));
+}
+function byTime(id, text) {
+  if (!scene(id) || variant(id)) return variantId(id);
+  const time = /凌晨|深夜|夜晚|夜景|雨夜|夜\s*\d|\bnight\b|\b0?[0-4]:[0-5]\d\s*am\b/iu.test(text) ? "NIGHT" : /清晨|黎明|破晓|晨光|晨曦|dawn/iu.test(text) ? "DAWN" : /黄昏|傍晚|dusk/iu.test(text) ? "DUSK" : /白天|日间|午后|daytime/iu.test(text) ? "DAY" : "";
+  return time ? base(id) + "_" + time : id;
+}
+function readCoverage(reg, line) {
+  if (/覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line)) reg.negative = true;
+  if (/\bcoverage_qc\b/iu.test(line)) reg.qcBlock = true;
+  if (!reg.qcBlock) return;
+  for (const m of line.matchAll(/\bpassed\s*[:=：]\s*(true|false)\b/giu)) {
+    if (m[1].toLowerCase() === "true") reg.qcPass = true;
+    else reg.negative = true;
+  }
+  if (/\bmissing_entities\s*[:=：]/iu.test(line)) {
+    if (/\bmissing_entities\s*[:=：]\s*\[\s*\]/iu.test(line)) reg.qcEmpty = true;
+    else reg.negative = true;
+  }
+  reg.evidence = reg.qcPass && reg.qcEmpty;
+}
+var objects = /筷子|竹筷|木筷|鼠标|汤碗|饭碗|瓷碗|茶杯|水杯|玻璃杯|纸巾盒|热敷袋|桌垫|毛巾|钥匙|雨伞|手电筒|遥控器|剪刀|钢笔|信封|钱包|公文包|行李箱|药瓶|眼镜盒|纸杯|水瓶|保温杯|扳手|螺丝刀|打火机|相机|录音笔/gu;
+var noun = (s) => s.replace(/竹筷|木筷/gu, "筷子").replace(/茶杯|玻璃杯|水杯/gu, "杯子").replace(/瓷碗|汤碗|饭碗/gu, "碗");
+function checkProps(reg, parsed) {
+  if (!reg.registry.length) return;
+  const table = noun(reg.registry.join("\n"));
+  const seen = /* @__PURE__ */ new Set();
+  const declared = (item) => {
+    const key = noun(item).replace(/^.*的/u, "").trim();
+    if (!key || /^(?:无|无新增|无道具|同上|同前|同场|—|无新增道具)$/u.test(key)) return true;
+    if (table.includes(key)) return true;
+    if (key.length < 3) return false;
+    return table.includes(key.slice(-2)) || table.includes(key.slice(0, 3)) || /盘$/u.test(key) && table.includes("盘") && table.includes(key.slice(0, 2));
+  };
+  function mark2(item, where) {
+    const key = noun(item.match(objects)?.at(-1) ?? item);
+    if (seen.has(key) || table.includes(key)) return;
+    seen.add(key);
+    reg.warn(where + " 交互物件「" + item + "」未在资产表找到，请核对辅助道具或登记别名");
+  }
+  const scan = (line, where) => {
+    for (const m of line.matchAll(objects)) {
+      const item = m[0], prefix2 = line.slice(Math.max(0, m.index - 20), m.index);
+      if (/(?:无|没有|禁止|不出现|不含|去掉)\s*$/u.test(prefix2)) continue;
+      if (/(?:举|撑|挥|持|端|握|夹|拿|拎|扶|递|碰|攥|取|放|推|接|压|按|提|伸|倒|掏|抬|【道具】)/u.test(prefix2) || /^(?:滚轮|放平|握在|拿起)/u.test(line.slice(m.index + item.length))) mark2(item, where);
+    }
+  };
+  for (const { raw, index } of scriptRows(parsed.visibleSource)) {
+    const list4 = raw.match(/^\s*【道具】\s*(.*)$/u);
+    if (list4) {
+      for (const word of list4[1].replace(/[（(][^）)]*[）)]/gu, "").split(/[、；，,;]/u)) {
+        const item = word.trim();
+        if (!declared(item)) mark2(item, "L" + (index + 1));
+      }
+    } else if (/^\s*(?:△|动作[：:])/u.test(raw)) scan(raw, "L" + (index + 1));
+  }
+  for (const u of parsed.units) for (const phase of u.phases ?? [])
+    scan(phase.body.replace(/「[^」]*」|“[^”]*”|"[^"]*"/gu, ""), u.id);
+}
+function checkBodySides(reg, units) {
+  const locks = /* @__PURE__ */ new Map();
+  const side = /(?:仅|只有|唯一位于)(?:自身)?([左右])(胸|耳|肩|臂|腿|手腕|眼|手背)/gu;
+  for (const row of reg.registry) {
+    const actor = row.match(/\bCHAR_\d+/u)?.[0];
+    if (!actor) continue;
+    for (const [, direction, part] of row.matchAll(side)) locks.set(actor + part, direction);
+  }
+  for (const u of units) for (const phase of u.phases ?? []) {
+    let actor;
+    for (const m of phase.body.matchAll(/@CHAR_\d+|(?:仅|只有|唯一位于)(?:自身)?([左右])(胸|耳|肩|臂|腿|手腕|眼|手背)/gu)) {
+      if (m[0].startsWith("@")) {
+        actor = m[0].slice(1);
+        continue;
+      }
+      const locked = locks.get(actor + m[2]);
+      if (locked && locked !== m[1]) reg.warn(u.id + " " + phase.start + "s " + actor + " 的" + m[1] + m[2] + "与资产单侧锁 " + locked + m[2] + " 不一致");
+    }
+  }
+}
+
 // dsh-plugin/src/production/delivery-spec.mjs
 var light = {
   lighting_contrast: "(?:光影)?反差",
@@ -2000,22 +2557,12 @@ var state = {
   prop_state: "道具(?:状态)?",
   camera_inertia: "(?:运镜|镜头)?惯性"
 };
-var present = (v) => typeof v === "string" && !!v.trim() && !/^(?:[-—–/]+|待补(?:充)?|未填|TBD|N\/A|null|undefined)$/iu.test(v.trim());
-var clean4 = (s) => s.replace(/[\x60*\\]/gu, "").trim();
-var cells2 = (s) => clean4(s).replace(/^\||\|$/gu, "").split("|").map((c) => c.trim());
+var present = (v) => typeof v === "string" && !!v.trim() && !/^(?:[-—–/]+|待补(?:充)?|待定|待确认|待核|未填写|未提供|未知|同上|略|未填|TBD|N\/A|null|undefined)$/iu.test(v.trim());
+var clean5 = (s) => s.replace(/[\x60*\\]/gu, "").trim();
+var cells2 = (s) => clean5(s).replace(/^\||\|$/gu, "").split("|").map((c) => c.trim());
 var rows2 = (v) => Array.isArray(v) ? v : [];
 var asset = /\b(?:(?:SCENE|SC|CHAR|PROP|ASSET)_\d+(?:_[\p{L}\p{N}_]+)?|BG_[\p{L}\p{N}_]+)/iu;
-var canon = (s) => String(s ?? "").replace(/^@/u, "").replace(/^SC_/iu, "SCENE_");
-var base = (id) => id.match(/^(?:SCENE|CHAR|PROP|ASSET)_\d+/u)?.[0] ?? id;
-var scene = (id) => id.startsWith("SCENE_");
-var variants = /^SCENE_\d+_(?:DAY|DAWN|DUSK|NIGHT|EVENING|MORNING)(?:_|$)/u;
 var idOf = (s) => canon(String(s ?? "").match(asset)?.[0]);
-function compatible(a, b) {
-  if (a === b) return true;
-  if (base(a) !== base(b)) return false;
-  if (variants.test(a) && variants.test(b)) return false;
-  return a === base(a) || b === base(b) || scene(a) && (variants.test(a) || variants.test(b));
-}
 function readFields(text, schema) {
   const fields3 = {};
   for (const [key, pattern] of Object.entries(schema)) {
@@ -2027,18 +2574,18 @@ function readFields(text, schema) {
 function readCamera(text) {
   return combinedTemperature(readFields(text, { ...cameraLabels, ...light }));
 }
-function hasCameraData(camera) {
-  return [...Object.keys(cameraLabels), ...Object.keys(light)].some((k) => camera?.[k] != null && camera[k] !== "");
+function hasCameraData(camera2) {
+  return [...Object.keys(cameraLabels), ...Object.keys(light)].some((k) => camera2?.[k] != null && camera2[k] !== "");
 }
-function inspectShot(reg, id, camera, states, scope = "shotRows") {
+function inspectShot(reg, id, camera2, states, scope = "shotRows") {
   if (scope) reg[scope]++;
-  const fields3 = missingCameraFields(camera);
+  const fields3 = missingCameraFields(camera2);
   if (fields3.length) reg.warn(id + " 基础摄影 缺少或无效 " + fields3.join("、"));
   const check = (label2, schema, data) => {
     const missing = Object.keys(schema).filter((k) => !present(data?.[k]));
     if (missing.length) reg.warn(id + " " + label2 + " 缺少 " + missing.join("、"));
   };
-  check("摄影光影", light, camera);
+  check("摄影光影", light, camera2);
   for (const [label2, values] of Object.entries(states)) check("状态继承 " + label2, state, values);
 }
 function statesOf(text) {
@@ -2054,6 +2601,12 @@ function statesOf(text) {
 function addImage(reg, id, zh, en) {
   if (!id) return;
   const pair2 = reg.images.get(id) || {};
+  en = en?.replace?.(/\b(?:SCENE|SC|PROP|CHAR|BG|ASSET)_\d+[\w_]*/giu, "");
+  if (scene(id) && !variant(id)) {
+    const zhId = byTime(id, zh), enId = byTime(id, en);
+    if (variant(zhId)) reg.imageTimes.set(zhId, { ...reg.imageTimes.get(zhId), zh: true });
+    if (variant(enId)) reg.imageTimes.set(enId, { ...reg.imageTimes.get(enId), en: true });
+  }
   if (present(zh) && new RegExp("\\p{Script=Han}", "u").test(zh)) pair2.zh = true;
   if (present(en) && /[a-z]{2}/iu.test(en)) pair2.en = true;
   reg.images.set(id, pair2);
@@ -2069,6 +2622,8 @@ function readTable(reg, headers, row) {
   const find = (re) => headers.findIndex((h) => re.test(h));
   const get = (re) => row[find(re)];
   const idCol = find(/^(?:资产\s*(?:ID|编号|别名|名)|ID|别名|asset_id)$/iu);
+  if (idCol >= 0 && find(/类型|类别|层级|名称|材质|视觉|锚点/u) >= 0 || find(/^(?:名称|物件|道具名)$/u) >= 0 && find(/场次|材质|状态/u) >= 0)
+    reg.registry.push(row.join(" "));
   const idValue = row[idCol] || "";
   const id = idOf(idValue) || (idValue.startsWith("@") ? canon(idValue) : "");
   if (id) {
@@ -2080,32 +2635,37 @@ function readTable(reg, headers, row) {
   if (location && find(/主光|光源|色温|反差|光质/u) >= 0) {
     const missing = ["主光|光源", "色温", "反差", "光质", "阴影"].filter((name) => !present(get(new RegExp(name, "u"))));
     if (missing.length) reg.warn(location + " 场景灯光登记表缺少 " + missing.join("、"));
-    reg.lights.push(location);
+    if (find(/叙事作用/u) >= 0 && !present(get(/叙事作用/u))) reg.warn(location + " 灯光表缺少叙事作用");
+    const label2 = get(/^(?:场景|scene_id)/iu);
+    const lightId = /变体/u.test(label2) ? byTime(location, label2) : location;
+    reg.lights.push(lightId);
   }
   const shot = get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^S\d+\b/iu)?.[0];
   if (!shot) return;
+  compareProjection(shot, headers, row, reg.names, reg.warn);
   const pairs = headers.map((h, i) => h + "：" + (row[i] || "")).join("\n");
-  const camera = { ...readFields(pairs, light), ...readCameraTable(headers, row) };
+  const camera2 = { ...readFields(pairs, light), ...readCameraTable(headers, row) };
   const column = find(/反差.*光质.*阴影/u);
   if (column >= 0) {
     const parts = (row[column] || "").split(/\s*\/\s*/u);
     const start = parts.findIndex((v) => /反差/u.test(v));
-    for (const [i, k] of Object.keys(light).entries()) camera[k] = start < 0 ? void 0 : parts[start + i];
+    for (const [i, k] of Object.keys(light).entries()) camera2[k] = start < 0 ? void 0 : parts[start + i];
   }
   const inheritance = get(/状态继承/u);
-  inspectShot(reg, shot, camera, statesOf(inheritance ?? pairs));
+  inspectShot(reg, shot, camera2, statesOf(inheritance ?? pairs));
   return shot;
 }
 function markdown(reg, parsed) {
   const checkedRows = /* @__PURE__ */ new Set();
   let headers = null, current = "", imageSection = false;
   for (const raw of parsed.visible) {
-    const line = clean4(raw);
+    const line = clean5(raw);
+    if (!line || /^#/u.test(line)) reg.qcBlock = false;
     if (!line.startsWith("|")) headers = null;
     if (!line || line.startsWith(">")) continue;
     if (line.startsWith("|")) {
       const row = cells2(line);
-      if (!headers) headers = row;
+      if (!headers || /^(?:资产\s*ID|镜号|编号|场景\s*ID|场景变体|ID|层级|名称)$/iu.test(row[0])) headers = row;
       else if (!/^:?-+/u.test(row[0]) && readTable(reg, headers, row)) checkedRows.add(line);
       continue;
     }
@@ -2120,20 +2680,23 @@ function markdown(reg, parsed) {
       if (/中文|CN|ZH/iu.test(lang[2])) addImage(reg, id, lang[3]);
       else addImage(reg, id, null, lang[3]);
     }
-    if (/coverage_qc\.passed\s*[:=]\s*false|missing_entities\s*[:=]\s*\[\s*[^\]\s]|覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line)) reg.negative = true;
-    if (/coverage_qc\.passed\s*[:=]\s*true|覆盖率\s*[:：]?\s*100(?:\.0+)?%/iu.test(line)) reg.evidence = true;
+    readCoverage(reg, line);
   }
   reg.units = parsed.units.length;
   for (const u of parsed.units) {
-    const board = clean4(u.board || u.metadata || "");
+    const label2 = clean5(u.header);
+    const location = idOf(label2);
+    if (scene(location) && /清晨|深夜|夜\s*\d|黎明|黄昏|白天/u.test(label2))
+      reg.times.add(byTime(location, label2));
+    const board = clean5(u.board || u.metadata || "");
     const markers = [...board.matchAll(/^\s*-\s*(S\d+)\s*[｜|]/gimu)];
     for (const [i, m] of markers.entries()) {
       const text = board.slice(m.index, markers[i + 1]?.index);
       inspectShot(reg, m[1], readCamera(text), statesOf(text));
     }
     if (!markers.length && !board.split("\n").some((line) => checkedRows.has(line.trim()))) {
-      const camera = readCamera(board);
-      inspectShot(reg, u.id, camera, statesOf(board), hasCameraData(camera) ? "unitSpecs" : null);
+      const camera2 = readCamera(board);
+      inspectShot(reg, u.id, camera2, statesOf(board), hasCameraData(camera2) ? "unitSpecs" : null);
     }
     references(reg, u.prompt);
   }
@@ -2146,14 +2709,14 @@ function structured(reg, input) {
   const shots = rows2(doc.shots).length ? doc.shots : segments.length ? segments : rows2(doc.units);
   for (const s of shots) {
     const id = s?.shot_id || s?.id || s?.unit_id;
-    const camera = cameras.get(id) ?? s?.camera ?? s?.camera_spec ?? s;
+    const camera2 = cameras.get(id) ?? s?.camera ?? s?.camera_spec ?? s;
     const states = s?.state_inheritance ?? s;
     const isShot = shots === doc.shots || shots === segments && s?.shot_id && !/^U\d+$/iu.test(id);
-    const kind = isShot ? "shotRows" : hasCameraData(camera) ? "unitSpecs" : null;
-    inspectShot(reg, id || "未编号镜头", camera, { start_state: states?.start_state, end_state: states?.end_state }, kind);
+    const kind = isShot ? "shotRows" : hasCameraData(camera2) ? "unitSpecs" : null;
+    inspectShot(reg, id || "未编号镜头", camera2, { start_state: states?.start_state, end_state: states?.end_state }, kind);
     cameras.delete(id);
   }
-  for (const [id, camera] of cameras) inspectShot(reg, id || "未编号镜头", camera, { "": null });
+  for (const [id, camera2] of cameras) inspectShot(reg, id || "未编号镜头", camera2, { "": null });
   const assets = doc.asset_bible ?? doc.assets ?? doc;
   for (const item of [...rows2(assets), ...rows2(assets.a_tier_assets), ...rows2(assets.b_tier_extras), ...rows2(doc.asset_table)]) {
     const id = canon(typeof item === "string" ? item : item?.id || item?.asset_id || item?.alias);
@@ -2185,9 +2748,14 @@ function checkProductionSpec(input, parsed, warnings, full = false) {
     const fields3 = ["shots", "shot_camera_specs", "a_tier_assets", "asset_bible", "assets", "asset_table", "coverage_qc", "scene_lighting", "image_prompts"];
     if (![input, input.prompt_pack, input.storyboard].some((d) => d && fields3.some((k) => k in Object(d)))) return;
   }
-  const reg = { assets: /* @__PURE__ */ new Set(), used: /* @__PURE__ */ new Set(), lights: [], images: /* @__PURE__ */ new Map(), units: 0, shotRows: 0, unitSpecs: 0, warn: (s) => warnings.push(s) };
-  if (text) markdown(reg, parsed);
-  else structured(reg, input);
+  const reg = { assets: /* @__PURE__ */ new Set(), used: /* @__PURE__ */ new Set(), lights: [], images: /* @__PURE__ */ new Map(), times: /* @__PURE__ */ new Set(), imageTimes: /* @__PURE__ */ new Map(), registry: [], units: 0, shotRows: 0, unitSpecs: 0, warn: (s) => warnings.push(s) };
+  if (text) {
+    reg.names = new Set((parsed.script ?? []).map((t) => t.speaker).filter(Boolean));
+    for (const u of parsed.units) for (const [, name] of u.prompt.split("\n")[0].matchAll(/@CHAR_\d+_([\p{L}\p{N}]+)/gu)) reg.names.add(name);
+    markdown(reg, parsed);
+    checkBodySides(reg, parsed.units);
+    checkProps(reg, { units: parsed.units, visibleSource: input.split(/\r?\n/u) });
+  } else structured(reg, input);
   if (!reg.shotRows && !reg.unitSpecs) reg.warn("未读到基础摄影 12 项、逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承");
   const assets = [...reg.assets], used = [...reg.used], lights = [...reg.lights], images = [...reg.images.keys()];
   const missing = (ids2, targets) => ids2.filter((id) => !targets.some((t) => compatible(id, t)));
@@ -2197,17 +2765,21 @@ function checkProductionSpec(input, parsed, warnings, full = false) {
   if (unused.length) reg.warn("资产表中未在投喂正文引用，请确认用途 " + unused.join("、"));
   if (!reg.evidence || reg.negative) reg.warn("资产覆盖率回溯缺失或未通过，请核对 coverage_qc 与 missing_entities");
   if (!lights.length) reg.warn("缺少场景灯光登记表");
-  const required = [.../* @__PURE__ */ new Set([...assets, ...used.filter((id) => variants.test(id))])];
-  const missingLight = missing(required.filter(scene), lights);
+  const baseAssets = new Set(assets.map(base));
+  const sceneVariants = new Set([...assets, ...used, ...reg.times, ...lights].filter(variant).map(variantId));
+  const required = [.../* @__PURE__ */ new Set([...assets, ...sceneVariants])];
+  const missingEvidence = (ids2, targets) => ids2.filter((id) => !targets.some((t) => variant(id) ? variantId(t) === variantId(id) : compatible(id, t)));
+  const missingLight = missingEvidence(required.filter(scene), lights);
   if (missingLight.length) reg.warn("场景灯光未登记 " + missingLight.join("、"));
   const bilingual = images.filter((id) => reg.images.get(id).zh && reg.images.get(id).en);
-  const missingPrompt = missing(required.filter((id) => !id.startsWith("BG_")), bilingual);
+  const timedImages = [...reg.imageTimes].filter(([, v]) => v.zh && v.en).map(([id]) => id);
+  const missingPrompt = missingEvidence(required.filter((id) => !id.startsWith("BG_")), [...bilingual, ...timedImages]);
   if (missingPrompt.length || !images.length) reg.warn("缺少中英双语生图提示词 " + missingPrompt.join("、"));
-  return { units: reg.units, shotRows: reg.shotRows, unitSpecs: reg.unitSpecs, assets: assets.length, referenced: used.length, unregistered: absent, unused, lightingRows: lights.length, bilingual: bilingual.length };
+  return { units: reg.units, shotRows: reg.shotRows, unitSpecs: reg.unitSpecs, assets: assets.length, baseAssets: baseAssets.size, sceneVariants: sceneVariants.size, referenced: used.length, unregistered: absent, unused, lightingRows: lights.length, bilingual: bilingual.length };
 }
 
 // dsh-plugin/src/production/delivery-precheck.mjs
-function precheckDelivery(input, { full = false } = {}) {
+function precheckDelivery(input, { full = false, all = false } = {}) {
   const failures = [], warnings = [];
   let count = 0, coverage, readback, parsed;
   if (typeof input === "string") {
@@ -2256,21 +2828,18 @@ function precheckDelivery(input, { full = false } = {}) {
       }
     }
   }
-  const specChecks = checkProductionSpec(input, parsed, warnings, full);
+  const handoff = (full || all) && checkHandoff(input, parsed, all, failures, warnings);
+  const specChecks = checkProductionSpec(input, parsed, warnings, full || all);
   if (!count) failures.push("没有可复核镜头");
   const status = failures.length ? "blocked" : warnings.length ? "review_required" : "passed";
-  return { ok: !failures.length, status, ready: status === "passed", count, ...specChecks ? { specChecks } : {}, ...coverage ? { coverage, readback } : {}, failures: [...new Set(failures)], warnings: [...new Set(warnings)] };
+  return { ok: !failures.length, status, ready: status === "passed", count, ...handoff ? { handoff } : {}, ...specChecks ? { specChecks } : {}, ...coverage ? { coverage, readback } : {}, failures: [...new Set(failures)], warnings: [...new Set(warnings)] };
 }
 
 // .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs
-var main = import.meta.main ?? (process.argv[1] && existsSync(process.argv[1]) && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url);
-if (main) {
-  const args = process.argv.slice(2);
-  const raw = readFileSync(args.find((v) => v !== "--strict" && v !== "--full") || 0, "utf8");
-  const result = precheckDelivery(raw.trimStart().startsWith("{") ? JSON.parse(raw) : raw, { full: args.includes("--full") });
-  console.log(JSON.stringify(result, null, 2));
-  process.exitCode = !result.ok ? 1 : args.includes("--strict") && !result.ready ? 2 : 0;
-}
+runPrecheck(import.meta.url, (raw, args) => precheckDelivery(
+  raw.trimStart().startsWith("{") ? JSON.parse(raw) : raw,
+  { full: args.includes("--full"), all: args.includes("--all") }
+), ["--full", "--all"]);
 export {
   precheckDelivery
 };

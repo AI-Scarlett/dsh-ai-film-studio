@@ -1,41 +1,10 @@
-import {dialogueLines,speechLength} from '../../../dsh-plugin/src/production/dialogue-lines.mjs'
-export {dialogueLines}
+import {runPrecheck} from '../../../dsh-plugin/src/production/precheck-cli.mjs'
+import {precheckScript} from '../../../dsh-plugin/src/production/script-precheck.mjs'
+import {findBible,scriptLocks} from '../../../dsh-plugin/src/production/story-precheck.mjs'
+export * from '../../../dsh-plugin/src/production/script-precheck.mjs'
 
-/**
- * Defense line 1, zero-cost script gate.
- * Dialogue over 18 hanzi, literary diction, slang and anachronisms fail closed.
- */
-
-const LITERARY = /竟然|倘若|宛如|不可理喻|毋庸置疑|显而易见|罢了|不禁/
-
-/**
- * @param {string} script
- * @param {{ anachronismBlacklist?: string[], forbiddenSlang?: string[], lockedDialogueLines?: number[] }} [locks]
- */
-export function precheckScript(script, locks = {}) {
-  const failures = [], warnings = []
-  const text = String(script ?? "")
-  const turns=dialogueLines(text)
-  const markedLocks=turns.some(t=>t.locked)
-  if (!turns.length && !locks.allowSilent) failures.push({rule:"DIALOGUE_UNREADABLE",detail:"未识别到发言，无法核验对白。已确认的无对白剧本可设置 allowSilent"})
-  if (!markedLocks && locks.lockedDialogueLines?.some(n=>!turns.some(t=>t.line===n)))
-    failures.push({rule:"LOCKED_LINE_MISSING",detail:"锁定行未匹配到对白，请按原文物理行号核对"})
-  for (const item of turns) {
-    const words = speechLength(item.text)
-    // Locked source lines go to a performance/timing review, never to automatic shortening.
-    const notices = (item.voiceOver || item.locked || (!markedLocks && locks.lockedDialogueLines?.includes(item.line))) ? warnings : failures
-    if (words > 18) {
-      notices.push({ rule: "DIALOGUE_TOO_LONG", line: item.line, detail: `${words} 字：${item.text}` })
-    }
-    if (LITERARY.test(item.text)) {
-      notices.push({ rule: "LITERARY_DICTION", line: item.line, detail: item.text })
-    }
-  }
-  for (const word of locks.forbiddenSlang ?? []) {
-    if (word && text.includes(word)) failures.push({ rule: "FORBIDDEN_SLANG", detail: word })
-  }
-  for (const word of locks.anachronismBlacklist ?? []) {
-    if (word && text.includes(word)) failures.push({ rule: "ANACHRONISM", detail: word })
-  }
-  return { ok: failures.length === 0, failures, warnings, dialogueCount:turns.filter(t=>!t.voiceOver).length,voiceOverCount:turns.filter(t=>t.voiceOver).length,speechCount:turns.length, lockedCount:turns.filter(t=>t.locked || (!markedLocks && locks.lockedDialogueLines?.includes(t.line))).length }
-}
+runPrecheck(import.meta.url,(raw,args)=>{
+  const input=raw.trimStart().startsWith('{')?JSON.parse(raw):{script:raw}
+  if(typeof input.script!=='string' || !input.script.trim())throw Error('需要剧本文本或包含 script 的 JSON 对象')
+  return precheckScript(input.script,{...scriptLocks(findBible(input.script)),...input.locks,...(args.includes('--allow-silent')?{allowSilent:true}:{})})
+},['--allow-silent'])

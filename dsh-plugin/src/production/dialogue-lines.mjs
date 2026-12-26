@@ -1,7 +1,16 @@
 // Script rows only. An exported production document may also contain QA text,
 // prompts, time sheets and JSON copies of the same dialogue.
-export function speechLength(text) {
-  return (String(text).match(/\p{Script=Han}|[a-zA-Z]+(?:['’][a-zA-Z]+)*|\d/gu)||[]).length
+// Digit strings (numbers, years, IDs) use a conservative digit-by-digit
+// reading. Count the decimal point and 百分之, and preserve foreign words.
+export function speechCounts(text){
+  const raw=String(text).normalize('NFKC').replace(/(\d+(?:\.\d+)?)%/gu,'百分之$1').replace(/(?<=\d)\.(?=\d)/gu,'点')
+  const chars=(raw.match(/[\p{Script=Han}\d]/gu)||[]).length
+  const words=(raw.replace(/[\p{Script=Han}\d]/gu,' ').match(/\p{L}+(?:['’]\p{L}+)*/gu)||[]).length
+  return {chars,words}
+}
+export function speechLength(text){
+  const {chars,words}=speechCounts(text)
+  return chars+words
 }
 
 const marker=/\[(对白|OS(?:\/画外音)?|画外音|旁白)\]/iu
@@ -11,7 +20,7 @@ const cleanName=name=>name.replace(/[（(][^）)]*[）)]\s*$/u,'').trim()
 const quotes=/“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/gu
 // Preserve original line indices for evidence. Prefer a named screenplay
 // section, then recognizable scene fences, then plain script input.
-function scriptRows(lines){
+export function scriptRows(lines){
   const rows=[],sections=[]
   let fence=null
   const scene=/^\s*(?:#{1,6}\s*)?(?:第\s*[\d一二三四五六七八九十百零〇]+\s*场|场景\s*[\d一二三四五六七八九十百零〇]+|【人物】|(?:INT|EXT)\.)/iu
@@ -33,6 +42,10 @@ function scriptRows(lines){
       sections[level]={skip,named,possible,appendix:/附录|示例/u.test(title)}
       continue
     }
+    // A divider can end a nested note inside a screenplay. Explicitly
+    // marked new turns resume the enclosing script, never an appendix.
+    if(!fence && /^---+\s*$/u.test(raw) && sections.some(s=>s.named) &&
+      !sections.some(s=>s.appendix))sections.length=sections.findIndex(s=>s?.named)+1
     if(sections.some(s=>s.skip))continue
     if(fence){
       if(!/^(?:text|txt|剧本|screenplay|markdown|md)?$/iu.test(fence.lang))continue
@@ -46,13 +59,26 @@ function scriptRows(lines){
   const scope=named?'named':available.some(r=>r.possible)?'possible':null
   const scoped=scope?available.filter(r=>r[scope]):available
   const framed=scoped.some(r=>r.fence?.scene)
-  return framed?scoped.filter(r=>r.fence?.scene || named && r.fence):scoped
+  return framed?scoped.filter(r=>r.fence?.scene || named && (r.fence || marker.test(r.raw) || /^\s*△/u.test(r.raw))):scoped
+}
+
+// Separate adjacent labelled turns without inventing new physical lines.
+function labelledParts(raw){
+  const marks=[...raw.matchAll(new RegExp(marker,'giu'))]
+  if(marks.length<2)return [raw]
+  const offsets=[0]
+  for(const m of marks.slice(1)){
+    const prefix=raw.slice(0,m.index)
+    const speaker=prefix.match(/(?:^|[\s。！？；!?.”」])([\p{L}\p{N}·_]{1,24}(?:[（(][^）)]*[）)])?\s*[：:]\s*)$/u)
+    offsets.push(m.index-(speaker?.[1].length||0))
+  }
+  return offsets.map((start,i)=>raw.slice(start,offsets[i+1]))
 }
 
 export function dialogueLines(script) {
   const lines=String(script).split(/\r?\n/u)
   const result=[]
-  for(const {index,raw} of scriptRows(lines)){
+  for(const {index,raw:row} of scriptRows(lines))for(const raw of labelledParts(row)){
     const line=raw.replace(/\\?\*{1,2}/gu,'').trim().replace(/^(?:[-+•]|\d+[.、])\s*/u,'')
     const locked=/\bLOCKED\b/iu.test(line)
     const add=(speaker,text,os=false)=>{

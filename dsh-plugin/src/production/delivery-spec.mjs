@@ -1,7 +1,9 @@
+import {compareProjection} from './board-readback.mjs'
 // Production evidence is separate from the format of the executable prompt.
 // A partial prompt is valid input. Select full mode for a complete handoff,
 // or infer it from a storyboard, asset register or production fields.
 import {cameraLabels,missingCameraFields,readCameraTable,combinedTemperature} from './delivery-camera.mjs'
+import {base,canon,scene,variant,variantId,byTime,compatible,readCoverage,checkProps,checkBodySides} from './asset-readback.mjs'
 import {splitUnits} from './import-units.mjs'
 
 const light={
@@ -15,23 +17,12 @@ const state={
   prop_state:'道具(?:状态)?',
   camera_inertia:'(?:运镜|镜头)?惯性',
 }
-const present=v=>typeof v==='string' && !!v.trim() && !/^(?:[-—–/]+|待补(?:充)?|未填|TBD|N\/A|null|undefined)$/iu.test(v.trim())
+const present=v=>typeof v==='string' && !!v.trim() && !/^(?:[-—–/]+|待补(?:充)?|待定|待确认|待核|未填写|未提供|未知|同上|略|未填|TBD|N\/A|null|undefined)$/iu.test(v.trim())
 const clean=s=>s.replace(/[\x60*\\]/gu,'').trim()
 const cells=s=>clean(s).replace(/^\||\|$/gu,'').split('|').map(c=>c.trim())
 const rows=v=>Array.isArray(v)?v:[]
 const asset=/\b(?:(?:SCENE|SC|CHAR|PROP|ASSET)_\d+(?:_[\p{L}\p{N}_]+)?|BG_[\p{L}\p{N}_]+)/iu
-const canon=s=>String(s??'').replace(/^@/u,'').replace(/^SC_/iu,'SCENE_')
-const base=id=>id.match(/^(?:SCENE|CHAR|PROP|ASSET)_\d+/u)?.[0]??id
-const scene=id=>id.startsWith('SCENE_')
-const variants=/^SCENE_\d+_(?:DAY|DAWN|DUSK|NIGHT|EVENING|MORNING)(?:_|$)/u
 const idOf=s=>canon(String(s??'').match(asset)?.[0])
-function compatible(a,b){
-  if(a===b)return true
-  if(base(a)!==base(b))return false
-  if(variants.test(a) && variants.test(b))return false
-  return a===base(a)||b===base(b)||scene(a) && (variants.test(a)||variants.test(b))
-}
-
 function readFields(text,schema){
   const fields={}
   for(const [key,pattern] of Object.entries(schema)){
@@ -70,6 +61,12 @@ function statesOf(text){
 function addImage(reg,id,zh,en){
   if(!id)return
   const pair=reg.images.get(id)||{}
+  en=en?.replace?.(/\b(?:SCENE|SC|PROP|CHAR|BG|ASSET)_\d+[\w_]*/giu,'')
+  if(scene(id) && !variant(id)){
+    const zhId=byTime(id,zh),enId=byTime(id,en)
+    if(variant(zhId))reg.imageTimes.set(zhId,{...reg.imageTimes.get(zhId),zh:true})
+    if(variant(enId))reg.imageTimes.set(enId,{...reg.imageTimes.get(enId),en:true})
+  }
   if(present(zh) && /\p{Script=Han}/u.test(zh))pair.zh=true
   if(present(en) && /[a-z]{2}/iu.test(en))pair.en=true
   reg.images.set(id,pair)
@@ -86,6 +83,9 @@ function readTable(reg,headers,row){
   const find=re=>headers.findIndex(h=>re.test(h))
   const get=re=>row[find(re)]
   const idCol=find(/^(?:资产\s*(?:ID|编号|别名|名)|ID|别名|asset_id)$/iu)
+  if((idCol>=0 && find(/类型|类别|层级|名称|材质|视觉|锚点/u)>=0) ||
+      find(/^(?:名称|物件|道具名)$/u)>=0 && find(/场次|材质|状态/u)>=0)
+    reg.registry.push(row.join(' '))
   const idValue=row[idCol]||''
   const id=idOf(idValue)||(idValue.startsWith('@')?canon(idValue):'')
   if(id){
@@ -97,10 +97,14 @@ function readTable(reg,headers,row){
   if(location && find(/主光|光源|色温|反差|光质/u)>=0){
     const missing=['主光|光源','色温','反差','光质','阴影'].filter(name=>!present(get(new RegExp(name,'u'))))
     if(missing.length)reg.warn(location+' 场景灯光登记表缺少 '+missing.join('、'))
-    reg.lights.push(location)
+    if(find(/叙事作用/u)>=0 && !present(get(/叙事作用/u)))reg.warn(location+' 灯光表缺少叙事作用')
+    const label=get(/^(?:场景|scene_id)/iu)
+    const lightId=/变体/u.test(label)?byTime(location,label):location
+    reg.lights.push(lightId)
   }
   const shot=get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^S\d+\b/iu)?.[0]
   if(!shot)return
+  compareProjection(shot,headers,row,reg.names,reg.warn)
   const pairs=headers.map((h,i)=>h+'：'+(row[i]||'')).join('\n')
   const camera={...readFields(pairs,light),...readCameraTable(headers,row)}
   const column=find(/反差.*光质.*阴影/u)
@@ -118,11 +122,12 @@ function markdown(reg,parsed){
   let headers=null,current='',imageSection=false
   for(const raw of parsed.visible){
     const line=clean(raw)
+    if(!line || /^#/u.test(line))reg.qcBlock=false
     if(!line.startsWith('|'))headers=null
     if(!line || line.startsWith('>'))continue
     if(line.startsWith('|')){
       const row=cells(line)
-      if(!headers)headers=row
+      if(!headers || /^(?:资产\s*ID|镜号|编号|场景\s*ID|场景变体|ID|层级|名称)$/iu.test(row[0]))headers=row
       else if(!/^:?-+/u.test(row[0]) && readTable(reg,headers,row))checkedRows.add(line)
       continue
     }
@@ -137,11 +142,14 @@ function markdown(reg,parsed){
       if(/中文|CN|ZH/iu.test(lang[2]))addImage(reg,id,lang[3])
       else addImage(reg,id,null,lang[3])
     }
-    if(/coverage_qc\.passed\s*[:=]\s*false|missing_entities\s*[:=]\s*\[\s*[^\]\s]|覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line))reg.negative=true
-    if(/coverage_qc\.passed\s*[:=]\s*true|覆盖率\s*[:：]?\s*100(?:\.0+)?%/iu.test(line))reg.evidence=true
+    readCoverage(reg,line)
   }
   reg.units=parsed.units.length
   for(const u of parsed.units){
+    const label=clean(u.header)
+    const location=idOf(label)
+    if(scene(location) && /清晨|深夜|夜\s*\d|黎明|黄昏|白天/u.test(label))
+      reg.times.add(byTime(location,label))
     const board=clean(u.board||u.metadata||'')
     const markers=[...board.matchAll(/^\s*-\s*(S\d+)\s*[｜|]/gimu)]
     for(const [i,m] of markers.entries()){
@@ -203,8 +211,14 @@ export function checkProductionSpec(input,parsed,warnings,full=false){
     const fields=['shots','shot_camera_specs','a_tier_assets','asset_bible','assets','asset_table','coverage_qc','scene_lighting','image_prompts']
     if(![input,input.prompt_pack,input.storyboard].some(d=>d && fields.some(k=>k in Object(d))))return
   }
-  const reg={assets:new Set(),used:new Set(),lights:[],images:new Map(),units:0,shotRows:0,unitSpecs:0,warn:s=>warnings.push(s)}
-  if(text)markdown(reg,parsed)
+  const reg={assets:new Set(),used:new Set(),lights:[],images:new Map(),times:new Set(),imageTimes:new Map(),registry:[],units:0,shotRows:0,unitSpecs:0,warn:s=>warnings.push(s)}
+  if(text){
+    reg.names=new Set((parsed.script??[]).map(t=>t.speaker).filter(Boolean))
+    for(const u of parsed.units)for(const [,name] of u.prompt.split('\n')[0].matchAll(/@CHAR_\d+_([\p{L}\p{N}]+)/gu))reg.names.add(name)
+    markdown(reg,parsed)
+    checkBodySides(reg,parsed.units)
+    checkProps(reg,{units:parsed.units,visibleSource:input.split(/\r?\n/u)})
+  }
   else structured(reg,input)
   if(!reg.shotRows && !reg.unitSpecs)reg.warn('未读到基础摄影 12 项、逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承')
   const assets=[...reg.assets],used=[...reg.used],lights=[...reg.lights],images=[...reg.images.keys()]
@@ -215,11 +229,16 @@ export function checkProductionSpec(input,parsed,warnings,full=false){
   if(unused.length)reg.warn('资产表中未在投喂正文引用，请确认用途 '+unused.join('、'))
   if(!reg.evidence||reg.negative)reg.warn('资产覆盖率回溯缺失或未通过，请核对 coverage_qc 与 missing_entities')
   if(!lights.length)reg.warn('缺少场景灯光登记表')
-  const required=[...new Set([...assets,...used.filter(id=>variants.test(id))])]
-  const missingLight=missing(required.filter(scene),lights)
+  const baseAssets=new Set(assets.map(base))
+  const sceneVariants=new Set([...assets,...used,...reg.times,...lights].filter(variant).map(variantId))
+  const required=[...new Set([...assets,...sceneVariants])]
+  const missingEvidence=(ids,targets)=>ids.filter(id=>!targets.some(t=>
+    variant(id)?variantId(t)===variantId(id):compatible(id,t)))
+  const missingLight=missingEvidence(required.filter(scene),lights)
   if(missingLight.length)reg.warn('场景灯光未登记 '+missingLight.join('、'))
   const bilingual=images.filter(id=>reg.images.get(id).zh && reg.images.get(id).en)
-  const missingPrompt=missing(required.filter(id=>!id.startsWith('BG_')),bilingual)
+  const timedImages=[...reg.imageTimes].filter(([,v])=>v.zh&&v.en).map(([id])=>id)
+  const missingPrompt=missingEvidence(required.filter(id=>!id.startsWith('BG_')),[...bilingual,...timedImages])
   if(missingPrompt.length||!images.length)reg.warn('缺少中英双语生图提示词 '+missingPrompt.join('、'))
-  return {units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,referenced:used.length,unregistered:absent,unused,lightingRows:lights.length,bilingual:bilingual.length}
+  return {units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,baseAssets:baseAssets.size,sceneVariants:sceneVariants.size,referenced:used.length,unregistered:absent,unused,lightingRows:lights.length,bilingual:bilingual.length}
 }

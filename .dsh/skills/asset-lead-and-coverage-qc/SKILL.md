@@ -2,7 +2,7 @@
 name: asset-lead-and-coverage-qc
 description: AI短剧防线二。按 A/B/C 三级提取美术资产，给每个入画路人固化不超过 15 字的视觉锚点，登记场景平面图和单侧细节，回溯实体覆盖率及新空景一致性。剧本通过 script-qc 之后、分镜之前使用。
 whenToUse: 终版剧本已通过防线一。先做资产提取，再做覆盖率校验；覆盖率不是 100% 就只补漏提实体，不重做已登记资产。
-version: 2.1.0
+version: 2.1.1
 metadata:
   stage: Defense Line 2 - Asset Extraction and Coverage QC
   role_type: producer_and_gatekeeper
@@ -66,6 +66,8 @@ metadata:
 2. 主语和宾语必须能在 A/B/C 里找到同一编号或同一名称。
 3. 正文有「路人纷纷侧目」「保安上前阻拦」但没有对应 `BG_`，或出现未登记的交互物品：`coverage_qc.passed = false`，`missing_entities` 写清场次和原词。
 4. 漏提只退回 Step A 补录。禁止为了让覆盖率通过而删剧本句子。
+
+在正式结论中保留 `coverage_qc.passed = true` 和 `missing_entities = []` 两项，按实际结果填写。摘要中的百分比不能代替回溯。真实交互道具应在表内按名称登记。按时段分别登记灯光和中英空景，可使用 `SC_01_DAY`、`SC_01_NIGHT`、`SC_01_DAWN`。程序能提示部分漏登物件，仍需检查同义词、场次归属和临时道具。
 
 覆盖率达到 100% 才能交给分镜。未通过时不要继续写镜头。
 

@@ -14,6 +14,18 @@
 
 ## 代码校验
 
+在插件根目录分别检查故事、剧本和全案。下列入口均支持文件路径或标准输入 `-`，并输出 JSON。`--strict` 下退出码 0 表示通过，1 表示阻断或输入错误，2 表示须复核。未指定 `--strict` 时，带提醒的结果也可能退出 0，自动化应同时检查 `ready`。
+
+~~~sh
+node .dsh/skills/story-developer/pre-check.mjs --strict story.json
+node .dsh/skills/script-qc/pre-check.mjs --strict script.md
+node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --all --strict film.md
+~~~
+
+全案 Markdown 保留故事圣经、Gate 0、节拍或大纲、场次剧本、剧本质检、资产清单、双语提示和分镜章节。故事原始对象放入 json 围栏。Gate 0 表格分列规则 ID、状态、证据和解释。`--all` 强制检查全案。单独制片表或 JSON 用 `--full`。全案检查也可由 `--full` 识别标题后触发。
+
+`specChecks.assets` 仍统计表内已识别的资产 ID，`baseAssets` 按基础编号去重。`sceneVariants` 统计登记、实际引用、灯光或单元时段中识别出的不同场景与时段组合，同场景的多个名称不重复计数。`referenced` 是投喂正文独立引用数。3 人物、2 道具、2 场景展开为 4 个场景时段，若均使用，分别得到 7 个基础资产、4 个场景变体、9 个引用。辅助物件按名称另核。
+
 完整制片文件使用 storyboard-and-prompt-engineer/pre-check.bundle.mjs --full --strict，片段复核可省略 --full。核对 specChecks 中的镜头、资产与光影记录，逐项解释未登记或未用的资产。
 
 - specChecks.units 统计主单元，shotRows 统计独立分镜记录，unitSpecs 统计仅在单元层面核对的摄影记录。readback.phases 只计投喂正文的动作段。一个单元内可以有多段动作，缺少独立镜号行时 shotRows 为 0。旧版 specChecks.shots 已拆分。

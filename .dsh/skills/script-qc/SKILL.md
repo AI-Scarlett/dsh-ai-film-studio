@@ -2,7 +2,7 @@
 name: script-qc
 description: AI短剧防线一。独立审查剧本的材质逻辑、双手负载、环境物理、台词是否像说明书，以及年代隐性穿帮。编剧初稿或修订稿进入资产提取之前使用。
 whenToUse: 编剧交出初稿或修订稿后、asset-lead 之前。必须独立于编剧上下文。代码层已拦截的超长对白、书面语和黑名单物品不要再当成创作建议放行。
-version: 2.0.1
+version: 2.0.2
 metadata:
   stage: Defense Line 1 - Script QC
   role_type: gatekeeper
@@ -48,6 +48,8 @@ metadata:
 `category` 只能是 `material_logic`、`physics`、`dialogue`、`era_anachronism`。零问题才 `passed: true` 且 `issues: []`。
 
 ## 前置代码校验（零成本，调用本技能前）
+
+运行 `node pre-check.mjs --strict script.md`，或通过标准输入 `-` 提交剧本。支持纯文本、附带故事 JSON 的全案 Markdown，以及 `{"script":"…","locks":{}}`。禁词仅扫描剧本区内的发言与动作。多句尽量分行。行内 LOCKED 优先于外部行号，同时提供时检查 `lockSource`。已确认无对白才可用 `--allow-silent`。检查输出 JSON，退出 1 处理阻断或输入错误，退出 2 逐条复核。
 
 调用同目录 `pre-check.mjs` 的 `precheckScript`。按当前稿传入已锁原话所在行号 `lockedDialogueLines`，从 1 起算。锁定行的长度和书面语提示交模型安排表演及发声时间，不可删词。年代或明确禁词冲突另报。以下改稿要求只适用于可改内容。
 

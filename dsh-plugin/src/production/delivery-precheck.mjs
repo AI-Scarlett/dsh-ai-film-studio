@@ -1,3 +1,4 @@
+import {checkHandoff} from './handoff-check.mjs'
 import {unitHeader} from './import-units.mjs'
 import {prepareCopies} from '../exporters/copy-prompt.mjs'
 import {readSections,unitFindings} from './unit-audit.mjs'
@@ -5,7 +6,7 @@ import {parsePack} from './audit.mjs'
 import {maskSchedule,maskReadback} from './mask-schedule.mjs'
 import {checkProductionSpec} from './delivery-spec.mjs'
 
-export function precheckDelivery(input,{full=false}={}){
+export function precheckDelivery(input,{full=false,all=false}={}){
   const failures=[],warnings=[]
   let count=0,coverage,readback,parsed
   if(typeof input==='string'){
@@ -47,8 +48,9 @@ export function precheckDelivery(input,{full=false}={}){
       }
     }
   }
-  const specChecks=checkProductionSpec(input,parsed,warnings,full)
+  const handoff=(full||all) && checkHandoff(input,parsed,all,failures,warnings)
+  const specChecks=checkProductionSpec(input,parsed,warnings,full||all)
   if(!count)failures.push('没有可复核镜头')
   const status=failures.length?'blocked':warnings.length?'review_required':'passed'
-  return {ok:!failures.length,status,ready:status==='passed',count,...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+  return {ok:!failures.length,status,ready:status==='passed',count,...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
 }

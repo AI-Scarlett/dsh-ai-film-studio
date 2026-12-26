@@ -1,3 +1,4 @@
+import {checkSourceShots} from './board-readback.mjs'
 // Editorial inserts occupy program time. Tracking layers only occupy local
 // intervals on their source unit. Never add the duration of an overlay.
 const near=(a,b)=>Math.abs(a-b)<0.0005
@@ -20,6 +21,24 @@ function columns(row){
   return {id,kind:find(/^(?:性质|类型|任务类型)$/u),source:find(/单元|目标画面|关联源镜/u),
     local:find(/镜内|单元内|start_sec/u),program:find(/成片/u),region:find(/区域|region/iu),
     detail:find(/合成|文案|文本|叠加内容|处理与文字/u),asset:find(/绑定资产/u),action:find(/动作/u)}
+}
+
+function invalidRegion(region){
+  // Normalized opposite corners and percentage x/y/width/height are
+  // different coordinate systems. Descriptive regions are also supported.
+  const tuple=region.match(/\[\s*([+\-.\d,\s]+)\s*\]/u)
+  if(tuple){
+    const parts=tuple[1].split(',').map(v=>v.trim()?Number(v):NaN)
+    const [x,y,right,bottom]=parts
+    return parts.length!==4 || !parts.every(Number.isFinite) ||
+      !(x>=0 && x<right && right<=1 && y>=0 && y<bottom && bottom<=1)
+  }
+  const fields=[...region.matchAll(/\b([xywh])\s*[:：=]\s*([+\-.\d]+)\s*%/giu)]
+  if(fields.length){
+    const {x,y,w,h}=Object.fromEntries(fields.map(([,k,v])=>[k.toLowerCase(),Number(v)]))
+    return !(x>=0 && y>=0 && w>0 && h>0 && x+w<=100 && y+h<=100)
+  }
+  return false
 }
 
 function checkLayer(unit,job,line){
@@ -66,7 +85,7 @@ export function attachSchedule(lines,units){
     if(!line.trim().startsWith('|'))continue
     const row=cells(line)
     if(row[0]==='单元' && row.some(c=>/成片入出/u.test(c)) && row.some(c=>/时长/u.test(c))){
-      overview={span:row.findIndex(c=>/成片入出/u.test(c)),length:row.findIndex(c=>/时长/u.test(c)),refs:row.findIndex(c=>/绑定顺序|挂图顺序/u.test(c))}
+      overview={shots:row.findIndex(c=>/包含镜号|镜号范围|源镜号/u.test(c)),span:row.findIndex(c=>/成片入出/u.test(c)),length:row.findIndex(c=>/时长/u.test(c)),refs:row.findIndex(c=>/绑定顺序|挂图顺序/u.test(c))}
       continue
     }
     if(overview && /^U\d+$/iu.test(row[0])){
@@ -75,6 +94,7 @@ export function attachSchedule(lines,units){
       const length=Number(row[overview.length]?.replace(/\s*(?:秒|s)$/iu,''))
       if(!unit || rest.length || !near(start,unit.startSec) || !near(end,unit.endSec) || !near(length,unit.durationSec))
         issue(row[0]+' 单元总览与实际投喂单元或时间窗不符',line,unit)
+      if(unit)checkSourceShots(unit,row[overview.shots],message=>issue(message,line,unit))
       const tags=t=>t?.match(/@[\p{L}\p{N}_]+/gu)?.join(' ')||''
       if(unit && overview.refs>=0 && tags(row[overview.refs])!==tags(unit.prompt.split('\n')[0]))
         issue(row[0]+' 总览与绑定图顺序不一致',line,unit)
@@ -111,6 +131,11 @@ export function attachSchedule(lines,units){
         bad('遮罩缺少所属单元或镜内与成片时间不符')
         continue
       }
+      checkSourceShots(unit,source,bad,{start,end})
+      if(schema.action>=0 && !action)bad('缺少叠加动作')
+      if(invalidRegion(region))bad('遮罩矩形越界、倒置或尺寸无效')
+      const prop=[asset,region].join(' ').match(/\bPROP_\d+/iu)?.[0]
+      if(prop && !unit.bindings.some(b=>b.id===prop))bad('贴屏载体 '+prop+' 未绑定到本单元')
       const job={target:id,action:action||kind,asset_id:asset||region.match(/PROP_\d+/u)?.[0]||'',region,text:detail,start_sec:start,end_sec:end}
       unit.post_masks.push(job)
       checkLayer(unit,job,line)
