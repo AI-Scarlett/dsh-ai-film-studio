@@ -1,3 +1,4 @@
+import {storyUtterances} from './story-utterances.mjs'
 // The reader sees source material, the writer gets grounded story facts, and
 // a separate review compares the final draft to the source, including on retry.
 import {bindLayout,layoutPrompt,sourceLines} from './production/source-layout.mjs'
@@ -87,7 +88,10 @@ export async function readAdaptation({bridge,selection,signal,text,targetSec,rep
     const {core,beats,character_evidence=[]}=result||{}
     if(!Array.isArray(character_evidence)||character_evidence.length>20||
       character_evidence.some(q=>!field(q)||q.trim().length<2||q.length>160||!reference.includes(q)||!original.includes(q))){
-      feedback='character_evidence 必须逐条摘引有效原文，不能推测或拼接，缺少则交 []'
+      const missed=Array.isArray(character_evidence)?character_evidence.slice(0,20).flatMap((q,i)=>
+        !field(q)||q.trim().length<2||q.length>160||!reference.includes(q)||!original.includes(q)?[i]:[]):[]
+      feedback='character_evidence 必须逐条摘引有效原文，不能推测或拼接，缺少则交 []。'+
+        (missed.length?'未命中下标 '+missed.join('、')+'。仅从同一行复制最短有效原文，保留标点与空格，不要拼接角色标签和引语。':'最多20项。')
       continue
     }
     if(!Array.isArray(beats)||beats.length>20 || (timeline && beats.length!==timeline.length) ||
@@ -124,11 +128,20 @@ export async function readAdaptation({bridge,selection,signal,text,targetSec,rep
 
 // Count only spoken words. This optimistic floor cannot certify a cut:
 // the cast, performances and hand-offs are measured downstream.
-export function speechFloor(body){
+function measureSpeech(body){
+  const {turns,errors}=storyUtterances(body)
   let ms=0
-  for(const [,text] of body.matchAll(/[「『“]([^」』”\n]+)[」』”]/gu))
-    ms+=Math.round(oiiSpeechSeconds({text})*1000)
-  return ms/1000
+  for(const {text} of turns)ms+=Math.round(oiiSpeechSeconds({text})*1000)
+  return {turns,valid:!errors.length,seconds:ms/1000}
+}
+export function speechEstimate(body,{locate=false}={}){
+  const {turns,valid,seconds}=measureSpeech(body)
+  const marked=locate && valid && turns.length>1 && turns.length<=32?
+    turns.map(({text})=>Array.from(text).slice(0,16).join('')):undefined
+  return {turns:turns.length,speechFloorSec:valid?seconds:null,...(marked?{marked}:{})}
+}
+export function speechFloor(body){
+  return measureSpeech(body).seconds
 }
 export function dialogueGuide(seconds){
   if(!seconds)return ''

@@ -85,6 +85,8 @@ test('visual roster checks missing and duplicate IDs, retries before downstream 
   bridge.completeJson=async args=>{
    const data=await answer(args)
    if(args.role_id==='07'){
+    assert.match(args.prompt,/造型基准/u)
+    assert.doesNotMatch(args.prompt,/按原文事实及逐镜分配|edit_start_sec 和 edit_end_sec/u)
     if(++tries>1)assert.match(args.prompt,/缺失或重复的登记角色：C001/)
     if(!recover || tries===1)data.character_visual_assets=[]
    }
@@ -99,6 +101,7 @@ test('automatic: all roles, end text evidence, one local repair, no false approv
  const seen=[],reply=bridge.completeJson
  bridge.completeJson=async args=>{
    assert.ok(!Object.hasOwn(args,'methodProblem'))
+   assert.ok(!Object.hasOwn(args,'methodFacts'))
    if(args.system?.includes('以下仅为拍摄与叙事的检查方法'))seen.push(args.role_id)
    return reply(args)
  }
@@ -107,12 +110,12 @@ test('automatic: all roles, end text evidence, one local repair, no false approv
  assert.equal(r.summary.reviewed_clips,2);assert.equal(r.summary.copyable_clips,2)
  assert.ok(seen.length && !seen.some(id=>['00','02','12'].includes(id)))
  assert.equal(s.trace.filter(t=>t.methods).length,seen.length)
- assert.equal(r.artifacts.find(a=>a.id==='case-methods').data.sources,31)
+ assert.equal(r.artifacts.find(a=>a.id==='case-methods').data.sources,32)
  assert.equal(r.usage.requests,bridge.calls.length)
  assert.equal(r.summary.approved,false);assert.equal(r.summary.formal_delivery,false)
  assert.equal(s.approved,undefined);assert.equal(r.approved,false);assert.equal(parsePack(r.markdown).length,2)
  assert.equal(Object.keys(s.outputs).length,12);assert.equal(s.outputs['11'].version,2);assert.equal(s.outputs['12'].version,2);assert.equal(s.outputs['11'].data.shots.length,2);assert.ok(s.clips.every(c=>c.reviewState==='model_reviewed'))
-  assert.equal(r.quality.fixed,1);assert.equal(r.quality.regressed,0);assert.ok(r.artifacts.some(x=>x.id==='baseline'))
+  assert.equal(r.summary.interrupted_repair,undefined);assert.equal(r.quality.fixed,1);assert.equal(r.quality.regressed,0);assert.ok(r.artifacts.some(x=>x.id==='baseline'))
   const n=bridge.calls.length;await runAutomatic(req,{store,bridge});assert.equal(n,bridge.calls.length)
  }finally{store.close()}
 })
@@ -142,6 +145,13 @@ test('an uncertain transport error never reposts a repair and cannot replace the
  }
  try{
    const r=await runAutomatic(req,{store,bridge});assert.equal(failures,1);assert.equal(r.status,'blocked');assert.equal(r.retainedPrevious,true)
+   const stop=r.summary.interrupted_repair
+   assert.equal(stop.download,'baseline')
+   assert.equal(stop.reason,r.error)
+   assert.equal(stop.role,r.summary.first_blocker??null)
+   assert.deepEqual(stop.codes,[...new Set(store.read(req.runId).candidate.issues.filter(i=>i.severity==='error').map(i=>i.code))])
+   assert.ok(stop.codes.length)
+   assert.deepEqual(r.issues.filter(i=>i.severity==='error'),store.read(req.runId).baseline.issues.filter(i=>i.severity==='error'))
    assert.equal(r.markdown,r.artifacts.find(a=>a.id==='baseline').data);assert.ok(r.artifacts.find(a=>a.id==='candidate').data.interrupted)
  }finally{store.close()}
 })
@@ -314,6 +324,8 @@ test('a creation role must resubmit an unresolved revision, a forbidden patch or
      const r=await runAutomatic(req,{store,bridge})
      assert.equal(r.status,'draft',JSON.stringify(r.progress))
      assert.equal(generations,2)
+     const created=store.read(req.runId).trace.filter(e=>e.kind==='request' && e.role_id==='05' && e.phase==='generation')
+     assert.deepEqual(created.map(e=>e.repair),[false,true])
      assert.equal(reviews,4)
      assert.equal(store.read(req.runId).outputs['05'].data.shot_camera_specs[0].composition,'人物居左，柜台在画外')
    }finally{store.close()}
@@ -341,6 +353,8 @@ test('a provider size rejection splits 09 automatically only without billing or 
      const safe=['413','LLM_CONTEXT_LIMIT'].includes(mode)
      assert.equal(r.status,safe?'draft':'blocked',JSON.stringify(r.progress))
      assert.deepEqual(groups,safe?['whole','CLIP_001','CLIP_002']:['whole'])
+     const generated=store.read(req.runId).trace.filter(e=>e.kind==='request' && e.role_id==='09' && e.phase==='generation')
+     assert.deepEqual(generated.map(e=>e.repair),groups.map(()=>false))
      if(safe)assert.equal(store.read(req.runId).outputs['09'].raw_batches.length,2)
    }finally{store.close()}
  }
@@ -808,4 +822,112 @@ test('automatic service corrects missing scene, lighting and three-pass review e
    assert.doesNotMatch(r.markdown,/只听到小夏轻声劝告/)
    assert.ok(r.artifacts.find(a=>a.id==='storyboard-md').data.includes('声画关系'))
  }finally{store.close()}
+})
+test('an unattended throttled lane drains its in-flight sibling without charging further work',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ let siblingFinished=false,late=false
+ bridge.completeJson=async args=>{
+   if(args.role_id==='04'){
+     await new Promise(resolve=>setImmediate(resolve))
+     throw Object.assign(new Error('限流'),{code:'LLM_RATE_LIMITED',status:429,retryAfterMs:300000})
+   }
+   if(args.role_id==='07'){
+     await new Promise(resolve=>setTimeout(resolve,20))
+     args.signal.throwIfAborted()
+     siblingFinished=true
+   }else if(siblingFinished)late=true
+   return answer(args)
+ }
+ try{
+   const result=await runAutomatic({...req,options:{approvalMode:'unattended',storyMode:'direct'}},{store,bridge})
+   const s=store.read(req.runId)
+   assert.equal(result.status,'blocked')
+   assert.equal(siblingFinished,true)
+   assert.equal(late,false)
+   assert.ok(!s.unattended.uncertain)
+   assert.ok(s.trace.some(r=>r.role_id==='07'&&r.kind==='request'&&r.status==='returned'))
+   assert.equal(s.trace.filter(r=>r.kind==='request').length,s.usage.requests)
+ }finally{store.close()}
+})
+
+test('an unattended per-run reservation stops new dispatch without aborting an already billed sibling',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ let started=0,settled=0
+ bridge.completeJson=async args=>{
+   started++
+   if(args.role_id==='04' || args.role_id==='07'){
+     await new Promise(resolve=>setTimeout(resolve,20))
+     args.signal.throwIfAborted()
+   }
+   const value=await answer(args)
+   settled++
+   return value
+ }
+ try{
+   const result=await runAutomatic({...req,options:{approvalMode:'unattended',storyMode:'direct',maxRequests:5}},{store,bridge})
+   const s=store.read(req.runId)
+   assert.equal(result.status,'blocked')
+   assert.ok(s.issues.some(i=>i.code==='REQUEST_BUDGET_EXCEEDED'))
+   assert.ok(!s.unattended.uncertain)
+   assert.equal(started,5)
+   assert.equal(settled,5)
+   assert.equal(s.usage.requests,5)
+   assert.ok(bridge.calls.includes('04'))
+   assert.ok(!bridge.calls.includes('07'))
+ }finally{store.close()}
+})
+
+test('a lost director receipt still drains a concurrent paid role and blocks repeat submission',async t=>{
+ const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+ t.after(()=>store.close())
+ const claim=store.claim
+ store.claim=id=>{
+   const lease=claim(id)
+   return {...lease,saveMeter(usage,event){
+     if(event?.role_id==='04')throw new Error('receipt unavailable')
+     lease.saveMeter(usage,event)
+   }}
+ }
+ let drained=false
+ bridge.completeJson=async args=>{
+   if(args.role_id==='04')await new Promise(resolve=>setImmediate(resolve))
+   if(args.role_id==='07'){
+     await new Promise(resolve=>setTimeout(resolve,20))
+     args.signal.throwIfAborted()
+     drained=true
+   }
+   return answer(args)
+ }
+ const result=await runAutomatic({...req,options:{approvalMode:'unattended',storyMode:'direct'}},{store,bridge})
+ const s=store.read(req.runId)
+ assert.equal(result.status,'blocked')
+ assert.equal(drained,true)
+ assert.equal(s.unattended.uncertain,true)
+ assert.ok(s.trace.some(r=>r.role_id==='07'&&r.kind==='request'&&r.status==='returned'))
+ assert.equal(s.trace.filter(r=>r.kind==='request').length,s.usage.requests)
+ await assert.rejects(runAutomatic({action:'resume',runId:req.runId},{store,bridge}),/未结算/u)
+})
+
+test('automatic crew sends director advice only on the relevant action, excluding native dialogue in the same batch',async t=>{
+ const action='小夏听完报价，笔尖停住，切近。'
+ for(const enabled of [true,false]){
+   const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
+   t.after(()=>store.close())
+   const seen=[]
+   bridge.completeJson=async args=>{
+     assert.ok(!Object.hasOwn(args,'methodFacts'))
+     if(args.role_id==='04')seen.push(args.system)
+     const raw=await answer(args)
+     if(args.role_id==='01')raw.scene_blocks[0].action_and_dialogue[0].content=action
+     return raw
+   }
+   await runAutomatic({...req,text:text.replace('小夏抬起头。',action),options:{methodAdvice:enabled,storyMode:'direct'}},{store,bridge})
+   const snapshot=store.read(req.runId)
+   assert.ok(seen.length,JSON.stringify(snapshot.issues?.map(x=>x.code)))
+   const advised=seen.filter(s=>s.includes('切近后看不出反应的变化'))
+   assert.equal(Boolean(advised.length),enabled)
+   for(const text of advised)assert.match(text,/仅用于 CLIP_001。切近后/u)
+   const traces=snapshot.trace.filter(r=>r.stage==='04' && r.methods?.ids?.includes('shot-closeup-timing'))
+   assert.equal(traces.length,advised.length)
+ }
 })

@@ -350,7 +350,21 @@ export async function resolveLatestUpdate({ fetchImpl = globalThis.fetch, execFi
   return { ...pinned, commit, artifact, available: true, htmlUrl: release.html_url || "", publishedAt: release.published_at || "" }
 }
 
-export function readPluginVersion(packageUrl = new URL("../../package.json", import.meta.url)) {
+// The distribution root contains dsh-plugin/src, whereas the standalone
+// distribution contains src. Never take a Host profile's version as ours.
+export function readPluginVersion(packageUrl, moduleUrl = import.meta.url) {
+  if (packageUrl === undefined) {
+    const local = new URL("../package.json", moduleUrl)
+    const candidates = local.pathname.endsWith("/dsh-plugin/package.json")
+      ? [new URL("../../package.json", moduleUrl), local] : [local]
+    for (const url of candidates) {
+      try {
+        const parsed = JSON.parse(readFileSync(url, "utf8"))
+        if (parsed?.name === PACKAGE_NAME && typeof parsed.version === "string" && parsed.version) return parsed.version
+      } catch { /* a root install does not carry the nested package manifest */ }
+    }
+    return ""
+  }
   try {
     const parsed = JSON.parse(readFileSync(packageUrl, "utf8"))
     return typeof parsed?.version === "string" ? parsed.version : ""

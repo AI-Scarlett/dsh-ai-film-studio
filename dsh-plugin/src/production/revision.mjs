@@ -4,6 +4,7 @@ import {digest,shotLists,autoDraftReadiness} from '../crew/workflow.mjs'
 import {ROLES,artCameraFields} from '../crew/roles.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {inputError} from './run-store.mjs'
+import {hasUnsettledRequest} from './unattended-restart.mjs'
 import {invalidateForRepair} from './dispatch.mjs'
 
 // Only the host builds paths. Never accept a client-supplied JSON path,
@@ -56,7 +57,7 @@ function allowed(s,id){
     !s.retainedPrevious && !s.revision?.pending && !s.pendingRepair?.[id]
 }
 export function revisionTargets(s){
-  if(s.status==='running' || Object.values(s.outputs).some(locked))return []
+  if(s.status==='running' || hasUnsettledRequest(s) || Object.values(s.outputs).some(locked))return []
   return ROLES.filter(r=>allowed(s,r.id)).map(({id,name})=>({
     id,name,version:s.outputs[id].version,fields:candidates(id,s.outputs[id].data,s.runId)
       .map(({token,field,label,value,shotId})=>({token,field,label,value,shotId}))
@@ -66,7 +67,7 @@ export function revisionTargets(s){
 // evidence-bound revision. Merely reading the offer never posts a request.
 // Use exactly the same checks and suggestion text as automatic routing.
 export function reviewRevision(s){
-  if(s.status!=='blocked' || s.retainedPrevious || s.revision?.pending || !s.issues?.some(i=>i.code==='repair_limit') ||
+  if(s.status!=='blocked' || hasUnsettledRequest(s) || s.retainedPrevious || s.revision?.pending || !s.issues?.some(i=>i.code==='repair_limit') ||
     Object.keys(s.partial||{}).length || Object.values(s.outputs).some(locked))return
   const review=s.outputs['12']
   if(!review?.stage_reviewed || review.review_policy!==s.engine || review.generation_status!=='completed' ||
@@ -93,6 +94,7 @@ export function revisionKey({parentRunId,expectedUpdatedAt,roleId,roleVersion,mo
 }
 export function forkRevision(s,req){
   const {runId,parentRunId,expectedUpdatedAt,roleId:id,roleVersion,mode,fieldToken,instruction}=req
+  if(hasUnsettledRequest(s))throw inputError('原任务存在未结算请求，禁止创建修订分支')
   if(Object.keys(s?.pendingTasks||{}).length)throw inputError('原任务待查，不能创建修订分支')
   if(!s || !s.outputs || s.runId!==parentRunId || !s.updatedAt || s.updatedAt!==expectedUpdatedAt || s.status==='running' ||
      typeof id!=='string' || !allowed(s,id) || s.outputs[id].version!==roleVersion)throw inputError('草稿过期、未完成或受保护，请刷新后选择可修改岗位')
@@ -122,7 +124,7 @@ export function forkRevision(s,req){
     if(next.pendingRepair)delete next.pendingRepair[k]
   }
   if(invalidated.includes('04'))delete next.directorPrefix
-  for(const k of ['error','baseline','candidate','comparison','lastReview','retainedPrevious','markdown','coverage','clips','legacyTiming'])delete next[k]
+  for(const k of ['error','baseline','candidate','comparison','lastReview','retainedPrevious','markdown','coverage','clips','legacyTiming','unattended','independentReview','auditHistory'])delete next[k]
   const at=new Date().toISOString()
   // Keep previously paid polish out of the copy until a fresh compilation
   // proves both the text and the underlying role evidence are identical.

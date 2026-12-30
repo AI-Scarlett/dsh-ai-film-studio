@@ -111,6 +111,7 @@ test('one invalid roster is repaired in an isolated request before the complete 
     const p=JSON.parse(req.prompt)
     if(p.stage==='crew_writer_roster'){
       requests++
+      assert.equal(req.repair,true)
       assert.deepEqual(p.rows.map(r=>r.id),['S2'])
       assert.ok(!req.prompt.includes('车门打开'))
       assert.equal(req.maxTokens,1024)
@@ -141,4 +142,13 @@ test('dense timed events split for output headroom without changing the boundari
  assert.deepEqual(writerSpans(timed,false,8192),[[0,16]])
  assert.deepEqual(writerSpans(timed.map(({shotId,...r})=>r),true,8192),[[0,16]])
  assert.deepEqual(writerSpans(timed.slice(0,2),true,1000),[[0,1],[1,2]])
+})
+
+test('原镜实名编号仍有效，名单中同名歧义不得当作已登记角色',()=>{
+  const {project,data}=fixture()
+  project.writer_source.characters.push({id:'C2',name:'庄莉',aliases:['阿言']})
+  project.writer_source.characters[0].aliases=['阿言']
+  assert.deepEqual(writerIssues(project,data),[])
+  data.scene_blocks[1].characters.push('阿言')
+  assert.ok(writerIssues(project,data).some(m=>m.includes('未登记角色')))
 })

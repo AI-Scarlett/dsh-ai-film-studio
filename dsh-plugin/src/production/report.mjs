@@ -2,6 +2,7 @@ import {renderPromptPackMarkdown} from '../exporters/prompt-pack-markdown.mjs'
 import {maskSchedule} from './mask-schedule.mjs'
 import {prepareCopies} from '../exporters/copy-prompt.mjs'
 import {videoSlots} from './attachment-plan.mjs'
+import {productionTables} from './production-tables.mjs'
 import {speechWindow} from './speech-clock.mjs'
 
 const list = value => Array.isArray(value) ? value : []
@@ -96,6 +97,8 @@ function evidence(result,visual,errors) {
     '## 审计与修复',
     `- 生产统筹：${inline(result.status)} ｜ 阻断 ${errors.length} ｜ 提醒 ${issues.length-errors.length} ｜ 修订指纹 ${inline(result.revision)}`,
     ...(result.mode==='auto' ? [
+      '- 创作边界｜原稿未指定的站姿或坐姿、衣着细节、布景、光线、环境声、机位与表演细节均为可调整的制作提案。原稿中的人物关系、身份、数量、动作先后、声源和对白须保留。已登记参考槽不表示已生成或验收媒体。',
+      '- 发声时长按实际发音字数与预排字速估算，标点不另计字。呼吸、停顿和尾音须试读。条件性剪辑建议未经批准不进入当前投喂方案。',
       `- 模型成文采用 ${clips.filter(c=>c.finalApplied).length}/${clips.length}；12号提交与本次正文匹配的通过意见 ${clips.filter(c=>c.reviewState==='model_reviewed').length}/${clips.length}。仅草稿核验，不替代人工审批。`,
       `- 片段待审 ${clips.filter(c=>c.draftState==='pending').length}；片段阻断 ${clips.filter(c=>c.draftState==='blocked').length}；借用导演或计划动作备稿 ${clips.filter(c=>c.sourceKind==='plan_fallback').length}。总片长包含待修复片段。`,
     ]:[`- 已记录单片 AI 成文及复审 ${polished}/${clips.length} ｜ 手工修改 ${clips.filter(c=>c.edited).length} 片。未记录的步骤不计为通过。`]),
@@ -118,6 +121,7 @@ function evidence(result,visual,errors) {
       ]),
     ]:[]),
     '', '### 分镜档案',...clips.map(archiveRow),
+    ...productionTables(result),
     '', '### 原始资料证据',
     ...list(source.sections).map(s=>`- L${s.startLine}–${s.endLine} · ${inline(s.title)}（${inline(s.type)}）`),
     ...Object.entries(source.evidence || {}).map(([key,e])=>`- ${inline(key)} · L${e.line}：${inline(e.text)}`),

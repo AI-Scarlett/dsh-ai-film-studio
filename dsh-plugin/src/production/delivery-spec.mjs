@@ -1,3 +1,4 @@
+import {nativeCoverage} from './coverage-appendix.mjs'
 import {compareProjection} from './board-readback.mjs'
 // Production evidence is separate from the format of the executable prompt.
 // A partial prompt is valid input. Select full mode for a complete handoff,
@@ -93,7 +94,8 @@ function readTable(reg,headers,row){
     if(zh!=null||en!=null)addImage(reg,id,zh,en)
     if(zh==null && en==null || find(/类型|类别|层级|名称|材质|视觉/u)>=0)reg.assets.add(id)
   }
-  const location=idOf(get(/^(?:场景|scene_id)/iu))
+  const locationField=get(/^(?:场景|scene_id)/iu)
+  const location=reg.nativeIds?.get(locationField)||idOf(locationField)
   if(location && find(/主光|光源|色温|反差|光质/u)>=0){
     const missing=['主光|光源','色温','反差','光质','阴影'].filter(name=>!present(get(new RegExp(name,'u'))))
     if(missing.length)reg.warn(location+' 场景灯光登记表缺少 '+missing.join('、'))
@@ -102,8 +104,17 @@ function readTable(reg,headers,row){
     const lightId=/变体/u.test(label)?byTime(location,label):location
     reg.lights.push(lightId)
   }
-  const shot=get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^S\d+\b/iu)?.[0]
+  const shot=get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^(?:S\d+|CLIP_\d+)\b/iu)?.[0]
   if(!shot)return
+  // Costume, prop and voice ledgers can repeat a shot ID once per entry. They never
+  // supply camera evidence. A missing camera row must still be reported.
+  if(headers.length===7 && headers.join('|')==='镜号|档案 ID|登记方式|人物或持有人|09 状态|11 全镜起势|11 全镜落点')return
+  if(headers.length===4 && headers.join('|')==='镜号|角色 ID|发言人|原句')return
+  if(headers.length===4 && headers.join('|')==='镜号|合成图 ID|固定挂图名|来源主资产 ID')return
+  if(reg.nativeShots){
+    if(reg.nativeShots.has(shot))reg.warn(shot+' 摄影表重复登记')
+    reg.nativeShots.add(shot)
+  }
   compareProjection(shot,headers,row,reg.names,reg.warn)
   const pairs=headers.map((h,i)=>h+'：'+(row[i]||'')).join('\n')
   const camera={...readFields(pairs,light),...readCameraTable(headers,row)}
@@ -133,8 +144,20 @@ function markdown(reg,parsed){
     }
     if(/^#+\s/u.test(line)){
       if(/^#{1,2}\s/u.test(line))imageSection=/生图|资产提示词|双语|空景提示词/u.test(line)
-      current=idOf(line)
+      const entry=imageSection && reg.nativeIds && raw.match(/^#### .+（主资产[^）]*）\s+\x60([^\x60]+)\x60\s*$/u)
+      current=entry?entry[1]:idOf(line)
+      if(entry){
+        reg.nativeIds.set(current,current)
+        reg.assets.add(current)
+      }
       continue
+    }
+    const alias=imageSection && reg.nativeIds?.has(current) && line.match(/^-\s*固定挂图名\s+@([\p{L}\p{N}_]+)$/u)?.[1]
+    if(alias){
+      reg.assets.delete(current)
+      reg.nativeIds.set(current,canon(alias))
+      current=canon(alias)
+      reg.assets.add(current)
     }
     const lang=line.match(/^(?:-\s*)?(?:(\S+)\s+)?(中文|英文|English|CN|EN|ZH)(?:\s*(?:生图)?(?:提示词|Prompt))?\s*[：:]\s*(.*)$/iu)
     if(lang && (current || imageSection)){
@@ -201,7 +224,7 @@ function structured(reg,input){
   for(const s of new Set([...shots,...segments]))
     references(reg,s?.copy_prompt??s?.compiled_prompt??s?.prompt)
 }
-export function checkProductionSpec(input,parsed,warnings,full=false){
+export function checkProductionSpec(input,parsed,warnings,full=false,native){
   const text=typeof input==='string'
   if(!input)return
   if(text){
@@ -215,7 +238,16 @@ export function checkProductionSpec(input,parsed,warnings,full=false){
   if(text){
     reg.names=new Set((parsed.script??[]).map(t=>t.speaker).filter(Boolean))
     for(const u of parsed.units)for(const [,name] of u.prompt.split('\n')[0].matchAll(/@CHAR_\d+_([\p{L}\p{N}]+)/gu))reg.names.add(name)
+    if(native){reg.nativeIds=new Map();reg.nativeShots=new Set()}
     markdown(reg,parsed)
+    if(native){
+      for(const c of native){
+        if(!reg.nativeShots.has(c.id))reg.warn(c.id+' 缺少对应的逐镜摄影与状态继承记录')
+        references(reg,c.copy_prompt||c.prompt)
+      }
+      const ids=new Set(native.map(c=>c.id))
+      for(const id of reg.nativeShots)if(!ids.has(id))reg.warn(id+' 摄影表无对应投喂正文')
+    }
     checkBodySides(reg,parsed.units)
     checkProps(reg,{units:parsed.units,visibleSource:input.split(/\r?\n/u)})
   }
@@ -223,7 +255,10 @@ export function checkProductionSpec(input,parsed,warnings,full=false){
   if(!reg.shotRows && !reg.unitSpecs)reg.warn('未读到基础摄影 12 项、逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承')
   const assets=[...reg.assets],used=[...reg.used],lights=[...reg.lights],images=[...reg.images.keys()]
   const missing=(ids,targets)=>ids.filter(id=>!targets.some(t=>compatible(id,t)))
-  const absent=missing(used,assets),unused=missing(assets,used)
+  const textOnly=native?nativeCoverage(reg,input,native):[]
+  const coveredComponents=reg.coveredComponents||[]
+  const represented=new Set([...textOnly,...coveredComponents.map(id=>reg.nativeIds.get(id))])
+  const absent=missing(used,assets),unused=missing(assets,used).filter(id=>!represented.has(id))
   if(!assets.length)reg.warn('缺少可核对的资产登记表')
   if(absent.length)reg.warn('投喂正文引用未登记资产 '+absent.map(id=>'@'+id).join('、'))
   if(unused.length)reg.warn('资产表中未在投喂正文引用，请确认用途 '+unused.join('、'))
@@ -240,5 +275,6 @@ export function checkProductionSpec(input,parsed,warnings,full=false){
   const timedImages=[...reg.imageTimes].filter(([,v])=>v.zh&&v.en).map(([id])=>id)
   const missingPrompt=missingEvidence(required.filter(id=>!id.startsWith('BG_')),[...bilingual,...timedImages])
   if(missingPrompt.length||!images.length)reg.warn('缺少中英双语生图提示词 '+missingPrompt.join('、'))
-  return {units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,baseAssets:baseAssets.size,sceneVariants:sceneVariants.size,referenced:used.length,unregistered:absent,unused,lightingRows:lights.length,bilingual:bilingual.length}
+  return {units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,baseAssets:baseAssets.size,sceneVariants:sceneVariants.size,referenced:used.length,unregistered:absent,unused,...(textOnly.length?{textOnly}:{}),
+    ...(coveredComponents.length?{coveredComponents,layoutSlots:reg.layoutSlots}:{}),lightingRows:lights.length,bilingual:bilingual.length}
 }

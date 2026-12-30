@@ -177,3 +177,17 @@ test('timing cannot change locked, edited, repeated, unrelated or ambiguous shot
   assert.equal(ask({},[t],'他没有走到柜台'),undefined)
   assert.equal(timingFits(result,plan,{}),false)
 })
+
+test('派单返修计量只认本岗实际目标，跳过同轮重算邻镜和独审',async()=>{
+ const {assignedRepair}=await import('../src/production/dispatch.mjs')
+ const request={label:'虚拟剧组 04 总导演 / 分镜导演',role_id:'04',methodFacts:[{id:'CLIP_002'}]}
+ const queue={'04':[['CLIP_002','核对方向']]}
+ const original=structuredClone({request,queue})
+ assert.ok(assignedRepair(queue,'complete',request))
+ assert.ok(assignedRepair({'04':[['*','全组核对']]},'complete',request))
+ assert.ok(!assignedRepair(queue,'completeJson',request))
+ for(const patch of [{role_id:'05'},{methodFacts:[{id:'CLIP_001'}]},{methodFacts:[]},{methodFacts:undefined},{label:'智能复核 · crew_director · 1'}])
+   assert.equal(assignedRepair(queue,'complete',{...request,...patch}),false)
+ for(const rows of [null,{},[],[['CLIP_002']],['CLIP_002']])assert.equal(assignedRepair({'04':rows},'complete',request),false)
+ assert.deepEqual({request,queue},original)
+})

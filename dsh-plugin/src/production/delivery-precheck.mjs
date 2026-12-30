@@ -8,10 +8,11 @@ import {checkProductionSpec} from './delivery-spec.mjs'
 
 export function precheckDelivery(input,{full=false,all=false}={}){
   const failures=[],warnings=[]
-  let count=0,coverage,readback,parsed
+  let count=0,coverage,readback,parsed,native
   if(typeof input==='string'){
     parsed=unitHeader.test(input)?readSections(input):null
     const clips=parsed?.units.length?parsed.units:parsePack(input)
+    if(!parsed?.units.length && /^## 一、素材资产提示词\s*$/mu.test(input) && /^### 镜头\s*\d+/mu.test(input))native=clips
     if(parsed?.units.length)coverage={
       units:clips.length,pickups:parsed.pickups.length,
       overlays:clips.reduce((n,c)=>n+c.post_masks.length,0),
@@ -49,7 +50,7 @@ export function precheckDelivery(input,{full=false,all=false}={}){
     }
   }
   const handoff=(full||all) && checkHandoff(input,parsed,all,failures,warnings)
-  const specChecks=checkProductionSpec(input,parsed,warnings,full||all)
+  const specChecks=checkProductionSpec(input,parsed,warnings,full||all,native)
   if(!count)failures.push('没有可复核镜头')
   const status=failures.length?'blocked':warnings.length?'review_required':'passed'
   return {ok:!failures.length,status,ready:status==='passed',count,...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}

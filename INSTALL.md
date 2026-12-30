@@ -1,4 +1,6 @@
-# Install DSH AI Film Studio 0.18.16
+# Install DSH AI Film Studio 0.18.21 (local build)
+
+Use the locally built npm archive for 0.18.21. The links below refer to the previous public release, 0.18.16.
 
 - Product: DSH Bundle (`dsh-ai-film-studio`)
 - License: MIT (see `LICENSE` in the release archive)

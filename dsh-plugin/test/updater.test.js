@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { pathToFileURL } from "node:url"
 import { tmpdir } from "node:os"
 import { join, win32 as win32Path } from "node:path"
 import { createPluginUpdateFetchHandler } from '../src/proxy.mjs'
@@ -495,4 +496,27 @@ test('confirmation rechecks replacement manager and never dispatches to a stale 
   assert.equal((await (await post()).json()).error.code,'UPDATE_PLAN_STALE')
   assert.equal((await post()).status,409)
   assert.deepEqual([...state.calls,...replacement.calls],[])
+})
+
+test("version lookup isolates the standalone plugin from its enclosing Host", t => {
+  const dir = mkdtempSync(join(tmpdir(), "film-package-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const set = (folder,name,version) => {
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder,"package.json"),JSON.stringify({name,version}))
+  }
+  const own = "dsh-ai-film-studio"
+  const plugin = join(dir,"dsh-plugin")
+  const url = pathToFileURL(join(plugin,"src","updater.mjs"))
+  set(dir,"host-profile","99.0.0")
+  assert.equal(readPluginVersion(undefined,url),"")
+  set(plugin,own,"1.2.3")
+  assert.equal(readPluginVersion(undefined,url),"1.2.3")
+  set(dir,own,"1.2.4")
+  assert.equal(readPluginVersion(undefined,url),"1.2.4")
+  rmSync(join(plugin,"package.json"))
+  assert.equal(readPluginVersion(undefined,url),"1.2.4")
+  const standalone = join(dir,"package")
+  set(standalone,own,"1.2.5")
+  assert.equal(readPluginVersion(undefined,pathToFileURL(join(standalone,"src","updater.mjs"))),"1.2.5")
 })

@@ -1,13 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {spawnSync} from 'node:child_process'
+import {DatabaseSync} from 'node:sqlite'
 import {fileURLToPath} from 'node:url'
-import {resolveProductionOptions as options,runProductionAdapter} from '../../scripts/production-adapter.mjs'
-import {vendorCapabilities} from '../src/storyboard/vendor-capabilities.mjs'
-import {planProduction} from '../src/production/plan.mjs'
+import {resolveProductionOptions as options,runProductionAdapter} from '../scripts/production-adapter.mjs'
+import {vendorCapabilities} from '../dsh-plugin/src/storyboard/vendor-capabilities.mjs'
+import {planProduction} from '../dsh-plugin/src/production/plan.mjs'
+import {createRunStore,validRunId} from '../dsh-plugin/src/production/run-store.mjs'
 
 const text='第一幕：海边\n小林（递伞）：“拿好。”'
-const script=fileURLToPath(new URL('../../scripts/production-adapter.mjs',import.meta.url))
+const script=fileURLToPath(new URL('../scripts/production-adapter.mjs',import.meta.url))
 
 test('one canonical production profile; partial inputs override only named settings',()=>{
   const defaults=options()
@@ -82,4 +84,63 @@ test('reject forged bridge, credential payloads, incomplete selection and unsafe
   const cli=spawnSync(process.execPath,[script],{input:'{"secret":"sensitive-text"',encoding:'utf8'})
   assert.equal(cli.status,1)
   assert.doesNotMatch(cli.stderr,/sensitive-text/)
+})
+
+const selection={provider:'fixture',model:'offline'}
+const runId='Aa0-'.repeat(4)
+test('start and resume reject invalid checkpoint IDs before dispatch, including unattended starts without an ID',async()=>{
+  let calls=0
+  const host={storeDir:':memory:',bridge:{completeJson(){calls++;return {}}}}
+  for(const id of [null,123,runId.slice(1),runId.repeat(5)+'x',runId+'/',runId+'K']){
+    for(const action of ['start','resume']){
+      await assert.rejects(runProductionAdapter({action,text,selection,runId:id},host),
+        {code:'PRODUCTION_INPUT',message:/runId/})
+    }
+  }
+  await assert.rejects(runProductionAdapter({action:'resume'},host),/runId/)
+  await assert.rejects(runProductionAdapter({text,selection,options:{approvalMode:'unattended'}},host),/runId/)
+  assert.equal(calls,0)
+})
+
+test('a host ID reserves one run, survives retries and cannot identify another script',async t=>{
+  const store=createRunStore(':memory:')
+  t.after(()=>store.close())
+  let calls=0
+  const host={store,bridge:{completeJson(){calls++;return {}}}}
+  const input={runId,text,selection,options:{approvalMode:'unattended',maxRequests:1}}
+  const pending=store.claim(runId)
+  try{await assert.rejects(runProductionAdapter(input,host),{code:'RUN_BUSY'})}
+  finally{pending.release()}
+  assert.equal(calls,0)
+  const first=await runProductionAdapter(input,host)
+  assert.equal(first.runId,runId)
+  assert.equal(calls,1)
+  const second=await runProductionAdapter(input,host)
+  assert.equal(second.runId,first.runId)
+  assert.deepEqual(second.usage,first.usage)
+  await assert.rejects(runProductionAdapter({...input,text:text+'\n小林离开。'},host),/其他原文/)
+  assert.equal(store.read(runId).text,text)
+  assert.equal(calls,1)
+})
+
+test('automatic IDs remain optional and only adapter-owned stores close on return or error',async t=>{
+  const close=t.mock.method(DatabaseSync.prototype,'close')
+  const host={storeDir:':memory:',bridge:{completeJson(){return {}}}}
+  const request={text,selection,options:{maxRequests:1}}
+  const automatic=await runProductionAdapter(request,host)
+  assert.ok(validRunId(automatic.runId))
+  assert.equal(close.mock.callCount(),1)
+  const longest=runId.repeat(5)
+  const explicit=await runProductionAdapter({...request,runId:longest},host)
+  assert.equal(explicit.runId,longest)
+  assert.equal(close.mock.callCount(),2)
+  await assert.rejects(runProductionAdapter({action:'resume',runId:longest},host),/未找到可恢复/)
+  assert.equal(close.mock.callCount(),3)
+  const store=createRunStore(':memory:')
+  try{
+    await runProductionAdapter({...request,runId},{...host,store})
+    await assert.rejects(runProductionAdapter({action:'resume',runId:longest},{...host,store}),/未找到可恢复/)
+    assert.equal(close.mock.callCount(),3)
+    assert.equal(store.read(runId).text,text)
+  }finally{store.close()}
 })

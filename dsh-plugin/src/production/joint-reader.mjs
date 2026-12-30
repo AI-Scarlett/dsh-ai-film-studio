@@ -1,3 +1,4 @@
+import {timedEvidence,timedRows} from './ledger-evidence.mjs'
 // Independent reading comes before alignment. Never let an LLM rewrite the evidence.
 import {parseSource} from './source.mjs'
 import {adjudicate,castCandidates,groupName,trimName} from './oii-evidence.mjs'
@@ -47,7 +48,7 @@ export function visibleActor(source,name,shot){
  name=trimName(name)
  const direct=source.characters.filter(c=>[c.name,...list(c.aliases)].includes(name))
  if(direct.length)return direct.length===1?direct[0]:null
- const base=String(name).replace(/[（(](?:左|右|中|上|下|前|后|位|主|侧|手|部|半身|面|背影|身影|入画|近景|远景|前景|后景|虚化|特写|边缘|局部|交替|取景框内|及|的|伸出|、|\s)+[）)]$/u,'').replace(/的(?:左手|右手|双手|手部|背影|侧脸|手臂|脚部|肩膀)$/u,'')
+ const base=String(name).replace(/[（(](?:双手|反应|左|右|中|上|下|前|后|位|主|侧|手|部|半身|面|背影|身影|入画|近景|远景|前景|后景|虚化|特写|边缘|局部|交替|取景框内|及|的|伸出|、|\s)+[）)]$/u,'').replace(/的(?:左手|右手|双手|手部|背影|侧脸|手臂|脚部|肩膀)$/u,'')
  const matches=castCandidates(source,base)
  const local=matches.filter(c=>shot?.oii?.castIds?.includes(c.id))
  if(local.length===1)return local[0]
@@ -71,6 +72,13 @@ function conflicts(raw,source,group,model,speechOnly){
     return (speechOnly?d.text===x.text:eq(d.text,x.text)) && raw[line-1].includes(x.text) && d.mode===x.mode && identity
   })
   if(!valid)mismatches.push({kind:'dialogue',line,program:expected.map(({speaker,mode,text})=>({speaker,mode,text})),model:found})
+ }
+ // The row number is a shot heading even in a silent time ledger.
+ // Require the independent answer before handing a blank cast to 01.
+ if(!speechOnly && timedRows(source))for(const e of source.events){
+   if(!target.has(e.line))continue
+   const shots=model.shots.filter(r=>r?.line===e.line)
+   if(shots.length!==1 || !Array.isArray(shots[0].visible))mismatches.push({kind:'shot',line:e.line})
  }
  // An explicit interaction needs an independent registration. Use 00's
  // normal limited re-read if the actor or the action line is missing.
@@ -130,7 +138,9 @@ function resolveQuotes(answer,group){
 export async function jointRead({text,source,bridge,selection,signal,checkpoint={},save=()=>{},concurrency=2,speechOnly=false}){
  // The source breakdown is a reference for story development. Its camera
  // and casting plan is not the target script, which has its own full read.
- const instructions=system+(speechOnly?' 本次只提取发言与声源，shots 固定交空数组，cast 列发言人。即使整段无发言也须提供 summary 与有效 evidence 行号。正式对白栏的每一组原话都要读，包括回忆和片尾。若有引号，turns 改为 {"line":原行号,"quoteIndex":该行从左到右第几组引号从1计,"speaker":"原称谓","mode":"on_screen或voice_over"}，不抄 text。每行单独从1数，字幕和说明中的引号计入序号但不要登记为发言。仅无引号的原话才填写 text 且不填 quoteIndex。':'')
+ const ledger=!speechOnly && timedRows(source)
+ const base=ledger?system.replace('无明确镜头标题时shots为空','每条编号时窗行即一个镜头标题，逐条交 shots，用原始行号 line，勿用镜号。即使完全无对白也登记入画人原名和原文准确地点，空镜才填 visible=[]。真人与手机影像同镜分别登记 visible 和 depicted，同一人可同时出现在两表'):system
+ const instructions=base+(speechOnly?' 本次只提取发言与声源，shots 固定交空数组，cast 列发言人。即使整段无发言也须提供 summary 与有效 evidence 行号。正式对白栏的每一组原话都要读，包括回忆和片尾。若有引号，turns 改为 {"line":原行号,"quoteIndex":该行从左到右第几组引号从1计,"speaker":"原称谓","mode":"on_screen或voice_over"}，不抄 text。同一行中外层双引号内的单引号、词语引用不能另编号。每行单独从1数，字幕和说明中的引号计入序号但不要登记为发言。仅无引号的原话才填写 text 且不填 quoteIndex。':'')
  const resolve=(answer,group)=>speechOnly?resolveQuotes(answer,group):answer
  const check=(raw,doc,group,reply)=>validateModel(raw,doc,group,reply,speechOnly)
  const lines=text.replace(/^\uFEFF/u,'').split(/\r\n?|\n/u),parts=chunks(lines),key=contentHash([instructions,text,selection])
@@ -223,6 +233,7 @@ export async function jointRead({text,source,bridge,selection,signal,checkpoint=
  const brief={summary:reads.map(r=>String(r.summary||'')).join('；').slice(0,1200),cast:uniq('cast'),constraints:[...new Set([...list(source.continuityNotes),...uniq('constraints')])].slice(0,20),risks:uniq('risks'),evidence:[...new Set(reads.flatMap(r=>list(r.evidence)).filter(n=>Number.isInteger(n)&&lines[n-1]))]}
  const shots=reads.flatMap(r=>list(r.shots)).filter(Boolean).map(r=>({line:r.line,visible:strings(r.visible).map(n=>visibleActor(source,n,source.shots.find(s=>s.line===r.line))?.name||n),visibleEvidence:strings(r.visible),depicted:strings(r.depicted),voiceOnly:strings(r.voiceOnly),scene:String(r.scene||'').slice(0,120),intent:String(r.intent||'').slice(0,240)}))
  const turns=reads.flatMap(r=>list(r.turns))
+ if(!issues.length && !speechOnly)corrections.push(...timedEvidence(source,shots))
  const spans=turnSpans(lines,turns)
  if(speechOnly && !spans && !issues.length)issues.push({severity:'error',code:'intake_conflict',message:'发言不能依次定位到独立原文区间'})
  return {brief,shots,issues,corrections,ok:!issues.length,turns,spans,program:{lines:lines.length,shots:source.shots.length,turns:source.dialogues.length,cast:source.characters.map(c=>c.name)}}

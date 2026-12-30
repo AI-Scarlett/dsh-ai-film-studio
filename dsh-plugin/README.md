@@ -6,7 +6,7 @@ Automatic drafts include a downloadable creative review. It records the purpose 
 
 The camera view now determines screen position at each cut. The set plan preserves seats, furniture, object locations and openings. Copyable prompts list stable image aliases on the first line and repeat them at first mention. Select the matching images in the target app. API requests retain the vendor's native slots. The delivery pack also checks frame reuse and lists local and edited mask times.
 
-**Build 0.18.16** · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.16) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip.sha256) · MIT License
+**Local build 0.18.21** · Previous release 0.18.16 · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.16) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip.sha256) · MIT License
 
 **Compatibility boundary:** DSH 0.3.0-rc.1 WebServer owner-Peer and official Plugin Manager contracts are supported, with legacy authentication fallback retained. Only `web` is declared in `compatibility.profiles`; DSH Desktop runtime acceptance has not been performed.
 
@@ -121,3 +121,15 @@ The repository root is the installable package; implementation is under `dsh-plu
 - No DSH core code or official DSH package is modified or shadowed.
 
 See [`docs/DETAIL.md`](docs/DETAIL.md) for the full workflow and [`SECURITY.md`](SECURITY.md) for the security boundary.
+
+### Local draft readback in 0.18.17
+
+Run the bundled pre-check with `--full --strict draft.md` on a production prompt pack. Use `--all --strict` for a full project with a story bible, script and review sections. Exit 0 indicates structural acceptance, 1 indicates blockers and 2 indicates unresolved warnings. These checks never record a human decision or verify that a vendor accepted an upload.
+
+A second reader can provide a separate, optional coverage appendix via `appendCoverageReview(markdown, review)` in `src/production/coverage-appendix.mjs`. The original export must be preserved byte for byte. Supply its SHA-256 in `markdownHash`, the independent check's `passed` and `missing` fields, and `result` containing the following evidence.
+
+- `events` must cover every event exactly once, with `id`, `ids` listing its asset IDs and `evidence` documenting the source interpretation.
+- `assets` must list the actual `id`, `shot`, a continuous `quote` from that shot's prompt body, the reason in `basis` and the verified `use` as `direct` or `single_prop`. A text-only prop must belong to exactly one clip. Verify its material, quantity, holder and visibility against the script and the prop record. Do not classify a missing reference as a text-only prop.
+- `coverage_qc` records the independent reader's `passed` and `missing_entities`. Missing evidence, scope mismatches and stale source hashes require review. The checksum detects changed drafts and does not authenticate a reader.
+
+Appending is an explicit second step. The authoring pass cannot self-certify these results. See the synthetic example in `test/history-intake.test.js`.

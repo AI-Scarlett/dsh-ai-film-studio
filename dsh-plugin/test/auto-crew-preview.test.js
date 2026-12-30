@@ -208,3 +208,22 @@ test('archive replay rejects missing screenings, lighting drift, and copied prom
  r=previewCrewArchive(input)
  assert.ok(r.issues.some(i=>i.responsible_agent==='05' && i.message.includes('lighting_change')))
 })
+
+test('same-version character duplicates differ from a conflict between two submissions',()=>{
+  const person={character_id:'C001',name:'梁叔'}
+  for(const row of [person,{character_id:'@C001',name:'梁伯'}]){
+    const input=makeInput()
+    input.records=input.records.filter(r=>r.role_id!=='03')
+    input.records.push(role('03',{characters:[person,row]}))
+    const out=previewCrewArchive(input)
+    assert(out.issues.some(i=>i.code==='duplicate_character_id' && i.responsible_agent==='03' && i.severity==='error' && /C001.*重复/.test(i.message)))
+    assert(!out.issues.some(i=>i.code==='version_conflict' && i.responsible_agent==='03'))
+    assert.equal(input.records.at(-1).data.characters.length,2)
+  }
+  const input=makeInput()
+  input.records=input.records.filter(r=>r.role_id!=='03')
+  input.records.push(role('03',{characters:[person]}),{...role('03',{characters:[{...person,name:'梁伯'}]}),version:2})
+  const out=previewCrewArchive(input)
+  assert(!out.issues.some(i=>i.code==='duplicate_character_id'))
+  assert(out.issues.some(i=>i.code==='version_conflict' && /03-v2.*03-v1/.test(i.message)))
+})

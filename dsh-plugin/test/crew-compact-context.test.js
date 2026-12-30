@@ -80,3 +80,82 @@ test('12 scopes the actual final text to its batch and rejects absent or ambiguo
   project.final_segments=[]
   assert.throws(()=>assertContextReady(check(),{allowPartial:true}),/final_segments/)
 })
+
+test('终审按镜读取已提交的表演微动作，不带其他镜或角色原始资料',()=>{
+  const {project,outputs}=fixture()
+  for(const [i,row] of outputs['06'].data.shot_performances.entries()){
+    row.start_pose='双手端碗'+i
+    row.micro_timeline=[{time:'1–2s',action:'呼气'+i,internal:'未授权资料'}]
+  }
+  const result=assertContextReady(buildCrewContext(role('12'),project,{outputs}))
+  const prompt=buildCrewPrompt(role('12'),{project,outputs,context:result})
+  assert.match(prompt,/呼气1/)
+  assert.match(prompt,/双手端碗1/)
+  assert.match(prompt,/表演落点2/)
+  assert.doesNotMatch(prompt,/呼气0|未授权资料|表演落点1/)
+})
+
+test('画外音关联的原文设定随当镜交终审，防止把有依据的译文判为虚构',()=>{
+  const {project,outputs}=fixture()
+  const master=style=>({sound:{mode:'voice_over'},style})
+  project.final_segments[0].shot_master=master('前镜设定不要带来')
+  project.final_segments[1].shot_master=master('那把伞是她小时候用过的')
+  const result=assertContextReady(buildCrewContext(role('12'),project,{outputs}))
+  const prompt=buildCrewPrompt(role('12'),{project,outputs,context:result})
+  assert.match(prompt,/那把伞是她小时候用过的/)
+  assert.doesNotMatch(prompt,/前镜设定不要带来/)
+})
+
+test('对白镜与无声镜均可回溯影调内的角色设定，不泄漏相邻镜和过长内容',()=>{
+  const {project,outputs}=fixture()
+  for(const mode of ['on_screen','silent']){
+    project.final_segments[0].shot_master={sound:{mode},style:'非本批的身份设定'}
+    project.final_segments[1].shot_master={sound:{mode},style:'独居的年长邻居'}
+    const build=()=>buildCrewPrompt(role('12'),{project,outputs,
+      context:assertContextReady(buildCrewContext(role('12'),project,{outputs}))})
+    const ready=build()
+    assert.match(ready,/独居的年长邻居/)
+    assert.doesNotMatch(ready,/非本批的身份设定/)
+    project.final_segments[1].shot_master.style='重复文字'.repeat(200)
+    assert.doesNotMatch(build(),/重复文字/)
+  }
+})
+
+test('07 造型稿与独审共享当版已审正文、年代和人物细节，不载入镜头分配或原始档案',()=>{
+  const {project,outputs}=fixture()
+  const story='院门开了。客人摘下草帽。'
+  project.story_handoff={story,events:[{secret:'无关工单'}]}
+  project.story_development={status:'COMPLETED',review:{passed:true},input:{logline_idea:story},
+    bible:{era_env_lock:{exact_era:'唐代，具体年份不详',social_class_env:'客人为行商',untrusted:'无关字段'}}}
+  outputs['03'].data.characters[0].distinctive_details='草帽边缘有一条裂纹'
+  for(const review of [true,false]){
+    const prompt=buildCrewPrompt(role('07'),{project,outputs,review})
+    assert.ok(prompt.includes(story))
+    assert.match(prompt,/唐代，具体年份不详/u)
+    assert.match(prompt,/草帽边缘有一条裂纹/u)
+    assert.match(prompt,/造型基准.*逐镜/u)
+    assert.match(prompt,/age_appearance.*consistency_anchor_prompt.*年龄未明.*成年.*已明确/u)
+    assert.doesNotMatch(prompt,/无关工单|无关字段|本镜行动|整份剧本只供前期岗位/u)
+  }
+  for(const mutate of [p=>delete p.story_handoff,p=>p.story_handoff.story='过期正文',p=>p.story_development.review.passed=false]){
+    const copy=structuredClone(project)
+    mutate(copy)
+    const ctx=buildCrewContext(role('07'),copy,{outputs}).context
+    assert.equal(ctx.appearance_evidence,undefined)
+  }
+})
+
+test('已审正文变化使 07 基准失效，不能注入替代依据或忽略过长材料',async()=>{
+  const {sourceKey}=await import('../src/crew/workflow.mjs')
+  const {project,outputs}=fixture()
+  const story='已审的外观事实。'.repeat(250)
+  project.story_handoff={story}
+  project.story_development={status:'COMPLETED',review:{passed:true},input:{logline_idea:story},bible:{}}
+  const key=sourceKey(project,role('07'))
+  const ctx=buildCrewContext(role('07'),project,{outputs,maxBytes:1200})
+  assert.equal(ctx.status,'blocked')
+  project.story_handoff.story='替换内容'
+  project.appearance_evidence={story:'不应带入的资料'}
+  assert.notEqual(sourceKey(project,role('07')),key)
+  assert.equal(buildCrewContext(role('07'),project,{outputs}).context.appearance_evidence,undefined)
+})

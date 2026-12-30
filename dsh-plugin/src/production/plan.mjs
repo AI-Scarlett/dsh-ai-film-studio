@@ -6,6 +6,7 @@ import {addressChoice} from './screenplay.mjs'
 import {plainFrames} from './plain-cast.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {buildMaster,planClips} from './planner.mjs'
+import {dispatchBindings} from './dispatch-background.mjs'
 import {planAssets} from './assets.mjs'
 import {planAudio} from './audio.mjs'
 import {parsePack,auditDelivery} from './audit.mjs'
@@ -215,7 +216,8 @@ export async function planProduction(request,ctx={}) {
   if(request.projectId && !projectMatch)issues.push(warning('当前稿与已保存项目不一致，禁止沿用旧审批。',null,'project_changed'))
   if(spatialIds.length) requireInput(ctx.bridge?.completeJson && ctx.selection,'请先选择可用的会审模型')
   const spatialCalls=await proposeSpatial(source,clips,clips.filter(c=>spatialIds.includes(c.id)).map(c=>c.id),ctx,issues)
-  const {assets,timeline,bindings,issues:assetIssues}=planAssets(source,clips,opts,ctx.continuity)
+  const references=dispatchBindings(ctx.dispatch,source,clips,edits,ctx.continuity)
+  const {assets,timeline,bindings,issues:assetIssues}=planAssets(source,clips,opts,references)
   const {voices,tracks,musicTimeline,issues:audioIssues}=planAudio(source,clips,opts)
   issues.push(...assetIssues,...audioIssues)
   const locks=source.intent.locks

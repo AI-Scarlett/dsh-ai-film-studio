@@ -1,3 +1,5 @@
+import {speechFields} from './oii-evidence.mjs'
+
 // Script rows only. An exported production document may also contain QA text,
 // prompts, time sheets and JSON copies of the same dialogue.
 // Digit strings (numbers, years, IDs) use a conservative digit-by-digit
@@ -14,16 +16,152 @@ export function speechLength(text){
 }
 
 const marker=/\[(对白|OS(?:\/画外音)?|画外音|旁白)\]/iu
+export const hasSpeechMark=text=>marker.test(text)
 const speakerName=/^[\p{L}\p{N}·_ ]{1,24}$/u
 const ignore=/^(?:动作|音效|说明|场景|结论|画面|对白|提示词|Sound|LOCKS|备注|质检|审核|示例|台词|对白统计|时长|证据)$/iu
 const cleanName=name=>name.replace(/[（(][^）)]*[）)]\s*$/u,'').trim()
+// Keep an explicit narrative description out of the speaker's name.
+// Do not infer a speaker for an unattributed quote or a bare pronoun.
+export function narrativeLabel(value){
+  const found=value.match(/^([\p{Script=Han}]{2,4}?)((?:立刻|马上|瞬间|忽然|突然|随即|赶紧|连忙|急忙|慢慢)?(?:换上|露出|摆出|收起|挤出).{0,12}(?:表情|笑容|神色|笑脸|笑意))$/u)
+  return found?{name:found[1],direction:found[2]}:null
+}
 const quotes=/“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)"/gu
+const dialogueField=/^(?:【(?:台词对白|人物对话|人物对白|人物台词|对白|台词)】\s*[：:]?|(?:台词对白|人物对话|人物对白|人物台词|对白|台词)\s*[：:])\s*/u
+const voiceLabel=/^(?:画外音|旁白|独白)\s*[/／·-]\s*/u
+const voice=/(?:画外音?|旁白|独白|心声|内心|\b(?:V\.?O|O\.?S)\b|voice[-_ ]?over)/iu
+
+// Old shot ledgers interleave dialogue and blocking in one physical row.
+// Require an explicit speaker label or a repeated, locally attested name.
+// Unattributed quotations stay unresolved for independent reading.
+// Keep recognition and conversion on the same matcher. Do not consume
+// just the numeric prefix of malformed clocks such as 00:65.
+const stamp=String.raw`(?:\d{1,3}[:：][0-5]\d(?:\.\d+)?|\d+(?:\.\d+)?)`
+export const timedRow=new RegExp(String.raw`^(\d{1,3})\s+(${stamp})\s*(?:秒|s)?\s*[-–—至~～]\s*(${stamp})(?![\d:：.])(?:\s*(?:秒|s(?![a-z])))?\s*`,'iu')
+const seconds=t=>t.split(/[:：]/u).reduce((v,part)=>v*60+Number(part),0)
+export function ledgerWindow(value){
+  const m=value.match(timedRow)
+  return m && {index:Number(m[1]),startSec:seconds(m[2]),endSec:seconds(m[3])}
+}
+export const shotRow=/^S\d{2,4}\s+/u
+// Stage directions such as "轻声说" recur on many lines and are not
+// consequently character names. Require a separately attested speaker.
+const deliveryOnly=/^(?:轻声|低声|小声|高声|大声|齐声|柔声|沉声|哽咽|笑着|哭着|缓缓|慢慢|急忙|随后|接着|平静地|小心地|轻轻地?)$/u
+const describedSpeech=/(?:同时|一边|轻声|低声|小声|高声|大声|齐声|柔声|沉声|哽咽|笑着|哭着|缓缓|慢慢|急忙|随后|接着|平静地|小心地|轻轻地?|笑)?(?:说|劝|问|答|叫|喊|道)$/u
+// A conversation can change speakers every row. Require a second, independent
+// mention in the setting or another row, never in the spoken words. Start
+// again after sentence punctuation so an earlier listener cannot take a turn.
+const beforeLedger=/^(?:\d+[:：]\d|9[:：](?:16|21))\s*[。；;，,]\s*(.+)$/u
+export function ledgerSetting(rows){
+  const i=rows.findIndex(v=>timedRow.test(v))
+  return i>0?rows[i-1].match(beforeLedger)?.[1]?.replace(quotes,'')||'':''
+}
+const kin=/^(?:父亲|母亲|爸爸|妈妈|老爸|老妈|女儿|儿子|老人|奶奶|爷爷|老太太|弟弟|妹妹|姐姐|哥哥|丈夫|妻子|外公|外婆|孩子|老师|司机)$/u
+const subject=/^(?:把|向|望|仍|抬|站|坐|说|问|答|低|轻|笑|哭|摸|看|抚|拉|伸|蹲|转|摇|点|收|端|捧|推|拿|喘|尝|眼|叫|凑|睁|闭|指|拍|替|冲|举|靠|朝|抓|扶|握|喊|放|躺|走|跑|停|拎|摘|系|对|在|，|：|:)/u
+function settingSpeakers(sentence,setting){
+  if(!setting)return []
+  const found=[]
+  for(const n of [2,3,4]){
+    const name=sentence.slice(0,n)
+    if(!/^[\p{Script=Han}]{2,4}$/u.test(name) || !setting.includes(name) || deliveryOnly.test(name) || !subject.test(sentence.slice(n)))continue
+    if(kin.test(name) || /^(?:[老小阿][\p{Script=Han}]|[\p{Script=Han}](?:师傅|医生|老师|大爷|大娘|奶奶|爷爷|阿姨|叔叔|警官))$/u.test(name) ||
+       !/^(?:他|她|这|那|在|从|把|只|然后|接着|两人|对方|窗外|门外|画外|声音|此时)/u.test(name) && setting.split(name).slice(1).some(t=>/^(?:[，。；、]|$|穿|戴|坐|站|在|和|与|正|手|身)/u.test(t)))found.push(name)
+  }
+  return found
+}
+function ledgerTurns(value,names,setting){
+  const marker=value.match(timedRow)||value.match(shotRow)
+  if(!marker)return
+  const turns=[]
+  let last=marker[0].length
+  for(const match of value.matchAll(/“([^”]+)”|「([^」]+)」|『([^』]+)』/gu)){
+    const prefix=value.slice(last,match.index).trim()
+    last=match.index+match[0].length
+    const sentence=prefix.split(/[。！？；]/u).at(-1).trim()
+    const label=sentence.split(/[，,]/u).at(-1).replace(/[：:]$/u,'').trim()
+    const off=label.match(/^([\p{Script=Han}]{2,6}?)(?:的)?(?:画外音(?:又|再|接着)?(?:说|问|答|响起)?|声音从画外传来)$/u)
+    const voiced=off && (/^(?:成年|年幼|年轻)?(?:父亲|母亲|爸爸|妈妈|女儿|儿子|老人|奶奶|爷爷|丈夫|妻子)$/u.test(off[1]) || names.includes(off[1]) || setting.includes(off[1]))?off[1]:null
+    if(!voiced && !/(?:[：:]|说|问|劝|答|喊|道|叫|叫了?一声|喊了?一声)$/u.test(prefix))continue
+    const aged=label.match(/^(\d{1,3}岁(?:老)?(?:母亲|父亲|女儿|儿子|老人|男孩|女孩|爷爷|奶奶|姐姐|妹妹|哥哥|弟弟))/u)?.[1]
+    // A separate action in this row and the cast description can both
+    // attest a one-off speaker. Do not learn names from spoken quotes.
+    const exact=label.replace(/^同时/u,'').replace(describedSpeech,'')
+    // The second 一边 may follow a complete action on the same line.
+    // Require the name to be attested in the setting, never inside a quote.
+    const parallel=sentence.match(/^([\p{Script=Han}]{2,4})一边[^。！？]{1,70}一边(?:说|问|答|喊)[：:]?$/u)?.[1]
+    const synchronous=parallel && setting.includes(parallel) && !deliveryOnly.test(parallel) &&
+      !/^(?:两人|他们|她们|大家|有人|对方|画外|旁白|声音)$/u.test(parallel)?parallel:null
+    const actor=label!==exact && /^[\p{Script=Han}]{2,4}$/u.test(exact) && setting.includes(exact) &&
+      !deliveryOnly.test(exact) && !/^(?:她们|他们|有人|大家|两人|对方|画外|旁白|同时|一起|随后|接着|突然|立刻|马上|慢慢|转身|然后|此时|声音|只听|一边)/u.test(exact) &&
+      prefix.slice(0,-sentence.length).includes(exact)
+    const pool=[...new Set([...names,...settingSpeakers(label,setting),...settingSpeakers(sentence,setting),...(actor?[exact]:[])])]
+    const named=pool.filter(n=>label.startsWith(n) && (describedSpeech.test(label.slice(n.length)) || subject.test(label.slice(n.length)) || label===n))
+    const candidates=named.length?named:pool.filter(n=>sentence.startsWith(n) || label.startsWith(n))
+    const concurrent=actor && label.startsWith('同时'+exact)?exact:synchronous
+    const speaker=voiced || aged || (concurrent && candidates.every(n=>n===concurrent)?concurrent:candidates.length===1?candidates[0]:null)
+    if(!speaker)return
+    turns.push({speaker,mode:voiced || voice.test(label)?'voice_over':'on_screen',text:match[1]||match[2]||match[3],direction:prefix})
+  }
+  return turns.length?turns:undefined
+}
+export function numberedTurns(numbered,setting=''){
+  const names=new Set(),starts=new Map(),mentions=new Map()
+  // Build an index once. Require the same candidate in two distinct rows.
+  const bodies=numbered.map(row=>row.replace(timedRow,'').replace(shotRow,''))
+  for(const body of bodies){
+    const prefix=body.slice(0,2)
+    starts.set(prefix,(starts.get(prefix)||0)+1)
+    const found=new Set()
+    for(const m of body.matchAll(/[\p{Script=Han}]{2,}/gu))for(let i=0;i<m[0].length;i++){
+      for(let n=2;n<=4 && i+n<=m[0].length;n++)found.add(m[0].slice(i,i+n))
+    }
+    for(const name of found)mentions.set(name,(mentions.get(name)||0)+1)
+  }
+  if(numbered.length>=2)for(const body of bodies){
+    const familiar=body.match(/^(?:老|小|阿)[\p{Script=Han}](?=把|向|说|笑|看|转|摇|抬|低|点|伸|拿|走|跑|答|问|劝|站|坐)/u)?.[0]
+    if(familiar && starts.get(familiar)>1)names.add(familiar)
+    const titled=body.match(/^([\p{Script=Han}](?:师傅|医生|老师|大爷|大娘|奶奶|爷爷|阿姨|叔叔|警官))(?=[，。；：]|把|向|望|看|仍|抬|站|坐|说|问|答|低|轻|笑)/u)?.[1]
+    if(titled && mentions.get(titled)>1)names.add(titled)
+    for(const m of body.matchAll(/(?:^|[。，；！？])([\p{Script=Han}]{2,10})[：:]?[“「『]/gu)){
+      const name=m[1].replace(describedSpeech,'')
+      if(name!==m[1] && name.length>=2 && name.length<=4 && !deliveryOnly.test(name) && mentions.get(name)>1)names.add(name)
+    }
+  }
+  const candidates=[...names]
+  return new Map(numbered.map(v=>[v,ledgerTurns(v,candidates,timedRow.test(v)?setting:'')]))
+}
+
+const notSpeaker=/^(?:无(?:台词|对白|对话)?|静音|无声|无人说话|字幕(?:提示)?|镜头叙事功能|分镜功能|叙事功能|画面描述|人物动作|人物表情与微动作|声音|音乐与音效|环境音|配乐|SFX|BGM)$/iu
+const productionField=/^(?:角色|人物|道具|时间|地点|场次|场景|情绪|状态锁|光影|转场|摄影|机位|镜头|景别|画幅|运镜|音乐|旁注|环境|字卡|叙事字幕|片尾字幕|结尾钩子|音效|动作|灯光|表演|内外景|风格|标题|画面|背景|时空信息|服装|叙事功能|字幕)(?:设定|说明|提示|标注|介绍|信息|参数|描述|要求|清单|关系|小传|动作|设计)?$/u
+const stripMarkup=row=>row.replace(/\\?\*{1,2}/gu,'').trim().replace(/^(?:[-+⚬●○•◆►]|\d+[.、])\s*/u,'')
+function castVoice(previous,turn){
+  if(!previous || /画内|同步口型/u.test(turn.direction))return false
+  // A role qualifier applies only on the adjacent cast row of this shot.
+  const row=stripMarkup(previous).match(/^(?:角色|人物)\s*[：:]\s*(.+)$/u)
+  return !!row && row[1].split(/[、；;]/u).some(field=>{
+    const cast=field.trim().match(/^([^（(]+)[（(]([^）)]+)[）)]$/u)
+    return cast && cast[1].trim()===turn.speaker && voice.test(cast[2])
+  })
+}
+// The OII reader handles quote boundaries, direction tails, captions and
+// several speakers on one row. Keep this callback independent of source.mjs
+// (which itself calls dialogueLines when it sees a bracketed cue).
+function fieldTurn(value){
+  const m=value.match(/^([\p{L}\p{N}·_ .／/-]{1,32}?)(?:[（(]([^）)]*)[）)])?\s*[：:]\s*(.+)$/u)
+  if(!m)return null
+  const raw=m[1].trim(),direction=m[2]||''
+  const speaker=raw.replace(voiceLabel,'')
+    .replace(/(?:画外音|旁白|[ ·/／-](?:V\.?O\.?|O\.?S\.?))$/iu,'').trim()||raw
+  if(!speakerName.test(speaker) || ignore.test(speaker) || notSpeaker.test(speaker))return null
+  return {speaker,text:m[3].replace(/^“(.*)”$/u,'$1'),direction,voiceOver:voice.test(raw+' '+direction)}
+}
 // Preserve original line indices for evidence. Prefer a named screenplay
 // section, then recognizable scene fences, then plain script input.
-export function scriptRows(lines){
+export function scriptRows(lines,voiceOnly){
   const rows=[],sections=[]
-  let fence=null
+  let fence=null,plainScene=false
   const scene=/^\s*(?:#{1,6}\s*)?(?:第\s*[\d一二三四五六七八九十百零〇]+\s*场|场景\s*[\d一二三四五六七八九十百零〇]+|【人物】|(?:INT|EXT)\.)/iu
+  const board=/^(?:[一二三四五六七八九十\d]+[、.]\s*)?(?:导演|参考|完整)?分镜(?:脚本|视频提示词|表)?(?:[：:\s（(]|$)/u
   for(const [index,raw] of lines.entries()){
     const delimiter=raw.match(/^\s*(\x60{3,}|~{3,})[ \t]*(.*)$/u)
     if(delimiter){
@@ -31,28 +169,44 @@ export function scriptRows(lines){
       else if(delimiter[1].startsWith(fence.token) && !delimiter[2].trim())fence=null
       continue
     }
+    if(!fence && /^\s*(?:模块[\d一二三四五六七八九十]+\s*[：:]\s*)?附录(?:\s*$|[：:、\s])/u.test(raw)){
+      sections.length=1
+      sections[1]={skip:true,appendix:true}
+      continue
+    }
     const head=!fence && raw.match(/^\s*(#{1,6})\s+(.+)$/u)
     if(head){
+      plainScene=false
       const level=head[1].length,title=head[2].replace(/[*_\x60]/gu,'')
       sections.length=level
-      const skip=level>1 && /附录|示例|质检|审核|审查|分镜|提示词|回溯|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title)
+      const skip=/^附录/u.test(title) || board.test(title) || level>1 && /附录|示例|质检|审核|审查|分镜|提示词|回溯|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title)
       const named=!skip && /(?:场次|分场|拍摄|正片|完整|终版)剧本|(?:^|[、\s.])剧本(?:$|正文|[（(：:\s])|screenplay|screenwriter/iu.test(title)
       const possible=scene.test(raw)||/^四、\s*$/u.test(title)
       if(named && !sections.some(s=>s.appendix))sections.length=0
-      sections[level]={skip,named,possible,appendix:/附录|示例/u.test(title)}
+      sections[level]={skip,named,possible,appendix:/附录|示例/u.test(title),board:skip && /分镜/u.test(title)}
+      continue
+    }
+    if(!fence && board.test(stripMarkup(raw))){
+      sections.push({skip:true,board:true})
       continue
     }
     // A divider can end a nested note inside a screenplay. Explicitly
     // marked new turns resume the enclosing script, never an appendix.
     if(!fence && /^---+\s*$/u.test(raw) && sections.some(s=>s.named) &&
-      !sections.some(s=>s.appendix))sections.length=sections.findIndex(s=>s?.named)+1
+      !sections.some(s=>s.appendix||s.board))sections.length=sections.findIndex(s=>s?.named)+1
     if(sections.some(s=>s.skip))continue
+    if(!fence){
+      if(scene.test(raw))plainScene=true
+      if(voiceOnly && !plainScene && !sections.some(s=>s.named||s.possible)){
+        for(const m of stripMarkup(raw).matchAll(/(?:^|[。；;])\s*([\p{L}\p{N}·]{1,12})[，,：:]\s*只(?:出|有|用)画外音/gu))voiceOnly.add(m[1])
+      }
+    }
     if(fence){
       if(!/^(?:text|txt|剧本|screenplay|markdown|md)?$/iu.test(fence.lang))continue
       if(scene.test(raw) || /^(?:剧本|screenplay)$/iu.test(fence.lang))fence.scene=true
       if(/^\s*(?:绑定图 |References @|\[\s*\d[\d.:]*\s*(?:s|秒)?\s*[-–—])/iu.test(raw))fence.prompt=true
     }
-    if(raw.trim() && !/^\s*[|>#]/u.test(raw))rows.push({index,raw,fence,possible:sections.some(s=>s.possible),named:sections.some(s=>s.named)})
+    if(raw.trim() && !/^\s*[|>#]/u.test(raw))rows.push({index,raw,fence,plainScene,possible:sections.some(s=>s.possible),named:sections.some(s=>s.named)})
   }
   const available=rows.filter(r=>!r.fence?.prompt)
   const named=available.some(r=>r.named)
@@ -78,19 +232,39 @@ function labelledParts(raw){
 export function dialogueLines(script) {
   const lines=String(script).split(/\r?\n/u)
   const result=[]
-  for(const {index,raw:row} of scriptRows(lines))for(const raw of labelledParts(row)){
-    const line=raw.replace(/\\?\*{1,2}/gu,'').trim().replace(/^(?:[-+•]|\d+[.、])\s*/u,'')
+  // OII workbooks can quote the same lines in their introductory analysis.
+  // Prefer an explicit screenplay when one exists in a combined delivery.
+  const shots=lines.findIndex(s=>/^\s*(?:#{1,6}\s*)?模块[一二三四五六七八九十\d]+\s*[：:]\s*(?:全片逐镜头|完整脚本)/u.test(s))
+  const voiceOnly=new Set()
+  const rows=scriptRows(lines,voiceOnly).filter(r=>r.index>=shots || r.named)
+  const inScript=r=>r.named || r.possible || r.plainScene || r.fence?.scene
+  // Index names only in the selected screenplay. Never infer them from
+  // examples, a later storyboard, or a second copy of the same script.
+  const numbered=rows.flatMap(r=>{
+    const v=stripMarkup(r.raw)
+    return timedRow.test(v) || inScript(r) && shotRow.test(v)?[v]:[]
+  })
+  const ledger=numberedTurns(numbered,ledgerSetting(rows.map(r=>stripMarkup(r.raw))))
+  for(const row of rows)for(const raw of labelledParts(row.raw)){
+    const {index}=row
+    const stripped=stripMarkup(raw)
+    const line=stripped.replace(dialogueField,'')
     const locked=/\bLOCKED\b/iu.test(line)
     const add=(speaker,text,os=false)=>{
       text=text.trim()
       if(text) result.push({line:index+1,locked,speaker,text,...(os?{voiceOver:true}:{})})
+    }
+    if(timedRow.test(stripped) || shotRow.test(stripped)){
+      if(timedRow.test(stripped) || inScript(row))for(const turn of ledger.get(stripped)||[])
+        add(turn.speaker,turn.text,turn.mode==='voice_over')
+      continue
     }
     const mark=line.match(marker)
     if(mark){
       const prefix=line.slice(0,mark.index).trim()
       if(prefix && !/[：:]$/u.test(prefix))continue
       let name=cleanName(prefix.replace(/[：:]$/u,''))
-      if(name && (!speakerName.test(name)||ignore.test(name)))continue
+      if(name && (!speakerName.test(name)||ignore.test(name)||notSpeaker.test(name)))continue
       const os=mark[1]!=='对白'
       let text=line.slice(mark.index+mark[0].length).split(/\[(?:OS|对白|音效|SFX|旁白|画外音)|\x60?LOCKED\b/iu)[0].trim()
       if(!name){
@@ -100,15 +274,34 @@ export function dialogueLines(script) {
           name=cleanName(inner[1]);text=inner[2]
         }
       }
+      // A labelled recorded line may describe its source before the quote.
+      if(!name && os)name=text.match(/^([\p{Script=Han}]{1,8}?)(?=(?:脆生生|轻轻|低声|大声|稚嫩|清脆)?(?:说|喊|念|的一句|的声音|的录音)[「“"『])/u)?.[1] || ''
       const pieces=[...text.matchAll(quotes)]
       if(os && pieces.length && /^(?:.*(?:童声|语音|说|喊|念|声响|录音|一句))?[「“"『]/u.test(text))
         text=pieces.map(m=>m.slice(1).find(Boolean)).join('')
       add(name,text,os)
       continue
     }
-    const speaker=line.match(/^([\p{L}\p{N}·_ ]{1,24}?)(?:[（(][^）)]*[）)])?\s*[：:]\s*([“「『"].*)$/u)
-    if(!speaker || ignore.test(speaker[1].trim()))continue
-    for(const m of speaker[2].matchAll(quotes))add(speaker[1].trim(),m.slice(1).find(Boolean))
+    if(line!==stripped){
+      const parsed=speechFields(line.replace(/\s+\x60?LOCKED\x60?\s*$/iu,''),fieldTurn)
+      for(const turn of parsed?.lines||[])add(turn.speaker,turn.text,turn.voiceOver || castVoice(lines[index-1],turn))
+      continue
+    }
+    const named=line.replace(voiceLabel,'')
+    // Unquoted speech is accepted only under a script/scene heading with
+    // an explicit bold name. Markdown production fields are not dialogue.
+    if(inScript(row) && /^\s*\*\*[^*]+\*\*\s*[：:]\s*[^\s“「『"]/u.test(raw)){
+      const parsed=fieldTurn(line.replace(/\s+\x60?LOCKED(?:\s*#\d+)?\x60?\s*$/iu,''))
+      if(parsed && !productionField.test(parsed.speaker)){
+        add(parsed.speaker,parsed.text,parsed.voiceOver || voiceOnly.has(parsed.speaker) && !/画内|同步口型/u.test(parsed.direction))
+        continue
+      }
+    }
+    const speaker=named.match(/^([\p{L}\p{N}·_ ]{1,24}?)(?:[（(]([^）)]*)[）)])?\s*[：:]\s*([“「『"].*)$/u)
+    if(!speaker || ignore.test(speaker[1].trim()) || notSpeaker.test(speaker[1].trim()))continue
+    const name=named!==line?speaker[1].trim().replace(/(?<=.)(?:惊呼|喊道|说道|问道|答道)$/u,''):speaker[1].trim()
+    const off=named!==line || voice.test(speaker[2]||'') || voiceOnly.has(name) && !/画内|同步口型/u.test(speaker[2]||'')
+    for(const m of speaker[3].matchAll(quotes))add(narrativeLabel(name)?.name||name,m.slice(1).find(Boolean),off)
   }
   return result
 }

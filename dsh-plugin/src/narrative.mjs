@@ -8,6 +8,8 @@
  * upstream contract instead of inventing a new structure on every run.
  */
 
+import { takeJsonRecoveryCandidates } from "./llm.mjs"
+
 /** The six layers the design agent must cover. */
 export const NARRATIVE_LAYERS = [
   ["story_structure", "故事结构", "顺叙、倒叙、插叙、双线、环形、多时空"],
@@ -694,7 +696,7 @@ export async function designNarrative(bridge, request = {}) {
     return normalizeNarrative(payload, { genre: resolved.genre })
   } catch (error) {
     if (error?.code === "LLM_BAD_JSON") {
-      const candidates = [error?.details?.firstRaw, error?.details?.recoveredRaw, error?.details?.raw].filter(Boolean)
+      const candidates = takeJsonRecoveryCandidates(error)
       for (const candidate of candidates) {
         const extracted = parseNarrativeMarkdownFallback(candidate, { genre: resolved.genre })
         if (extracted) return extracted

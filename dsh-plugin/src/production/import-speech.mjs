@@ -2,10 +2,10 @@
 // gives an upper bound, never a measured recording or an exact in/out point.
 import {computeDialogueMinDuration} from '../storyboard/prompt-linter.mjs'
 import {speechLength} from './dialogue-lines.mjs'
+import {speechQuotes} from './speech-quotes.mjs'
 import {timeValue,phaseWindows} from './import-units.mjs'
 const os=/画外音|旁白|\bOS\b/iu
 const cue=/(?<![\d.])(\d+(?::\d+)?(?:\.\d+)?(?:[ \t]*(?:s|秒))?)\s*[-–—~至]\s*(\d+(?::\d+)?(?:\.\d+)?(?:[ \t]*(?:s|秒))?)(?![\d.])/giu
-const quote=/[“「『"]([^」』”"\n]+)[」』”"]/gu
 const norm=t=>t.replace(/[\s，。！？、,.!?…]/gu,'')
 function explicitRange(prefix,u){
   const m=[...prefix.matchAll(cue)].filter(m=>/[:秒s]/iu.test(m[0])).at(-1)
@@ -24,19 +24,18 @@ export function timedSpeech(u,turns,cast,add,script=[]){
   for(const line of instructions.split('\n')){
     const row=line.match(/^\s*[-*]?\s*([\p{L}\p{N}·_]{0,20})\s*(\[(?:对白|OS(?:\/画外音)?|画外音|旁白)\])?\s*[（(]/iu)
     if(!row)continue
-    for(const m of line.matchAll(quote)){
-      const range=explicitRange(line.slice(0,m.index),u)
-      if(range)declared.push({speaker:row[1],voiceOver:os.test(row[2]||''),...range,text:m[1]})
+    for(const {text,index} of speechQuotes(line)){
+      const range=explicitRange(line.slice(0,index),u)
+      if(range)declared.push({speaker:row[1],voiceOver:os.test(row[2]||''),...range,text})
     }
   }
   const used=new Set(),shared=new Map()
   const candidates=[]
   let last=0
-  for(const m of u.prompt.matchAll(quote)){
-    const text=m[1]
-    const phase=phases.find(p=>p.offset<=m.index && m.index<p.limit)
-    const prefix=u.prompt.slice(Math.max(phase?.offset??0,last),m.index).split(/[\n。；]/u).at(-1)
-    last=m.index+m[0].length
+  for(const {text,index,end} of speechQuotes(u.prompt)){
+    const phase=phases.find(p=>p.offset<=index && index<p.limit)
+    const prefix=u.prompt.slice(Math.max(phase?.offset??0,last),index).split(/[\n。；]/u).at(-1)
+    last=end
     if(/(?:\[(?:音效|SFX)|(?:音效|拟音|屏幕文案|字幕)[：:])/iu.test(prefix))continue
     candidates.push({text,prefix,phase,range:explicitRange(prefix,u)})
   }

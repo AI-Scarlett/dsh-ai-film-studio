@@ -92,6 +92,24 @@ test('invalid outer JSON never masquerades as missing shots; strict path still a
  for(const raw of [body.slice(0,-2),'[{"shots":[]}]','{"bad":'+body+'} trailing',body+body,'{"shots":[],"also":'+body])assert.throws(()=>parseAutoDelivery(raw,role),{code:'LLM_BAD_JSON'})
  assert.deepEqual(parseAutoDelivery('```json\n'+body+'\n```',role),JSON.parse(body))
  const {call,events}=setup({character_ids:['A']},director(pos('A','center')))
- const result=await call(req=>req.retries===0?deliver([act('A')]).slice(0,-2):deliver([act('A')]))
+ const calls=[]
+ const result=await call(req=>{
+   calls.push([!!req.repair,req.prompt.includes('顶层 shot_performances 数组')])
+   return req.retries===0?deliver([act('A')]).slice(0,-2):deliver([act('A')])
+ })
+ assert.deepEqual(calls,[[false,false],[true,true]])
  assert.equal(result.output.raw_batches[0].error,'LLM_BAD_JSON');assert.equal(events[0].status,'invalid_json');assert.deepEqual(result.output.batch_errors,[])
+})
+
+test('仅画外发声的人不用站位，有视觉任务或错误站位时仍须核对',()=>{
+ const voice={character_ids:['A'],dialogue_character_id:'C',dialogue_mode:'voice_over',dialogue:'明天见。'}
+ const target=performanceTargets(voice,director(pos('A','left')),cast)
+ assert.deepEqual(target.required,['A','C'])
+ assert.deepEqual(target.unresolved,[])
+ assert.deepEqual(target.visible,['A'])
+ assert.deepEqual(target.offscreen,[])
+ for(const shot of [{...voice,character_ids:['A','C']},{...voice,dialogue_mode:'on_screen'}]){
+  assert.deepEqual(performanceTargets(shot,director(pos('A','left')),cast).unresolved,['C'])
+ }
+ assert.deepEqual(performanceTargets(voice,director(pos('A','left'),pos('C','?')),cast).unresolved,['C'])
 })

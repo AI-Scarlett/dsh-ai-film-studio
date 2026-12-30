@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {removeTempDir} from './helpers/temp-cleanup.mjs'
 import {CrewStore} from '../src/crew/store.mjs'
-import {runCrewRole,crewBatches,projectedInputs} from '../src/crew/runner.mjs'
+import {runCrewRole,crewBatches,projectedInputs,directorBoundary} from '../src/crew/runner.mjs'
 import {autoDraftReadiness,dependencies,currentRoles,sourceKey,batchScope} from '../src/crew/workflow.mjs'
 import {ROLES} from '../src/crew/roles.mjs'
 import {crewSnapshot} from '../src/production/run-store.mjs'
@@ -135,6 +135,19 @@ test('missing and malformed responses retry only missing IDs; independent succes
  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM crew_checkpoints').get().n,0)
 })
 
+test('补交只计缺失镜头，超时拆组和相邻正常组不计返修',async t=>{
+  const {call}=await kit(t)
+  const events=[]
+  const result=await call(req=>{
+    const ids=idsOf(req)
+    events.push([ids,!!req.repair])
+    if(ids.length===4)return fail('LLM_TIMEOUT')
+    return answer(ids[0]==='V0'?ids.slice(0,1):ids)
+  })
+  assert.ok(result.output.delivery_progress.complete)
+  assert.deepEqual(events,[[['V0','V1','V2','V3'],false],[['V0','V1'],false],[['V1'],true],[['V2','V3'],false]])
+})
+
 test('scope repair creates a full same-source snapshot; out-of-range responses cannot overwrite previous rows',async t=>{
  const {project,call,store}=await kit(t)
  await call(req=>answer(idsOf(req)))
@@ -216,9 +229,10 @@ test('same project changed input, model selection or checkpoint tampering forces
 
 test('05 does not see late final text; unchanged auto-draft content rebinds dependencies without a fictitious model call',async t=>{
   const {project,store,call}=await kit(t,8);await seed(store,project,4)
-  const performed=[]
+  const performed=[],prompts=[]
   const options={autoDraft:true,roleId:'05',input:'unchanged',inputBase:'unchanged'}
   const complete=async req=>{
+    prompts.push(req.prompt)
     assert.doesNotMatch(req.prompt,/DO_NOT_FORWARD/u)
     const ids=idsOf(req);performed.push(...ids)
     return JSON.stringify({shot_camera_specs:ids.map(shot_id=>({shot_id,focal_length:'40mm',shot_size:'中景',focus_target:'眼睛',depth_of_field:'浅景深',lighting:'侧窗光',lighting_contrast:'中反差',light_quality:'柔光',shadow_detail:'右侧留浅影',color_temperature:'5100K',aperture:'f/4',camera_height:'眼平',camera_angle:'平视',framing_must_include:['人脸'],composition:'居中',camera_motion:{primary:'static'}}))})
@@ -233,6 +247,13 @@ test('05 does not see late final text; unchanged auto-draft content rebinds depe
   assert.equal(store.listCrewEvents('p','05')[0].kind,'reuse');assert.equal(autoDraftReadiness(project,store.snapshot('p')).ready.has('05'),true)
   await call(complete,{...options,input:'修正V2',context_scope:{shot_ids:['V2']}})
   assert.deepEqual(performed,['V2']);performed.length=0
+  const edge=prompts.at(-1).split('\n').find(s=>s.startsWith('【同场已交前镜末态，只读】'))
+  assert.ok(edge?.startsWith('【同场已交前镜末态，只读】V1 '),'scoped 05 repair needs the previous committed camera before review')
+  const [light]=JSON.parse(edge.slice(edge.indexOf(' ')+1))
+  assert.deepEqual([light.lighting_contrast,light.light_quality,light.shadow_detail,light.color_temperature],
+    ['中反差','柔光','右侧留浅影','5100K'])
+  assert.equal(light.lighting,'侧窗光')
+  assert.equal(light.composition,undefined)
   await call(req=>answer(idsOf(req)),{autoDraft:true,context_scope:{shot_ids:['V3']}})
   await call(complete,{...options,forceRegenerate:true});assert.deepEqual(performed,project.shots.map(s=>s.shot_id))
 })
@@ -354,6 +375,7 @@ test('long 09 role partitions by real byte size, reviews each window and merges 
 test('a targeted director repair receives non-adjacent cuts of the same sequence as read-only evidence',async t=>{
   const {project,store,call}=await kit(t,6)
   project.auto_draft=true
+  project.shots[3].scene_id='B'
   for(const [i,index] of [0,4].entries())Object.assign(project.shots[index],{
     source_shot_id:'S01',source_camera_note:{sequence:'先远景，再特写',part:i+1,total:2}})
   await seed(store,project,4)
@@ -363,6 +385,8 @@ test('a targeted director repair receives non-adjacent cuts of the same sequence
     return JSON.stringify({shots:[{...row('V4'),camera:'特写'},{...row('V0'),camera:'越界'}]})
   },{autoDraft:true,context_scope:{shot_ids:['V4']}})
   assert.match(evidence,/同一原镜其他分片，只读.*V0/)
+  assert.ok(evidence.includes(directorBoundary(project.shots[4],project.shots[3])))
+  assert.match(evidence,/逐镜预排.*"previous":\{"shot_id":"V3","scene_id":"B"\}.*reestablish/)
   assert.deepEqual(idsOf({prompt:evidence}),['V4'])
   assert.equal(output.data.shots[0].camera,undefined)
   assert.equal(output.data.shots[4].camera,'特写')
@@ -425,4 +449,183 @@ test('long prop ledgers split on output volume even with compact inputs',async()
  const windows=propWindows(role,project,{})
  assert.ok(windows.every(rows=>rows.length<=12))
  assert.deepEqual(windows.flat(),project.shots)
+})
+
+for(const invalidQuote of ['abcdefffdecabeffabcd?','She gently withdraws her hand.'])test('12 must reissue invalid evidence before upstream routing '+invalidQuote,async t=>{
+ const {project,store,call}=await kit(t,5)
+ const each=f=>project.shots.map(s=>({shot_id:s.shot_id,...f(s.shot_id)}))
+ const docs={'05':{shot_camera_specs:each(()=>({focal_length:'50mm'}))},'06':{shot_performances:each(()=>({character_id:'A'}))},
+   '07':{character_visual_assets:[]},'08':{scenes:[]},'09':{costumes:[],props:[]},'10':{image_tasks:each(()=>({reference_slots:[]}))},'11':{shots:each(row)}}
+ await seed(store,project,4)
+ for(const role of ROLES.slice(4,11))await store.save('p',role.id,{mode:'draft',generation_status:'completed',source_key:sourceKey(project,role),dependencies:dependencies(role,store.snapshot('p')),data:docs[role.id]})
+ project.final_segments=each(id=>({compiled_prompt:'she gently withdraws her hand. 审核镜头文字不能省略'+id,prompt_fingerprint:'a'.repeat(64)}))
+ const requests=[]
+ const warnings=invalidQuote.startsWith('She')?[{severity:'C',problem:'语速估算无余量',suggestion:'试读确认尾音。'}]:[]
+ const {output}=await call(req=>{
+   const ids=idsOf(req);requests.push(ids)
+   if(requests.length===2)assert.match(req.prompt,/终审引文无效.*大小写/u)
+   return JSON.stringify({reviews:ids.map(shot_id=>({shot_id,visual_check:'画面读出人物抬头',audio_check:'静默留下反应时间',
+     combined_check:'停顿后抬头交代反应',context_compared:['V'+(Number(shot_id.slice(1))-1),shot_id],
+     verdict:'APPROVED',issues:requests.length===1 && shot_id==='V3'?warnings:[],rework_tasks:[],prompt_quote:requests.length===1 && shot_id==='V3'?invalidQuote:'审核镜头文字不能省略'+shot_id}))})
+ },{autoDraft:true,roleId:'12'})
+ assert.deepEqual(requests,[['V0','V1','V2','V3','V4'],['V3']])
+ assert.equal(output.data.reviews.length,5)
+ assert.deepEqual(output.data.reviews[3].issues,warnings)
+ assert.equal(output.data.reviews[3].prompt_quote,'审核镜头文字不能省略V3')
+ assert.ok(output.raw_batches.some(r=>r.error==='REVIEW_CITATION' && !r.accepted_ids.length))
+})
+
+test('同镜同窗的试读提醒在引文重交时只计一次，不合并不同证据等级或时段',async()=>{
+ const {sameTrialWarning}=await import('../src/crew/runner.mjs')
+ const before={severity:'C',responsible_agent:'06',location:'S2，1.25–3.619 秒及收幅',problem:'对白估时恰好占满预排窗，缺少估算余量；目前没有实测截词证据。',suggestion:'试读确认。'}
+ const after={...before,location:'S2，1.25-3.619秒',problem:'估时与预排窗等长，未留余量；尚无实测。'}
+ assert.ok(sameTrialWarning(before,after))
+ for(const edit of [{severity:'B'},{responsible_agent:'05'},{location:'S2，0.25-3.619秒'},{problem:'口型错位'},{evidence:'实测发现超限'},{location:'S2'}])
+  assert.equal(sameTrialWarning(before,{...after,...edit}),false)
+})
+
+test('试读提醒仅可在原句和零余量毫秒完全一致时补足缺失的时段信息',async()=>{
+ const {sameTrialWarning}=await import('../src/crew/runner.mjs')
+ const a={severity:'C',responsible_agent:'06',problem:'估算对白恰好用尽预留窗，尚无实测。',suggestion:'试读核对。',evidence:'对白“回来啦。”估算790毫秒，发言窗790毫秒，剩余0毫秒。'}
+ const b={...a,location:'起幅 1–1.79 秒'}
+ assert.ok(sameTrialWarning(a,b))
+ assert.equal(sameTrialWarning(a,{...b,evidence:b.evidence.replace('啦','吧')}),false)
+ assert.equal(sameTrialWarning(a,{...b,evidence:b.evidence.replace('790','791')}),false)
+ assert.equal(sameTrialWarning({...a,location:'0–0.79秒'},b),false)
+})
+
+test('限制较长导演复核时保留场次、缺口及预算边界，手工和其他角色不变',()=>{
+ const shots=projectFor(11).shots.map((s,i)=>({...s,scene_id:i<6?'A':'B'}))
+ const p={auto_draft:true,shot_order:shots.map(s=>s.shot_id)}
+ const selected={...p,director_review_limit:4}
+ const sizes=(rows,config)=>crewBatches(rows,'04',config).map(b=>b.length)
+ assert.deepEqual(sizes(shots,p),[6,5])
+ assert.deepEqual(sizes(shots,selected),[3,3,3,2])
+ assert.deepEqual(sizes(shots,{...p,director_review_limit:25}),[6,5])
+ assert.deepEqual(sizes(shots,{director_review_limit:4}),sizes(shots,{}))
+ assert.deepEqual(crewBatches(shots,'05',selected),crewBatches(shots,'05',p))
+ const withGap=shots.filter((_,i)=>i!==3)
+ assert.deepEqual(sizes(withGap,selected),[3,2,3,2])
+ assert.deepEqual(crewBatches(withGap,'04',selected).flat(),withGap)
+ for(const opts of [{crewBatchBytes:250},{crewOutputTokens:3000}]){
+   const budget={...selected,storyboard_settings:opts}
+   assert.ok(sizes(shots,budget).every(n=>n<=2))
+ }
+ for(let n=1;n<=45;n++){
+   const rows=projectFor(n).shots
+   const groups=crewBatches(rows,'04',{auto_draft:true,director_review_limit:4})
+   assert.ok(groups.every(b=>b.length<=4))
+   assert.deepEqual(groups.flat(),rows)
+ }
+})
+test('导演同场分组与独审逐组对应，中断续跑保留已审前缀和上一镜信息',async()=>{
+ const state={outputs:{},partial:{},history:[],trace:[],progress:[{id:'04'}],checkpoints:{},passedStops:[]}
+ const project={...projectFor(7),auto_draft:true,director_review_limit:4}
+ const store=crewSnapshot(state,()=>{})
+ await seed({...store,save:(pid,id,out)=>store.save(pid,id,out,0,{})},project)
+ const calls=[],reviews=[]
+ let halt=true
+ const bridge={stageReview:true,complete:async req=>{
+   const ids=idsOf(req)
+   calls.push(ids)
+   if(ids[0]==='V4'){
+     if(halt)fail('TOKEN_BUDGET_EXCEEDED')
+     assert.match(req.prompt,/V3/u)
+   }
+   return JSON.stringify({status:'REVIEW',shots:ids.map(row),unresolved_issues:[]})
+ },completeJson:async req=>{
+   reviews.push(req.label)
+   return {decision:'pass',issues:[],patches:[]}
+ }}
+ const run=()=>runCrewRole({bridge,store,project,roleId:'04',model,skip_upstream_reason:'test',autoDraft:true})
+ await assert.rejects(run(),{code:'TOKEN_BUDGET_EXCEEDED'})
+ assert.deepEqual(state.checkpoints['04'].completed_ids,['V0','V1','V2','V3'])
+ assert.equal(reviews.length,1)
+ halt=false
+ const {output}=await run()
+ assert.equal(reviews.length,2)
+ assert.deepEqual(calls.map(x=>x.length),[4,3,3])
+ assert.deepEqual(output.data.shots.map(x=>x.shot_id),project.shots.map(x=>x.shot_id))
+ assert.equal(output.status,'DRAFT')
+})
+
+test('自动分镜损坏的外层拆成两次格式返修，只重交各自镜号，不回传坏内容',async t=>{
+ const {project,store,call}=await kit(t,2)
+ await seed(store,project)
+ const events=[]
+ const {output}=await call(req=>{
+   const ids=idsOf(req)
+   events.push({ids,repair:!!req.repair,hint:req.prompt.includes('顶层 shots 数组'),leak:req.prompt.includes('不可回传的残片')})
+   if(events.length===1)return '{"shots":[{"shot_id":"V0","action":"不可回传的残片"}'
+   return answer(ids)
+ },{autoDraft:true})
+ assert.deepEqual(events,[
+   {ids:['V0','V1'],repair:false,hint:false,leak:false},
+   {ids:['V0'],repair:true,hint:true,leak:false},
+   {ids:['V1'],repair:true,hint:true,leak:false}])
+ assert.equal(output.status,'DRAFT')
+ assert.deepEqual(output.data.shots.map(r=>r.shot_id),['V0','V1'])
+ assert.equal(output.raw_batches[0].error,'LLM_BAD_JSON')
+})
+
+test('自动分镜未确认计费或传输报错不拆成格式返修，无效回包最多按剩余次数返修',async t=>{
+ for(const kind of ['uncertain','provider','broken','timeout']){
+   const {project,store,call}=await kit(t,kind==='broken'?1:2)
+   await seed(store,project)
+   const events=[]
+   const run=()=>call(req=>{
+     const ids=idsOf(req)
+     events.push([!!req.repair,req.prompt.includes('顶层 shots 数组')])
+     if(kind==='uncertain')throw Object.assign(Error('未决'),{code:'LLM_TIMEOUT',billing_uncertain:true})
+     if(kind==='provider')return fail('LLM_BAD_JSON')
+     if(kind==='broken')return '[]'
+     if(events.length===1)return fail('LLM_TIMEOUT')
+     return answer(ids)
+   },{autoDraft:true})
+   const {output}=await run()
+   if(kind==='uncertain' || kind==='provider'){
+     assert.equal(output.error_code,kind==='uncertain'?'LLM_TIMEOUT':'LLM_BAD_JSON')
+     assert.notEqual(output.generation_status,'completed')
+   }
+   const plain=[false,false],fix=[true,true]
+   assert.deepEqual(events,kind==='broken'?[plain,fix,fix]:kind==='timeout'?[plain,plain,plain]:[plain],kind)
+ }
+})
+
+test('director planning distinguishes an explicit empty cast from missing data and a change of scene',()=>{
+  const first={shot_id:'K1',scene_id:'A',character_ids:['X','Y']}
+  assert.equal(directorBoundary({...first,shot_id:'K2',character_ids:['Y','X']},first),'')
+  assert.equal(directorBoundary({shot_id:'K2',scene_id:'A'},first),'')
+  const switched=directorBoundary({shot_id:'K2',scene_id:'A',character_ids:['Y'],refs:['A','Y']},first)
+  assert.match(switched,/同场.*reframe/)
+  assert.doesNotMatch(switched,/换场用|"X"/)
+  const empty=directorBoundary({shot_id:'K3',scene_id:'B',character_ids:[],refs:['B','P']},first)
+  assert.match(empty,/换场用 cut_type=reestablish.*无人入画.*camera_anchor.*camera_facing/)
+  assert.match(empty,/"refs":\["B","P"\]/)
+  assert.doesNotMatch(directorBoundary({shot_id:'K4',scene_id:'B'},first),/无人入画/)
+  assert.doesNotMatch(directorBoundary({shot_id:'K1',character_ids:[]}),/换场用|同场/)
+})
+
+test('both director and reviewer see the physical predecessor and only the planned references',async t=>{
+  const {store,project,call}=await kit(t,3)
+  for(const [i,s] of project.shots.entries()){
+    s.scene_id=['A','B','C'][i]
+    s.character_ids=i===2?[]:['X']
+    s.refs=i===2?['C','P']:[s.scene_id,'X']
+  }
+  await seed(store,project)
+  const evidence=directorBoundary(project.shots[2],project.shots[1])
+  assert.match(evidence,/"previous":\{"shot_id":"V1","scene_id":"B"\}/)
+  const seen=[]
+  const bridge={stageReview:true,complete:async req=>{
+    const ids=idsOf(req)
+    if(ids.includes('V2'))seen.push(req.prompt.includes(evidence))
+    return JSON.stringify({status:'REVIEW',shots:ids.map(id=>({...row(id),scene_id:project.shots.find(s=>s.shot_id===id).scene_id})),unresolved_issues:[]})
+  },completeJson:async req=>{
+    const {source}=JSON.parse(req.prompt)
+    if(source?.includes(evidence))seen.push('review')
+    return {decision:'pass',issues:[],patches:[]}
+  }}
+  await call(bridge.complete,{bridge,autoDraft:true})
+  assert.deepEqual(seen,[true,'review'])
 })

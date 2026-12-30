@@ -53,7 +53,7 @@ export function sceneNotes(data,shots){
       const found=list(shots).filter(s=>s.dialogue && turn.line.includes(s.dialogue) && (!turn.speaker || !s.dialogue_speaker || turn.speaker.includes(s.dialogue_speaker)))
       return found.length===1?found:[]
     })
-    const props=list(block.prop_states).map(p=>`${p.prop_id}：${p.from}→${p.to}`)
+    const props=list(block.prop_states).map(p=>typeof p==='string'?p:p?.prop_id && p.from!=null && p.to!=null?`${p.prop_id}：${p.from}→${p.to}`:'')
     const text=[actions.join('；').slice(0,1200),block.beat_result && `本拍落点：${block.beat_result}`,...props].filter(Boolean).join('；')
     for(const {shot_id:id} of matches){
       if(indexed){explicit.add(id);byShot[id]=byShot[id]?[byShot[id],text].join('；'):text}

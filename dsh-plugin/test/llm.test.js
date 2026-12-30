@@ -1,6 +1,67 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { LlmBridge, LlmBridgeError, parseJsonLoose } from "../src/llm.mjs"
+import { inspect } from "node:util"
+import { LlmBridge, LlmBridgeError, parseJsonLoose, takeJsonRecoveryCandidates } from "../src/llm.mjs"
+
+const marker = "只供测试的剧本片段"
+function checkPrivate(error) {
+  for (const output of [String(error), error.stack, JSON.stringify(error), inspect(error, {showHidden:true, depth:null})]) {
+    assert.ok(!output.includes(marker))
+  }
+  for (const key of ["raw", "head", "tail", "text", "firstRaw", "recoveredRaw"]) assert.equal(error.details[key], undefined)
+}
+
+test("JSON diagnostics retain the category and size without quoting the body or provider notice", () => {
+  for (const [raw, kind, code = "LLM_BAD_JSON"] of [
+    ["  ", "empty"],
+    [marker + "首行", "non_json"],
+    ['{"script":"' + marker + "头" + "甲".repeat(900) + marker + "尾", "bad_syntax"],
+    [marker + " invalid api key", "provider_notice", "LLM_AUTH_FAILED"],
+    ['{"secret":"' + marker + ' invalid api key', "provider_notice", "LLM_AUTH_FAILED"],
+  ]) {
+    assert.throws(() => parseJsonLoose(raw), error => {
+      checkPrivate(error)
+      assert.equal(error.code, code)
+      assert.deepEqual(error.details, {kind, output_chars:raw.length})
+      if (kind === "provider_notice" || kind === "empty") assert.deepEqual(takeJsonRecoveryCandidates(error), [])
+      return true
+    })
+  }
+  assert.deepEqual(parseJsonLoose('{title:"' + marker + '",}'), {title:marker})
+})
+
+test("failed JSON recovery reports both attempts and exposes fallback candidates once, in order", async () => {
+  for (const first of [marker + "首轮", '{"title":"' + marker + "截断"]) {
+    const second = "<think>" + marker + "推理</think>" + marker + "第二轮"
+    const answers = [first, second]
+    const stub = {complete:async () => answers.shift()}
+    await assert.rejects(LlmBridge.prototype.completeJson.call(stub, {prompt:marker, retryOnSyntaxError:true}), error => {
+      assert.equal(error.code, "LLM_BAD_JSON")
+      assert.deepEqual(error.details, {kind:"non_json", output_chars:second.length, retried:true,
+        first_kind:first.startsWith("{") ? "bad_syntax" : "non_json", first_output_chars:first.length})
+      checkPrivate(error)
+      assert.deepEqual(takeJsonRecoveryCandidates(error), [first, second, marker + "第二轮"])
+      assert.deepEqual(takeJsonRecoveryCandidates(error), [])
+      return true
+    })
+    assert.equal(answers.length, 0)
+  }
+})
+
+test("disabled retries and syntax errors retain the original single-attempt behavior", async () => {
+  for (const [raw, options] of [[marker, {retryOnBadJson:false}], ['{"title":"' + marker, {}]]) {
+    let calls = 0
+    const stub = {complete:async () => {calls++; return raw}}
+    await assert.rejects(LlmBridge.prototype.completeJson.call(stub, {prompt:marker, ...options}), error => {
+      checkPrivate(error)
+      assert.equal(error.code, "LLM_BAD_JSON")
+      assert.equal(error.details.retried, undefined)
+      assert.deepEqual(takeJsonRecoveryCandidates(error), [raw])
+      return true
+    })
+    assert.equal(calls, 1)
+  }
+})
 
 test("the loose JSON reader strips fences and prose", () => {
   assert.deepEqual(parseJsonLoose('说明：\n```json\n{"a": 1}\n```\n完'), { a: 1 })

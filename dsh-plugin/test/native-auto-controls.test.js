@@ -128,3 +128,104 @@ test('whole-shot model option retains the exact shot during typing and does not 
  assert.equal(calls.at(-2).shotId,'K')
  assert.equal(calls.at(-2).fieldToken,undefined)
 })
+
+for(const copy of [zh,en])test(copy['planning.unattended']+' is opt-in, has a finite cap, and reports text review separately',async()=>{
+  const tr=k=>copy['planning.'+k]
+  let phase='production',passed=false
+  const {kit,render,change,button,calls,downloads}=harness(copy,r=>({
+    runId:r.runId,status:phase==='passed'?'draft':'running',approvalMode:'unattended',
+    summary:{clips:2,copyable_clips:passed?2:0,unattended:{phase,passed,restarts:1}},
+    limits:{maxRequests:105,maxRepairPasses:4},usage:{requests:55},
+    artifacts:[{id:'independent-review',data:{attempts:[{passed}]}},{id:'pre-audit',data:'# Before'}]
+  }))
+  const text=()=>render().filter(v=>typeof v==='string').join(' ')
+  const form=kit.newPlanningDraft()
+  assert.equal(form.options.approvalMode,'automatic')
+  form.options.approvalMode='unattended'
+  assert.equal(kit.planningPayload(form).options.approvalMode,'automatic')
+  assert.ok(render().some(n=>n?.type==='option' && n.props.value==='unattended' && n.children.includes(tr('unattended'))))
+  change('approvalMode','unattended')
+  for(const key of ['unattendedBudget','unattendedResume','unattendedScope','unattendedHint'])assert.ok(text().includes(tr(key)),key)
+  assert.ok(!text().includes(tr('autoKeepId')))
+  change('unattendedMaxRequests','0')
+  assert.ok(button('autoSource').disabled)
+  change('unattendedMaxRequests','')
+  assert.equal(calls.length,0)
+  await button('autoSource').onClick()
+  assert.equal(calls[0].options.approvalMode,'unattended')
+  assert.equal(calls[0].options.maxRequests,105)
+  assert.ok(text().includes(tr('unattended.production')))
+  assert.ok(text().includes(tr('unattendedRestarts')+' 1 / 2'))
+  assert.ok(text().includes('55 / 105'))
+  phase='audit'
+  await button('autoCheck').onClick()
+  assert.ok(text().includes(tr('unattended.audit')))
+  phase='passed'
+  await button('autoCheck').onClick()
+  assert.ok(!text().includes(tr('unattended.passed')))
+  passed=true
+  await button('autoCheck').onClick()
+  assert.ok(text().includes(tr('unattended.passed')))
+  assert.ok(text().includes(tr('autoUnapproved')))
+  button('unattendedReview').onClick()
+  button('unattendedOriginal').onClick()
+  assert.deepEqual(JSON.parse(downloads[0][1]),{attempts:[{passed:true}]})
+  assert.equal(downloads[1][1],'# Before')
+  button('autoNew').onClick()
+  assert.ok(render().includes(tr('automaticHint')))
+  assert.ok(calls.slice(1).every(c=>c.action==='status'))
+})
+
+test('unattended project starts honor explicit budgets and show the server stop without retrying',async()=>{
+  const {render,change,button,calls}=harness(zh,r=>({
+    runId:r.runId,approvalMode:'unattended',status:'blocked',limits:{maxRequests:12},usage:{requests:12},
+    summary:{unattended:{phase:'stopped',passed:false,reason:'计费状态待核对',restarts:2}},
+    revisionTargets:[{id:'04',version:1,name:'Director',fields:[]}]
+  }))
+  change('approvalMode','unattended')
+  change('unattendedMaxRequests','12')
+  await button('autoProject').onClick()
+  assert.equal(calls[0].options.maxRequests,12)
+  assert.equal(calls[0].options.approvalMode,'unattended')
+  const text=render().filter(v=>typeof v==='string').join(' ')
+  for(const key of ['unattended.stopped','unattendedResume','unattendedRevision'])assert.ok(text.includes(zh['planning.'+key]),key)
+  assert.ok(text.includes('计费状态待核对'))
+  assert.ok(!text.includes(zh['planning.unattended.passed']))
+  assert.ok(button('autoResume').disabled)
+  change('autoRaise','15')
+  assert.ok(!button('autoResume').disabled)
+  assert.deepEqual(calls.map(c=>c.action),['start','status'])
+  await button('autoResume').onClick()
+  assert.equal(calls[2].options.maxRequests,15)
+  assert.equal(calls[2].runId,calls[0].runId)
+})
+
+test('费用未明时即使缓存仍有修订候选，也不展示改稿或复核修订入口',async()=>{
+  const {render,change,button}=harness(zh,r=>({
+    runId:r.runId,approvalMode:'unattended',status:'blocked',usage:{requests:1},
+    summary:{unattended:{phase:'stopped',passed:false,uncertain:true,reason:'存在未结算请求'}},
+    revisionTargets:[{id:'04',version:1,name:'Director',fields:[]}],
+    reviewRevision:{roleId:'04',shotIds:['CLIP_001'],instruction:'旧审校意见'}
+  }))
+  change('approvalMode','unattended')
+  await button('autoProject').onClick()
+  const text=render().filter(v=>typeof v==='string').join(' ')
+  assert.ok(text.includes('存在未结算请求'))
+  assert.ok(!text.includes('旧审校意见'))
+  assert.ok(!text.includes(zh['planning.unattendedRevision']))
+  assert.ok(button('autoResume').disabled)
+})
+
+test('仅本地收尾使用原编号，达到最高请求上限时无须追加预算',async()=>{
+  const {change,button,calls}=harness(zh,r=>({
+    runId:r.runId,approvalMode:'unattended',status:'paused',limits:{maxRequests:1000},usage:{requests:1000},
+    summary:{unattended:{phase:'audit',passed:false,localFinalize:true}}
+  }))
+  change('approvalMode','unattended')
+  await button('autoProject').onClick()
+  assert.equal(button('autoResume').disabled,false)
+  await button('autoResume').onClick()
+  assert.equal(calls[2].action,'resume')
+  assert.equal(calls[2].runId,calls[0].runId)
+  assert.equal(calls[2].options,undefined)
+})

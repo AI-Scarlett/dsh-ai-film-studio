@@ -122,3 +122,31 @@ test('taking something out of a container does not assign the container to the s
   const r=planAssets(source,clips)
   assert.deepEqual(r.timeline.map(t=>['P','B'].map(k=>t.states.find(v=>v.id===k).holderId)),[[null,'C0'],['C1','C0'],['C1','C0'],['C0','C0']])
 })
+
+test('a reviewed action targets a registered retinue, not the possessor named inside it',()=>{
+  const action='管家驱赶赵先生的随从出门'
+  const assets=['赵先生','管家','赵先生随从'].map((name,i)=>({name,id:'C'+i,kind:'character'}))
+  const event={id:'E',line:3,sceneLine:1,locationId:'L',text:action+'。'}
+  const clip={id:'K',actionLine:3,sceneLine:1,modality:'ref_video',mode:'none',eventIds:['E'],action,
+    spatial:{sceneId:'L'},bindings:assets.slice(0,2)}
+  const block={scene_id:'L',scene_block_id:'S',event_ids:['E'],characters:['C1','C2'],visible_ids:['C1','C2'],
+    voice_only_ids:[],prop_ids:[],beat_result:action,action_and_dialogue:[{type:'action',content:action+'。'}]}
+  const handoff={world:{characters:assets.map((a,i)=>({name:a.name,character_id:'B'+i}))},
+    links:[{event_id:'V',source_ids:['E'],from:3,to:3}],events:[{event_id:'V',required_characters:['B1','B2'],description:action,required_props:[],speech:[]}]}
+  function run(change=()=>{}){
+    const input=structuredClone({plan:{source:{events:[event],shots:[]},clips:[clip],assets},reading:{ok:true},script:{scene_blocks:[block]},handoff})
+    change(input)
+    return continuityBindings(input.plan,input.reading,input.script,{},input.handoff)
+  }
+  const entry=run().get('K')
+  assert.deepEqual(entry.map(r=>[r.id,!!r.mentionOnly]),[['C2',false],['C0',true]])
+  assert.equal(entry[1].visibleId,'C2')
+  for(const change of [q=>delete q.handoff,q=>q.handoff.events[0].required_characters=['B1','B0'],
+    q=>q.handoff.events[0].description='管家赶走赵先生',q=>q.handoff.links[0].source_ids=['other'],
+    q=>q.script.scene_blocks[0].visible_ids.push('C0'),q=>q.plan.clips[0].refs=['C0'],
+    q=>q.plan.clips[0].spatial.offscreenIds=['C2'],q=>q.plan.clips[0].spatial.lock={},
+    q=>q.plan.clips[0].action='管家望向赵先生的左右两侧',q=>q.plan.source.events[0].text='管家没有驱赶赵先生的随从出门',
+    q=>q.plan.assets.push({...q.plan.assets[2],id:'other'}),q=>q.plan.clips[0].mode='voice_over']){
+    assert.equal(run(change).size,0)
+  }
+})

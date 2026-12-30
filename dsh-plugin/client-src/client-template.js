@@ -2752,6 +2752,7 @@ window.__ModuleLoader__.load({
       const options = {...state.options}
       // Limits apply to explicit auto starts only, never offline planning or saved settings.
       delete options.maxRequests;delete options.maxRepairPasses
+      if(options.approvalMode==='unattended')options.approvalMode='automatic'
       for (const key of ['targetSec','maxSec']) {
         if (!options[key]) delete options[key]
         else options[key] = Number(options[key])
@@ -2809,6 +2810,7 @@ window.__ModuleLoader__.load({
       const list=v=>Array.isArray(v)?v:[]
       const {options}=state
       const mode=state.formalMode?'formal':options.approvalMode || 'automatic'
+      const unattended=mode==='unattended'
       const projectOpts=autoProjectOptions(project,state)
       const [ids,setIds]=useState(savedAutoIds)
       const [job,setJob]=useState(()=>ids[0]?{runId:ids[0]}:null)
@@ -2823,7 +2825,7 @@ window.__ModuleLoader__.load({
       const [methodStage,setMethodStage]=useState('')
       const newRunId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
       const [downloadError,setDownloadError]=useState(false)
-      const limits=draftLimits(options.maxRequests,options.maxRepairPasses)
+      const limits=draftLimits(unattended && (options.maxRequests??'')===''?105:options.maxRequests,options.maxRepairPasses)
       const lock=useRef(false),sequence=useRef(0)
       const configured=modelCatalog?.default || modelSettings?.shots || modelSettings?.writer
       const selected=state.autoWriter || state.writer || selectionKey(configured) || '__other__'
@@ -2937,16 +2939,24 @@ window.__ModuleLoader__.load({
       const documentFor=id=>list(job?.artifacts).find(a=>a?.id===id && typeof a.data==='string' && a.data.trim())
       const screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md'),craft=documentFor('craft-md')
       const isPreview=job?.summary?.copyable_clips!=null && (!job.summary.copyable_clips || job.summary.copyable_clips!==job.summary.clips)
+      // Reopened jobs use only the host receipt, never the form selection.
+      const unattendedRun=job?.approvalMode==='unattended'
+      const audit=unattendedRun && job.summary?.unattended
+      const verified=job?.status==='draft' && !isPreview && audit?.phase==='passed' && audit.passed===true
+      const phase=verified?'passed':audit?.phase==='stopped'?'stopped':
+        running && ['production','audit'].includes(audit?.phase)?audit.phase:'pending'
+      const independent=unattendedRun && list(job.artifacts).find(a=>a.id==='independent-review')?.data
+      const originalDraft=unattendedRun && documentFor('pre-audit')
       const cap=job?.limits?.maxRequests
-      const capped=resume && cap>0 && job?.usage?.requests>=cap
+      const capped=resume && cap>0 && job?.usage?.requests>=cap && !audit?.localFinalize
       const increase=draftLimits(raise)?.maxRequests
-      const canResume=!error && (!capped || increase>job.usage.requests)
+      const canResume=!error && !audit?.uncertain && (!capped || increase>job.usage.requests)
       const revision=list(job?.artifacts).find(a=>a.id==='revision')?.data
       const revisedField=revision?.result
       const localPending=job?.revision?.mode==='local' && job.revision.pending
       const revisions=()=>{
         const choices=list(job.revisionTargets)
-        if(!choices.length || running)return null
+        if(!choices.length || running || audit?.uncertain)return null
         const current=edit.runId===runId && edit.stamp===job.updatedAt?edit:{}
         const role=choices.find(x=>x.id===current.id) || choices[0]
         const fields=list(role.fields)
@@ -2962,7 +2972,7 @@ window.__ModuleLoader__.load({
           roleId:role.id,roleVersion:role.version,mode:method,fieldToken:pick?.token,...(shotId?{shotId}:{}),instruction:value})
         const label=local?'reviseText':'reviseInstruction'
         return h('details',{className:'fs-item'},h('summary',null,tr('reviseStage')),
-          h('div',{className:'fs-col'},note(tr('reviseHint')),
+          h('div',{className:'fs-col'},note(tr('reviseHint')),unattendedRun && note(tr('unattendedRevision')),
             row(field('reviseRole',role.id,id=>change({id,mode:'local'}),choices.map(r=>[r.id,r.id+' · '+r.name+' · v'+r.version])),
               field('reviseMode',method,mode=>change({mode,token:pick?.token}),[...(fields.length?[['local',tr('reviseLocal')]]:[]),['model',tr('reviseModel')]])),
             field('reviseField',shotId?current.token:pick?.token,token=>change({token}),[...(local?[]:[['',tr('reviseAll')]]),...shots.map(id=>['shot/'+id,id+' · '+tr('reviseShot')]),...fields.map(x=>[x.token,[x.label,x.field,x.value.slice(0,28)].join(' · ')])]),
@@ -2973,12 +2983,12 @@ window.__ModuleLoader__.load({
             button(local?'reviseSave':'reviseRun',submit,!job.updatedAt || !value.trim() || (local?value===pick.value:overLimit),true)))
       }
       const resumeJob=()=>canResume && request('resume',runId,capped?{options:{maxRequests:increase}}:{})
-      const stop=resume && (summary(job.stopReason) || summary(job.error) || summary(list(job.progress).find(p=>['failed','blocked'].includes(p.status) && p.detail)?.detail) || tr('run.'+job.status))
+      const stop=resume && (summary(job.stopReason) || summary(job.error) || summary(list(job.progress).find(p=>['failed','blocked'].includes(p.status) && p.detail)?.detail) || (!audit?.reason && tr('run.'+job.status)))
       const usageLine=u=>[`${tr('autoRequests')} ${u?.requests??'—'}`,`Tokens ${u?.missingTokenReports>0 && u.missingTokenReports===u.requests?'—':u?.observedTokens??'—'}`,
         (u?.observedInputTokens!=null || u?.observedOutputTokens!=null) && `${tr('autoTokenSplit')} ${u.observedInputTokens??'—'} / ${u.observedOutputTokens??'—'}`,
         u?.missingTokenReports>0 && tr('autoMissingUsage')+' '+u.missingTokenReports,
         u?.outputLimitExceeded>0 && tr('autoOverLimit')+' '+u.outputLimitExceeded,u?.observedCostUsd!=null && `USD ${u.observedCostUsd}`,u?.failed>0 && `${tr('autoFailures')} ${u.failed}`].filter(Boolean).join(' · ')
-      const maxField=(label,value,onChange)=>h(Field,{label:tr(label)},h('input',{className:'fs-input',type:'text',inputMode:'numeric','aria-label':tr(label),value:value??'',disabled:!!pending || state.busy,placeholder:label==='autoMaxRequests'?tr('autoUnlimited'):undefined,onChange:e=>onChange(e.target.value)}))
+      const maxField=(label,value,onChange)=>h(Field,{label:tr(label)},h('input',{className:'fs-input',type:'text',inputMode:'numeric','aria-label':tr(label),value:value??'',disabled:!!pending || state.busy,placeholder:label==='autoMaxRequests'?tr('autoUnlimited'):label==='unattendedMaxRequests'?'105':undefined,onChange:e=>onChange(e.target.value)}))
       const settings=o=>[o.vendor,o.modality,o.aspect_ratio,tr(o.audioMode),tr(o.mode)].filter(Boolean).join(' · ')
       return h('section',{className:'fs-item fs-col','aria-label':tr('autoTitle')},
         h('strong',null,tr('autoTitle')),
@@ -2996,10 +3006,11 @@ window.__ModuleLoader__.load({
                 h('strong',null,tr('methodCheck')),h('p',null,card.check),
                 note([src.repo+'@'+src.revision.slice(0,10),card.path,card.loc].join(' · ')))
             }))),
-        !job && field('approvalMode',mode,v=>patch({formalMode:v==='formal',...(v!=='formal' && {options:{...options,approvalMode:v}})}),['automatic','checkpoints','formal'].map(v=>[v,tr(v)])),
+        !job && field('approvalMode',mode,v=>patch({formalMode:v==='formal',...(v!=='formal' && {options:{...options,approvalMode:v}})}),['automatic','unattended','checkpoints','formal'].map(v=>[v,tr(v)])),
         !job && mode==='formal' && row(note(tr('formalHint')),button('goCrew',openCrew,!openCrew)),
         !job && mode!=='formal' && h('div',{className:'fs-col'},
-          note(tr(mode==='checkpoints'?'checkpointHint':'automaticHint')),
+          note(tr(unattended?'unattendedHint':mode==='checkpoints'?'checkpointHint':'automaticHint')),
+          unattended && note(tr('unattendedScope')),
           !linked && field('storyMode',options.storyMode||'auto',v=>patch({options:{...options,storyMode:v}}),
             ['auto','original','faithful','direct'].map(v=>[v,tr('storyMode.'+v)])),
           !linked && options.storyMode==='faithful' && field('adaptationBrief',state.adaptationBrief||'',v=>patch({adaptationBrief:v})),
@@ -3008,17 +3019,24 @@ window.__ModuleLoader__.load({
           field('autoModel',selected,v=>patch({autoWriter:v}),[...modelOptions,['__other__',tr('autoCustom')]]),
           (custom || !selected) && row(field('autoProvider',state.autoProvider,v=>patch({autoWriter:'__other__',autoProvider:v})),field('autoModelId',state.autoModel,v=>patch({autoWriter:'__other__',autoModel:v}))),
           !validModel && note(tr('autoNoModel')),
-          row(maxField('autoMaxRequests',options.maxRequests,value=>patch({options:{...options,maxRequests:value}})),
+          row(maxField(unattended?'unattendedMaxRequests':'autoMaxRequests',options.maxRequests,value=>patch({options:{...options,maxRequests:value}})),
             field('autoPasses',String(options.maxRepairPasses??4),value=>patch({options:{...options,maxRepairPasses:Number(value)}}),[0,1,2,3,4].map(n=>[String(n),String(n)]))),
           !limits && h('p',{role:'alert',className:'fs-warn'},tr('autoBadLimits')),
-          note(tr('autoLimitHint')),
+          note(tr(unattended?'unattendedBudget':'autoLimitHint')),
+          unattended && h('p',{className:'fs-warn'},tr('unattendedResume')),
           note(settings(linked ? projectOpts.display : options)),
           note(tr('autoBoundary')),
           row(button('autoSource',()=>start(false),buttonsDisabled || !state.text.trim() || state.text.length>150000 || !!state.projectId && !linked,true),
             project && sourceText && button('autoProject',()=>start(true),buttonsDisabled || sourceText.length>150000,!state.text.trim()),project && sourceText && note(`${project.name} · ${settings(projectOpts.display)}`))),
         job && h('div',{className:'fs-col'},
-          row(h('strong',null,tr('autoRun')),h('code',null,runId),job.status && h(Badge,{tone:running?'neutral':job.status==='draft'?'ok':'warn'},tr('run.'+job.status))),
+          row(h('strong',null,tr('autoRun')),h('code',null,runId),job.status && h(Badge,{tone:running?'neutral':job.status==='draft' && (!unattendedRun || verified)?'ok':'warn'},tr('run.'+job.status))),
           note([selectionKey(job.selection),job.approvalMode && tr(job.approvalMode)].filter(Boolean).join(' · ')),note(tr('autoActive')),
+          unattendedRun && h('div',{className:'fs-item fs-col',role:'status'},
+            row(h(Badge,{tone:verified?'ok':running?'neutral':'warn'},tr('unattended.'+phase)),
+              note(tr('unattendedRestarts')+' '+(audit?.restarts??'—')+' / 2')),
+            audit?.reason && summary(audit.reason)!==stop && h('div',{className:'fs-warn'},summary(audit.reason)),
+            note(tr('unattendedScope')),
+            (running || resume) && note(tr('unattendedResume'))),
           storyResult && note([tr('storyMode.'+storyResult.mode),'Gate 0 '+tr(storyResult.gate0?'storyPass':'storyPending'),
             tr('storyBeats')+' '+(storyResult.beats??'—'),tr('storyRevisions')+' '+storyResult.storyRevisions+' / '+storyResult.scriptRevisions].join(' · ')),
           job.summary && note([
@@ -3030,7 +3048,7 @@ window.__ModuleLoader__.load({
             tr('autoReviewed')+' '+(job.summary.reviewed_clips??0)+'/'+(job.summary.clips??0),
             tr('autoCopyable')+' '+(job.summary.copyable_clips??0),tr('autoUnapproved')
           ].filter(Boolean).join(' · ')),
-          job.limits && note(`${tr('autoRequests')} ${job.usage?.requests??0} / ${cap || tr('autoUnlimited')} · ${tr('autoPasses')} ${job.limits.maxRepairPasses??4}`),
+          job.limits && note(`${tr('autoRequests')} ${job.usage?.requests??0} / ${cap || (unattendedRun?'—':tr('autoUnlimited'))} · ${tr('autoPasses')} ${job.limits.maxRepairPasses??4}`),
           job.timing && h('div',{className:job.timing.deltaSec>0 || job.timing.riskCount>0?'fs-warn':''},[
             tr('autoTiming')+' '+job.timing.totalSec+' / '+(job.timing.targetSec || '—'),
             job.timing.deltaSec!=null && tr('autoTimingDelta')+' '+(job.timing.deltaSec>0?'+':'')+job.timing.deltaSec+'s',
@@ -3047,15 +3065,18 @@ window.__ModuleLoader__.load({
             revision.mode==='model' && h('div',null,note(tr('reviseInstruction')),h(Pre,{value:revision.instruction})),
             revisedField && h('div',null,note(tr('reviseAfter')),h(Pre,{value:revisedField})),
             note(tr('reviseAffected')+' '+list(revision.invalidated).join(' · '))),
-          !running && job.reviewRevision && h('div',{className:'fs-item'},
+          !running && !audit?.uncertain && job.reviewRevision && h('div',{className:'fs-item'},
             note(job.reviewRevision.roleId+' · '+job.reviewRevision.shotIds.join('、')),
             h(Pre,{value:job.reviewRevision.instruction}),
             button('reviseTicket',()=>request('revise',newRunId(),job.reviewRevision),!idle || capped)),
           !running && localPending && note(tr('reviseWait')),
-          job.status==='paused' && !localPending && note(tr('checkpointHint')),resume && note(tr('autoBoundary')),
+          job.status==='paused' && !localPending && !unattendedRun && note(tr('checkpointHint')),resume && note(tr('autoBoundary')),
           row(button('autoCheck',()=>request('status',runId)),resume && button(localPending?'reviseReview':'autoResume',resumeJob,!canResume,true),
             running && button('autoCancel',()=>request('cancel',runId)),
-            !running && (job.status || error) && button('autoNew',()=>{setJob(null);setEdit({});setError('');setLookup('')})),
+            !running && (job.status || error) && button('autoNew',()=>{
+              if(unattended)patch({options:{...options,approvalMode:'automatic'}})
+              setJob(null);setEdit({});setError('');setLookup('')
+            })),
           list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
             [item.id,item.name].filter(Boolean).join(' · '),h(Badge,null,item.status),item.detail && note(summary(item.detail))))),
           running && job.recovery?.openUntil>Date.now() && note(tr('autoCooldown')),
@@ -3078,6 +3099,9 @@ window.__ModuleLoader__.load({
               craft && button('autoCraft',()=>exportData('craft-review',craft.data,true)),
               board && button('autoBoard',()=>exportData('storyboard',board.data,true)),
               images && button('autoImages',()=>exportData('keyframes',images.data,true)),button('autoZip',exportZip)),
+            (independent || originalDraft) && row(
+              independent && button('unattendedReview',()=>exportData('independent-review',independent)),
+              originalDraft && button('unattendedOriginal',()=>exportData('pre-audit',originalDraft.data,true))),
             downloadError && h('p',{role:'alert',className:'fs-warn'},t('prepare.downloadError')),
             row(job.markdown && button(isPreview?'autoPreview':'autoMarkdown',()=>exportData(isPreview?'preview':'prompts',job.markdown,true),false,!isPreview),button('autoAll',()=>exportData('run',job))),
             !job.markdown && note(tr('autoMissing')),
@@ -3094,7 +3118,7 @@ window.__ModuleLoader__.load({
         pending && pending!=='status' && h(Spinner),
         persistError && note(tr('autoStorage')),
         error && h('p',{role:'alert',className:'fs-warn'},error),
-        note(tr('autoKeepId')),
+        note(tr((job?unattendedRun:unattended)?'unattendedKeepId':'autoKeepId')),
         !running && h('details',null,h('summary',null,tr('autoHistory')),field('autoRun',lookup,setLookup),
           button('autoCheck',()=>request('status',lookup.trim()),!validAutoId(lookup.trim())),
           ids.filter(id=>id!==runId).map(id=>h('div',{key:id,className:'fs-row'},h('code',null,id),button('autoCheck',()=>request('status',id))))))

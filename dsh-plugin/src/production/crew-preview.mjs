@@ -1,3 +1,4 @@
+import {castLanguageErrors} from './cast-language.mjs'
 import {mapShot,mappedLock,cameraConflicts,sceneSpaceErrors,spatialBodyErrors} from './scene-space.mjs'
 import {craftErrors} from '../craft.mjs'
 import {sceneLightErrors,frameLightErrors,lightContinuity,firstCameras,translatedLightErrors} from './lighting.mjs'
@@ -7,9 +8,9 @@ import {readStyle} from '../storyboard/style-lock.mjs'
 // Read-only recovery from archived crew outputs. Never promotes or saves a role.
 import {ROLES} from '../crew/roles.mjs'
 import {unwrapDelivery} from '../crew/judgement.mjs'
-import {renderClip,nonSpeech} from './render.mjs'
-import {missingPropReferences,shotVisualState,foreignSlots} from '../crew/reference-coverage.mjs'
-import {actionFromCrew,soundForShot,masterBlocking} from './shot-master.mjs'
+import {renderClip,nonSpeech,displayConstraint} from './render.mjs'
+import {heldLedgerGaps,unplannedFocusProps,missingPropReferences,shotVisualState,foreignSlots} from '../crew/reference-coverage.mjs'
+import {actionFromCrew,soundForShot,masterBlocking,roomTone} from './shot-master.mjs'
 import {compileReport} from './report.mjs'
 import {auditDelivery,parsePack} from './audit.mjs'
 import {contentHash} from '../production-spec.mjs'
@@ -25,6 +26,11 @@ import {isDeepStrictEqual} from 'node:util'
 
 const list=v=>Array.isArray(v)?v:[]
 const clean=v=>typeof v==='string'?v.trim().replace(/^@/u,''):''
+function repeatedActor(seen,stamp,id){
+  const key=JSON.stringify([stamp,id])
+  if(seen.has(key))return stamp+' 的人物编号 '+id+' 重复登记，请在 03 岗核实同一版的人物表，每个编号仅保留一条。预览只显示首条，未批准'
+  seen.add(key)
+}
 const flatten=v=>typeof v==='string'?v:Array.isArray(v)?v.map(flatten).join('、'):v && typeof v==='object'?Object.values(v).map(flatten).filter(Boolean).join('，'):''
 const usable=v=>typeof v==='string' && !/待确认|待审|未提供|未知/u.test(v) ? v : ''
 export function previewCrewArchive(request={}) {
@@ -44,9 +50,11 @@ export function previewCrewArchive(request={}) {
     index.get(role.id).push(row)
   }
   function rows(id,key,sid){
-    const items=new Map()
+    const items=new Map(),seen=new Set()
     for(const {data,stamp} of index.get(id)||[])for(const row of list(data[key])) {
       const k=clean(row[sid]);if(!k)continue
+      const duplicate=id==='03' && key==='characters' && repeatedActor(seen,stamp,k)
+      if(duplicate){flag(null,duplicate,'duplicate_character_id');continue}
       if(items.has(k) && contentHash(items.get(k).value)!==contentHash(row)) {
         const keep=items.get(k).stamp, useNew=options.versionById?.[id]?.[k]===stamp
         flag(sid==='shot_id'?k:null,`${id} ${k} 版本差异：${keep} 与 ${stamp}；仅预览 ${useNew?stamp:keep}，未批准`,'version_conflict')
@@ -131,11 +139,12 @@ function indexAuto(records,add,options) {
     let data
     try{data=unwrapDelivery(role,recordData)}catch(error){add('',error.message,'contract_conflict','error',id);continue}
     if(!roleData.has(id))roleData.set(id,[])
-    roleData.get(id).push({data,stamp})
+    const incomplete=['REVISION_REQUIRED','REJECTED','FAILED','PARSE_ERROR'].includes(record.status) || ['failed','partial'].includes(record.generation_status)
+    roleData.get(id).push({data,stamp,incomplete})
     const problems=[...list(data.unresolved_issues),...list(data.issues),...list(data.rework_tasks),...list(record.coverage_issues),...list(data.production_constraint_findings)]
     evidence.push({role:id,stamp,status:summary.status,summary:safeText(data.summary || data.logline || data.final_recommendation || record.summary).slice(0,600),sourceIds:list(data.source_ids),runId:record.run_id || '',hash:contentHash(data),problems,
       ...(id==='01'?{sceneBlocks:list(data.scene_blocks)}:id==='02'?{overallScore:data.overall_score}:id==='03'?{relations:list(data.relations)}:id==='09'?{costumes:list(data.costumes)}:{})})
-    if(['REVISION_REQUIRED','REJECTED','FAILED','PARSE_ERROR'].includes(record.status) || ['failed','partial'].includes(record.generation_status))add('',`${stamp} ${summary.status}，保留可恢复镜头，待岗位复核`,'role_incomplete','warning',id)
+    if(incomplete)add('',`${stamp} ${summary.status}，保留可恢复镜头，待岗位复核`,'role_incomplete','warning',id)
     for(const p of problems) {
       const msg=safeText(p?.problem || p?.description || p?.issue || p?.message || p?.claim || p)
       if(!msg)continue
@@ -150,20 +159,27 @@ function indexAuto(records,add,options) {
   function group(role,key,idKey='shot_id') {
     const keyId=slotKey(role,key)
     if(cache.has(keyId))return cache.get(keyId)
-    const byId=new Map()
-    for(const {data,stamp} of roleData.get(role)||[])for(const row of list(data[key])) {
+    const byId=new Map(),seen=new Set()
+    for(const {data,stamp,incomplete} of roleData.get(role)||[])for(const row of list(data[key])) {
       const id=clean(row?.[idKey] || row?.id)
       if(!id){add('',`${stamp} ${key} 缺少 ${idKey}`,'invalid_row','warning',role);continue}
+      const duplicate=role==='03' && key==='characters' && repeatedActor(seen,stamp,id)
+      if(duplicate){
+        add('',duplicate,'duplicate_character_id','error',role)
+        for(const prior of byId.get(id)||[])prior.singleSubmission=false
+        continue
+      }
       if(!byId.has(id))byId.set(id,[])
       const rows=byId.get(id),sub=role==='06'?clean(row.character_id):role==='10'?clean(row.asset_id || row.task_id):''
       const at=rows.findIndex(v=>v.sub===sub)
       if(at>=0){
         const prior=rows[at]
+        prior.singleSubmission=false
         if(isDeepStrictEqual(prior.value,row))continue
         const chosen=options.versionById?.[role]?.[id]
-        if(chosen===stamp && stamp!==prior.stamp)rows[at]={value:row,stamp,sub}
+        if(chosen===stamp && stamp!==prior.stamp)rows[at]={value:row,stamp,sub,singleSubmission:false}
         add(idKey==='shot_id'?id:'',`${stamp} 与 ${prior.stamp} 的 ${id} 不一致，已保留 ${rows[at].stamp} 供复核`,'version_conflict','error',role)
-      }else rows.push({value:row,stamp,sub})
+      }else rows.push({value:row,stamp,sub,singleSubmission:!incomplete})
     }
     cache.set(keyId,byId);return byId
   }
@@ -182,9 +198,9 @@ function sceneInstructions(en,zh,source){
   })
 }
 function autoAssets(index,source,add) {
-  const assets=new Map(),actors=index.group('03','characters','character_id')
+  const assets=new Map(),actors=index.group('03','characters','character_id'),layoutMasters=new Map()
   for(const [role,key,field,kind,spec,collection] of [['07','character_visual_assets','character_id','character','base_reference_sheet_spec','characters'],['08','scenes','scene_id','scene','image_prompts','scenes'],['09','props','prop_id','prop','reference_sheet_spec','props']]) {
-    for(const [id,[{value:v,stamp}]] of index.group(role,key,field)) {
+    for(const [id,[{value:v,stamp,singleSubmission}]] of index.group(role,key,field)) {
       const pair=v[spec] || {},owner=actors.get(id)?.[0]?.value,original=list(source[collection]).find(x=>x.id===id)
       const name=clean(owner?.name || v.scene_name || v.name || original?.name || id)
       const zh=safeText(pair.prompt_zh || pair.prompt || v.prompt_zh || v.prompt || (typeof pair==='string'?pair:'')),en=safeText(pair.prompt_en || pair.english_prompt || v.prompt_en)
@@ -198,25 +214,61 @@ function autoAssets(index,source,add) {
         }
         return /lettering|print|label|inscription|characters/iu.test(en)?'':all
       }):kind==='scene'?sceneInstructions(en,zh,source):en
-      if(!zh || !en || !/[a-z]/iu.test(instructions) || /\p{Script=Han}/u.test(instructions))add('',`${stamp} ${id} 双语资产不完整`,'asset_bilingual','error',role)
-      if(assets.has(id)){add('',`${id} 跨资产重复登记`,'asset_duplicate','error',role);continue}
+      const bilingual=!!zh && !!en && /[a-z]/iu.test(instructions) && !/\p{Script=Han}/u.test(instructions)
+      if(!bilingual)add('',`${stamp} ${id} 双语资产不完整`,'asset_bilingual','error',role)
+      if(assets.has(id)){layoutMasters.delete(id);add('',`${id} 跨资产重复登记`,'asset_duplicate','error',role);continue}
+      if(bilingual && singleSubmission && !v.parentId && !list(v.componentIds).length && /^[A-Za-z][\w.-]*$/u.test(id) &&
+         usable(name) && name!==id && !/待补|待核|未命名/u.test(name+zh) && /\p{Script=Han}/u.test(usable(zh)) && /[a-z]{2}/iu.test(instructions) &&
+         !/^(?:tbd|none|null|unknown|n\/a|pending)$/iu.test(en) && actors.get(id)?.[0]?.singleSubmission!==false)
+        layoutMasters.set(id,{id,name,en})
       const anchors=unique([safeText(pair.consistency_anchor_prompt),...list(v.anchors).map(safeText),safeText(v.visual_dna_locked?.hair),safeText(pair.base_attire)])
       assets.set(id,{id,kind,name,usage:'master',prompt:zh,prompt_zh:zh,prompt_en:en,anchors,negative_prompt:safeText(v.negative_prompt),negative_prompt_en:safeText(v.negative_prompt_en),evidence:stamp,
-        ...(kind==='prop'?{quantity:v.quantity??null,state_timeline:list(v.state_timeline)}:{}),...(kind==='scene'?{spatial_topology_locked:v.spatial_topology_locked,lighting_variants:list(v.lighting_variants),lighting_purpose:v.lighting_purpose}:{}),...(kind==='character'?{visual_dna_locked:v.visual_dna_locked}:{})})
+        ...(kind==='prop'?{quantity:v.quantity??null,state_timeline:list(v.state_timeline)}:{}),...(kind==='scene'?{sceneLight:{light_source:v.light_source,color_temperature:v.color_temperature,
+          lighting_contrast:v.lighting_contrast,light_quality:v.light_quality,shadow_detail:v.shadow_detail,lighting_purpose:v.lighting_purpose},
+          spatial_topology_locked:v.spatial_topology_locked,lighting_variants:list(v.lighting_variants),lighting_purpose:v.lighting_purpose}:{}),...(kind==='character'?{visual_dna_locked:v.visual_dna_locked}:{})})
     }
   }
-  return {assets,actors}
+  return {assets,actors,layoutMasters}
 }
 
-function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue){
+// A single layout is an assembly job. The opening frame controls composition.
+// The English sheets are visual references, never a translation of the shot.
+function layoutDirections(clip,variant,images,masters,modality){
+  const {id,componentIds:ids}=variant,slot=clip.bindings?.[0],image=images?.[0]?.value
+  if(!['multi_ref','ref_video'].includes(modality) || variant.parentId || variant.clipId && variant.clipId!==clip.id ||
+     list(variant.clipIds).some(k=>k!==clip.id) || !usable(variant.name).trim() || variant.name===id ||
+     list(clip.bindings).length!==1 || slot?.kind!=='layout' || slot.id!==id || slot.parentId ||
+     !isDeepStrictEqual(slot.componentIds,ids) || list(ids).length<2 || new Set(ids).size!==ids.length ||
+     ids.includes(id) || !ids.every(k=>masters.has(k)))return
+  if(images?.length!==1 || !images[0].singleSubmission || image.shot_id!==clip.id || image.task_type!=='I2V_KEYFRAME' ||
+     image.asset_id && clean(image.asset_id)!==id || list(image.reference_slots).length!==1 ||
+     image.source_asset_ids!=null && !isDeepStrictEqual(names(image.source_asset_ids),ids) ||
+     clean(image.reference_slots[0]?.asset_id)!==id || !usable(image.prompt).trim())return
+  const opening=safeText(image.prompt)
+  if(image.prompt_en)return {prompt:opening,prompt_en:safeText(image.prompt_en),evidence:'10'}
+  if(!/\p{Script=Han}/u.test(opening) || /待补|待核/u.test(opening))return
+  const parts=ids.map(k=>masters.get(k))
+  const labels=parts.map(p=>p.name+'（'+p.id+'）').join('、')
+  const sheets=parts.map(p=>p.id+' ['+p.en+']').join(' ')
+  return {
+    prompt:`为 ${clip.id} 制作一张站位合成参考图。按母档核对${labels}。沿用10岗起幅构图：${opening}。保持身份、站位与物件状态，只画单幅，不拼图，不标注编号。`,
+    prompt_en:`Create one composite reference image for ${clip.id}. Follow the opening composition in the role 10 I2V_KEYFRAME instruction for this shot. Preserve identities, blocking and prop states. Use these master descriptions for appearance only, ignoring turnaround grids and studio backdrops: ${sheets} Render one continuous frame without panels or ID labels.`,
+    evidence:'10+masters'
+  }
+}
+
+function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue,checkDirector,checkCamera){
   const lock=dir.spatial_lock || cam.spatial_lock || plan.spatial?.lock
   const optics={...cam,shot_size:cam.shot_size || dir.shot_size_intent}
   const movement=motion(optics.camera_motion?.primary || cam.camera_motion || cam.camera)
   const camera=unique([optics.focal_length,optics.aperture,optics.camera_anchor,optics.camera_height,optics.camera_angle,optics.shot_size,movement,cam.composition,cam.lighting,cam.color_temperature,cam.lighting_contrast,cam.light_quality,cam.shadow_detail].map(safeText)).join('，')
-  const defects=opticsErrors(optics,{checkAnchor:false,shotSize:dir.shot_size_intent})
+  // Partial previews can omit a stale delivery after a targeted repair.
+  // Missing rows already have missing_delivery. Validate actual rows even
+  // when a different department is still waiting.
+  const defects=checkCamera?opticsErrors(optics,{checkAnchor:false,shotSize:dir.shot_size_intent}):[]
   const spatial={sceneId:clean(dir.scene_id || v.scene_id || plan.spatial?.sceneId),camera,transition:safeText(dir.editing_transition || lock?.transition_reason),continuity:safeText(v.camera_intent)}
   if(!safeLock(lock) || cameraFacingError({spatial_lock:lock})) {
-    issue('缺少有效空间锁，不能沿用计划稿的通过状态','spatial_missing','04')
+    if(checkDirector)issue('缺少有效空间锁，不能沿用计划稿的通过状态','spatial_missing','04')
     for(const msg of defects)issue(msg,'optics','05')
     return spatial
   }
@@ -239,15 +291,38 @@ function translatedStyle(c,text){
   return c.dialect?.lang==='en' && /\p{Script=Han}/u.test(c.toneStyle) ? readStyle(text) : c.toneStyle
 }
 
+// Diagnose only the first changed lock. Do not echo quoted dialogue or
+// substitute an inferred age. The final comparison remains exact.
+export function translationLockError(before,text){
+  const fixed=/"[^"\n]*"|@（[^）]+）|Reference \d+|Off-screen voice of|On-screen dialogue with synchronized lips by|\d+(?:\.\d+)? characters per second|\d+(?:\.\d+)?mm|f\/\d+(?:\.\d+)?|\d+(?:\.\d+)?/gu
+  const expected=before.match(fixed)||[],received=text.match(fixed)||[]
+  let i=0
+  while(i<expected.length && expected[i]===received[i])i++
+  if(i===expected.length && i===received.length)return ''
+  const describe=value=>value==null?'无':value.startsWith('"')?'原声引文':/^@/u.test(value)?'引用':value
+  const age=/[零〇一二两三四五六七八九十百]+岁/u.test(before) &&
+    /^\d+$/u.test(received[i]) && /\b\d+(?:[- ]years?[- ]old|[- ]years? of age)\b/iu.test(text)
+  return '原声、参考顺序、摄影参数或时间数值被改动。第'+(i+1)+'个锁定项原文为'+describe(expected[i])+'，译文为'+describe(received[i])+
+    (age?'。原文用中文数词写的年龄须按原精度译成英文数词，不增加阿拉伯数字，不将确切年龄泛化为年龄段。其余摄影与时间数值保持原样，单位说明译为英文。':'')
+}
+
 export function validateFinal(c,text,source,options) {
   if(typeof text!=='string' || !text.trim() || text.length>24000 || /```|\0/u.test(text))return ['成文为空、超长或含嵌套代码块']
   const profile=capabilityFor(options.vendor)
   if(!profile || !c.dialect)return ['目标模型不可用']
   const check=lintPromptPackSegment({mode:c.modality,duration_sec:c.durationSec,compiled_prompt:text,reference_list:c.referenceList,prompt_dialect:c.dialect,prompt_measure:checkPromptLimit(text,profile,c.modality),tone_style:c.toneStyle})
   const errors=[...check.errors],visual=bodyText(text)
+  const display=displayConstraint(source,c.dialect.lang==='en')
+  if(display){
+    const body=text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu,'')
+    const sub=/(?:\bno (?:on-screen text or )?(?:subtitles|captions)\b|\bwithout (?:any )?(?:subtitles|captions)\b|无字幕|不加字幕|禁止字幕)/iu.test(body)
+    const clear=/\bno on-screen text\b|无画面文字|无字幕、水印和新增画面文字/u.test(body.toLowerCase())
+    if(!sub || /on-screen text|画面文字/u.test(display)&&!clear)errors.push('缺少原稿文字限制：'+display)
+  }
   errors.push(...spatialBodyErrors(text,c.spatial?.lock,id=>c.bindings?.find(b=>b.id===id)?.name||c.shotMaster?.actors?.find(a=>a.character_id===id)?.name||id,c.dialect.lang))
   if(c.audio.speechRoute==='native' && !text.includes(c.dialogue))errors.push('原声对白缺失或变更')
   if(c.dialect.lang==='en'){
+    errors.push(...castLanguageErrors(c,text,source))
     const before=c.originalPrompt||c.prompt
     if(c.shotMaster?.camera?.focal_length) {
       const image=visualInstructions(text)
@@ -256,8 +331,8 @@ export function validateFinal(c,text,source,options) {
         if(before.includes(label+': ') && !new RegExp('(?:^|[;；.。]\\s*)'+label+':\\s*[^\\s;；.。]','iu').test(image))errors.push('摄影指令缺失：'+label)
       }
     }
-    const fixed=/"[^"\n]*"|@（[^）]+）|Reference \d+|Off-screen voice of|On-screen dialogue with synchronized lips by|\d+(?:\.\d+)? characters per second|\d+(?:\.\d+)?mm|f\/\d+(?:\.\d+)?|\d+(?:\.\d+)?/gu
-    if(!isDeepStrictEqual(before.match(fixed),text.match(fixed)))errors.push('原声、参考顺序、摄影参数或时间数值被改动')
+    const mismatch=translationLockError(before,text)
+    if(mismatch)errors.push(mismatch)
     const window=before.match(/Complete the beat.*?then hold the final pose/u)?.[0]
     if(window && !text.includes(window))errors.push('取用窗口或收势指令丢失')
   }
@@ -301,7 +376,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
   const opts={vendor:'seedance25@vercel-gateway',modality:'ref_video',aspect_ratio:'16:9',referenceStyle:'manual',...options}
   const issues=list(notes).map(x=>object(x)?x:{severity:'warning',message:String(x)})
   const add=(clipId,message,code='missing_delivery',severity='error',responsible_agent='')=>issues.push({severity,code,clipId,message,responsible_agent})
-  const index=indexAuto(records,add,opts), {assets,actors}=autoAssets(index,source,add)
+  const index=indexAuto(records,add,opts), {assets,actors,layoutMasters}=autoAssets(index,source,add)
   const visualPlan=new Map(list(plannedAssets).filter(a=>a?.id).map(a=>[a.id,a]))
   const propRecords=[...index.group('09','props','prop_id').values()].flatMap(entries=>entries.map(e=>e.value))
   const owners=new Map()
@@ -403,11 +478,14 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       const variant=visualPlan.get(assetId) || list(plannedClip.bindings).find(x=>x.id===assetId)
       if(!registered && variant && slots.includes(assetId) && (variant.parentId || ['variant','layout','detail','keyframe'].includes(variant.kind))) {
         const task=images.find(t=>clean(t.asset_id)===assetId)
-        const prompt=safeText(task?.prompt || variant.prompt_zh || variant.prompt)
-        const prompt_en=safeText(task?.prompt_en || variant.prompt_en)
+        const assembly=variant.kind==='layout' && !task?.prompt_en && !variant.prompt_en
+          ?layoutDirections(plannedClip,variant,grouped['10'].get(id),layoutMasters,modality):null
+        const nativePlan=variant.kind==='layout' && !task?.prompt_en && variant.prompt_en && (variant.prompt_zh || variant.prompt)
+        const prompt=assembly?.prompt || safeText(nativePlan || task?.prompt || variant.prompt_zh || variant.prompt)
+        const prompt_en=assembly?.prompt_en || safeText(task?.prompt_en || variant.prompt_en)
         if(!prompt)err(`所需变体 ${assetId} 缺少制作说明`,'variant_incomplete','10')
         if(!prompt_en)add(id,`变体 ${assetId} 无英文版本，未臆译`,'variant_incomplete','warning','10')
-        assets.set(assetId,{id:assetId,kind:variant.kind,boundary:variant.boundary,name:clean(variant.name) || assetId,parentId:variant.parentId,componentIds:list(variant.componentIds),usage:'required',prompt,prompt_en,clipIds:[id],evidence:task?.prompt?'10':'plan'})
+        assets.set(assetId,{id:assetId,kind:variant.kind,boundary:variant.boundary,name:clean(variant.name) || assetId,parentId:variant.parentId,componentIds:list(variant.componentIds),usage:'required',prompt,prompt_en,clipIds:[id],evidence:assembly?.evidence || (task?.prompt?'10':'plan')})
       }
       const asset=assets.get(assetId)
       if(!asset){missingRef(assetId);continue}
@@ -421,11 +499,23 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       }
       bindings.push({id:assetId,kind:asset.kind,boundary:asset.boundary||variant?.boundary,name:asset.name,parentId:asset.parentId,componentIds:asset.componentIds})
     }
+    if(evidence['10'].length){
+      for(const prop of unplannedFocusProps(plannedView,cam,propRecords,bindings)){
+        if(!omitted.includes(prop))add(id,'05 指定入画或对焦、09 登记跨镜道具 '+prop+'，10 挂图未覆盖。核对可见性、预排与参考图后再使用。','focus_prop_reference','warning','10')
+      }
+    }
     const act=performances.find(p=>p.character_id===original?.characterId || (speaker && resolve(p.character_id)===speaker)) || (!original?.characterId && mode!=='voice_over' && performances.length===1?performances[0]:null)
     const voice=actors.get(original?.characterId)?.[0]?.value?.voice_profile || {}
     const track=plannedClip.audio || {}
     const audio={...track,clipId:id,dialogue,speaker,mode:track.mode||mode,sourceMode:mode,speechRoute:track.speechRoute || (!dialogue?'none':['post','silent_for_dubbing'].includes(opts.audioMode)?'post':'native'),tone:usable(act?.vocal_direction) || track.tone || '',timbre:usable(voice.timbre) || track.timbre || '',rate:track.rate || usable(voice.speaking_rate),musicRoute:track.musicRoute||'post',sfxRoute:track.sfxRoute||'none',startSec:totalSec,endSec:totalSec+durationSec}
     if(!audio.sfx && opts.audioMode==='native_sync' && usable(dir.sfx)){audio.sfx=dir.sfx;audio.sfxRoute='native'}
+    const assigned=list(source.events).filter(e=>eventIds.includes(e.id))
+    const sourceActions=assigned.filter(e=>!list(e.dialogueIds).length).map(e=>e.text)
+    const ambience=roomTone(dir.sound_design,audio,opts,[...list(source.continuityNotes),source.toneStyle,dir.action,plannedClip.action,...assigned.map(e=>e.text)],
+      clean(dir.scene_id) && dir.scene_id===prev?.shotIR?.director?.scene_id?prev.audio:undefined,sourceActions,
+      {scene:clean(dir.scene_id),first:!prev,setting:source.toneStyle,notes:list(source.continuityNotes),events:assigned.map(e=>e.text),
+        action:plannedClip.action,actors:new Set(list(plannedClip.refs).filter(k=>/^C[0-9]+$/u.test(k))).size})
+    if(ambience){audio.sfx=[audio.sfx,ambience].filter(Boolean).join('；');audio.sfxRoute='native'}
     Object.assign(audio,soundForShot(audio,{previous:clips.at(-1)?.id,next:keys[clips.length+1]}))
     Object.assign(audio,voiceCues(audio,source.events,eventIds))
     if(audio.speechRoute==='native' && dialogue){
@@ -456,7 +546,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     if(!masters.has(masterId))masters.set(masterId,{id:masterId,eventIds:[],action:''})
     const master=masters.get(masterId);master.eventIds=unique([...master.eventIds,...eventIds]);master.action=unique([master.action,safeText(dir.action || action)]).join('；')
     try {
-      clip.spatial=makeSpatial(dir,cam,v,performances,images,plannedClip,resolve,err)
+      clip.spatial=makeSpatial(dir,cam,v,performances,images,plannedClip,resolve,err,compareDirector,!deferMissing || evidence['05'].length)
       if(['ref_video','multi_ref'].includes(modality)) {
         const bound=new Set(bindings.flatMap(b=>[b.id,b.parentId,...list(b.componentIds)]))
         for(const ref of unique(names(clip.spatial.lock?.reference_ids))){
@@ -482,6 +572,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       err(`该镜编译失败，未影响其余镜头：${String(error.message).slice(0,250)}`,'compile_failed','11')
       clip.prompt='';clip.referenceList=[]
     }
+    for(const reason of heldLedgerGaps(propRecords,prev,clip))err(reason,'missing_asset','09')
     clip.fingerprint=contentHash(clip.prompt)
     clip.reviewState=checkReview(clip,review,clips.at(-1),opts.allowUnreviewed===true,add)
     clip.spatial={...clip.spatial,review:`${Object.values(evidence).flat().map(t=>t.version).join(' / ')}；12号：${clip.reviewState}，非人工审批`}
@@ -498,7 +589,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
   const audit=auditDelivery(source,clips,{...opts,planOnly:false});issues.push(...audit.issues)
   for(const c of clips)c.draftState=issues.some(i=>i.clipId===c.id && i.severity==='error')?'blocked':c.reviewState==='model_reviewed'?'draft':'pending'
   const voices=[...actors.values()].map(([{value:v}])=>({id:v.character_id,name:v.name,timbre:usable(v.voice_profile?.timbre),accent:usable(v.voice_profile?.accent),rate:usable(v.voice_profile?.speaking_rate)}))
-  const result={mode:'auto',source,master:[...masters.values()],clips,assets:[...assets.values()],issues,options:opts,execution:index.execution,roleEvidence:index.evidence,changes:[],musicTimeline:list(musicTimeline),totalSec:audit.totalSec,generationSec:audit.generationSec,tracks,voices,coverage:audit.coverage,
+  const result={mode:'auto',source,master:[...masters.values()],clips,assets:[...assets.values()],issues,options:opts,execution:index.execution,roleEvidence:index.evidence,propRecords,changes:[],musicTimeline:list(musicTimeline),totalSec:audit.totalSec,generationSec:audit.generationSec,tracks,voices,coverage:audit.coverage,
     revision:contentHash([index.evidence,clips.map(c=>[c.id,c.fingerprint])]),status:issues.some(i=>i.severity==='error')?'blocked':'draft',approved:false}
   result.markdown=compileReport(result)
   const back=parsePack(result.markdown)

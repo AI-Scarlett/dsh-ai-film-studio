@@ -134,3 +134,30 @@ test('a direct voice-over warning can cite the adjacent silent clip without assi
  ticketScope.ids.pop()
  assert.equal(get(),null)
 })
+
+test('画内文字阅读只有定量未测建议能作估时提醒，不准同时隐藏原文遗漏或实测失败',async()=>{
+ const message='在诗稿上展示全文，要求9秒内有效阅读，时长可行性尚未经实测。'
+ const res=await review(reply(message,'timing_estimate'))
+ assert.equal(res.report.status,'warning')
+ assert.equal(res.report.tickets[0].message,message)
+ for(const note of [
+   message.replace('9秒','窗口'),message.replace('9秒','0秒'),message.replace('尚未经实测','待讨论'),
+   '第3场未呈现赠诗原文。'+message,'实测无法读完。'+message,'原作文字缺失。'+message,
+   '小道具凭空出现。'+message,'已超窗。'+message
+ ])await assert.rejects(review(reply(note,'timing_estimate')),e=>e.code==='STAGE_REVIEW_BLOCKED',note)
+ await assert.rejects(review(reply(message,'speech_window')),e=>e.code==='STAGE_REVIEW_BLOCKED')
+})
+
+test('阅读风险不得吞掉并列的实际问题，也不得错配为发声或风格提醒',async()=>{
+ const {checkTickets}=await import('../src/review-policy.mjs')
+ const issue='将全文置于诗稿并要求9秒内有效阅读，时长可行性尚未经实测。'
+ const check=(m,c='timing_estimate')=>checkTickets(reply(m,c),{role_id:'04'})
+ const mixed='第3场未呈现赠诗原文；但'+issue
+ assert.match(check(mixed).error.hint,/原文缺漏.*route.*clarify/u)
+ for(const prefix of ['看不清画面，','实拍表明读不完，','镜头少拍一个，','赠诗写错，','漏掉镜头，','台词已经丢了，','画面没有原诗，','-','门外有人，']){
+   assert.ok(check(prefix+issue).error,prefix)
+ }
+ for(const code of ['speech_window','batch_note','style_note'])assert.ok(check(issue,code).error)
+ assert.equal(check(issue).tickets[0].message,issue)
+ assert.ok(check(issue.replace('9秒','-9秒')).error)
+})

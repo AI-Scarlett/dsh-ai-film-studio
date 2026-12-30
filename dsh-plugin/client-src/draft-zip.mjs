@@ -21,7 +21,8 @@ export function draftZip(job){
     const h=header(false);directory.push(header(true));parts.push(h,bytes);offset+=h.length+bytes.length
   }
   const {runId,status,engine,selection,progress,issues,usage,limits,updatedAt,sourceSha256,checkpointSummary}=job
-  file('运行记录.json',{runId,status,engine,selection,progress,issues,usage,limits,updatedAt,sourceSha256,checkpointSummary,approved:false})
+  const audit=job.approvalMode==='unattended'?{approvalMode:job.approvalMode,unattended:job.summary?.unattended}:{}
+  file('运行记录.json',{runId,status,engine,selection,progress,issues,usage,limits,updatedAt,sourceSha256,checkpointSummary,...audit,approved:false})
   if(job.markdown)file('制作草稿.md',job.markdown)
   for(const [i,a] of job.artifacts.entries()){
     if(a?.data==null)continue
@@ -30,6 +31,8 @@ export function draftZip(job){
     else if(id==='craft-md' && typeof a.data==='string')file('创作审核记录.md',a.data)
     else if(id==='storyboard-md' && typeof a.data==='string')file('分镜草稿.md',a.data)
     else if(id==='keyframes-md' && typeof a.data==='string')file('逐镜图像提示词草稿.md',a.data)
+    else if(id==='pre-audit' && typeof a.data==='string')file('验收前底稿.md',a.data)
+    else if(id==='independent-review' && typeof a.data==='object')file('独立文字复核记录.json',a.data)
     else file(`artifacts/${String(i+1).padStart(3,'0')}-${id}.${typeof a.data==='string'?'txt':'json'}`,a.data)
   }
   const footer=new Uint8Array(22),v=new DataView(footer.buffer)

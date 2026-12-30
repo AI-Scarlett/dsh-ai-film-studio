@@ -20,6 +20,7 @@ const files = [
   ...walk("dsh-plugin/src"),
   ...walk("dsh-plugin/client-src"),
   ...walk("dsh-plugin/test"),
+  ...walk("test"),
   ...walk("scripts"),
   ...walk("src"),
 ]

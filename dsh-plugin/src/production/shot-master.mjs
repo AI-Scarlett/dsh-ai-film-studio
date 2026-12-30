@@ -1,3 +1,4 @@
+import {locationSound} from './location-sound.mjs'
 // Canonical, vendor-neutral projection. Build once from trusted role outputs,
 // never from an LLM's proposed master, a rendered caption, or an audit opinion.
 import {resolveToneStyle} from '../storyboard/prompt-linter.mjs'
@@ -32,12 +33,15 @@ const focusCue=/^(?:焦点(?:在|落|锁|对)|对焦|聚焦|focus (?:on|at))/iu
 const tempCue=/(?:色温|白平衡|\b\d{3,5}\s*[kK]\b|\bwhite balance\b)/iu
 const lightCue=/(?:[高中低]反差|[硬柔软]光|(?:high|low|medium)[- ]contrast|(?:hard|soft) lighting|[暖冷]?(?:顶|侧|逆|顺|主|补|烛|灯|窗|炉火|环境|钨丝|日|天)光|光源|暖光|冷光|吊灯|炉火|夕阳|晨光|夜光|\b(?:tungsten|sunlight|daylight|key light|backlight|lighting from)\b)/iu
 const immutableCue=/胶片|电影|颗粒|皮肤|纹理|质感|写实|现实|时代|禁止|严禁|不得|no\b|film|grain|realism|texture|cinematic/iu
+// One trailing style field per compiled shot. Keep decimal settings and
+// the source document intact while joining separate style sentences.
+const oneStyleLine=s=>s.replace(/。(?=\s*\S)/gu,'；')
 export function shotStyle(global,camera={},lang='zh'){
   const base=resolveToneStyle({tone_style:text(global).replace(/^Tone & Style:\s*/iu,'')},{lang})
   const depth=text(camera.depth_of_field),focus=text(camera.focus_target || camera.focus_point)
   const light=flat(camera.lighting) || text(camera.light_source)
   const temp=text(camera.color_temperature || camera.white_balance) || (tempCue.test(light)?light:'')
-  if(!depth && !focus && !light && !temp)return base
+  if(!depth && !focus && !light && !temp)return oneStyleLine(base)
   let result=''
   for(const [delimiter,part] of splitStyle(base)){
     const cue=part.trim()
@@ -53,7 +57,7 @@ export function shotStyle(global,camera={},lang='zh'){
     }
     result+=(result?delimiter:'')+part
   }
-  return result.trim() || resolveToneStyle({},{lang})
+  return oneStyleLine(result.trim() || resolveToneStyle({},{lang}))
 }
 
 // A description can mention live music, so strip only score cues not intended
@@ -66,8 +70,177 @@ export function scheduledTone(tone,rate){
     s=>/^[“「"]/u.test(s)?s:'').replace(/[，,]\s*$/u,'')
 }
 
+// Only a named, unconditional sync cue may promote an on-screen cloth
+// movement into the empty effects lane. Verify it against the assigned
+// original event, not a director's suggestion, setting or neighbouring row.
+function clothCue(plain,actions,previous,context){
+  const clauses=plain.split(/[。；;，,]/u).map(c=>c.trim()).filter(Boolean)
+  const cues=clauses.map(c=>c.match(/^((床单|被单|窗帘|围巾|布料)(抖动|摆动)声)(与动作同步|随动作延续)$/u)).filter(Boolean)
+  if(cues.length!==1)return ''
+  const [cue,sound,item,movement,timing]=cues[0]
+  const place=clauses.find(c=>/^来源为画内[\p{Script=Han}]{1,8}处$/u.test(c))
+  // Never copy secondary, conditional recordings or negative instructions.
+  if(!clauses.every(c=>c===cue || c===place || c==='无对白' ||
+    !c.includes(item) && !c.includes(movement) && /^(?:不(?:添加|补造)[\p{Script=Han}]{1,8}声(?:等非原文音源)?|[\p{Script=Han}]{1,22}现场声仅在实际录得时保留)$/u.test(c)))return ''
+  const stop=new RegExp('(?:取消|关闭|禁止|无需|不保留|不添加|不设|无|去掉|不得|不要)(?:任何|全部|所有)?(?:声音?|音效|动作声|拟音|现场声|'+item+'(?:'+movement+')?声)|(?:停止|不再)'+movement,'u')
+  if([plain,...context].some(c=>typeof c==='string' && stop.test(c)))return ''
+  const action=new RegExp(movement+'[\\p{Script=Han}]{0,12}'+item+'|'+item+'[\\p{Script=Han}]{0,6}'+movement,'u')
+  if(!actions.some(row=>typeof row==='string' && row.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu,'')
+    .split(/[。，,；;！？]/u).some(c=>action.test(c) && (!place || c.includes(place.slice(5,-1))) &&
+      !/不|未|无|没|禁止|取消|停止|若|建议|假设|可能|准备|试图|想象/u.test(c))))return ''
+  if(timing==='随动作延续' && (previous?.sfxRoute!=='native' ||
+    ['mute','silent','silent_for_dubbing','post'].includes(previous.mode) ||
+    ![sound+'与动作同步',sound+'随动作延续'].includes(previous.sfx)))return ''
+  return cue
+}
+
+// An explicit room-tone cue can coexist with a native contact sound.
+// A silent line is not permission to add a source.
+export function roomTone(design,track,options,context=[],previous,sourceActions=context,locationFacts){
+  if(options.audioMode!=='native_sync' || typeof design!=='string' || ['mute','silent','silent_for_dubbing','post'].includes(track.mode))return ''
+  const silent=/(?:全片|全程|完全|绝对|保持)?(?:静音|无声|默片|寂静)|保持安静|(?:无|不|禁止|勿|拒绝|不要|不可|没有|不得|严禁|不设|无需|只留|去除|消除)[^。；，\n]{0,10}(?:环境声|环境音|环境底声|底噪|任何声音)|(?:仅|只)(?:保留|留|有)(?:对白|人声|台词)/u
+  // A noiseless gesture can coexist with an explicitly requested
+  // ambience. Do not use this exception for global silence or dialogue.
+  const field=/(?:^|[。；;])(?:(?:手势|动作)为无声动作，)?(?:不(?:添加|新增|另设)(?:(?:掌声|脚步声|拍手声|摩擦声)或其他)?(?:动作音|动作音效|拟音)，)?保留自然现场环境声(?:，不新增(?:明确|具体|特定)音源)?[。；;]?$/u
+  const quiet=/(?:^|[。；;])保留安静的现场声，不新增可辨认的音源[。；;]?$/u
+  const ambientOnly=(field.test(design) || quiet.test(design)) && !track.sfx && [undefined,'none'].includes(track.sfxRoute)
+  const withoutGesture=ambientOnly?design.replace(field,c=>c.replace(/(?:手势|动作)为无声动作，/u,'')):design
+  const gestureContext=v=>ambientOnly && typeof v==='string'?
+    v.replace(/(?:双手|十指|手臂|手掌|手指)无声地(?:摇动|挥动|摆动)/gu,''):v
+  if([withoutGesture,...context.map(gestureContext)].some(v=>typeof v==='string' && silent.test(v)))return ''
+  const plain=design.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu,'')
+  if(/[“”「」『』"]/u.test(plain))return ''
+  const onLocation=locationSound(design,track,previous,locationFacts)
+  if(onLocation)return onLocation
+  const clauses=plain.split(/[。；;]/u).map(v=>v.trim())
+  if(track.sfx){
+    if(track.sfxRoute!=='native' || /底噪|环境|仅保留|只保留|只留|禁止|静音|无声/u.test(track.sfx))return ''
+    if(previous && /环境声(?:轻微)?延续/u.test(plain))
+      return continuedAtmosphere(plain,track,previous,context)
+    // A ban on designed effects does not mute the explicitly requested
+    // natural bed. Keep the original prohibition beside the positive cue.
+    const noDesign=/^不(?:另加|另设|添加|新增)设计音效[。.]?$/u.test(track.sfx.trim())
+    const placed=/^[\p{Script=Han}]{1,8}轻放(?:在|到)?(?:地面|桌面|台面)(?:的)?(?:短促|轻微)?(?:接触)?声[。.]?$/u.test(track.sfx.trim()) &&
+      !/不|禁止|无需|没有|无声/u.test(track.sfx)
+    if(!noDesign && !placed && !/接触声|摩擦声|脚步声|布料声|敲击声/u.test(track.sfx))return ''
+  }else if(!['none',undefined].includes(track.sfxRoute))return ''
+  if(!track.sfx && !track.dialogue && plain===design && /(?:抖动|摆动)声/u.test(plain)){
+    const cue=clothCue(plain,sourceActions,previous,context)
+    if(cue)return cue
+  }
+  // Preserve an explicit timing qualification. A named atmosphere must
+  // match this setting, not a neighbouring shot or an imagined new source.
+  // A relative mix direction must remain a constraint, not a new source.
+  // A quiet indoor bed is an actual cue. A relative balance direction
+  // only constrains sound already present. Never invent a new sound source.
+  if(clauses.some(c=>/^(?:关闭|去掉|抹去|移除|取消|停用)(?:所有)?(?:环境声|底噪|环境底声)/u.test(c)))return ''
+  const noise=clauses.filter(c=>/环境声|底噪|环境底声/u.test(c))
+  if(ambientOnly && quiet.test(plain) && !noise.length &&
+    clauses.filter(c=>c.includes('现场声')).length===1 &&
+    ![...context,plain].some(c=>typeof c==='string' && /(?:禁止|取消|没有|关闭|无|不(?:要|得|保留|添加|需要|用|设)|去掉|移除)(?:任何|所有|安静的|自然)?现场声/u.test(c)))
+    return '安静的现场声，不新增可辨认的音源'
+  if(noise.length===1){
+    // A continuation plus a mix qualifier needs a real preceding bed.
+    // The caller supplies previous audio only for an adjacent, matching scene.
+    const follow=noise[0].match(/^([\p{Script=Han}]{1,8}(?:室|屋|厅|房|店|馆|间|楼道|车厢))环境声延续前镜[，,](?:保持)?(克制|轻微|微弱|低弱)(?:处理)?$/u)
+    if(follow){
+      const [,place,level]=follow
+      if(track.sfx || previous?.sfxRoute!=='native' || typeof previous.sfx!=='string' ||
+        ['mute','silent','silent_for_dubbing','post'].includes(previous.mode) ||
+        /不|无|未|禁|勿|取消|若|建议|假设|可能|改为|待定/u.test(place) ||
+        !context.some(t=>typeof t==='string' && t.includes(place)) ||
+        [plain,previous.sfx,...context].some(t=>typeof t==='string' &&
+          /停止|消失|中断|切断|去掉|取消|淡出|关闭|静音|无声|不再|禁止|不保留|不延续/u.test(t)))return ''
+      const bed=place+'环境声'
+      const layers=previous.sfx.split(/[。；;]/u).map(c=>c.trim()).filter(c=>/环境声|底噪|环境底声/u.test(c))
+      return layers.length===1 && layers[0].replace(/(?:轻微|微弱|克制|低弱)(?:处理)?$/u,'')
+        .replace(/延续[，,]?$/u,'')===bed?bed+'延续，'+level+'处理':''
+    }
+    if(ambientOnly && field.test(plain))return '自然现场环境声，不新增明确音源'
+    // Retain both the mix constraint and the bed, never infer a new
+    // source from a mention of time of day alone.
+    const explicit=noise[0].match(/^((?:[春夏秋冬雨雪]夜|夜间|白天|清晨|午后|傍晚))环境声(?:保持)?(?:克制|轻微|微弱|低弱)，(?:只|仅)保留自然底噪(?:，不新增(?:具体|特定|明确)音源(?:或[\p{Script=Han}]{1,6}声音)?)?$/u)
+    if(explicit && !track.sfx && context.some(v=>typeof v==='string' && v.includes(explicit[1])))return noise[0]
+    // Only carry an explicit, named location bed. The caller supplies
+    // previous audio only when the scene IDs agree. Never copy its foley.
+    // Preserve an explicit bed and an explicit ban on invented foley.
+    // Only a location confirmed in the source can supply this cue.
+    const noFoley=noise[0].match(/^保留([\p{Script=Han}]{1,8}(?:室|屋|厅|房|店|馆|间|楼道|车厢))自然底噪，不另造(?:设备声|设备音|动作音|机械声|拟音)$/u)
+    if(noFoley && !track.sfx && !/无|不|若|建议|假设|取消|可能|待定|禁止/u.test(noFoley[1]) &&
+      context.some(v=>typeof v==='string' && v.includes(noFoley[1])))return noise[0]
+    const named=noise[0].match(/^(保留)?(([\p{Script=Han}]{1,8}(?:室|屋|厅|房|店|馆|间|楼道|车厢))自然底噪)(延续)?(?:，不另造声源(?:或补充画外台词)?)?$/u)
+    if(named && (named[4] || noise[0].includes('不另造声源'))){
+      if(!!named[1]===!!named[4] || /无|不|若|建议|保留|假设|取消|可能|待定|禁止/u.test(named[3]))return ''
+      if(named[1])return context.some(v=>typeof v==='string' && v.includes(named[3]))?named[2]:''
+      if(previous?.sfxRoute!=='native' || typeof previous.sfx!=='string' ||
+        ['mute','silent','silent_for_dubbing','post'].includes(previous.mode) || silent.test(previous.sfx))return ''
+      return previous.sfx.split(/[；;。]/u).some(c=>c.trim()===named[2])?named[2]:''
+    }
+    const site=noise[0].match(/^保留(自然(楼道|走廊|教室|卧室|厨房|客厅|车厢)底噪)(?:，不(?:添加|新增|另设)[^。，；]{0,16}声源)?$/u)
+    if(site && context.some(v=>typeof v==='string' && v.includes(site[2])))return site[1]
+    const bed=noise[0].match(/^保留((?:克制|轻微|微弱|低弱)的(?:夜间|白天|清晨|午后|傍晚)?室内底噪)(?:，不强调具体音源)?$/u)
+    const mix=noise[0].match(/^((?:夜间|白天|清晨|午后|傍晚)环境声保持(?:克制|轻微|微弱|低弱)|保持(?:克制|轻微|微弱|低弱)的(?:夜间|白天|清晨|午后|傍晚)环境声)(?:，不新增无依据音源)?$/u)
+    const phrase=bed?.[1]||mix?.[1]||''
+    const period=phrase.match(/夜间|白天|清晨|午后|傍晚/u)?.[0]
+    const known=!period || context.some(v=>typeof v==='string' &&
+      (v.includes(period) || (period==='夜间' && /夜里|夜晚|深夜|夜间/u.test(v))))
+    if(known && bed)return bed[1]
+    if(known && mix && !track.sfx)return '仅限已有'+mix[1].replace(/^保持(克制|轻微|微弱|低弱)的(.+环境声)$/u,'$2保持$1')+'，不额外添加声源'
+  }
+  const relative=clauses.find(s=>/^环境声(?:保持|应保持)?(?:克制|轻微|微弱|低弱)(?:，不(?:盖过|盖|遮盖|遮)对白)?$/u.test(s))
+  if(!track.sfx && relative && clauses.filter(c=>/环境声|底噪/u.test(c)).length===1)
+    return '仅限已有'+relative+'，不额外添加声源'
+  const scoped=clauses.map(v=>v.replace(/^[\p{Script=Han}]{1,12}不强加音效，/u,'')).map(v=>v.match(/^((?:[\p{Script=Han}]{2,7})环境声(?:轻微延续|克制|延续前镜|延续且低于对白))(?=$|，(?:不盖对白|不新增特定音源)$)/u)).filter(Boolean)
+  const matches=clauses.map(v=>v.match(/^(?:对白(?:结束)?后)?(?:只|仅)?保留((?:安静|轻微|微弱|自然)?(?:[\p{Script=Han}]{1,9}(?:室|屋|厅|房|店|馆|间|内|楼道|教室|卧室|车厢))?的?(?:轻微|微弱|低弱)?(?:自然底噪|自然环境底声|自然环境底噪|环境底声|室内底噪))(?=$|，(?:不额外|不添加|不重复|不补造|不另设|不新增|不盖))/u)?.[1]).filter(Boolean)
+  if(scoped.length){
+    if(scoped.length!==1 || matches.length)return ''
+    const cue=scoped[0][1],place=cue.split('环境声')[0]
+    if(!/(?:室|间|屋|楼道|车厢|教室|雨夜|雨天|雪夜|海边|街道)$/u.test(place) ||
+      /不|无|没有|禁止|未|建议|若|如|说|音乐|掌声|人声/u.test(place) ||
+      !context.some(t=>typeof t==='string' && t.includes(place)))return ''
+    return cue.replace('延续前镜','延续')
+  }
+  if(matches.length!==1 || /说|喊|叫|哭|歌|乐|掌声|人声|如果|假设|建议|提案|待定|可能|取消|不要|忽略/u.test(matches[0]))return ''
+  const after=clauses.some(v=>/^对白(?:结束)?后/u.test(v) && v.includes(matches[0]))
+  if(after && (!track.dialogue || track.speechRoute!=='native'))return ''
+  return (after?'对白后保留':'')+matches[0]
+}
+
+// Only carry a named bed over an action-only native track. Match an entire
+// preceding cue and emit just the current direction, never the previous foley.
+function continuedAtmosphere(design,track,previous,context){
+  if(previous.sfxRoute!=='native' || typeof previous.sfx!=='string' || typeof track.sfx!=='string' ||
+    [previous.mode,track.mode].some(m=>['mute','silent','silent_for_dubbing','post'].includes(m)))return ''
+  const parts=s=>s.split(/[。；;，,]/u).map(p=>p.trim()).filter(Boolean)
+  const cues=parts(design).filter(c=>c.includes('环境声'))
+  const match=cues.length===1 && cues[0].match(/^([\p{Script=Han}、]{2,16})环境声(?:轻微)?延续(?:前镜)?$/u)
+  if(!match || /不|无|未|禁|勿|取消|若|建议|假设|音乐|对白|人声|台词/u.test(match[1]))return ''
+  const name=match[1],sources=name.split(/[与和、]/u)
+  const action=parts(track.sfx)
+  if(!action.length || !action.every((v,i)=>/^(?:轻微|微弱|细微)?(?:接触|摩擦|脚步|敲击|布料(?:摩擦|摆动|窸窣)?)声$/u.test(v) ||
+    i>0 && /^与[^声]{1,24}同步$/u.test(v)))return ''
+  if(sources.some(s=>!s || track.sfx.includes(s)) ||
+    [design,previous.sfx,track.sfx,...context].some(s=>typeof s==='string' &&
+      /静音|无声|停[止下]|消失|中断|消音|切断|淡出|只留|仅留|只保留|仅保留|禁止|不要|取消|不再|不延续|去掉|去除|没有|勿|不得|无(?:环境|音效)/u.test(s)))return ''
+  const beds=parts(previous.sfx).map(s=>s.replace(/^(?:轻微|微弱|细微)(?:的)?/u,'')
+    .replace(/(?:轻微|微弱|细微|低弱)?(?:、?(?:连续|持续|延续))?$/u,''))
+  if(!beds.some(s=>s===name+'声' || s===name+'环境声' || name.endsWith('声') && s===name))return ''
+  return cues[0].replace(/前镜$/u,'')
+}
+
 export function soundForShot(track,{previous,next}={}){
-  if(track.tone)track={...track,tone:scheduledTone(track.tone,track.rate)}
+  if(track.tone){
+    let tone=scheduledTone(track.tone,track.rate)
+    // Remove only an internal check request that repeats an already
+    // qualified voice proposal. Keep the source, speaker and dialogue intact.
+    if(track.speechRoute==='native' && typeof tone==='string' && typeof track.timbre==='string'){
+      const note=tone.match(/。声线无音频依据，建议03核对([\p{Script=Han}、]{2,16})的可逆提案是否符合整体设定。?$/u)
+      if(note?.index>0 && /原文无音频[，,]稳定音色未定；可逆提案为/u.test(track.timbre) &&
+        track.timbre.replaceAll('、','').includes('可逆提案为'+note[1].replaceAll('、','')+'的'))
+        tone=tone.slice(0,note.index+1)
+    }
+    track={...track,tone}
+  }
   if(typeof track.sfx!=='string' || track.sfxRoute!=='native')return track
   // Resolve only explicit adjacent sound bridges. Dialogue, quotations,
   // nonadjacent references and the original director notes stay untouched.
@@ -279,6 +452,65 @@ export function actionFromCrew(dir,v,performances,plan,resolve,cast=[],neighbors
   return {action:uniqueAction(cues).replace(/@?[CLP]\d{3}(?!\d)/gu,id=>resolve(id)),beats}
 }
 
+// In an aspect-ratio preamble the setting sometimes shares a sentence
+// with a cast description. It must not stage an absent actor in every shot.
+// Keep the source untouched, and only scope sections with a read-back ledger.
+export function shotStyleInput(source,clip){
+  const style=source.toneStyle
+  if(!style || !source.aspectRatio || !source.evidence?.toneStyle || !clip.eventIds?.length)return style
+  const events=list(source.events).filter(e=>clip.eventIds.includes(e.id))
+  if(!events.length || events.some(e=>!Array.isArray(e.ledgerCast)))return style
+  const visible=new Set(events.flatMap(e=>e.ledgerCast))
+  const excluded=list(source.characters).filter(c=>!visible.has(c.id) && c.name?.length>=2 && style.includes(c.name))
+  // An aspect-ratio preamble can describe an initial hold. Repeating it
+  // in the look of a later shot can put a released object back in hand.
+  // Only drop a standalone hold when a previous beat explicitly placed
+  // the same named object. Preserve wardrobe, texture and the source.
+  const first=source.events.indexOf(events[0])
+  const history=source.events.slice(0,first).map(e=>e.direction||'').join('；')
+  const released=[...history.matchAll(/(?:把|将)([^，。；“”]{1,16}?)(?:轻轻|慢慢)?(?:放在|放到|放回|放下|搁在|搁到|递给|交给)/gu)]
+    .filter(m=>!/(?:未|没|没有|不|别|不要|不能|禁止|并未)\s*$/u.test(history.slice(0,m.index)))
+    .map(m=>m[1])
+  const stale=part=>released.length && /^(?:手里|手中|双手|左手|右手|怀里|怀中)?(?:端|拿|捧|抱|提|握|抓)着/u.test(part.trim()) &&
+    !immutableCue.test(part) && released.some(name=>part.trim().endsWith(name))
+  if(!excluded.length && !style.split(/[。；，]/u).some(stale))return style
+  const keep=[]
+  for(const sentence of style.split(/[。；]/u)){
+    const parts=sentence.split('，')
+    let omitted=false
+    for(const part of parts){
+      if(!part.trim() || stale(part))continue
+      if(excluded.some(c=>part.includes(c.name))){omitted=true;continue}
+      if(!omitted || immutableCue.test(part) || /光线|色调|暖色|冷色|逆光|灯光|影调|画幅/u.test(part))keep.push(part)
+    }
+  }
+  return keep.join('，') || list(source.scenes).find(s=>events.some(e=>e.locationId===s.id))?.name || ''
+}
+// A match cut can start *after* a turn. Retain that distinction before the
+// renderer strips editing directions. Require agreement across 04, 06 and 11.
+function matchedOpening(clip){
+  const {director,video}=clip.shotIR||{},lock=clip.spatial?.lock
+  const seq=video?.action_sequence
+  const start=/^(?:承接|延续)前镜[，,]([\p{Script=Han}]{1,12})侧身朝向([\p{Script=Han}]{1,16})(?=[，,；;。]|$)/u
+  const match=start.exec(text(seq?.起势||seq?.start))
+  if(!match || start.exec(text(clip.action))?.[0]!==match[0] || !clip.id || director?.shot_id!==clip.id ||
+    video.shot_id!==clip.id || lock?.cut_type!=='match' || !/(?:不|勿|禁止|避免)(?:复演|重复)侧身/u.test(director.edit_cue))return
+  const [raw,name,target]=match
+  const visible=list(lock.positions).filter(p=>p?.screen_side!=='offscreen')
+  const bindings=list(clip.bindings).filter(b=>b?.kind==='character' && b.name===name)
+  const id=bindings[0]?.id
+  if(!id || bindings.length!==1 || visible.length!==1 || visible[0]?.character_id!==id)return
+  const poses=list(clip.performances).filter(p=>p?.character_id===id)
+  const pose=poses[0],opening=text(list(pose?.micro_timeline)[0]?.action).split(/[，,；;。]/u)
+  const parts=text(pose?.start_pose).split(/[，,；;。]/u)
+  const held=opening[0].match(/^(?:(?:承接|延续)前镜(?:已)?|(?:仍然?|继续)?保持)(?:侧向|侧身朝向|侧身面向)([\p{Script=Han}]{1,16}?)的(?:已?落定|稳定|静止|原有)?(?:姿态|姿势|坐姿|站姿)$/u)
+  if(poses.length!==1 || pose.shot_id!==clip.id || held?.[1]!==target ||
+    !parts.some(s=>s.endsWith(target) && /^(?:身体|上身|侧身)(?:略|稍)?(?:朝向?|面向|侧向)(?:[东西南北左右]侧|身旁)?$/u.test(s.slice(0,-target.length))))return
+  const looking=/^(?:视线|目光)(?:停在|落在|仍在)([\p{Script=Han}]{1,18})$/u
+  const gaze=opening[1]?.match(looking)?.[1]
+  return {raw,state:'起幅时，'+name+'已呈侧身朝向'+target+'的姿态',
+    gaze:gaze && parts.some(s=>s.match(looking)?.[1]===gaze)?opening[1]:''}
+}
 export function buildShotMaster(source,clip,options={},lang='zh'){
   const lock=clip.spatial?.lock
   const names=new Map([...list(clip.bindings),...list(source.characters),...list(source.props),...list(source.scenes)].filter(r=>r?.name).map(r=>[r.id,{name:r.name,aliases:[r.name,...list(r.aliases)]}]))
@@ -287,9 +519,11 @@ export function buildShotMaster(source,clip,options={},lang='zh'){
   const sound=pick(clip.audio,['speechRoute','mode','sourceMode','speaker','dialogue','timbre','accent','tone','rate','sfx','sfxRoute','music','musicRoute'])
   sound.dialogue??=clip.dialogue || '';sound.speaker??=clip.speaker || '';sound.mode??=clip.mode
   const cut={type:lock?.cut_type,in:lock?.match_in,out:lock?.match_out}
-  const style=shotStyle(source.toneStyle || clip.toneStyle || options.toneStyle,camera,lang)
+  const style=shotStyle(source.toneStyle?shotStyleInput(source,clip):clip.toneStyle || options.toneStyle,camera,lang)
+  const opening=matchedOpening(clip)
+  const action=opening?clip.action.replace(opening.raw,opening.state):clip.action
   return {id:clip.id,scene_id:clip.spatial?.sceneId || clip.shotIR?.director?.scene_id,duration_sec:clip.durationSec,owner,
-    ...(lock?.layout?{layout:lock.layout,view:lock.view,cuts:lock.cuts}:{}),...(lock?.asymmetry?{asymmetry:lock.asymmetry}:{}),actors,camera,action:visualNames(clip.action || '',names),sound,cut,style,door:lock?.door?structuredClone(lock.door):undefined,
+    ...(lock?.layout?{layout:lock.layout,view:lock.view,cuts:lock.cuts}:{}),...(lock?.asymmetry?{asymmetry:lock.asymmetry}:{}),actors,camera,action:visualNames(action || '',names),sound,cut,style,door:lock?.door?structuredClone(lock.door):undefined,
     reference_ids:list(clip.bindings).map(b=>b.id)}
 }
 
@@ -297,11 +531,71 @@ export function masterBlocking(master,clip){
   const lock=clip.spatial?.lock
   if(!safeLock(lock))return ''
   const resolver=id=>clip.bindings?.find(b=>b.id===id)?.name || master.actors.find(a=>a.character_id===id)?.name || id
-  const positions=describeLock({...lock,positions:master.actors,door:master.door},resolver,{positionsOnly:true})
+  // The layout records a target, which need not be the initial gaze.
+  // Only qualify it for an explicit, unique turn by the sole visible actor.
+  const visible=master.actors.filter(a=>a.screen_side!=='offscreen')
+  const actors=master.actors.map(a=>{
+    // A compressed facing label can denote a seated pose. Do not repeat
+    // a turn when start, end and performance all describe a steady gaze.
+    const seated=/^(坐姿朝[东西南北])，转向([\p{Script=Han}]{2,8})$/u.exec(a.facing)
+    if(seated && a.name && a.name===clip.speaker && clip.mode==='on_screen' &&
+      visible.filter(p=>p!==a && p.name===seated[2] && p.world_mark===a.gaze_target).length===1){
+      const poses=list(clip.performances).filter(p=>p.character_id===a.character_id)
+      const pose=poses[0],name=seated[2],beats=list(pose?.micro_timeline)
+      // A negative instruction about following another actor's turn
+      // must not trigger a turn in our static blocking. Only exempt the
+      // complete clause when the same gaze is confirmed at both ends.
+      const steady=pose?.start_pose?.includes('视线落在'+name) && pose.end_pose?.includes('保持朝向'+name) &&
+        pose.end_pose.includes('视线稳定落在'+name) && beats.some(b=>b?.action?.includes('目光不移')) &&
+        beats.some(b=>b?.action?.includes('随'+name+'转向而不跟着转头'))
+      const withoutNegatedTurn=text=>steady?text.replaceAll('随'+name+'转向而不跟着转头','')
+        .replaceAll(a.name+'不随'+name+'转头','').replaceAll(a.name+'不跟着转头',''):text
+      if(poses.length===1 && beats.length && pose.start_pose?.includes('身体'+seated[1].slice(2)) &&
+         pose.start_pose.includes(name) && /视线|目光/u.test(pose.start_pose) &&
+         (pose.end_pose?.includes('保持看向'+name) || steady) &&
+         (master.action?.includes(a.name+'看着'+name) || steady && master.action?.includes(a.name+'目光已落在'+name)) &&
+         !/转身|转向|转头|侧身|回头|扭头/u.test(withoutNegatedTurn([pose.start_pose,pose.end_pose,...beats.map(b=>b.action)].join('。'))) &&
+         !withoutNegatedTurn(String(master.action)).split(/[，。；]/u).some(s=>s.startsWith(a.name) && /转身|转向|转头/u.test(s)))
+        return {...a,facing:seated[1]}
+    }
+    // A listener's post-line lean belongs to the action beat, not the
+    // static facing label. Require the same timing in both independent rows.
+    const lean=/^(坐姿朝[东西南北])，(?:凑近|靠近)([\p{Script=Han}]{2,8})$/u.exec(a.facing)
+    if(lean && clip.mode==='on_screen' && lean[2]===clip.speaker && a.name && a.name!==clip.speaker &&
+      visible.filter(p=>p.name===clip.speaker && p.world_mark===a.gaze_target).length===1){
+      const poses=list(clip.performances).filter(p=>p.character_id===a.character_id)
+      const pose=poses[0],at=master.action?.indexOf(a.name+'等'+clip.speaker+'说完')
+      if(poses.length===1 && at>=0 && !/前倾|凑近|靠近/u.test(master.action.slice(0,at)) &&
+        /(?:前倾|凑近|靠近)/u.test(master.action.slice(at)) && pose.start_pose?.includes('身体'+lean[1].slice(2)) &&
+        !/前倾|凑近|靠近/u.test(pose.start_pose) && /前倾|凑近|靠近/u.test(pose.end_pose) &&
+        list(pose.micro_timeline).some(t=>/(?:收声|说完|话音结束)后[^；。]{0,20}(?:前倾|凑近|靠近)/u.test(t.action)))
+        return {...a,facing:lean[1]}
+    }
+    const target=a.gaze_target
+    if(visible.length!==1 || a!==visible[0] || !/^[\p{Script=Han}]{2,18}$/u.test(target||'') ||
+       /^(?:视线|看|盯|目光|望|未|先|从|由|朝|向|起幅|收幅)/u.test(target))return a
+    const parts=String(master.action||'').split(/[，。；,;]/u)
+    const turns=parts.filter(v=>/(?:视线|目光)(?:转向|移向|移到)/u.test(v))
+    if(turns.length!==1 || !/^(?:(?:随后|接着|然后|再)(?:把|将)?)?(?:视线|目光)(?:转向|移向|移到)/u.test(turns[0]))return a
+    const place=target.replace(/背景$/u,'')
+    const end=turns[0].replace(/^(?:(?:随后|接着|然后|再)(?:把|将)?)?(?:视线|目光)(?:转向|移向|移到)/u,'')
+    const opening=master.action.startsWith('起幅时，') && matchedOpening(clip)
+    const gaze=opening && master.action.startsWith(opening.state) && opening.gaze
+    if(place.length<2 || !(end===place || gaze && end===place+'微笑' || end.startsWith(place+'时') || end.startsWith(place+'后') || end.startsWith(place+'、') || /^并(?:且)?(?:浮起|露出|绽开|保持|微笑|笑)/u.test(end.slice(place.length)) && end.startsWith(place)))return a
+    const start=parts.slice(0,parts.indexOf(turns[0])).find(v=>/^(?:视线|目光)(?:朝向|落在|停在|望向|看向)/u.test(v)) || gaze
+    if(!start || start.includes(place))return a
+    const initial=/^(?:视线|目光)(?:朝向|落在|停在|望向|看向)[\p{Script=Han}]{1,18}$/u.test(start)?'起幅'+start+'，':''
+    return {...a,gaze_target:initial+'视线转向后的目标为'+target}
+  })
+  const positions=describeLock({...lock,positions:actors,door:master.door},resolver,{positionsOnly:true})
   // Match cuts can carry an occupied hand / contact across the cut. Other
   // transitions may refer to an entirely different shot, not this setup.
   const contact=master.cut.type==='match'?supplementary(master.cut.in).filter(s=>physical.test(s) && !master.action.includes(s) && !/构图|机位|近景|特写|画外|取景框|反打/u.test(s) && !master.actors.some(a=>a.screen_side==='offscreen' && [a.name,a.character_id].some(n=>n && s.includes(n)))):[]
-  return distinct([positions,...contact]).join('；')
+  // A match-in describes the first frame. Attaching it unqualified to
+  // the whole shot can freeze a hand after the action has already moved it.
+  const first=clip.startSec===0 && /^首镜(?:建立)?[：:]/u.test(contact[0]||'')
+  const carry=contact.length?(first?'':'起幅承接前镜：')+distinct(contact).join('，'):''
+  return distinct([positions,carry]).join('；')
 }
 
 export function masterCameraText(master,clip,lang){

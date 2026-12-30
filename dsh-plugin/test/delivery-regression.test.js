@@ -4,10 +4,8 @@ import {precheckDelivery as check} from '../src/production/delivery-precheck.mjs
 import {readSections} from '../src/production/unit-audit.mjs'
 import {dialogueLines} from '../src/production/dialogue-lines.mjs'
 import {classifyStoryTimeCompatible,validateStoryBible} from '../src/story-development.mjs'
-import {precheckStoryBible} from '../../.dsh/skills/story-developer/pre-check.mjs'
-const fence='\x60\x60\x60'
-const block=s=>[fence+'text',s,fence].join('\n')
-const unit=(s,meta='',range='6 秒')=>['### 单元 U1（'+range+'）',meta,block(s)].join('\n')
+import {precheckStoryBible} from '../src/production/story-precheck.mjs'
+import {block,unit,meta,pack} from './fixtures/delivery-pack.mjs'
 const warnings=s=>check(s).warnings.join('\n')
 const windows=s=>readSections(s).units[0].speechWindows
 const timing=s=>windows(s).map(w=>[w.start,w.end,!!w.voiceOver])
@@ -68,22 +66,6 @@ test('script headings keep source line numbers, excluding other sections and cod
   assert.equal(dialogueLines('甲：“普通文本”')[0].text,'普通文本')
 })
 
-const meta=[
-  'shot_size: 中景｜focal_length: 50mm｜aperture: f/2.8｜camera_height: 1.5m｜camera_angle: 平视｜composition: 人在画左',
-  'framing_must_include: 手指｜focus_target: 杯子｜depth_of_field: 浅景深｜lighting: 左侧窗光｜color_temperature: 5000K｜camera_motion: 固定机位',
-  'lighting_contrast: 低反差｜light_quality: 柔光｜shadow_detail: 墙面补光',
-  'start_state：位置=窗边朝北；动作起点=抬手；道具=握杯；惯性=静止',
-  'end_state：位置=窗边朝北；动作终点=放手；道具=杯在桌上；惯性=静止',
-].join('\n')
-const pack=[
-  '## 资产清单','| 资产 ID | 类型 |','| --- | --- |','| SC_01 | 场景 |','| CHAR_01 | 角色 |',
-  'coverage_qc.passed = true，missing_entities = []',
-  '## 场景灯光登记表','| 场景 ID | 主光 | 色温 | 反差 | 光质 | 阴影 |','| --- | --- | --- | --- | --- | --- |',
-  '| SC_01 | 窗外 | 5500K | 中 | 柔 | 墙补光 |',
-  '## 双语生图提示词','### CHAR_01','中文：人物白底','English Prompt: portrait',
-  '### SC_01','中文：无人空景','English Prompt: empty studio',
-  unit('绑定图 @SCENE_01_画室 ｜ @CHAR_01_甲\n[0–6s] @CHAR_01_甲 在 @SCENE_01_画室 抬手。',meta)
-].join('\n')
 test('full delivery checks require values per shot, each state, registry and bilingual prompts',()=>{
   assert.ok(check(pack).ready,JSON.stringify(check(pack)))
   for(const [a,b,w] of [
@@ -138,58 +120,4 @@ test('combined camera table requires all values and scene variants do not stand 
   assert.match(warnings(doc.replace('柔光 / 墙面补光','柔光 / ')),/shadow_detail/u)
   assert.match(warnings(doc.replace('接：放杯；','')),/action_endpoint/u)
   assert.match(warnings(doc.replace('SC_01 | 场景','SC_01_NIGHT | 场景').replaceAll('SCENE_01_画室','SCENE_01_DAY')),/未登记资产/u)
-})
-
-test('standalone precheck runs from one file with stdin, strict exit statuses and no warnings',async t=>{
-  const {mkdtempSync,copyFileSync,rmSync}=await import('node:fs')
-  const {tmpdir}=await import('node:os')
-  const {join}=await import('node:path')
-  const {spawnSync}=await import('node:child_process')
-  const temp=mkdtempSync(join(tmpdir(),'film-reader-'))
-  t.after(()=>rmSync(temp,{recursive:true,force:true}))
-  const file=join(temp,'pre-check.bundle.mjs')
-  copyFileSync(new URL('../../.dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs',import.meta.url),file)
-  for(const [input,status] of [[pack,0],[pack.replace('0–6s','1–6s'),1],[pack.replace('低反差',''),2]]){
-    const r=spawnSync(process.execPath,[file,'--strict','--full'],{input,encoding:'utf8',cwd:temp})
-    assert.equal(r.stderr,'')
-    assert.equal(r.status,status)
-    assert.deepEqual(JSON.parse(r.stdout),check(input,{full:true}))
-  }
-})
-
-test('delivery wrappers explicitly forward CLI options exactly once, imports stay silent',async t=>{
-  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
-  const {tmpdir}=await import('node:os')
-  const {join}=await import('node:path')
-  const {fileURLToPath}=await import('node:url')
-  const {spawnSync}=await import('node:child_process')
-  const dir=new URL('../../.dsh/skills/storyboard-and-prompt-engineer/',import.meta.url)
-  const temp=mkdtempSync(join(tmpdir(),'film wrapper-'))
-  t.after(()=>rmSync(temp,{recursive:true,force:true}))
-  const file=join(temp,'交付 包.md')
-  writeFileSync(file,pack)
-  const entries=['pre-check.mjs','pre-check.bundle.mjs','pre-check.js','pre-check.bundle.js'].map(name=>new URL(name,dir))
-  const wrapper=join(temp,'reader.cjs')
-  writeFileSync(wrapper,"import("+JSON.stringify(entries[1].href)+").then(m=>m.runDeliveryCli())")
-  const exec=(args,input='')=>spawnSync(process.execPath,args,{input,encoding:'utf8',cwd:temp,timeout:15000})
-  const imports=exec(['--input-type=module','-e',entries.map(u=>'import '+JSON.stringify(u.href)).join('\n')],pack)
-  assert.deepEqual([imports.status,imports.stdout,imports.stderr],[0,'',''])
-  const all=check(pack,{all:true})
-  assert.equal(all.status,'blocked')
-  const review=pack.replace('低反差','')
-  for(const path of [...entries.map(u=>fileURLToPath(u)),wrapper]){
-    for(const [args,input,status,expected] of [
-      [['--all','--strict',file],'',1,all],
-      [['--full','--strict','-'],review,2,check(review,{full:true})],
-      [['--full','--strict','-'],pack,0,check(pack,{full:true})],
-      [['--all','--strict','-'],'',1,null]
-    ]){
-      const r=exec([path,...args],input)
-      assert.equal(r.stderr,'',path)
-      assert.equal(r.status,status,path)
-      const report=JSON.parse(r.stdout)
-      if(expected)assert.deepEqual(report,expected,path)
-      else assert.equal(report.failures[0].rule,'PRECHECK_INPUT',path)
-    }
-  }
 })

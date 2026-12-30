@@ -1,3 +1,4 @@
+import {cameraRisks,fieldOfViewRisk} from './camera-risks.mjs'
 import {spaceText} from './scene-space.mjs'
 import {voiceCarryovers} from './oii-evidence.mjs'
 import {opticsErrors,opticsSlate} from './optics.mjs'
@@ -65,7 +66,7 @@ function shotDocument(s,id,key,title,labels){
   const cameras=dp && dp.dependencies?.['04']===output.version && currentRows(s,'05','shot_camera_specs')
   const lines=['# '+(text(s.preflight.source?.title)||'未命名')+' · '+title,
     '> '+id+' 岗 v'+output.version+' · '+plan.length+' 镜 · 岗位草稿，未经人工批准 · '+s.runId]
-  for(const c of plan){
+  for(const [index,c] of plan.entries()){
     const r=byId.get(c.id)
     if(!c.id || !r || !text(id==='04'?r.action:r.prompt) ||
       (id==='04' && (text(r.dialogue?.line||r.dialogue)!==text(c.dialogue) || Number(r.duration_sec)!==Number(c.durationSec))))return
@@ -80,6 +81,21 @@ function shotDocument(s,id,key,title,labels){
       if(v)lines.push('**'+name+'**　'+(field==='dialogue' && c.speaker?c.speaker+'　':'')+v)
     }
     if(id==='04'){
+      const positions=list(r.spatial_lock?.positions)
+      const speaker=list(s.preflight.source?.characters).filter(a=>a?.name===c.speaker)
+      if(c.mode==='on_screen' && c.dialogue && speaker.length===1){
+        for(const note of cameraRisks(r,speaker[0].id))lines.push('> '+note)
+      }
+      const previous=byId.get(plan[index-1]?.id)
+      if(previous && previous.scene_id && previous.scene_id===r.scene_id && !r.discontinuity_reason &&
+         r.spatial_lock?.cut_type!=='reestablish'){
+        for(const a of positions){
+          const old=list(previous.spatial_lock?.positions).find(b=>b?.character_id && b.character_id===a?.character_id)
+          if(!text(old?.gaze_target) || !text(a?.gaze_target) || old.gaze_target===a.gaze_target ||
+            [old.screen_side,a.screen_side].includes('offscreen'))continue
+          lines.push('> 视线接点待核对　'+a.character_id+' 前镜登记「'+old.gaze_target+'」，本镜登记「'+a.gaze_target+'」。按表演收势和起姿确认转移时刻，勿把目标提前到首帧。')
+        }
+      }
       const placement=spaceText(r.spatial_lock)
       if(placement)lines.push('**本机位空间关系** '+placement)
       const row=cameras && cameras.get(c.id)
@@ -87,6 +103,8 @@ function shotDocument(s,id,key,title,labels){
       if(!lens || opticsErrors(lens,{shotSize:r.shot_size_intent}).length){
         lines.push('> 摄影设计待补或待复核，暂不可作为完整分镜投喂。')
       }else{
+        const hint=fieldOfViewRisk(r,lens,s.options?.aspect_ratio||s.preflight.options?.aspect_ratio)
+        if(hint)lines.push('> '+hint)
         lines.push('**摄影设计 · 05 岗 v'+dp.version+'**',opticsSlate(lens,r.spatial_lock).split('\n').map(v=>'- '+v).join('\n'))
       }
     }

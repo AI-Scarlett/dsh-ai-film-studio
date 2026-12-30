@@ -106,3 +106,71 @@ export function plainCast({event,clip,script,read,actors,cast,bound,hidden,previ
   }
   return changes
 }
+
+// Unrevealed identities stay out of the action and dialogue. A handoff
+// narrows the choices for the writer, but does not by itself prove visibility.
+const title=/来客|客人?|来人|一人|陌生人|来者|那人|此人|一名(?:男子|女子|老人|少年)|(?:[树桥檐山楼灯]下|[门窗车船]外|[船楼岸]上|[房水林屋]中|面前|眼前|身旁|前方)之人/gu
+const indirect=/没|无|若|回忆|背影|仅见|单人|独自|提起|提及|谈及|说起|听说|据说|想起|梦见|忆及|谈论|记得|猜测|未|不明|画外|不见|不曾|不在|不知|不敢|不能|不会|不再|不愿|不肯|不要|不想|不是|也许|似乎|想要|打算|将要|如果|是否|仿佛|传来|[？?“”「」『』"]/u
+const bareAction=t=>String(t||'').trim().replace(/[。.]$/u,'')
+const sentences=t=>typeof t==='string'?t.split(/[。；;\n]/u).map(bareAction).filter(Boolean):[]
+// Avoid matching 客 in 旅客 or 客房. Require a visible action by the
+// subject, or an explicit interaction with the recipient on this line.
+function designation(text){
+  if(excluded.test(text) || indirect.test(text) || /[。；;\n]/u.test(text))return
+  const hit=only([...text.matchAll(title)])
+  if(!hit)return
+  const before=text.slice(0,hit.index),after=text.slice(hit.index+hit[0].length)
+  if(before && !/[，、,]$|(?:看见|见到|见|望见|发现|命|示意|扶住|拉住|抱住|迎向|递给|交给|赠给)$/u.test(before))return
+  if(/^(?:坐|站|走|登|上船|下船|起身|弯腰|回头|抬头|伸手|点头|摇头|转身|接受|接过|递|拿|推开|行礼|不推辞|衣服.{0,8}，坐)/u.test(after) ||
+    /(?:递给|交给|赠给|扶住|拉住|抱住|迎向)$/u.test(before) && !after ||
+    before.endsWith('命') && /^与.{1,8}交谈/u.test(after))return hit[0]
+}
+export function aliasCandidate(clip,event,handoff,actors){
+  if(!event || !handoff || clip.actionLine!==event.line || !event.line || !event.locationId ||
+    !event.sceneLine || event.sceneLine!==clip.sceneLine || event.locationId!==clip.spatial?.sceneId ||
+    clip.spatial.lock || clip.spatial.blocked || clip.spatial.camera || clip.spatial.offscreenIds?.length ||
+    clip.mode!=='none' || clip.dialogue || clip.speaker || clip.dialogueIds?.length || clip.refs?.length ||
+    clip.sourceShotId || clip.family || clip.continuingActor || clip.cutPlan || clip.camera ||
+    !['ref_video','multi_ref'].includes(clip.modality) || event.ledgerCast || event.post || event.dialogueIds?.length)return
+  const action=bareAction(event.text)
+  const name=designation(action)
+  if(!name || action!==bareAction(clip.action) || actors.some(a=>a.name===name || list(a.aliases).includes(name)))return
+  const link=only(list(handoff.links).filter(r=>list(r.source_ids).includes(event.id)))
+  if(!link?.event_id || !Number.isInteger(link.from) || !Number.isInteger(link.to) ||
+    !(link.from<=event.line && event.line<=link.to) || link.source_ids.filter(id=>id===event.id).length!==1)return
+  const visual=only(list(handoff.events).filter(v=>v.event_id===link.event_id))
+  if(!sentences(visual?.description).some(t=>designation(t)===name))return
+  const required=list(visual?.required_characters)
+  if(!required.length || new Set(required).size!==required.length)return
+  const ids=required.map(key=>{
+    const who=only(list(handoff.world?.characters).filter(m=>m.character_id===key))
+    if(!who?.name || list(handoff.world.characters).filter(m=>m.name===who.name).length!==1)return
+    const actor=only(actors.filter(a=>a.name===who.name || list(a.aliases).includes(who.name)))
+    return actor?.name===who.name?actor.id:undefined
+  })
+  if(ids.some(id=>!id) || new Set(ids).size!==ids.length)return
+  const current=list(clip.bindings).flatMap(b=>[b.id,...list(b.componentIds)])
+  const id=only(ids.filter(id=>!current.includes(id)))
+  const missing=only(actors.filter(a=>a.id===id))
+  if(!id || !missing || action.includes(missing.name))return
+  return {id,event:visual.event_id,line:event.line,name}
+}
+
+export function aliasCast(clip,event,handoff,actors,script,reading){
+  const choice=aliasCandidate(clip,event,handoff,actors)
+  if(!choice || [...list(reading.shots),...list(reading.turns)].some(r=>r.line===event.line))return
+  const block=only(script.scene_blocks.filter(b=>list(b.event_ids).includes(event.id)))
+  if(!block?.scene_block_id || block.scene_id!==event.locationId || !Array.isArray(block.voice_only_ids) ||
+     block.voice_only_ids.includes(choice.id) || !list(block.visible_ids).includes(choice.id) ||
+     !list(block.characters).includes(choice.id))return
+  const rows=script.scene_blocks.flatMap(b=>list(b.visible_as))
+  const row=only(rows.filter(r=>r?.event_id===event.id))
+  if(!row || !list(block.visible_as).includes(row) || Object.keys(row).length!==3 ||
+    row.character_id!==choice.id || row.as!==choice.name ||
+    list(block.visible_ids).filter(id=>id===choice.id).length!==1 ||
+    list(block.visible_as).some(r=>r?.as===row.as && r.character_id!==choice.id))return
+  const actions=list(block.action_and_dialogue).flatMap(a=>a?.type==='action'?sentences(a.content):[])
+  if(!only(actions.filter(t=>t===bareAction(event.text))))return
+  return {id:choice.id,event:choice.event,line:choice.line,block:block.scene_block_id,action:event.text,
+    reason:'编剧确认本行动作中的称谓与已审出镜人物一致，保留身份揭晓顺序'}
+}

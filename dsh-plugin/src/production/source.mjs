@@ -1,11 +1,14 @@
+import {readNarration} from './narration.mjs'
+import {applyTimedEvidence} from './ledger-evidence.mjs'
 // Deterministic intake. Line numbers always refer to the original document;
 // scene directions, production notes and reference prompts are not speech.
+import {dialogueLines,hasSpeechMark,narrativeLabel,timedRow,ledgerWindow,shotRow,numberedTurns,ledgerSetting} from './dialogue-lines.mjs'
 import {parseOii} from './oii-source.mjs'
 import {plainEvidence,sceneLocation} from './screenplay.mjs'
 import {familyEvidence} from './plain-cast.mjs'
 const id = (prefix, n) => prefix + String(n).padStart(3, '0')
 const uniq = a => [...new Set(a.filter(Boolean))]
-const clean = value => String(value ?? '').trim().replace(/^(?:#{1,6}\s*|[⚬●○•△▲◆►>-]\s*|\*\s+)+/u,'').replace(/\*\*/gu,'').trim()
+const clean = value => String(value ?? '').trim().replace(/^(?:#{1,6}\s*|[⚬●○•△▲◆►>-]\s*|\*\s+)+/u,'').replace(/(?:\\?\*){2}/gu,'').trim()
 const number = value => {
   if (/^\d+$/u.test(value)) return Number(value)
   const digit = s => '零一二三四五六七八九'.indexOf(s)
@@ -48,23 +51,59 @@ const kinds={角色:'characters',人物:'characters',场景:'scenes',道具:'pro
 const prefix={characters:'C',scenes:'L',props:'P'}
 const nonSpeaker=/^(?:片名|标题|剧名|故事|梗概|本集|台词|对白|对话|场景|字幕|镜头|物品|道具|服装|人物|声音|音效|配乐|画面|时间|动作|特写|旁注|环境|提示词|运镜|景别|角色|地点|背景|剧情|说明|参考|风格|时长|画幅|场次|导演|编剧|转场|内景|外景|BGM|SFX|INT\.|EXT\.|https?\b|summary\b|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)/iu
 const voice=/(?:旁白|画外音?|独白|心声|内心|\b(?:V\.?O|O\.?S)\b|voice[-_ ]?over)/iu
-export function speech(value) {
+function markedTurns(value){
+  return dialogueLines(value).map(({speaker,text,voiceOver,locked})=>({
+    speaker:speaker || (voiceOver?'画外音':''),text:text.replace(/^(?:“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)")$/u,(_,a,b,c,d)=>a||b||c||d),
+    mode:voiceOver?'voice_over':'on_screen',direction:'',...(locked?{locked:true}:{})
+  })).filter(t=>t.speaker)
+}
+export function speech(value,characters) {
+  if(hasSpeechMark(value))return markedTurns(value)[0] || null
+  if(/^(?:\d{1,2}\s*[:：]\s*\d{2}(?:\.\d+)?\s*[-–—]|(?:v[\d.]+\s*)?删戏测试(?:记录)?[：:]|[^：:]{1,16}续测[：:]\s*承接\s*project_)/iu.test(value))return null
+  const lock=/\s+\x60?LOCKED(?:\s*#\d+)?\x60?\s*$/iu
+  const locked=lock.test(value)
+  value=value.replace(lock,'')
   if(/^(?:内外景|状态锁|情绪标注|结尾钩子|环境描述|情绪提示|镜头提示|时空信息|单集时长|集数|原型|题材|叙事结构|核心叙事手法)\s*[:：]/u.test(value))return null
   value=value.replace(/^【([^】]+)】(?=[（(:：])/u,'$1').replace(/^【([^】]+)】\s+(?=\S)/u,'$1：')
+  // A registered qualifier belongs to the name. A second annotation
+  // may still describe delivery. Keep ambiguous short forms unchanged.
+  if(Array.isArray(characters) && /[（(]/u.test(value)){
+    const matches=characters.filter(({name})=>value.startsWith(name) &&
+      /^[^（()）:：]+(?:（[^（()）]+）|\([^（()）]+\))$/u.test(name))
+    if(matches.length===1){
+      const speaker=matches[0].name,short=speaker.split(/[（(]/u)[0].trim()
+      const tail=value.slice(speaker.length)
+      if(!characters.some(c=>c.name===short) &&
+        /^\s*(?:（[^（()）]+）|\([^（()）]+\))?\s*[：:]\s*(?:“.+”|「.+」|『.+』|".+")[。.]?$/u.test(tail)){
+        const turn=speech('甲'+tail)
+        if(turn)return {...turn,speaker,...(locked?{locked:true}:{})}
+      }
+    }
+  }
   const m=value.match(/^([^：:（(，。！？“”「」]{1,32}?)\s*(?:[（(](.*?)[）)])?\s*(?:[：:]\s*|(?=[“「]))(.+)$/u)
   if (!m || nonSpeaker.test(m[1]) || /^(?:\d+|.*反应|全景收尾|.*描写|.*公式|.*说明)$/u.test(m[1].trim())) return null
   const [,raw,direct='',line]=m
   if (!value.includes('：') && !value.includes(':') && !direct && !/(?:说|道|问|答|喊|呼)$/u.test(raw)) return null
   if (!direct && /^(?:她|他|我|你)?(?:在|有|看见|听到|看到).{3,}/u.test(raw)) return null
   const before=line.match(/^[（(]([^）)]+)[）)]\s*(?=\S)/u)
-  const direction=[direct,before?.[1]].filter(Boolean).join('，')
+  const narrative=narrativeLabel(raw.trim())
+  const direction=[narrative?.direction,direct,before?.[1]].filter(Boolean).join('，')
   const off=voice.test(raw+' '+direction)
-  const speaker=raw.replace(/^(?:画外音|旁白|独白)\s*[/／·-]\s*/u,'').replace(/(?:惊呼|喊道|说道|问道|答道|低声说|说|画外音|旁白|[ ·/／-](?:V\.?O\.?|O\.?S\.?))$/iu,'').trim() || raw.trim()
+  const speaker=narrative?.name||raw.replace(/^(?:画外音|旁白|独白)\s*[/／·-]\s*/u,'').replace(/(?:惊呼|喊道|说道|问道|答道|低声说|说|画外音|旁白|[ ·/／-](?:V\.?O\.?|O\.?S\.?))$/iu,'').trim() || raw.trim()
   const text=line.slice(before?.[0].length || 0).trim().replace(/^(?:“([\s\S]+)”|「([\s\S]+)」|『([\s\S]+)』|"([\s\S]+)")[。.]?$/u,(_,a,b,c,d)=>a||b||c||d)
   if (!text || !speaker) return null
-  return {speaker,text,mode:off?'voice_over':'on_screen',direction:direction || (speaker!==raw ? raw : '')}
+  return {speaker,text,mode:off?'voice_over':'on_screen',direction:direction || (speaker!==raw ? raw : ''),...(locked?{locked:true}:{})}
 }
 
+// All clauses must be production notes. A mixed line can contain an actual
+// epilogue, and a constraint embedded in a timed row belongs to that row.
+const attribution=/^(?:以上|上述)?(?:[\d一二两三四五六七八九十]+句(?:台词|对白)?|台词|对白)(?:均为|都是|均是|全为|为)[\p{L}\p{N}·]{1,12}(?:画内独白|画内对白|画内台词|画外音|画外独白)$/u
+const constraint=/^(?:全程|全片)?(?:只有[\p{L}\p{N}·]{1,12}一人|不出现其他人(?:物)?|无其他人(?:物)?|无字幕|不加字幕|无画面文字)$/u
+function ledgerNote(value){
+  const clauses=value.split(/[。；;，,]/u).map(s=>s.trim()).filter(Boolean)
+  if(!clauses.length || !clauses.every(s=>attribution.test(s)||constraint.test(s)))return
+  return {voice:clauses.filter(s=>attribution.test(s)).join('；'),constraints:clauses.filter(s=>constraint.test(s))}
+}
 function heading(value) {
   const h=value.replace(/^[一二三四五六七八九十\d]+\s*[、.．]\s*/u,'')
   if(/^场次信息$|^第[一二三四五六七八九十\d]+集(?:共|《.*》[:：])/.test(h))return 'story'
@@ -81,6 +120,7 @@ function heading(value) {
 export function parseSource(text,options={},corrections=[]) {
   const lines=String(text ?? '').replace(/^\uFEFF/u,'').split(/\r\n?|\n/u)
   const doc={title:clean(options.title),type:'empty',sections:[],acts:[],dialogues:[],events:[],shots:[],characters:[],scenes:[],props:[],toneStyle:'',musicBrief:'',voiceBrief:'',sfxBrief:'',targetSec:null,intent:intentFor(options),issues:[],evidence:{}}
+  if(options.inputKind==='narration')return readNarration(doc,lines,id)
   if(parseOii(doc,lines,{clean,speech,corrections}))return doc
   const exported=lines.slice(0,5).some(raw=>/^>\s*(?:编剧草稿 v\d+|未完成断点).*未经人工批准/u.test(raw)) && lines.some(r=>/^##\s+\S+　/u.test(r))
   const explicit=exported || lines.some(raw=>heading(clean(raw))==='screenplay')
@@ -89,7 +129,21 @@ export function parseSource(text,options={},corrections=[]) {
     const f=clean(raw).match(shotField)
     return f && fieldType(f[1])==='dialogue' || /^主体动作\s*[/／]\s*表情[：:]/u.test(clean(raw))
   })
-  const implicit=!explicit && !inlineScript && !promptPack && lines.some(raw=>!heading(clean(raw)) && speech(clean(raw)))
+  const voiceOnly=new Set(lines.flatMap(raw=>[...clean(raw).matchAll(/(?:^|[。；;])\s*([\p{L}\p{N}·]{1,12})[，,：:]\s*只(?:出|有|用)画外音/gu)].map(m=>m[1])))
+  const numbered=lines.map(clean).filter(v=>timedRow.test(v)||shotRow.test(v))
+  const windows=numbered.filter(v=>timedRow.test(v) && v.replace(timedRow,'').trim())
+  // One window is sufficient with a film setup. A lone row from a list,
+  // an appendix, or a price range must not turn prose into a screenplay.
+  const setup=ledgerSetting(lines.map(clean))
+  const only=windows.length===1 && ledgerWindow(windows[0])
+  const single=only && only.index===1 && only.startSec===0 && numbered.length===1 && !!setup &&
+    !lines.some(raw=>heading(clean(raw)))
+  const firstTimed=windows.length>1 || single?lines.findIndex(raw=>timedRow.test(clean(raw))):-1
+  const lastTimed=firstTimed>=0 && !explicit?lines.findLastIndex(raw=>timedRow.test(clean(raw))):-1
+  const turnsByValue=numberedTurns(numbered,setup)
+  // Numbered windows describe events even when the entire script is silent.
+  const timedScript=firstTimed>=0 && !explicit && !inlineScript && !promptPack
+  const implicit=!explicit && !inlineScript && !promptPack && lines.some(raw=>!heading(clean(raw)) && (turnsByValue.get(clean(raw))||speech(clean(raw))))
   const issue=(severity,message,line)=>doc.issues.push({severity,message,line})
   const field=(key,value,line)=>{
     if (doc[key] || !value) return
@@ -107,6 +161,7 @@ export function parseSource(text,options={},corrections=[]) {
   const references=[]
   const embedded=new Map()
   const registerLine=(say,line,event,shotId)=>{
+    if(voiceOnly.has(say.speaker) && !/画内|同步口型/u.test(say.direction))say={...say,mode:'voice_over'}
     const dialogue={id:id('D',doc.dialogues.length+1),...say,line,act:event.act,eventId:event.id,...(shotId?{shotId}:{})}
     event.dialogueIds.push(dialogue.id)
     doc.dialogues.push(dialogue)
@@ -121,6 +176,17 @@ export function parseSource(text,options={},corrections=[]) {
   for (const [index,raw] of lines.entries()) {
     const line=index+1, value=clean(raw)
     if (!value || /^```|^[-=_]{3,}$/u.test(value)) continue
+    if(/^\s*#{1,6}\s/u.test(raw) && /\d{1,2}[:：]\d{2}(?:\.\d+)?\s*[-–—~至]\s*\d{1,2}[:：]\d{2}/u.test(value) &&
+      !shotHeading.test(value) && !actHeading.test(value) && !exported){
+      const title=value.match(/^第\s*([一二三四五六七八九十\d]+)\s*场/u)
+      if(title){
+        open('screenplay',line,value)
+        scene={number:number(title[1]),line,fields:[],episode:episode?.number}
+        ;(doc.scriptScenes??=[]).push(scene)
+      }
+      continue
+    }
+    if(/^(?:v[\d.]+\s*)?删戏测试(?:记录)?[：:]/iu.test(value))continue
     if(exported){
       if(/^#\s/u.test(raw)){field('title',value,line);continue}
       if(/^##\s+(?:衔接提案|画外道具动作)/u.test(raw))break
@@ -134,6 +200,34 @@ export function parseSource(text,options={},corrections=[]) {
       }
       if(!scene || /^>/u.test(raw) || /^音效[:：]/u.test(value))continue
     }
+    if(firstTimed>index && !explicit){
+      const title=value.match(/^《([^》]+)》/u)
+      if(title){field('title',title[1],line);continue}
+      // A clock like "16:30。门开了。" may be an actual opening beat.
+      const format=value.match(/^(\d+[:：]\d+)\s*[，,]\s*(.+)$/u) ||
+        value.match(/^(\d+[:：]\d|9[:：](?:16|21))\s*[。；;]\s*(.+)$/u)
+      if(format){
+        doc.aspectRatio=format[1].replace('：',':')
+        // A production heading following the palette belongs to the time
+        // ledger, not the look repeated in every vendor prompt.
+        const suffix=format[2].match(/(?:^|[。；;])\s*((?:固定|全片共|全片分为|共计|共)\s*[一二两三四五六七八九十百\d]+\s*个\s*(?:每个\s*)?\d+(?:\.\d+)?\s*(?:秒|s)\s*(?:叙事单元|分镜单元|时间段))\s*[：:]$/iu)
+        if(suffix)field('scheduleBrief',suffix[1],line)
+        field('toneStyle',suffix?format[2].slice(0,suffix.index).trim():format[2],line)
+        continue
+      }
+    }
+    if(lastTimed>=0 && index>lastTimed && section?.type==='screenplay'){
+      const note=ledgerNote(value)
+      if(note){
+        if(note.voice && !doc.voiceBrief)field('voiceBrief',note.voice,line)
+        else {
+          if(note.voice)doc.voiceBrief+='；'+note.voice
+          doc.evidence['ledgerNote'+line]={line,text:raw}
+        }
+        if(note.constraints.length)(doc.continuityNotes??=[]).push(...note.constraints)
+        continue
+      }
+    }
     const episodeTitle=value.match(/^第([一二三四五六七八九十\d]+)集(?:\s+|[：:]|(?=《))?(.*)$/u)
     if(episodeTitle && heading(value)==='screenplay'){
       episode={number:number(episodeTitle[1]),title:episodeTitle[2],line,scenes:[]};(doc.episodes??=[]).push(episode);scene=null
@@ -141,6 +235,14 @@ export function parseSource(text,options={},corrections=[]) {
     const sceneTitle=value.match(/^第([一二三四五六七八九十\d]+)场(?:[\s：:｜|·].*)?$/u)
     if(sceneTitle){
       scene={number:number(sceneTitle[1]),line,fields:[],episode:episode?.number};(doc.scriptScenes??=[]).push(scene);episode?.scenes.push(scene.number)
+    }
+    if(sceneTitle){
+      const bits=value.split(/[|｜]/u).map(s=>s.trim())
+      if(/^(内|外|内景|外景)$/u.test(bits[1]) && bits[2]){
+        sceneLocation(doc,register,scene,bits[1][0]+'景 '+bits[2],line)
+        if(bits[3])scene.fields.push({key:'时间',value:bits[3],line})
+        if(bits[4])scene.fields.push({key:'光影',value:bits.slice(4).join('｜'),line})
+      }
     }
     const per=value.match(/^单集时长[:：]\s*(\d+)\s*[-–—至~～]\s*(\d+)\s*(分钟|秒)/u)
     if(per && !scene)doc.episodeRangeSec=per.slice(1,3).map(v=>Number(v)*(per[3]==='分钟'?60:1))
@@ -205,6 +307,7 @@ export function parseSource(text,options={},corrections=[]) {
       }
       continue
     }
+    if (timedScript && index===firstTimed && (!section || section.type==='story'))open('screenplay',line,'编号时窗')
     if (!section) open(implicit?'screenplay':'story',line,'原文')
     if (implicit && section.type==='story' && speech(value)) open('screenplay',line,'对白与动作')
     if (section.type==='assets') {
@@ -251,7 +354,7 @@ export function parseSource(text,options={},corrections=[]) {
           if(effect) shot[/^配乐/u.test(effect)?'music':'sfx']=effect
         } else {
           const say=speech(content)
-          if(say) embedded.get(shot).lines.push({say,line})
+          if(say)for(const turn of hasSpeechMark(content)?markedTurns(content):[say])embedded.get(shot).lines.push({say:turn,line})
           else if(!explicit) issue('error',`${shot.id} 对白缺少明确说话人，需核对`,line)
         }
         continue
@@ -278,10 +381,41 @@ export function parseSource(text,options={},corrections=[]) {
       }
       if(/^[（(]无(?:台词|对白).*?[）)]$/.test(value)){scene.silent=true;continue}
     }
-    const cardHeader=value.match(/^(片尾[^：:]{0,24}(?:字卡|金句卡|字幕卡)|片尾字幕|画内文字)\s*[：:]\s*(.*)$/u)
+    if(scene){
+      const list=value.match(/^【(人物|角色|道具)】\s*(.+)$/u)
+      if(list){
+        const table=list[1]==='道具'?'props':'characters'
+        scene.fields.push({key:list[1],value:list[2],line})
+        for(const entry of list[2].split(/[；;、](?![^（(]*[）)])/u)){
+          const m=entry.trim().match(/^([\p{L}\p{N}·_ ]{1,24})(?:[（(](.*)[）)])?$/u)
+          if(!m)continue
+          const name=m[1].trim()
+          if(name && !doc[table].some(r=>r.aliases.includes(name)))register(table,name,line,m[2]||'')
+        }
+        continue
+      }
+      const sound=value.match(/^\[(?:音效(?:\/SFX)?|SFX|环境音)\]\s*(.+)$/iu)
+      if(sound){
+        scene.fields.push({key:'音效',value:sound[1],line})
+        const prev=doc.events.at(-1)
+        if(prev && prev.sceneLine===scene.line)prev.sfx=[prev.sfx,sound[1]].filter(Boolean).join('；')
+        else doc.sfxBrief=[doc.sfxBrief,sound[1]].filter(Boolean).join('；')
+        continue
+      }
+    }
+    const cardHeader=value.match(/^(片尾[^：:]{0,24}(?:字卡|金句卡|字幕卡)|片尾字幕|叙事字幕|画内文字)\s*[：:]\s*(.*)$/u)
     const follow=card && !card.text && card.line===line-1 && !cardHeader && (/^\s*>/u.test(raw) || !speech(value))
-    const say=cardHeader || follow || exported && !/^\*\*[^*]+\*\*/u.test(raw.trim())?null:speech(value)
+    const turns=cardHeader || follow || exported && !/^\*\*[^*]+\*\*/u.test(raw.trim())?[]:
+      turnsByValue.get(value) || (timedRow.test(value)?[]:hasSpeechMark(value)?markedTurns(value):[speech(value,doc.characters)].filter(Boolean))
+    if(!turns.length && hasSpeechMark(value) && /^\[对白\]\s*\S/u.test(value))
+      issue('error','对白缺少可确认的说话人，请补角色名，保留原句',line)
+    const say=turns[0]
     const event={id:id('E',doc.events.length+1),text:value,line,act,direction:say?.direction || '',dialogueIds:[],dependsOn:doc.events.length?[doc.events.at(-1).id]:[]}
+    if(firstTimed!==-1 && !explicit && timedRow.test(value)){
+      const {startSec,endSec}=ledgerWindow(value)
+      event.startSec=startSec;event.endSec=endSec
+    }
+    if(turnsByValue.has(value))event.action=value.replace(timedRow,'').replace(shotRow,'')
     if(scene)Object.assign(event,{scriptScene:scene.number,episode:episode?.number,locationId:scene.locationId})
     if(scene && !episode)event.sceneLine=scene.line
     if(cardHeader || follow){
@@ -293,7 +427,7 @@ export function parseSource(text,options={},corrections=[]) {
       event.post=true
     }
     doc.events.push(event)
-    if (say) registerLine(say,line,event)
+    for(const turn of turns)registerLine(turn,line,event)
   }
   // The standalone script is authoritative when both representations exist.
   // In shot-first scripts use one ordered event per source shot, including
@@ -333,6 +467,7 @@ export function parseSource(text,options={},corrections=[]) {
     character.aliases=uniq([...character.aliases,d.speaker]);d.characterId=character.id
   }
   for(const task of doc.postTasks||[])if(!task.text)issue('error','字卡缺少正文，请核对原稿',task.line)
+  applyTimedEvidence(doc,corrections,register)
   plainEvidence(doc,lines,clean,register)
   if(!doc.episodes && !doc.shots.length && doc.scriptScenes)for(const event of doc.events){
     const family=familyEvidence(doc,event)

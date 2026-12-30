@@ -151,3 +151,80 @@ test('the director must reconcile a visible speaker against the assigned source,
  assert.equal(draft.shots[0].spatial_lock.positions[0].screen_side,'left')
  assert.equal(lock.positions[0].screen_side,'offscreen')
 })
+
+function repeatedProp(){
+ const props=[{id:'P002',name:'账簿（蓝册）'}]
+ const rows=['她写完账簿。','门卫拾到蓝册']
+ const events=rows.map((text,i)=>({id:'E'+i,text,line:5+i}))
+ const data={scene_blocks:events.map(({id,text},i)=>({scene_block_id:'S'+i,scene_name:'库房',beat_result:text,event_ids:[id],prop_ids:['P002'],
+   action_and_dialogue:[{type:'action',content:text}],prop_states:[{prop_id:'P002',from:'待核',to:'待核'}]}))}
+ const handoff={story:'她写完账簿。\n门卫拾到蓝册，就是那本账簿。旁人并未看见。',world:{core_props:[{prop_id:'P1',name:props[0].name}]},
+   events:rows.map((source_quote,i)=>({event_id:'V'+i,required_props:['P1'],source_quote})),
+   links:events.map(({id,line},i)=>({event_id:'V'+i,source_ids:[id],from:line,to:line}))}
+ const project={auto_draft:true,writer_source:{events,props,characters:[],dialogues:[]},story_handoff:handoff}
+ return {data,project,handoff,props,events}
+}
+async function assemblyInput(a,proposals=[]){
+ const {reviewWriterAssembly}=await import('../src/crew/semantic-review.mjs')
+ const calls=[]
+ const bridge={stageReview:true,completeJson:async r=>{calls.push({input:JSON.parse(r.prompt),system:r.system});return pass}}
+ const result=await reviewWriterAssembly({...a,selection,bridge,proposals})
+ assert.deepEqual(result.data,a.data)
+ assert.equal(calls.length,1)
+ return calls[0]
+}
+test('跨场复审给出重复道具对应的已审原句，补足摘录后半句，不提前揭示或虚构交接',async()=>{
+ const a=repeatedProp()
+ const prior=structuredClone(a)
+ const proposals=[{scene_block_id:'S0',action_index:0}]
+ const {input,system}=await assemblyInput(a,proposals)
+ assert.deepEqual(a,prior)
+ assert.deepEqual(input.source.proposals,proposals)
+ assert.deepEqual(input.source.prop_context,[{id:'P002',name:'账簿（蓝册）',citations:[
+  ['S0','V0','她写完账簿。'],['S1','V1','门卫拾到蓝册，就是那本账簿。']]}])
+ assert.doesNotMatch(JSON.stringify(input),/旁人并未看见/u)
+ assert.match(system,/同一编号.*同一实物.*交接/u)
+})
+test('未审、单场、同名、歧义摘录、错行、跨场映射冲突不补道具引文',async()=>{
+ for(const change of [
+   a=>delete a.project.story_handoff,a=>a.data.scene_blocks[1].prop_states=[],
+   a=>a.props.push({...a.props[0],id:'P003'}),a=>a.handoff.world.core_props.push({...a.handoff.world.core_props[0],prop_id:'P2'}),
+   a=>a.handoff.story+='门卫拾到蓝册。',a=>a.handoff.events[1].source_quote='找不到文本',
+   a=>a.handoff.events[1].required_props=[],a=>a.handoff.links[1].from=7,
+   a=>a.handoff.links.push(a.handoff.links[1]),a=>a.handoff.links[1].source_ids.push('E0'),
+   a=>a.handoff.events[1].source_quote='门',a=>a.handoff.story='她写完账簿。门卫拾到蓝册'+'字'.repeat(250)
+ ]){
+  const a=repeatedProp()
+  change(a)
+  const {input,system}=await assemblyInput(a)
+  assert.ok(Array.isArray(input.source),String(change))
+  assert.doesNotMatch(system,/prop_context/u)
+ }
+})
+test('正文事件重复时跨场复审继续阻断',async()=>{
+ const a=repeatedProp()
+ a.data.scene_blocks[1].event_ids=['E0']
+ await assert.rejects(assemblyInput(a),e=>e.code==='STAGE_REVIEW_BLOCKED' && /event_ids/u.test(e.message))
+})
+test('跨场复核保留可唯一回溯的使令原句，不能从动作简写推断没有指令',async()=>{
+ const sample=()=>{
+  const a=repeatedProp()
+  a.props.length=0
+  a.handoff.events[1].source_quote='会者离席，主人使他们举杯。'
+  a.handoff.story='她写完账簿。会者离席，主人使他们举杯。无关的后文。'
+  a.events[1].text='会者离席举杯。'
+  a.data.scene_blocks[1].beat_result='主人使会者举杯。'
+  return a
+ }
+ const {input,system}=await assemblyInput(sample())
+ assert.deepEqual(input.source.direction_context,[['S1','V1','会者离席，主人使他们举杯。']])
+ assert.doesNotMatch(JSON.stringify(input.source),/无关的后文/u)
+ assert.match(system,/简写.*使令/u)
+ for(const change of [a=>a.handoff.story+=a.handoff.events[1].source_quote,
+  a=>a.handoff.links[1].from=7,a=>a.handoff.links.push(a.handoff.links[1]),
+  a=>a.handoff.links[1].source_ids.push('E0'),a=>a.project.auto_draft=false]){
+  const a=sample()
+  change(a)
+  assert.ok(Array.isArray((await assemblyInput(a)).input.source))
+ }
+})

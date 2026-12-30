@@ -17,6 +17,32 @@ const extra=/(?:路人|群众|顾客|行人|群演)(?:手部|背影|剪影)?$/u
 const quoted=/“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"\n]+)"/gu
 const noLine=/^(?:无(?:对白|台词|对话)?|静默|静音|无声|无人说话|none)(?:$|[（(，,。；;\s])/iu
 const partition=(s,re)=>s.split(/[，,；;、。]/u).map(x=>x.trim()).filter(x=>x && re.test(x)).join('；')
+// A foreground occluder may only be named in the composition notes.
+// Match a full inventory name or its unique colour-free noun. Do not
+// infer a binding from a pronoun, negation, quotation or common suffix.
+export function foregroundProps(inventory,composition){
+  if(typeof composition!=='string' || !composition.includes('前景'))return []
+  const terms=new Map()
+  for(const p of inventory){
+    const name=beforeParen(p.name)
+    const noun=name.replace(/^(?:(?:浅|深|暗|亮)?[白黑红橙黄绿蓝紫灰棕粉米青]色|半?透明)+/u,'')
+    for(const word of new Set([name,noun])){
+      if(word.length<3 || /[和与及、]/u.test(word))continue
+      terms.set(word,terms.has(word)?null:p.id)
+    }
+  }
+  const ids=new Set()
+  for(const clause of composition.replace(quoted,'').split(/[。；;！!？?]/u)){
+    if(!/^(?:[^，,]{1,12}[，,])?\s*前景/u.test(clause) || /不|未|无|没|禁|去掉|移除|避免|画外|以外|示例|如同|像是|可选|或|替换/u.test(clause))continue
+    for(const [word,id] of terms){
+      if(!id)continue
+      const i=clause.indexOf(word,clause.indexOf('前景'))
+      if(i>=0 && /[白黑红橙黄绿蓝紫灰棕粉米青]色(?:半?透明)?$/u.test(clause.slice(0,i)))continue
+      if(i>=0 && /^(?:[，,、 ]|形成|呈现|虚化|遮挡|入画|可见|保持|清晰|模糊|$)/u.test(clause.slice(i+word.length)))ids.add(id)
+    }
+  }
+  return [...ids]
+}
 function addAsset(doc,type,n,name,text,line){
   const collection=doc[type]
   const item={id:numberId(prefixes[type],collection.length+1),line,name,text,sourceLabel:n,aliases:uniq([name,n,beforeParen(name)])}
@@ -168,6 +194,11 @@ function addShot(doc,block,speech,corrections,next){
     const tail=beforeParen(p.name).slice(-2)
     return tail.length===2 && !doc.props.some(q=>q!==p && beforeParen(q.name).endsWith(tail)) && marks.includes(tail) && !(tail==='相机' && !marks.replace(/相机包|相机取景框/gu,'').includes(tail)) && !(tail==='粉笔' && !marks.replace(/粉笔画|粉笔线条|粉笔妈妈/gu,'').includes(tail))
   })
+  const foreground=foregroundProps(doc.props,f.composition).filter(id=>!props.some(p=>p.id===id))
+  if(foreground.length){
+    f.foregroundPropIds=foreground
+    props.push(...doc.props.filter(p=>foreground.includes(p.id)))
+  }
   const event={id:numberId('E',doc.events.length+1),shotId:id,title:block.title||f.function||`镜头${num}`,line:at.action||line,act:null,text:action,direction:f.expression||'',dialogueIds:[],dependsOn:prev?[prev.eventIds[0]]:[]}
   for(const t of turns){
     const caption=t.value.match(/^无(?:台词|对白)?[（(]((?:全片)?(?:收尾|结尾|片尾)?字幕(?:卡)?[：:].+)[）)]。?$/u)
@@ -187,7 +218,12 @@ function addShot(doc,block,speech,corrections,next){
       f.subtitles=[f.subtitles,...parsed.captions].filter(Boolean).join('；')
       at.subtitles??=t.line
     }
-    for(const say of parsed.lines){
+    for(const entry of parsed.lines){
+      const castVoice=(f.cast||'').split(/[、；;]/u).some(field=>{
+        const m=field.trim().match(/^([^（(]+)[（(]([^）)]+)[）)]$/u)
+        return m && m[1].trim()===entry.speaker && /画外音|旁白|独白/u.test(m[2])
+      })
+      const say=castVoice && !/画内|同步口型/u.test(entry.direction)?{...entry,mode:'voice_over'}:entry
       const stated=castCandidates(local,say.speaker)
       const continuing=empty && say.mode==='voice_over' && adjacentVoice(doc,block,next,say.speaker)
       const who=/^(旁白|画外音|心声|独白)$/u.test(say.speaker)?null:

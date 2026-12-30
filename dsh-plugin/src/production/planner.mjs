@@ -1,8 +1,9 @@
+import {fitSpokenPair} from './timed-boundary.mjs'
 import {voice,OII_VOICE_PAD,oiiSpeechSeconds} from './speech-clock.mjs'
 export {OII_VOICE_PAD,oiiSpeechSeconds}
 import {stageDialogue,speechAction} from './dialogue-staging.mjs'
 import {motionEvidence,timingKey} from './motion-review.mjs'
-import {stagePerformance,cameraOption,planGroups,movementOf,moveIndex,detailOnly} from '../storyboard/staging.mjs'
+import {simultaneousAction,stagePerformance,cameraOption,planGroups,movementOf,moveIndex,detailOnly} from '../storyboard/staging.mjs'
 import {complexCuts,hold,matchReaction} from './complex-cuts.mjs'
 import {adaptEdit,canAdapt,insertCut,trimSpeechGaps} from './auto-edit.mjs'
 import { capabilityFor } from '../storyboard/vendor-capabilities.mjs'
@@ -13,12 +14,19 @@ import { normalizeModality } from '../storyboard/modalities.mjs'
 const list = a => Array.isArray(a) ? a : []
 const idFor = (prefix, index) => prefix + String(index + 1).padStart(3, '0')
 const unique = values => [...new Set(values.filter(Boolean))]
+const actionTitle = action => action.split(/[，。；]/u)[0].slice(0,32)
 
 // Only the dramatic action is filmable; keep captions, dialogue and camera
 // transitions in their respective source records, never in the visual prose.
 function performance(text, lines) {
   let value = String(text || '')
-  for (const line of lines) if (line.text) value = value.replaceAll(line.text, '')
+  for (const line of lines) if (line.text) {
+    // Preserve the boundary between a speaking cue and the next action.
+    // Only strip a quoted turn when its content matches the actual line.
+    const exact=['“”','「」','『』','""'].map(pair=>pair[0]+line.text+pair[1]).find(q=>value.includes(q))
+    value=exact?value.replace(exact,'；'):value.replaceAll(line.text,'')
+  }
+  if(lines.length)value=value.replace(/\[(?:对白|OS(?:\/画外音)?|画外音|旁白)\]/giu,'').replace(/\x60?\bLOCKED\b\x60?/gu,'')
   return value.replace(/字幕[：:]\s*(?:“[^”]*”|「[^」]*」|"[^"]*"|[^。；\n）]*)[。；]?/gu, '')
     .replace(/（\s*）/gu,'').replace(/[（）]/gu,'')
     .replace(/^(?:⚬|[-*•])?\s*(?:场景|动作|画面与动作|画面动作|特写镜头|全景收尾|后景家人反应|一家四口反应|父母反应|视频提示词|景别与运镜)[：:]\s*/u,'')
@@ -87,10 +95,13 @@ export function buildMaster(source, options={}) {
       continue
     }
     let action=performance(e.action || e.direction || d?.direction || e.text,spoken)
-    if (d?.mode==='voice_over') action=''
-    else if (d?.speaker && !action.startsWith(d.speaker)) action=d.speaker+action
+    // A note about missing delivery direction is not an observable action.
+    if(!e.action && spoken.length===1 && d?.mode==='on_screen' && action===(e.direction || d.direction) &&
+       /^(?:语气原文未载|原文未载语气|原文未说明语气|语气未载)[。.]?$/u.test(action))action=''
+    if (d?.mode==='voice_over' && !e.action) action=''
+    else if (!e.action && d?.speaker && !action.startsWith(d.speaker)) action=d.speaker+action
     const ref = referenceFor(e,shots,`${action} ${spoken.map(row=>row.text).join(' ')}`)
-    const title = e.title || action.split(/[，。；]/u)[0].slice(0,32) || ref?.title || d?.speaker || `镜头 ${master.length+1}`
+    const title = e.title || actionTitle(action) || ref?.title || d?.speaker || `镜头 ${master.length+1}`
     const prev=master.at(-1)
     const sameScene=prev && prev.act===e.act && prev.sceneLine===e.sceneLine
     const locks=source.intent?.locks
@@ -100,13 +111,15 @@ export function buildMaster(source, options={}) {
       !prev.sourceShotId && !shots.length && !locks?.shotCount && !locks?.shotDuration && !locks?.camera &&
       d?.mode==='on_screen' && spoken.length===1 && prev.action.includes(d.speaker) && !/说完|转场|切至|切到|切换|画外/u.test(d.direction||'') &&
       !/切至|转场|切换到|说完后|说完才|之后才|随后才|画外|离场/u.test(prev.action)){
+      if(e.sfx)prev.sfx=[prev.sfx,e.sfx].filter(Boolean).join('；')
       prev.eventIds.push(e.id)
       prev.dialogueIds.push(...dialogueIds)
       continue
     }
     if(e.sceneLine && d?.mode==='on_screen' && action===d.speaker)action+='开口说话'
     // Narration belongs to the current image, not to a new speaking face.
-    if (d?.mode==='voice_over' && sameScene && !prev.dialogueIds.length) {
+    if (d?.mode==='voice_over' && !e.action && sameScene && !prev.dialogueIds.length) {
+      if(e.sfx)prev.sfx=[prev.sfx,e.sfx].filter(Boolean).join('；')
       if (e.id) prev.eventIds.push(e.id)
       prev.dialogueIds.push(...dialogueIds)
       prev.setting=false
@@ -116,6 +129,7 @@ export function buildMaster(source, options={}) {
     const combined=prev?.setting && !setting && sameScene
     if (combined) master.pop()
     master.push({id:idFor('M',master.length),title,action,act:e.act,line:e.line,setting,environment:combined && !e.locationId ? prev.action : '',eventIds:unique([...(combined ? prev.eventIds : []),e.id]),dialogueIds,
+      ...(e.sfx?{sfx:e.sfx}:{}),
       ...(e.sceneLine?{sceneLine:e.sceneLine,scriptScene:e.scriptScene,locationId:e.locationId,camera:e.camera}:{}),
       dependsOn:combined ? prev.dependsOn : [...list(e.dependsOn)],sourceShotId:ref?.id || '',refs:unique([...list(e.refs),...list(ref?.refs)]),
       toneStyle:source.toneStyle || '',sourceDurationSec:ref ? Math.max(0,ref.endSec-ref.startSec) || 0 : 0})
@@ -270,10 +284,10 @@ function visualBeats(action,max,limit,pattern=movements,refine=false) {
 
 // Reserve each utterance before distributing spare time. If a camera move
 // cannot fit, never take time from another speaker to hide the conflict.
-function cutLengths(rows,span,allowed){
+function cutLengths(rows,span,allowed,ledger=false){
   const maxMs=allowed.at(-1)*1000
-  const speech=rows.map(c=>Math.max(1,Math.round(c.clocks.spokenSec*1000)))
-  const needs=rows.map(({clocks:c},i)=>Math.max(speech[i],c.actionSec*1000,c.cameraSec*1000))
+  const speech=rows.map(c=>Math.max(1,Math.round((c.clocks.spokenSec??c.clocks.speechSec??0)*1000)))
+  const needs=rows.map(({clocks:c,minSec},i)=>ledger?Math.max(speech[i],Math.round(minSec*1000)):Math.max(speech[i],c.actionSec*1000,c.cameraSec*1000))
   const sum=values=>values.reduce((n,x)=>n+x,0)
   const min=sum(needs)<=span?needs:sum(speech)<=span?speech:rows.map(()=>1)
   const ceiling=Math.max(maxMs,Math.ceil(span/rows.length),...min)
@@ -303,18 +317,39 @@ function cutLengths(rows,span,allowed){
 
 // An OII cut owns a fixed interval; vendor padding belongs to the take only.
 // Allocate in integer milliseconds and commit only after validating every cut.
-function conformCuts(source,clips,allowed,issues){
+function conformCuts(source,clips,allowed,issues,ledger=false){
   const cuts=[]
   let index=0,cursor=0
-  for(const shot of source.shots){
+  for(const shot of ledger?source.events:source.shots){
     const start=Math.round(shot.startSec*1000),end=Math.round(shot.endSec*1000)
     const rows=[]
-    while(index<clips.length && clips[index].sourceShotId===shot.id)rows.push(clips[index++])
+    while(index<clips.length && (ledger?clips[index].eventIds.length===1 && clips[index].eventIds[0]===shot.id:
+      clips[index].sourceShotId===shot.id))rows.push(clips[index++])
     if(!rows.length || !Number.isFinite(shot.startSec) || !Number.isFinite(shot.endSec) || start!==cursor || end-start<rows.length){
       issues.push({code:'source_timecode',severity:'error',message:`${shot.id} 时码不连续、缺失或无法分配，未套用原片时间轴`})
       return null
     }
-    const lengths=cutLengths(rows,end-start,allowed)
+    // A numbered screenplay interval owns its full running time, including
+    // holds. Split only within that interval, never across a neighbouring line.
+    if(ledger){
+      const need=rows.reduce((sum,c)=>sum+Math.round(c.minSec*1000),0)
+      const capacity=rows.length*allowed.at(-1)*1000
+      if(need>end-start || capacity<end-start){
+        const timing={eventId:shot.id,line:shot.line,startSec:start/1000,endSec:end/1000,
+          minimumSec:need/1000,capacitySec:capacity/1000,shortfallSec:Math.max(0,need-end+start)/1000,
+          clips:rows.map(c=>({id:c.id,minimumSec:c.minSec}))}
+        const cause=timing.shortfallSec>0?'动作与发声至少需 '+timing.minimumSec+' 秒，缺 '+timing.shortfallSec+' 秒':
+          '当前 '+rows.length+' 段最多可取用 '+timing.capacitySec+' 秒，须调整分段'
+        issues.push({code:'source_timecode',severity:'error',timing,
+          message:shot.id+' 第'+shot.line+'行的时窗无法容纳该组动作、发声或渠道时长限制。原定 '+(end-start)/1000+' 秒，'+cause+'，未改动原时码'})
+        return null
+      }
+    }
+    const lengths=cutLengths(rows,end-start,allowed,ledger)
+    if(!lengths.every(n=>Number.isSafeInteger(n) && n>0) || lengths.reduce((a,b)=>a+b,0)!==end-start){
+      issues.push({code:'source_timecode',severity:'error',message:shot.id+' 片段取用时长合计与原时窗不符，未变更时间轴'})
+      return null
+    }
     for(const [i,c] of rows.entries()){
       const next=cursor+lengths[i]
       const editSec=(next-cursor)/1000
@@ -426,6 +461,35 @@ function splitActor(beats,characters){
   return result
 }
 
+// A timed row records the exact prefix preceding its quoted turn. Locate
+// that boundary in the ordered cuts, even when an earlier beat mentions
+// speech or the cue is just a name and 说. Scope both sides to this cut.
+function timedTurnCue(event,shot,beats,line){
+  if(event?.startSec==null || event.dialogueIds?.length!==1 || event.dialogueIds[0]!==line.id ||
+    shot.eventIds.length!==1 || shot.cutPlan || !line.direction || !event.action)return
+  const prefix=trimBeat(line.direction)
+  if(!prefix || !shot.action.startsWith(prefix) || !event.action.startsWith(line.direction))return
+  const quoted=event.action.slice(line.direction.length).trimStart()
+  if(!['“”','「」','『』'].some(pair=>quoted.startsWith(pair[0]+line.text+pair[1])))return
+  let offset=0
+  for(const [index,beat] of beats.entries()){
+    const start=shot.action.indexOf(beat,offset)
+    if(start<0 || start>=prefix.length)return
+    offset=start+beat.length
+    if(prefix.length<=offset){
+      const direction=prefix.slice(start)
+      // A new sentence naming the speaker follows the staged work, even
+      // when another character performed it. A held pose (举着) or a cue
+      // followed by the performer (跟着) need not imply concurrent speech.
+      const lead=direction.match(/^(.+[。！？])\s*([^。！？]+)$/u)
+      const named=line.mode==='on_screen' && line.speaker && lead?.[2].startsWith(line.speaker) &&
+        /^(?:低声|轻声|小声|笑着|微笑着|缓缓)?(?:开口说|说|说道|问|问道|答|答道|回答|喊|喊道)$/u.test(lead[2].slice(line.speaker.length))
+      const before=named && !simultaneousAction(lead[1],12) && !/正在|持续|仍在|过程中|话音未落/u.test(lead[1])?lead[1].length:undefined
+      return {index,direction,before,tail:trimBeat(beat.slice(prefix.length-start))}
+    }
+  }
+}
+
 export function planClips(source,master,options={},adaptive=false,cutVersion=5,motion) {
   const profile=capabilityFor(options.vendor || 'minimax-h3@api')
   const issues=[], clips=[]
@@ -516,8 +580,14 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
     const movement=shot.stationary?'固定机位':fields?.movement || (!shot.cutPlan && original?.oii?.movement) || shot.camera || ''
     const rawMove=/连续推近|镜头推近/u.test(framing+shot.action)?'推近':movement
     const evidence=refine && cutVersion>=4?motionEvidence(motion,shot,framing,rawMove):[]
-    const beats=staging ? planGroups(shot.action,{evidence,maxSec:max,maxActions:limit,sourceSec,continuous:!refine,expression,framing,sourceMove:rawMove})
+    let beats=staging ? planGroups(shot.action,{evidence,maxSec:max,maxActions:limit,sourceSec,continuous:!refine,expression,framing,sourceMove:rawMove})
       :visualBeats(shot.action,max,limit,pattern,refine)
+    if(staging && refine && cutVersion>=5 && !source.oii && !shot.cutPlan && !shot.sourceShotId &&
+      !rawMove && !expression && !framing && !shot.environment && speeches.length===1 && beats.length===2){
+      const speech=speeches[0],event=events.get(speech.line.eventId)
+      beats=fitSpokenPair(beats,{event,action:shot.action,speech,evidence,limit,max,cast,
+        locate:pair=>timedTurnCue(event,shot,pair,speech.line)})
+    }
     // A numbered hands-only insert followed by a separate line has no
     // visible mouth. Preserve its action and give the speaker a new view.
     const faceCut=staging && refine && shot.sceneLine && !shot.sourceShotId &&
@@ -526,15 +596,17 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
     // If a single action and the spoken line each fit but require the
     // mouth at different times, give the line a clean adjacent shot.
     const first=speeches[0]
+    const timed=staging && refine && !faceCut && first && speeches.every(s=>s.line===first.line)?
+      timedTurnCue(events.get(first.line.eventId),shot,beats,first.line):undefined
     const candidate=staging && refine && !faceCut && beats.length===1 && first?.line.mode==='on_screen' &&
-      speeches.every(row=>row.line===first.line) && stagePerformance({action:beats[0],evidence,framing,sourceMove:rawMove,
+      speeches.every(row=>row.line===first.line) && stagePerformance({action:beats[0],beforeQuote:timed?.before,evidence,framing,sourceMove:rawMove,
         windowSec:max,expression,speaking:true,speaker:first.line.speaker,cast,speechSec:first.clock.measure(first.dialogue)})
     const overflow=candidate?.minimumSec>max && candidate.timeline.length>0
     const before=overflow && candidate.speech?.endSec<=candidate.timeline[0].startSec
     const after=overflow && candidate.speech?.startSec>0.25
     const separate=faceCut || before || after
     const offset=before?speeches.length:0
-    const count=separate?beats.length+speeches.length:Math.max(1,beats.length,speeches.length)
+    const anchored=!separate && beats.length>1?timed:undefined
     const subjects=refine && staging && shot.sceneLine && !shot.sourceShotId && !shot.refs?.length &&
       !speeches.length && beats.length>1?splitActor(beats,source.characters):[]
     const movingPart=staging?offset+moveIndex(beats,rawMove,evidence):0
@@ -545,8 +617,9 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
     // A separate screenplay line after a numbered action belongs at
     // the end of that setup. Explicit "speaks while moving" still wins.
     const late=staging && cue<0 && shot.sceneLine && speeches.length===1 &&
-      speeches[0].line.line>shot.line && !/一边|边.{1,8}边|同时|说完|说着|喊着/u.test(shot.action)
-    const speechStart=separate?(before?0:beats.length):Math.max(0,Math.min(late?beats.length-1:cue,beats.length-speeches.length))
+      speeches[0].line.line>shot.line && !simultaneousAction(shot.action,8) && !/说完|说着|喊着/u.test(shot.action)
+    const speechStart=anchored?.index ?? (separate?(before?0:beats.length):Math.max(0,Math.min(late?beats.length-1:cue,beats.length-speeches.length)))
+    const count=separate?beats.length+speeches.length:Math.max(1,beats.length,speechStart+speeches.length)
     const clauses=!staging && beats.length===1 ? beats[0].split(/[，。；]/u).filter(Boolean) : []
     for (let index=0;index<count;index++) {
       const {line,clock,dialogue=''}=speeches[index-speechStart] || {}
@@ -571,7 +644,26 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
       const localMove=parked || face?'固定机位':rawMove
       const id=idFor('CLIP_',clips.length)
       const extra=refine && motion?.retakes?.[timingKey({id,masterId:shot.id,action,dialogue,speaker,mode})]
-      const setup={action:visual,evidence:extra?[...evidence,...extra]:evidence,framing:face?'平视近景':framing,sourceMove:localMove,expression,speechSec,speaking:mode==='on_screen',speaker,cast,
+      // A quoted utterance in a timed row can be followed by a reaction.
+      // Locate the exact source suffix inside this cut, not in its siblings.
+      const event=line && shot.eventIds?.length===1 && list(source.events).find(e=>e.id===line.eventId)
+      const quote=event && event.startSec!=null && event.dialogueIds.length===1 &&
+        event.action?.match(/^[^“「『]*(?:“([^”]+)”|「([^」]+)」|『([^』]+)』)([^“「『]+)$/u)
+      const local=anchored?.index===index?anchored:undefined
+      const suffix=quote && quote.slice(1,4).includes(line.text) && trimBeat(quote[4])
+      const tail=local?.tail && suffix && suffix.startsWith(local.tail)?local.tail:suffix
+      const afterQuote=tail && !/^(?:同时|一边|说着|说话间|说话时|话音未落|话还没说完|没等|不等|边说)/u.test(tail) &&
+        visual.endsWith(tail) && visual.indexOf(tail)===visual.lastIndexOf(tail)?visual.length-tail.length:undefined
+      const direction=local?.direction ?? line?.direction
+      const leadIn=direction?.match(/^(.+[。！？])[^。！？]*$/u)?.[1]
+      // A distinct completed action before the vocal cue is sequential.
+      // An ongoing pose or touch may overlap the spoken line.
+      const timedBefore=!separate && timed?.index===index?timed.before:undefined
+      const beforeQuote=timedBefore ?? (event?.startSec!=null && leadIn && visual.startsWith(leadIn) &&
+        !simultaneousAction(leadIn,12) && !/正在|着|持续|仍在|保持/u.test(leadIn) &&
+        (/停下|松开|收回|站起|坐下|落座|放下|合上|关上|打开|走到|转过身|转身|咽下|说完|点头|抬头/u.test(leadIn) ||
+          local && /掏出|取出|拿起|放回|接过/u.test(leadIn))?leadIn.length:undefined)
+      const setup={action:visual,beforeQuote,afterQuote,evidence:extra?[...evidence,...extra]:evidence,framing:face?'平视近景':framing,sourceMove:localMove,expression,speechSec,speaking:mode==='on_screen',speaker,cast,
         locked:!refine,maxActions:limit,countdown:!!countdown,voiceCue:!!shot.cutPlan?.voiceSlice}
       const estimate=staging && stagePerformance({...setup,windowSec:Math.min(max,sourceSec||Math.max(speechSec,3))})
       const actionSec=Math.max(estimate?estimate.minimumSec:motionSec,countdown?2.5:0,repeated?3:0)
@@ -618,6 +710,7 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
         ...(subjects[index]?{continuingActor:subjects[index]}:{}),
         ...(shot.insertPart?{camera:shot.camera,insertPart:shot.insertPart}:{}),
         ...(shot.parts || shot.cutPlan?{camera:shot.camera || '',sfx:index===offset?shot.sfx:undefined,music:shot.music}:{}),
+        ...(shot.sfx && index===offset?{sfx:shot.sfx}:{}),
         ...(cutPlan?{cutPlan:{...cutPlan},camera,sfx:index===offset?shot.sfx:undefined}:{}),
         title:shot.title,act:shot.act,dialogue,speaker,mode,action,modality,vendor:profile.id,audioMode,durationSec,startSec:totalSec,endSec:totalSec+durationSec,minSec,
         clocks:{speechSec,actionSec,cameraSec,bufferSec,rate:clock?.rate || 0,...(precise?{spokenSec:speechSec}:{})}})
@@ -630,10 +723,43 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
     const start=i++
     if(!clips[start].cutPlan)continue
     while(i<clips.length && clips[i].cutPlan && clips[i].masterId===clips[start].masterId)i++
-    for(let j=start;j<i;j++)Object.assign(clips[j].cutPlan,{part:j-start+1,total:i-start})
+    // An auto-title describes the opening beat only. A later cut may have
+    // a different subject. Use its own verbatim source clause, never a
+    // generated hold, a line of dialogue or a replacement for a named shot.
+    const first=clips[start]
+    const event=first.eventIds.length===1 && events.get(first.eventIds[0])
+    const raw=event && !event.title && !event.shotId && !first.sourceShotId && event.action
+    for(let j=start;j<i;j++){
+      const c=clips[j]
+      Object.assign(c.cutPlan,{part:j-start+1,total:i-start})
+      if(j===start || typeof raw!=='string' || first.title!==actionTitle(raw) || c.title!==first.title ||
+        c.eventIds.length!==1 || c.eventIds[0]!==event.id || c.action===first.action || !raw.includes(c.action))continue
+      const title=actionTitle(c.action)
+      if(title && !/[“”「」『』"\n\r]/u.test(title) && raw.split(/[，。；]/u).includes(title))c.title=title
+    }
   }
   for (const id of byId.keys()) if (!used.has(id)) issue('error',`原始对白 ${id} 未分配`)
   if (!clips.length) issue('error','没有可规划的导演镜头')
+  // Only the last continuation carries an editorial caption. Reserve
+  // 5 displayed characters per second before trading trim handles.
+  const reading=new Map()
+  for(const task of list(source.postTasks)){
+    if(task.label!=='叙事字幕')continue
+    const clip=clips.findLast(c=>c.eventIds.includes(task.eventIds?.[0]))
+    const seconds=Math.max(2,Array.from(task.text||'').length/5)
+    const duration=allowed.find(n=>n>=seconds)
+    if(!clip || reading.has(clip) || clip.dialogueIds.length || !duration || ((source.intent?.locks?.shotDuration || options.locks?.shotDuration) && seconds>clip.durationSec)){
+      issue('error','叙事字幕没有独立、无对白且足够长的画面窗口，需至少 '+seconds+' 秒')
+      continue
+    }
+    reading.set(clip,seconds)
+    clip.minSec=Math.max(clip.minSec,seconds)
+    clip.durationSec=Math.max(clip.durationSec,duration)
+  }
+  if(reading.size){
+    totalSec=0
+    for(const c of clips){c.startSec=totalSec;totalSec+=c.durationSec;c.endSec=totalSec}
+  }
   if(source.oii && clips.length)totalSec=conformCuts(source,clips,allowed,issues) ?? totalSec
   totalSec=episodicTiming(source,clips,allowed,issues,options)??totalSec
   const budgets=screenplayBudget(source,clips,options,issues,staging && adapt)
@@ -642,10 +768,27 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
   if(cutVersion>=5 && enabled && !source.oii){
     totalSec=trimSpeechGaps(clips,schedules,budgets,issues)??totalSec
   }
+  if(!source.oii && !source.shots?.length && source.events?.length>0 && source.events.every(e=>e.startSec!=null && e.endSec!=null) && clips.length){
+    totalSec=conformCuts(source,clips,allowed,issues,true)??totalSec
+  }
   if(staging)for(const c of clips){
     const setup=schedules.get(c.id)
     const windowSec=c.editSec??c.durationSec
-    const stage=stagePerformance({...setup,windowSec})
+    let stage=stagePerformance({...setup,windowSec})
+    // The spoken estimate deliberately excludes short punctuation. Where
+    // a later reaction would otherwise start at the exact last syllable,
+    // reserve breath from unused time within this shot. Never shorten the
+    // action, move the onset, override a timed slice, or expand the cut.
+    // A one-word call can need this pause as much as a long sentence.
+    if(Number.isInteger(setup.afterQuote) && !setup.countdown && !setup.voiceCue && setup.speechSec>0 &&
+      stage.speech?.limitSec===stage.speech?.endSec && stage.speech && stage.minimumSec+0.35<=windowSec){
+      const withBreath=stagePerformance({...setup,windowSec,speechSec:setup.speechSec+0.35})
+      if(withBreath.minimumSec<=windowSec && withBreath.speech?.startSec===stage.speech.startSec &&
+        withBreath.speech.limitSec===withBreath.speech.endSec){
+        stage=withBreath
+        stage.speech.breathSec=0.35
+      }
+    }
     const option=cutVersion>=4 && cameraOption(stage,setup)
     if(option)stage.cameraOption=option
     c.staging=stage
@@ -659,5 +802,7 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
   const strict=options.lockedDuration || options.strictDuration || ['timed','strict_time'].includes(options.mode)
   if (target>0 && (totalSec>target || (strict && totalSec!==target))) issues.push({severity:strict?'error':'warning',code:'target_duration',message:`预计总时长 ${totalSec} 秒，目标 ${target} 秒；请调整预算或审核改编，不自动删改对白`})
   if (strict && !(target>0)) issue('error','严格控时需要有效的目标总时长')
+  for(const [clip,seconds] of reading)if((clip.editSec??clip.durationSec)<seconds)
+    issue('error',clip.id+' 叙事字幕阅读时间不足 '+seconds+' 秒')
   return {clips,totalSec,generationSec:clips.reduce((n,c)=>n+c.durationSec,0),issues,...budgets}
 }

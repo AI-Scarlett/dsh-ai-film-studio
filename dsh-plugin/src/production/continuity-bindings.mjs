@@ -1,6 +1,8 @@
 // Derive candidate references from the reviewed screenplay, never from ticket
 // prose. Only the asset planner may allocate slots or alter the visual ledger.
-import {plainFrames,plainCast} from './plain-cast.mjs'
+import {splitCast} from './split-cast.mjs'
+import {absentCast,attendantCast,destinationCast} from './absent-cast.mjs'
+import {plainFrames,plainCast,aliasCast} from './plain-cast.mjs'
 const list=x=>Array.isArray(x)?x:[]
 const names=row=>[...new Set([row.name,...list(row.aliases)].filter(n=>typeof n==='string' && n.length>=2))]
 const negated=/没有|没再|不|未|禁止|假如|仿佛|如果|可能|画外|画中|照片[中里]|只闻|离场|离开画面|背后传来|画面外|出画|待核/u
@@ -140,7 +142,7 @@ function turnHandover(plan,i,reading,block,cast,prior,bound,hidden,edits){
   return changes.length===1?changes:[]
 }
 
-export function continuityBindings(plan,reading,script,edits={}){
+export function continuityBindings(plan,reading,script,edits={},handoff){
   const result=new Map()
   if(plan.source.oii || !reading?.ok || !script?.scene_blocks?.length)return result
   const actors=plan.assets.filter(a=>a.kind==='character'),props=plan.assets.filter(a=>a.kind==='prop')
@@ -163,11 +165,22 @@ export function continuityBindings(plan,reading,script,edits={}){
       if(!clip.sourceShotId && !plan.source.shots.length && !plan.source.episodes?.length){
         const blocks=script.scene_blocks.filter(b=>list(b.event_ids).includes(clip.eventIds?.[0]))
         if(blocks.length===1){
+          const unique=clip.eventIds?.every(id=>script.scene_blocks.every(b=>b===blocks[0] || !list(b.event_ids).includes(id)))
+          const resumed=unique && splitCast(plan,i,blocks[0],reading,edits,handoff,actors)
+          if(resumed){result.set(clip.id,resumed);continue}
           const changes=turnHandover(plan,i,reading,blocks[0],cast,prior,bound,hidden,edits)
           if(changes.length)result.set(clip.id,changes)
         }
       }
       continue
+    }
+    if(handoff && !clip.sourceShotId){
+      const group=attendantCast({clip,event:frame,script,reading,handoff,actors,events:plan.source.events})
+      if(group){result.set(clip.id,group);continue}
+      const mention=destinationCast({clip,event:frame,script,reading,handoff,actors,events:plan.source.events}) || absentCast({clip,event:frame,script,reading,handoff,actors})
+      if(mention){result.set(clip.id,[mention]);continue}
+      const alias=aliasCast(clip,frame,handoff,actors,script,reading)
+      if(alias){result.set(clip.id,[alias]);continue}
     }
     const matches=list(reading.shots).filter(r=>r.line===frame.line)
     if(matches.length!==1)continue

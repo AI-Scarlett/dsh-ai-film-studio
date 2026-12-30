@@ -126,6 +126,7 @@ export function createProxyHandler({
   longTimeoutMs = 180000,
   readVersion = readPluginVersion,
   loadedVersion = LOADED_VERSION,
+  lookupRelease = resolveLatestUpdate,
   pluginManager,
   getPluginManager = () => pluginManager,
   updatePlugin,
@@ -140,6 +141,25 @@ export function createProxyHandler({
   }
   const token = () => (typeof resolveToken === "function" ? resolveToken(config) : "")
   const pendingUpdatePlans = new Map()
+
+  // Status is local. This preview never supplies the plan or commit used
+  // to install an update. Keep one lookup in flight per mounted handler.
+  let preview, checking = false, expiresAt = 0
+  function releasePreview(diskVersion) {
+    if (preview?.versionKey === diskVersion && Date.now() < expiresAt) return preview.value
+    if (!checking) {
+      checking = true
+      Promise.resolve().then(() => lookupRelease({ fetchImpl, currentVersion: diskVersion }))
+        .then(value => {
+          preview = { versionKey: diskVersion, value }
+          expiresAt = Date.now() + 300_000
+        }, error => {
+          preview = { versionKey: diskVersion, value: { available: false, error: error?.code || "RELEASE_LOOKUP_FAILED" } }
+          expiresAt = Date.now() + 30_000
+        }).finally(() => { checking = false })
+    }
+    return { pending: true }
+  }
 
   async function requireToken(res) {
     if (localMode) return "local"
@@ -305,15 +325,16 @@ export function createProxyHandler({
         }
         if (route === "/api/state") {
           if (!authorized(req, res, peer)) return
+          const diskVersion = readVersion()
           json(res, 200, {
             ok: true,
             result: {
               ...gatewayState(baseUrl, token(), options, localMode),
               pluginVersion: loadedVersion,
-              diskVersion: readVersion(),
+              diskVersion,
               updateRepo: config.updateRepo || DEFAULT_UPDATE_REPO,
               updateTargetPolicy: config.updateRepo ? "configured-pinned-source-required" : "resolve-github-latest-release-tag-before-confirmation",
-              ...(config.updateRepo ? {} : { latestRelease: await resolveLatestUpdate().catch((error) => ({ available: false, error: error.code || "RELEASE_LOOKUP_FAILED" })) }),
+              ...(config.updateRepo ? {} : { latestRelease: releasePreview(diskVersion) }),
             },
           })
           return

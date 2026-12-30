@@ -70,3 +70,10 @@ test('readable storyboard pairs the reviewed camera design by shot and director 
  state.outputs['04'].version++
  assert.doesNotMatch(board(),/85mm/);assert.match(board(),/摄影设计待补/)
 })
+
+test('unattended ZIP keeps the pre-audit text and independent report distinct from approval',async()=>{
+  const job={runId:'demo',approvalMode:'unattended',summary:{unattended:{phase:'passed',passed:true,restarts:1}},
+    markdown:'# Post',artifacts:[{id:'pre-audit',data:'# Before'},{id:'independent-review',data:{count:1}}]}
+  const bytes=new TextDecoder().decode(await draftZip(job).arrayBuffer())
+  for(const text of ['验收前底稿.md','独立文字复核记录.json','# Before','# Post','"restarts": 1','"approved": false'])assert.ok(bytes.includes(text),text)
+})

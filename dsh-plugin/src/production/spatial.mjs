@@ -1,5 +1,5 @@
 import {mappedLock} from './scene-space.mjs'
-import {spatialContract,spatialFindings,doorEvidence} from '../crew/spatial.mjs'
+import {spatialContract,spatialFindings,doorEvidence,doorKnock} from '../crew/spatial.mjs'
 import {reviewStage} from '../stage-review.mjs'
 import {ROLES} from '../crew/roles.mjs'
 import {roleBrief} from '../crew/judgement.mjs'
@@ -11,7 +11,12 @@ import {contentHash} from '../production-spec.mjs'
 const list=v=>Array.isArray(v)?v:[]
 const side={left:'左',right:'右',center:'中央',offscreen:'画外',single:'单',inside:'内',outside:'外',inward:'向内',outward:'向外',hold:'保持',push:'推',pull:'拉',closed:'闭合',ajar:'留缝',open:'敞开'}
 const cut={match:'同轴接动作',reframe:'同场换机位',reestablish:'重新建立空间'}
-const hinged=t=>!/(卷帘|滑门|移门|推拉门|旋转门|sliding door)/iu.test(t) && /敲.{0,5}门|门缝|门扇|门板|门闩|开门|关门|推门|拉门|门.{0,4}(?:打开|开启)|(?:opens?|closes?|knocks?).{0,12}(?:door|gate)/iu.test(doorEvidence(t).replace(/车门(?:自动)?(?:打开|关闭|开启)/gu,''))
+function hinged(t){
+  return doorEvidence(t).replace(/车门(?:自动)?(?:打开|关闭|开启)/gu,'').split(/[，。；,;\n]/u).some(part=>
+    !/(卷帘|滑门|移门|推拉门|旋转门|sliding door)/iu.test(part) &&
+    (doorKnock(part) || /(?:推开|拉开|打开|关上|合上|关闭)(?:了)?(?:.{1,5}的)?(?:木|铁|玻璃|大)?门(?!口|帘|诊)/u.test(part) ||
+      /门缝|门扇|门板|门闩|开门|关门|推门|拉门|门.{0,4}(?:打开|开启)|(?:opens?|closes?|knocks?).{0,12}(?:door|gate)/iu.test(part)))
+}
 function shot(c,lock=c.spatial.lock){return {shot_id:c.id,scene_id:c.spatial.sceneId,character_ids:c.spatial.people,action:c.action,spatial_lock:lock}}
 function inspect(clips,idx,lock,source){
   const c=clips[idx],s=c.spatial
@@ -22,8 +27,9 @@ function inspect(clips,idx,lock,source){
   if(s.hinged && !lock.door)errors.push('缺门扇、开向、施力人、起止开度')
   if(lock.door && !lock.positions.some(p=>p.character_id===lock.door.actor_id))errors.push('开合操作人不在人物空间表内')
   if(lock.door && lock.door.active_leaf!=='single' && lock.door.active_leaf!==lock.door.hinge_side)errors.push('双扇平开门铰链应在活动扇外缘')
-  if(hinged(c.action) && /敲/.test(c.action) && !/推开|拉开|开启|打开/.test(c.action) && lock.door?.from!==lock.door?.to)errors.push('仅敲门不能直接改变开度')
-  if(lock.door && /由窄变宽|拉开|推开|打开一条|门缝开启/u.test(c.action) && lock.door.from===lock.door.to)errors.push('开门动作未发生开度变化')
+  const action=doorEvidence(c.action)
+  if(hinged(c.action) && doorKnock(action) && !/开门|推开|拉开|开启|打开|关门|由窄变宽/.test(action) && lock.door?.from!==lock.door?.to)errors.push('仅敲门不能直接改变开度')
+  if(lock.door && /由窄变宽|拉开|推开|打开一条|门缝开启/u.test(action) && lock.door.from===lock.door.to)errors.push('开门动作未发生开度变化')
   const prev=clips[idx-1]?.spatial
   if(prev?.required && !prev.lock && prev.sceneId===s.sceneId && lock.cut_type!=='reestablish')errors.push('前镜空间尚未确认，不能声称已接上前镜；请先核前镜或明确重新建立空间')
   if(lock.cut_type==='reestablish' && idx>0 && !lock.transition_reason)errors.push('重建空间必须明确交代过渡依据')
@@ -81,6 +87,7 @@ export function planSpatial(source,clips,edits={},approved=new Map()) {
       if(edit.camera && edit.camera!==s.camera || edit.transition && edit.transition!==s.transition)fail('机位或接点已改动，请更新空间决策后重新核对')
     } else if(required) {
       s.review=risk?'平开门交互缺操作人、内外侧、铰链、活动扇与开度。请04、05、08会审。':'待04/05确认机位参照、入画方向、人物视线及前后接点。'
+      if(risk && doorKnock(doorEvidence(c.action)))s.review+='只敲门也要交完整 spatial_lock.door，未转动时 motion=hold、from 与 to 相同。双扇平开门操作左扇或右扇时按门外朝内指定 left 或 right。'
       if(risk || source.intent.locks.camera || embedded)fail(s.review)
       else issues.push({severity:'warning',clipId:c.id,code:'spatial_pending',message:s.review,responsible_agent:'05'})
     }

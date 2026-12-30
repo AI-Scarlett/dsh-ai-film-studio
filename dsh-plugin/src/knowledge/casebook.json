@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "sources": [
     {
       "repo": "VanGong1999/skills",
@@ -155,6 +155,11 @@
       "repo": "AtlasCloudAI/awesome-seedance-2.5-prompts-skills",
       "revision": "7dd56879dffdd6bb0ff9a42a5ccbfb8418b4310e",
       "license": "CC BY 4.0"
+    },
+    {
+      "repo": "geegl/directorskills",
+      "revision": "57d2ef52de61b926bdcac13fe27d07c17bc36516",
+      "license": "MIT"
     }
   ],
   "methods": [
@@ -1778,6 +1783,149 @@
       "evidence": "接口文档及静态代码",
       "kind": "engineering",
       "source_blob": "a4229dbb0fa06daeed3879553f3f431887b4abc2"
+    },
+    {
+      "id": "shot-group-orientation",
+      "repo": 31,
+      "path": "output/books/master-shots-v2/dialogue-gaze-mapping/SKILL.md",
+      "loc": "L56–88",
+      "stages": [
+        "shot"
+      ],
+      "roles": [
+        "04",
+        "06"
+      ],
+      "tags": [
+        "多人插话",
+        "群戏方位",
+        "新发言者"
+      ],
+      "symptom": "多人插话时，新发言者的方位不清。",
+      "mechanism": "对照已登记的地标与人物，检查已有的回头或目光能否指明谁在哪里开口。",
+      "check": "人物故意回避或对方位置须保密时，保留未知。不要让所有人一起转头。",
+      "evidence": "导演方法及适用边界，效果待实测",
+      "kind": "creative",
+      "source_blob": "1cdaca0ea78b2371a11f9e6cbdab9f2f0208b32d"
+    },
+    {
+      "id": "shot-closeup-timing",
+      "repo": 31,
+      "path": "output/books/master-shots-v2/dialogue-closeup-timing/SKILL.md",
+      "loc": "L67–103",
+      "stages": [
+        "shot"
+      ],
+      "roles": [
+        "04",
+        "05"
+      ],
+      "tags": [
+        "特写时机",
+        "反应特写",
+        "切近损失"
+      ],
+      "symptom": "切近后看不出反应的变化，或特写时机不明。",
+      "mechanism": "比较保持原景别和切近分别能看清什么，确认触发已发生，动作后果没有被切掉。",
+      "check": "口型镜内不插物件，交接未完不能丢掉接触点。没有新信息时保留原景别，不自行加镜。",
+      "evidence": "导演方法及适用边界，效果待实测",
+      "kind": "creative",
+      "source_blob": "8b3da11c921ba817b5cdecd28e9304609c55ddda"
+    },
+    {
+      "id": "shot-audio-priority",
+      "repo": 31,
+      "path": "output/books/sound-design/sound-design-auditory-hierarchy/SKILL.md",
+      "loc": "L41–74",
+      "stages": [
+        "shot"
+      ],
+      "roles": [
+        "04"
+      ],
+      "tags": [
+        "听觉主次",
+        "声音遮蔽",
+        "前景声"
+      ],
+      "symptom": "环境声盖住对白，听觉主次不清。",
+      "mechanism": "按已登记的声源和时间窗标清重点。关键字要听清，原定的下一声响到达时再转移注意。",
+      "check": "静默和后配不加原生声，不新增声源或错移起声。仅凭文字不能判定实际混音合格。",
+      "evidence": "导演方法及适用边界，效果待实测",
+      "kind": "creative",
+      "source_blob": "459d5dbee861cf496973e2de77abcb144da32ded"
+    },
+    {
+      "id": "shot-scene-focus",
+      "repo": 31,
+      "path": "output/books/scene-transitions/scene-transition-four-function-diagnosis/SKILL.md",
+      "loc": "L73–107",
+      "stages": [
+        "shot"
+      ],
+      "roles": [
+        "04"
+      ],
+      "tags": [
+        "跨场视点",
+        "关注对象移交",
+        "场间悬念"
+      ],
+      "symptom": "转场后的观察对象突变，跨场视点失去承接。",
+      "mechanism": "前一场收尾处观众在等谁的什么结果？用下一场已有动作交代关注对象，保留原定揭晓顺序。",
+      "check": "纯时间跳切、指定黑场不强求过渡。不能增加过场、配乐或凭空补写交接。",
+      "evidence": "导演方法及适用边界，效果待实测",
+      "kind": "creative",
+      "source_blob": "3eab0fe6f29a7c74a92cf182c1732294ac0a99a6"
+    },
+    {
+      "id": "story-interpretation",
+      "repo": 31,
+      "path": "output/books/directing-masterclass/directing-ambiguity-diagnosis/SKILL.md",
+      "loc": "L64–82",
+      "stages": [
+        "story",
+        "script"
+      ],
+      "roles": [
+        "00",
+        "01",
+        "03"
+      ],
+      "tags": [
+        "动机留白",
+        "心理解读",
+        "多义性"
+      ],
+      "symptom": "人物动机留白，存在多种心理解读。",
+      "mechanism": "先核实原文明示的动作和结果，再用各自的证据和反证区分可选心理解释。保留有依据的留白。",
+      "check": "推测不得写成身世或对白。说话人、物件归属与事件先后的事实矛盾须单独核对，不能用心理假设抹平。",
+      "evidence": "导演方法及适用边界，效果待实测",
+      "kind": "creative",
+      "source_blob": "23ff37c3f1644c01f93e101fe5c835713c70520f"
+    },
+    {
+      "id": "story-ending-setup",
+      "repo": 31,
+      "path": "output/books/directing-masterclass/directing-end-before-begin/SKILL.md",
+      "loc": "L66–86",
+      "stages": [
+        "story"
+      ],
+      "roles": [
+        "00"
+      ],
+      "tags": [
+        "结尾倒推",
+        "结局依据",
+        "铺垫核对"
+      ],
+      "symptom": "第五幕收束被退回，需要从结尾倒推，核对结局依据。",
+      "mechanism": "先核对原作结尾人物做了什么、处境有何变化，再往前找让这个结果成立的选择或代价。若改写漏掉了这一步，只恢复原文已有的依据。",
+      "check": "保留原有结果、留白、台词及揭晓顺序。原作没有给出因果就保留未知，不能补写反转、提前揭底或加旁白解释。",
+      "evidence": "导演方法及适用边界，效果待实测",
+      "kind": "creative",
+      "source_blob": "187171d92b5165231e69c4b91c8d4d5586873e26"
     }
   ]
 }

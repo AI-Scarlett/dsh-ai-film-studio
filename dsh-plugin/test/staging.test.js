@@ -364,3 +364,22 @@ test('05 review requests missing focus, depth and motion endpoints only for the 
   assert.deepEqual(draft,original);assert.deepEqual(result.draft.shot_camera_specs[0],locked)
   assert.equal(result.draft.shot_camera_specs[1].camera_motion.end_framing,'店主近景')
 })
+
+test('目光交接与接话不产生实物交接的 3.15 秒，不能抹去稍后的真实交接',async()=>{
+ const {stagingDefects}=await import('../src/storyboard/staging.mjs')
+ const staging={windowSec:3.086,limit:1,timeline:[]}
+ for(const action of ['二人目光交接。','与对方视线短暂交接','眼神交接后停住','两人目光在空中交接，随即移开','接过话头','接过对方的话，轻声回答','接住对方的赞许','接住来人的目光']){
+   assert.deepEqual(physicalBeats(action),[],action)
+   assert.deepEqual(stagingDefects(staging,{action}),[],action)
+ }
+ for(const [action,verb] of [
+   ['目光交接后，接过酒杯','接过'],['视线交接，递给同伴一封信','递给'],
+   ['两人避开目光交接钥匙','交接'],['两人交接','交接'],['接过话筒','接过'],
+   ['接住对方的话筒','接住'],['接住钱袋后目光移向门外','接住'],
+   ['接住茶杯时视线落在桌上','接住'],['接住递来的信后情绪平复','接住'],
+   ['接过话头后接过账本','接过'],['接过对方的话剧票','接过']
+ ]){
+   assert.deepEqual(physicalBeats(action).map(b=>b.verb),[verb],action)
+   assert.match(stagingDefects(staging,{action})[0],/3\.15/u,action)
+ }
+})

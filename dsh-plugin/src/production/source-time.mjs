@@ -27,6 +27,26 @@ export const timeBrief=rows=>rows?.map(({id,kind,relation,evidence,outcomes})=>(
 const outcomeRule='涉及物件、款项或决定时，在对应项附 outcomes 数组，每项 {"line":本项依据行号,"cue":"该行唯一且连续的动作或原话短语","state":"intent或attempt或refused或completed或unknown"}。依次表示意愿、尝试、被拒绝、明确完成、结果未知。不同阶段分别定位，不得把尝试或拒绝标成完成。证据不足保留 unknown。'
 // The model owns the interpretation. Only uniquely located observations
 // can cross stages. Two readings of one occurrence cannot both be facts.
+function citationErrors(rows,lines,targets=[]){
+  if(!Array.isArray(rows))return []
+  const errors=[]
+  for(const [index,row] of rows.entries()){
+    if(!Array.isArray(row?.outcomes))continue
+    const refs=targets.find(t=>t.id===row.id)?.refs || []
+    const given=targets.length?row.additionalRefs??row.evidence??[]:row.refs
+    for(const [i,x] of row.outcomes.entries()){
+      const raw=lines.get(x?.line)
+      const at='第'+(index+1)+'项 outcomes['+i+'] '
+      if(!raw)errors.push(at+'证据行不存在')
+      else if(Array.isArray(given) && !refs.includes(x.line) && !given.includes(x.line))
+        errors.push(at+'第'+x.line+'行未列入本项'+(targets.length?' additionalRefs':' refs'))
+      else if(!short(x.cue,120)||!raw.includes(x.cue)||raw.indexOf(x.cue)!==raw.lastIndexOf(x.cue))
+        errors.push(at+'第'+x.line+'行摘录不唯一或不连续，须在此行逐字重选')
+      if(errors.length>=8)return errors
+    }
+  }
+  return errors
+}
 function observations(items,refs,lines){
   if(items===undefined)return []
   if(!Array.isArray(items)||items.length>24)return
@@ -118,6 +138,8 @@ async function resolveCuts({ask,lines,rows,checks,history,limit,signal,focus}){
     const decisions=readPlans(answer?.plans,issues,allowed,targets,lines)
     if(!decisions || !consistent([...retained,...decisions])){
       feedback='按每个问题原 id 答复，additionalRefs 仅填当前 source 中新增的整数行号。outcomes 必须来自本项依据，各短语唯一、互不重叠，已有结果不得清空或相互矛盾。'
+      const errors=citationErrors(answer?.plans,lines,targets)
+      if(errors.length)feedback+=' '+errors.join('。')
       report.attempts.push({rejected:feedback})
       continue
     }
@@ -169,7 +191,7 @@ async function resolveCuts({ask,lines,rows,checks,history,limit,signal,focus}){
     const approvals=checks.map(c=>issues.some(r=>r.id===c.id)?verified.find(v=>v.id===c.id):c).map(receipt)
     return {rows:resolved,checks:approvals,history,dispute:report}
   }
-  throw blocked(issues[0].relation,report)
+  throw blocked(report.attempts.at(-1)?.rejected || issues[0].relation,report)
 }
 
 // Neither the writer nor the caller can approve a temporal interpretation.
@@ -206,6 +228,8 @@ export async function readSourceTime({text,bridge,selection,signal,limit=2,requi
     const rows=parse(answer?.rows,lines)
     if(!rows){
       feedback={round:i+1,error:'refs 只填2至8个不同原文行号。outcomes 的 cue 须在本项依据行内唯一出现，2至120字且不重叠，同一动作状态须一致。'}
+      const errors=citationErrors(answer?.rows,lines)
+      if(errors.length)feedback.error+=' '+errors.join('。')
       history.push(feedback)
       continue
     }
@@ -225,5 +249,5 @@ export async function readSourceTime({text,bridge,selection,signal,limit=2,requi
       fixes:checks.filter(c=>c?.status!=='PASS').map(c=>({id:c?.id,reason:c?.reason})),
       instruction:'保留已通过项，只修改不通过或缺漏处，重交完整结果。不得把相邻放映画面直接当作不同交易。'}
   }
-  throw blocked('原稿的放映顺序、事件时间与物件关系未获独立确认。',{history})
+  throw blocked(history.at(-1)?.error || '原稿的放映顺序、事件时间与物件关系未获独立确认。',{history})
 }

@@ -5,7 +5,7 @@ import {prepareMaterials} from '../src/preparation.mjs'
 import {profileFixture} from './story-profiles.test.js'
 import {generateStoryboard} from '../src/storyboard-routes.mjs'
 import {loadRules} from '../src/storyboard/engine.mjs'
-import {runMatrix} from '../../scripts/vendor-prompt-benchmark.mjs'
+import {runMatrix} from './helpers/vendor-prompt-benchmark.mjs'
 const rules=loadRules()
 const vendor='kling45-preview@kling'
 const meta={vendors:[vendor],modalities:['t2v'],aspect_ratio:'16:9',duration_budget:'auto'}

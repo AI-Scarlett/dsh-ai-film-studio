@@ -17,12 +17,12 @@ const codes=(clips,source={})=>auditDelivery(source,clips,{strictDuration:true,v
 
 test('the local library has distinct methods and immutable provenance for every source',()=>{
   const book=JSON.parse(readFileSync(new URL('../src/knowledge/casebook.json',import.meta.url)))
-  assert.equal(book.sources.length,31)
+  assert.equal(book.sources.length,32)
   assert.equal(new Set(book.sources.map(x=>x.repo)).size,book.sources.length)
   assert.equal(new Set(book.methods.map(c=>c.repo)).size,book.sources.length)
   assert.equal(new Set(book.methods.map(c=>c.id)).size,book.methods.length)
   assert.equal(new Set(book.methods.map(c=>c.mechanism)).size,book.methods.length)
-  assert.equal(book.methods.length,75)
+  assert.equal(book.methods.length,81)
   assert.equal(book.methods.filter(c=>c.kind==='engineering').length,10)
   for(const card of book.methods){
     const source=book.sources[card.repo]

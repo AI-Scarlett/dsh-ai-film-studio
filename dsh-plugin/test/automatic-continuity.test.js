@@ -332,3 +332,93 @@ test('an empty keyframe still binds later entrants and respects composite direct
  assert.match(check(['L','C','P']).join(''),/缺导演指定参考 V/u)
  assert.deepEqual(check([],{...shot,ai_mode:'t2v'}),[])
 })
+
+function aliasSet(){
+ const actors=[{id:'C001',kind:'character',name:'周老'},{id:'C002',kind:'character',name:'李师傅'}]
+ const text='周老看见来客坐在屋檐下'
+ const frame={id:'E004',text:text+'。',line:9,sceneLine:8,locationId:'L1',dialogueIds:[]}
+ const source={characters:actors,events:[frame],shots:[],dialogues:[]}
+ const clip={id:'A',sceneLine:8,eventIds:['E004'],actionLine:9,action:text,modality:'ref_video',mode:'none',refs:[],bindings:[actors[0]],spatial:{sceneId:'L1'}}
+ const block={scene_block_id:'S',scene_id:'L1',event_ids:['E004'],visible_ids:['C001','C002'],characters:['C001','C002'],voice_only_ids:[],
+   action_and_dialogue:[{type:'action',content:'周老看见来客坐在屋檐下。'}],
+   visible_as:[{event_id:'E004',character_id:'C002',as:'来客'}]}
+ const visual={event_id:'V2',required_characters:['P1','P2'],description:'周老见来客坐在屋檐下。'}
+ const handoff={world:{characters:actors.map((x,i)=>({name:x.name,character_id:'P'+(i+1)}))},events:[visual],links:[{event_id:'V2',from:9,to:9,source_ids:['E004']}]}
+ const plan={source,assets:actors,clips:[clip]}
+ const project={writer_source:source,writer_clips:[clip],story_handoff:handoff,auto_draft:true}
+ const reading={ok:true,shots:[],turns:[]}
+ const run=(edits={})=>continuityBindings(plan,reading,{scene_blocks:[block]},edits,handoff)
+ return {actors,source,clip,frame,block,visual,handoff,reading,project,plan,run}
+}
+test('实名揭晓前的称谓由编剧逐条确认，单一缺角、已审视觉事件、场次和源行必须一致',async()=>{
+ const {writerBrief}=await import('../src/crew/writer-contract.mjs')
+ const a=aliasSet()
+ const before=structuredClone(a.project)
+ const prompt=writerBrief(a.project)
+ assert.match(prompt,/visible_as.*本行.*复核/u)
+ assert.doesNotMatch(writerBrief(a.project,['E001']),/visible_as/u)
+ const got=a.run().get('A')
+ assert.equal(got.length,1)
+ assert.equal(got[0].id,'C002')
+ assert.equal(got[0].event,'V2')
+ assert.equal(got[0].line,9)
+ assert.deepEqual(a.project,before)
+ assert.equal(a.run({A:{camera:'中景'}}).size,0)
+})
+test('缺少逐行称谓证据、画外、点名提及、同名、冲突、相邻片或已锁定时不得补出镜',()=>{
+ for(const change of [
+  a=>delete a.block.visible_as,a=>a.block.visible_as.push({...a.block.visible_as[0]}),
+  a=>a.block.visible_as[0].event_id='E003',a=>a.block.visible_as[0].as='周老',a=>a.block.visible_as[0].as='屋檐下',
+  a=>a.block.visible_as[0].character_id='C001',a=>a.block.visible_as[0].as='陌生人',
+  a=>a.visual.required_characters=['P1'],a=>a.visual.description='没有称谓',
+  a=>a.handoff.links[0].to=8,a=>a.handoff.links.push(a.handoff.links[0]),
+  a=>a.actors.push({...a.actors[1],id:'C003'}),a=>a.actors[0].aliases=['来客'],
+  a=>a.block.visible_ids=['C001'],a=>a.block.voice_only_ids=['C002'],a=>a.block.scene_id='L2',
+  a=>a.block.action_and_dialogue[0].content='周老独坐。',a=>a.block.action_and_dialogue[0].type='dialogue',
+  a=>a.clip.spatial.lock=true,a=>a.clip.spatial.offscreenIds=['C002'],a=>a.clip.camera='局部特写',
+  a=>a.clip.refs=['C001'],a=>a.clip.mode='voice_over',a=>a.clip.action='来客站立',
+  a=>a.plan.clips.push({...a.clip,id:'B'}),a=>a.reading.shots.push({line:9,visible:['周老']}),
+  a=>a.source.oii=true,a=>a.source.events[0].post=true,
+  a=>{a.clip.action='周老提起来客坐在屋檐下';a.frame.text=a.clip.action+'。'},
+  a=>{a.clip.action='周老看见画中来客坐在屋檐下';a.frame.text=a.clip.action+'。'}
+ ]){
+   const a=aliasSet()
+   change(a)
+   assert.equal(a.run().size,0,String(change))
+ }
+})
+test('称谓逐句核对，客房、否定、想象、同场另一个动作和跨块重复均不算当前动作证据',async()=>{
+ const {writerBrief}=await import('../src/crew/writer-contract.mjs')
+ for(const [name,text] of [
+   ['客','周老开门进入客房'],['客','旅客登上船'],['客','周老在客厅坐下'],['一人','门外一人也没有'],
+   ['来客','周老没看见来客坐在屋檐下'],['来客','周老回忆来客坐在屋檐下'],['客','客的手帕掉落'],
+   ['那人','若那人坐在屋檐下'],['来客','周老看见来客坐在屋檐下，另一位来客登船'],
+   ['来客','周老看见来客坐在屋檐下，那人站在一旁']
+ ]){
+   const a=aliasSet()
+   a.frame.text=a.clip.action=a.visual.description=a.block.action_and_dialogue[0].content=text
+   a.block.visible_as[0].as=name
+   assert.equal(a.run().size,0,text)
+   assert.doesNotMatch(writerBrief(a.project),/visible_as/u,text)
+ }
+ for(const change of [
+   a=>a.block.action_and_dialogue[0].content='来客登船。',
+   a=>a.block.action_and_dialogue[0].content='想象中，周老看见来客坐在屋檐下。',
+   a=>a.visual.description='周老谈论来客坐在屋檐下。',
+   a=>a.block.action_and_dialogue.push(a.block.action_and_dialogue[0]),
+   a=>a.actors.push({name:'王老',kind:'character',id:'C002'}),
+   a=>a.handoff.links[0].source_ids.push('E004'),
+   a=>a.block.visible_ids.push('C002'),
+   a=>a.handoff.links[0].from='9',
+   a=>a.block.visible_as.push({event_id:'E005',as:'来客',character_id:'C001'})
+ ]){
+    const a=aliasSet()
+    change(a)
+    assert.equal(a.run().size,0,String(change))
+ }
+ const a=aliasSet()
+ a.block.action_and_dialogue[0].content+='随后屋中传来声音，发言人未明。'
+ assert.equal(a.run().size,1)
+ const other={...a.block,event_ids:['E005'],scene_block_id:'S2'}
+ assert.equal(continuityBindings(a.plan,a.reading,{scene_blocks:[a.block,other]},{},a.handoff).size,0)
+})

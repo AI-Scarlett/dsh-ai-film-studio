@@ -115,3 +115,15 @@ for(const copy of [zh,en])test(copy['planning.autoBoard']+' and frame downloads 
  assert.deepEqual(ui.downloads.map(x=>x[1]),['# Checks','# Board','# Frames','# Preview'])
  assert.equal(ui.calls.length,2)
 })
+
+test('reopening an unattended run only queries status and renders host recovery from the receipt',async()=>{
+ const runId='unattended0000001'
+ const storage=new Map([['dsh-film-studio:auto-runs:v1',JSON.stringify([runId])]])
+ const ui=harness({storage,reply:b=>({runId:b.runId,status:'blocked',approvalMode:'unattended',
+   summary:{unattended:{restarts:1,phase:'stopped',passed:false,reason:'账单待核对'}}})})
+ await ui.poll()
+ assert.ok(walk(ui.render(),n=>n.children.includes(zh['planning.unattended.stopped'])))
+ assert.ok(walk(ui.render(),n=>n.children.includes(zh['planning.unattendedKeepId'])))
+ assert.deepEqual(ui.calls.map(b=>b.action),['status','status'])
+ assert.equal(ui.timers.size,0)
+})

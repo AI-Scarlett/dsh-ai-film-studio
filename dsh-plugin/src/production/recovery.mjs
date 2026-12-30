@@ -51,6 +51,24 @@ export function contextRejected(error,metric){
   return statuses.includes(413) || codes.some(c=>['CONTEXT_LENGTH_EXCEEDED','LLM_CONTEXT_LENGTH','LLM_CONTEXT_LIMIT'].includes(c))
 }
 
+// Separate explicit local vetoes from unknown transport failures. Keep
+// the budget reservation even when no provider request was dispatched.
+export function localVeto(error){
+  if(error?.not_dispatched!==true)return false
+  const pending=[error],seen=new Set()
+  while(pending.length){
+    const row=pending.pop()
+    if(!row || seen.has(row))continue
+    if(typeof row!=='object' || seen.size>=16)return false
+    seen.add(row)
+    if(possibleWork(row) || row.sent || row.requestSent || row.dispatched || row.response ||
+       row.usage || row.observed_input_tokens || row.observed_output_tokens || row.input_tokens ||
+       row.status>=100 || row.statusCode>=100 || row.http_status>=100)return false
+    pending.push(row.cause,row.details)
+  }
+  return true
+}
+
 export function recoveryClass(error, metric) {
   const rows=[error,error?.details,error?.cause,error?.response,metric].filter(Boolean)
   const codes=rows.flatMap(r=>[r.code,r.provider_code,r.error_code]).filter(Boolean).map(cleanCode)
@@ -65,6 +83,16 @@ export function recoveryClass(error, metric) {
   if(network || rejection || safe && (codes.some(c=>ambiguous.has(c)) || statuses.some(n=>[408,500,502,504].includes(n))))return 'transient'
   if(codes.some(c=>ambiguous.has(c)) || statuses.some(n=>n>=500 || n===408))return 'uncertain'
   return 'other'
+}
+
+// A terminal stream abort cannot be retried by transport. It can still
+// represent paid work, even if the local signal was never cancelled.
+export function unsettledFailure(error,metric){
+  if(recoveryClass(error,metric)==='uncertain')return true
+  const rows=[error,error?.details,error?.cause,error?.response,metric].filter(Boolean)
+  if(rows.some(r=>r.billing_uncertain || r.billingUnknown || r.mayHaveBilled || r.maybeCharged || r.billingRisk || r.billing_risk))return true
+  const aborted=rows.some(r=>r.name==='AbortError' || /ABORT|CANCEL/u.test(cleanCode(r.code)))
+  return aborted && rows.some(r=>possibleWork({...r,retryable:undefined,safeToRetry:undefined,safe_to_retry:undefined}))
 }
 
 export function taskPending(){

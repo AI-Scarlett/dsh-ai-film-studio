@@ -72,6 +72,8 @@ export async function runFinalReviewBatches(batches,execute,options){
   const {error,index}=blocked[0]
   const tickets=blocked.flatMap(item=>item.tickets)
   const report={...error.report,tickets}
+  const advisories=blocked.flatMap(({error})=>error.report.advisories||[])
+  if(advisories.length)report.advisories=advisories
   error.report=report
   error.details={...error.details,review:report}
   error.sceneBatchIndex=index

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process"
 
-const build = spawnSync(process.execPath, ["scripts/build-client.mjs"], { stdio: "inherit" })
-if (build.status !== 0) process.exit(build.status || 1)
-
-const tests = spawnSync(process.execPath, ["dsh-plugin/test/helpers/run-tests.mjs"], { stdio: "inherit" })
-if (tests.error) throw tests.error
-process.exit(tests.status || 0)
+const cwd = new URL("../", import.meta.url)
+for (const args of [["scripts/build-client.mjs"], ["dsh-plugin/test/helpers/run-tests.mjs", "--root"]]) {
+  const step = spawnSync(process.execPath, args, { cwd, stdio: "inherit" })
+  if (step.error) throw step.error
+  if (step.status !== 0) process.exit(step.status ?? 1)
+}

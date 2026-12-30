@@ -5,6 +5,33 @@ const numberPrefix=/^([零一二两三四五六七八九十\d]+)(枚|张|把|双
 const compact=s=>s.replace(/\s+/gu,'')
 const withoutSpeech=e=>!e.dialogueIds.length && !e.post && !/^场景[:：]/u.test(e.text)
 const locationName=s=>s.replace(/^(?:内景|外景)[\s｜|·]+/u,'').trim()
+const quantity=measure=>scriptCounts(measure+'物品',[{name:'物品'}]).initial.get('物品')
+const faceValue=name=>name.replace(/^([一二三四五六七八九])(?=[元角分])/u,n=>'零一二三四五六七八九'.indexOf(n))
+
+// A parenthesized alternative is only a proposal. Require a physical action
+// that settles the exact quantity, unit and item before locking any refs.
+function selectedProp(word,other,actions){
+  const count=word.match(numberPrefix)
+  if(!count)return false
+  const name=word.slice(count[0].length),short=name.slice(-2),alternative=other.slice(-2)
+  const n=quantity(count[0])
+  if(!Number.isSafeInteger(n) || n<1 || !/^[\p{Script=Han}\d]{2,16}$/u.test(name) ||
+    !/^\p{Script=Han}{2}$/u.test(short) || short===alternative)return false
+  let confirmed=false
+  for(const action of actions){
+    if(action.includes(alternative))return false
+    if(!action.includes(short))continue
+    if(/画外|提及|想象|照片|字幕|打算|准备|待定|或|二选一|不|没|未|禁止|遮挡|[/／]/u.test(action))return false
+    for(const clause of action.split(/[，,；;。]/u).filter(t=>t.includes(short))){
+      if(!/掌心|手中|手里|拿出|拿着|攥着|举起|摊开|亮出|握着|托着|清晰可见|露出/u.test(clause))return false
+      const item=clause.match(/([零一二两三四五六七八九十\d]+)(枚|张|把|双|只|件|个|条|台|辆|本|支)(?:发亮的|闪亮的|锃亮的)?(.+)$/u)
+      if(!item || item[2]!==count[2] || quantity(item[1]+item[2])!==n || clause.indexOf(short)!==clause.lastIndexOf(short) ||
+        faceValue(item[3].replace(/(?:清晰)?可见$/u,''))!==faceValue(name))return false
+      confirmed=true
+    }
+  }
+  return confirmed
+}
 
 export function sceneLocation(doc,register,scene,value,line){
   const name=locationName(value)
@@ -30,7 +57,7 @@ export function sceneLocation(doc,register,scene,value,line){
 // Only consume labelled front matter. Matching speaker IDs are reused so the
 // dialogue ledger remains stable when a biography is added to the document.
 function frontMatter(doc,lines,clean,register){
-  const profiles=[],objects=[],places=[]
+  const profiles=[],objects=[],places=[],alternatives=[]
   let section='',person
   for(const [index,raw] of lines.slice(0,doc.scriptScenes[0].line-1).entries()){
     const value=clean(raw),line=index+1
@@ -55,11 +82,25 @@ function frontMatter(doc,lines,clean,register){
       person.appearance=appearance[1]
     }else if(!/^\s*[-*•]\s+\*\*/u.test(raw))continue
     for(const [,label] of raw.matchAll(/\*\*([^*\n]{2,64})\*\*/gu)){
+      const choice=compact(label).replace(/（/gu,'(').replace(/）/gu,')').match(/^([^()：:或/／]{2,32})\(或([^()：:或/／]{2,32})\)$/u)
+      if(choice)alternatives.push({choices:choice.slice(1),line})
       if(/[（）()：:]/u.test(label))continue
       for(const word of label.split(/[/／]/u))objects.push({word:compact(word),line})
     }
   }
   const actions=doc.events.filter(withoutSpeech).map(e=>compact(e.text.replace(/“[^”]*”/gu,'')))
+  if(alternatives.length){
+    const physical=actions.map(t=>t.replace(/^(?:\d+[.、．])?\[[^\]]{1,40}\]/u,cue=>cue.replace(/[/／]/gu,'')).replace(/「[^」]*」|『[^』]*』|"[^"]*"/gu,''))
+    for(const {choices,line} of alternatives){
+      const word=only(choices.filter((w,i)=>selectedProp(w,choices[1-i],physical)))
+      if(!word)continue
+      const short=word.slice(-2)
+      if(objects.some(r=>r.word.endsWith(short)) || doc.props.some(r=>r.name.endsWith(short)) ||
+        alternatives.some(r=>r.choices!==choices && r.choices.some(w=>w.endsWith(short))))continue
+      objects.push({word,line})
+    }
+    objects.sort((a,b)=>a.line-b.line)
+  }
   for(const p of profiles){
     if(!p.appearance || profiles.filter(r=>r.name===p.name).length!==1)continue
     const matches=doc.characters.filter(c=>c.aliases.includes(p.name))
@@ -94,7 +135,7 @@ function frontMatter(doc,lines,clean,register){
     const row=register('props',root,line,description,aliases)
     const count=description.match(numberPrefix)
     if(count){
-      const n=scriptCounts(count[0]+'物品',[{name:'物品'}]).initial.get('物品')
+      const n=quantity(count[0])
       if(n>0)Object.assign(row,{quantity:n,unit:count[2]})
     }
   }

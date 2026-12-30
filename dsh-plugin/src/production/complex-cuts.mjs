@@ -214,6 +214,14 @@ export function complexCuts(source,master,raw,lines,cutVersion=2){
   if(!slots)return
   const slices=cutVersion>=2 && leadingCue(parts,slots,o.expression||'')
   const focus=localCast(parts,raw,source.characters||[],slots,reverse)
+  // Do not carry an opening foreground occluder into a subsequent
+  // explicit isolated insert of a different item. Keep ambiguous cuts.
+  const foreground=explicit && !reverse && parts.length===2 && /特写/u.test(parts[1]) &&
+    Array.isArray(o.foregroundPropIds) && o.background?.length && !/前景|手部|人物|同框/u.test(parts[1]) &&
+    (source.props||[]).some(p=>master.refs.includes(p.id) && !o.foregroundPropIds.includes(p.id) &&
+      p.name?.length>=2 && parts[1].includes(p.name.slice(-2)) &&
+      !source.props.some(other=>other!==p && other.name?.endsWith(p.name.slice(-2)))) &&
+    !source.props.some(p=>o.foregroundPropIds.includes(p.id) && parts[1].includes(p.name.slice(-2))) ? o.foregroundPropIds : []
   const effects=soundEffects(raw.sfx,parts.length)
   const expressions=result.expressions || expressionCues(o,parts)
   // Repeated handling can be specified in the expression column rather
@@ -242,7 +250,8 @@ export function complexCuts(source,master,raw,lines,cutVersion=2){
       const content=compact(args.slice(0,4).find(Boolean))
       return lines.some(d=>compact(d.text).includes(content))?'':m
     }).replace(/在的倒数/u,'在倒数').replace(/^先是/u,''))
-    const refs=focus[i]?master.refs.filter(id=>id===focus[i] || !source.characters.some(c=>c.id===id)):master.refs
+    const active=i && foreground.length?master.refs.filter(id=>!foreground.includes(id)):master.refs
+    const refs=focus[i]?active.filter(id=>id===focus[i] || !source.characters.some(c=>c.id===id)):active
     // In a view through a device, don't mount an exterior product shot
     // of that same device over its own viewfinder.
     const subjective=/取景框|第一人称|主观视角/u.test(fields.size||'') && /主观视角/u.test(fields.angle||'')

@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto'
-import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
+import {capabilityFor,vendorEvidence} from '../storyboard/vendor-capabilities.mjs'
 import {contentHash} from '../production-spec.mjs'
 import {diagnostics,edition} from '../knowledge/methods.mjs'
 import {creativeSettings} from './quality-compare.mjs'
@@ -11,7 +11,24 @@ const fields=['vendor','modality','aspect_ratio','mode','targetSec','maxSec','au
 const limits=['id','model_id','channel','source_url','verified_at','version','modes','duration','aspect_ratios','prompt_limits','max_reference_images','max_total_inputs','supports_audio','pending_reasons']
 function profile(vendor){
   const p=capabilityFor(vendor)
-  return p?{...pick(p,limits),hash:contentHash(p)}:null
+  if(!p)return null
+  // The clock is not a vendor revision. Keep evidence_stale, the expiry
+  // policy and all source fields in the digest, excluding only elapsed days.
+  const {evidence_age_days,...evidence}=p.evidence
+  return {...pick(p,limits),hash:contentHash({...p,evidence})}
+}
+function legacyProfileMatches(s,current){
+  const saved=s.snapshot.profile
+  if(!saved?.hash || !current ||
+    contentHash({...current,hash:saved.hash})!==contentHash(saved))return false
+  const p=capabilityFor(s.options.vendor)
+  if(!p)return false
+  // Old hashes included age. Reproduce only that field at dispatch.
+  // Never roll back the current expiry status to match a historical run.
+  if(contentHash(p)===saved.hash)return true
+  if(typeof s.createdAt!=='string' || !Number.isFinite(Date.parse(s.createdAt)))return false
+  const {evidence_age_days}=vendorEvidence(p,{now:new Date(s.createdAt)})
+  return contentHash({...p,evidence:{...p.evidence,evidence_age_days}})===saved.hash
 }
 
 // Freeze the facts available at dispatch. Do not backfill a historical
@@ -24,7 +41,9 @@ export function productionSnapshot(text,options,selection){
 export function snapshotChanges(s){
   if(!s.snapshot)return []
   const current=productionSnapshot(s.text,s.options,s.selection)
-  return ['sourceSha256','settingsHash','selection','profile'].filter(k=>contentHash(s.snapshot[k])!==contentHash(current[k]))
+  return ['sourceSha256','settingsHash','selection','profile'].filter(k=>
+    contentHash(s.snapshot[k])!==contentHash(current[k]) &&
+    !(k==='profile' && legacyProfileMatches(s,current.profile)))
 }
 function shot(c,source){
   const m=c.shotMaster
@@ -48,7 +67,7 @@ export function productionEvidence(s){
     snapshot:s.snapshot??null,changed:snapshotChanges(s),retainedPrevious:!!s.retainedPrevious,
     story:{version:flow?.story?.bio_version??null,handoff:flow?.stamp??null,script:flow?.script?.key??null},
     roles,shots:list(s.clips).map(c=>shot(c,source)),pending,
-    metrics:{...pick(s.usage,['requests','failed','observedTokens','observedInputTokens','observedOutputTokens','missingTokenReports','observedCostUsd']),
+    metrics:{...pick(s.usage,['requests','failed','notDispatched','observedTokens','observedInputTokens','observedOutputTokens','missingTokenReports','observedCostUsd']),
       elapsedMs:Number.isFinite(Date.parse(s.updatedAt)-Date.parse(s.createdAt))?Date.parse(s.updatedAt)-Date.parse(s.createdAt):null,
       repairRequests:list(s.trace).filter(t=>t.kind==='request' && t.repair).length,
       dialogueCoverage:s.coverage?.dialogues?.percent??null,

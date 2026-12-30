@@ -56,6 +56,7 @@ function handler(overrides = {}) {
   return createProxyHandler({
     config: { gatewayBaseUrl: "http://100.106.208.57:8780", allowRemoteGateway: true, allowedGatewayHosts: ["100.106.208.57"] },
     resolveToken: () => "secret-token",
+    lookupRelease: async () => ({ available: false }),
     connection,
     logger: { warn() {} },
     ...overrides,
@@ -128,6 +129,7 @@ test("long running project operations receive the configured long timeout", asyn
     config: { gatewayBaseUrl: "http://127.0.0.1:8780" },
     connection,
     resolveToken: () => "secret-token",
+    lookupRelease: async () => ({ available: false }),
     timeoutMs: 30_000,
     longTimeoutMs: 210_000,
     gateway: { callGateway: async (input) => { Object.assign(seen, input); return { export_id: "e1" } } },
@@ -262,6 +264,7 @@ test("local mode needs no token and reports itself as configured", async () => {
   const localHandler = createProxyHandler({
     config: { gatewayBaseUrl: "local" },
     localMode: true,
+    lookupRelease: async () => ({ available: false }),
     gateway: localGateway,
     connection,
     resolveToken: () => "",
@@ -383,3 +386,43 @@ test("update plan and execution routes enforce both authentication failures", as
 })
 
 
+
+async function readState(h) {
+  const res = new FakeResponse()
+  await h(fakeRequest({ url: ROUTE_PREFIX + "/api/state" }),res)
+  await settle(res)
+  return res.json().result
+}
+
+test("状态查询不等待远程版本，合并并发请求，磁盘版本变化重新取值", async () => {
+  let calls = 0, finish, version = "0.18.20"
+  const h = handler({
+    readVersion: () => version,
+    lookupRelease: async ({currentVersion}) => {
+      calls++
+      assert.equal(currentVersion,version)
+      return new Promise(resolve => { finish = resolve })
+    },
+  })
+  const results = await Promise.all([readState(h),readState(h)])
+  assert.ok(results.every(r => r.latestRelease.pending && r.diskVersion===version))
+  assert.equal(calls,1)
+  finish({available:true,tag:"v0.18.21"})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal((await readState(h)).latestRelease.tag,"v0.18.21")
+  assert.equal(calls,1)
+  version = "0.18.21"
+  assert.ok((await readState(h)).latestRelease.pending)
+  assert.equal(calls,2)
+  finish({available:false})
+})
+test("版本服务离线不阻塞本机状态，配置固定源不访问默认仓库",async()=>{
+  let calls=0
+  const lookupRelease = async()=>{ calls++;throw Error("offline") }
+  const h=handler({lookupRelease})
+  assert.ok((await readState(h)).latestRelease.pending)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal((await readState(h)).latestRelease.error,"RELEASE_LOOKUP_FAILED")
+  assert.equal((await readState(handler({config:{updateRepo:"pinned"},lookupRelease}))).latestRelease,undefined)
+  assert.equal(calls,1)
+})

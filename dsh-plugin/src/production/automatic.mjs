@@ -1,6 +1,14 @@
+import {editorialFixes} from './editorial-dispute.mjs'
+import {gestureConflicts} from './gesture-timing.mjs'
+import {routeDenial} from './unattended-repair.mjs'
+import {sealUnattended,unattendedSummary} from './unattended.mjs'
+import {createRestartRecovery,canRestart,hasUnsettledRequest,localAuditAtLimit} from './unattended-restart.mjs'
+import {onModelRoute} from './model-queue.mjs'
 import {stageMetrics} from './stage-metrics.mjs'
 import {consultMethods,methodReceipt} from '../knowledge/methods.mjs'
-import {storyRoute,prepareStory,scriptDraft,returnScript,checkStoryCut,currentHandoff} from './story-first.mjs'
+import {crewMethodFacts} from '../knowledge/director-cues.mjs'
+import {dispatchLines} from './dispatch-background.mjs'
+import {storyRoute,prepareStory,scriptDraft,returnScript,checkStoryCut,currentHandoff,formatRepairStage} from './story-first.mjs'
 import {transitionBrief} from '../story-transitions.mjs'
 import {reviewDialogue} from './dialogue-staging.mjs'
 import {reviewMotion} from './motion-review.mjs'
@@ -21,7 +29,7 @@ import {addressChoice} from './screenplay.mjs'
 import {jointRead} from './joint-reader.mjs'
 import {scheduleRoles,sceneProgress} from './schedule.mjs'
 import {compareDrafts,creativeSettings} from './quality-compare.mjs'
-import {withRecovery,rememberTask,taskPending,recoverTasks} from './recovery.mjs'
+import {withRecovery,localVeto,unsettledFailure,rememberTask,taskPending,recoverTasks} from './recovery.mjs'
 import {productionSnapshot,productionEvidence,snapshotChanges} from './production-evidence.mjs'
 import {compileReport} from './report.mjs'
 import {runCrewRole} from '../crew/runner.mjs'
@@ -31,10 +39,10 @@ import {translateBatch} from './prompt-translation.mjs'
 import {previewCrewArchive,crewReviewContext,validateFinal} from './crew-preview.mjs'
 import {contentHash} from '../production-spec.mjs'
 import {roleBrief,mergeSceneDraft} from '../crew/judgement.mjs'
-import {writerFacts} from '../crew/writer-contract.mjs'
+import {writerFacts,backgroundEvidence} from '../crew/writer-contract.mjs'
 import {addRepair,canRepair,continuityHints,firstPassMetrics,freshRepairs,repairTargets,sceneNotes} from '../crew/first-pass.mjs'
-import {groundedFixes,invalidateForRepair,meterAttempt,queueRoutes,repairIdentity,resolveReviewOwner} from './dispatch.mjs'
-import {parseJsonLoose} from '../llm.mjs'
+import {editorialScenes,activeEditorialScenes,repairAffects,invalidateForRepair,meterAttempt,assignedRepair,queueRoutes,repairIdentity,resolveReviewOwner} from './dispatch.mjs'
+import {parseJsonLoose,confirmFormatFailure} from '../llm.mjs'
 import {checkpointSummary,draftArtifacts} from './draft-delivery.mjs'
 export {createRunStore,toolReceipt}
 export const AUTO_VERSION='production-auto/10'
@@ -64,6 +72,12 @@ const uniqueIssues=items=>[...new Map(items.map(i=>[JSON.stringify([i.severity,i
 const compact=e=>String(e?.message || e || '未知错误').slice(0,380)
 const stopError=e=>e?.recoveryStop===true || /BUDGET|PRICING|COST_LIMIT|AUTH|FORBIDDEN|CREDENTIAL|ABORT|ACCESS_DENIED|NO_MODEL|USAGE_STORE|INSUFFICIENT|TOKENIZER|TOKEN_USAGE|COST_USAGE|PERMISSION|BILLING|QUOTA|UPSTREAM_BLOCKED/i.test(e?.code || '')
 const validModel=m=>m && ['provider','model'].every(k=>typeof m[k]==='string' && m[k].trim() && m[k].length<180)
+export function reviewedDispatch(s){
+  const flow=s.storyFlow
+  if(flow?.inputKind==='prose' && flow.mode==='faithful' && !flow.scope && flow.script?.stage_review?.status==='passed')
+    return dispatchLines({original:s.text,bible:currentHandoff(flow).bible,script:flow.script})
+}
+
 export function spokenDraft(text,options){
   // Keep the original for joint reading. Never treat arbitrary slashes as edits.
   const rows=text.split(/\r?\n/u),choices=[]
@@ -80,12 +94,36 @@ export function spokenDraft(text,options){
 }
 function init(request,ctx,id){
   const options=resolveProductionOptions(request,ctx.project,ctx.preferences)
+  if(options.inputKind==='narration')throw inputError('逐字旁白仅供本地预排，自动创作请提供独立原文或剧本')
+  const unattended=options.approvalMode==='unattended'
+  if(unattended){
+    options.approvalMode='automatic'
+    options.maxRequests??=105
+  }
   const selection=request.selection ?? request.model ?? ctx.bridge?.current?.()
   if(!validModel(selection))throw inputError('未找到指定的文本模型或默认模型')
   if(typeof request.text!=='string' || !request.text.trim() || request.text.length>150000)throw inputError('请输入有效故事、拉片、剧本或分镜文本（最多15万字符）')
   const storyFlow=storyRoute(request,options,ctx.project)
   if(storyFlow)options.targetSec=storyFlow.targetSec
-  return {engine:AUTO_VERSION,snapshot:productionSnapshot(request.text,options,selection),cutVersion:5,...(storyFlow?{storyFlow}:{}),adaptive:!!storyFlow || (options.approvalMode==='automatic' && !request.projectId && !Object.keys(options.dialogueChanges||{}).length),runId:id,status:'running',createdAt:new Date().toISOString(),selection:{provider:selection.provider,model:selection.model},approvalMode:options.approvalMode,options,text:request.text,sourceProject:request.projectId || '',
+  // Only pin the new review plan at creation. A resumed older job may
+  // already have a paid response keyed to the original single request.
+  if(unattended && storyFlow?.inputKind==='prose' && storyFlow.mode==='faithful' && !storyFlow.scope){
+    storyFlow.compareOriginal=true
+    storyFlow.sparseStateReview=true
+    storyFlow.eventScopeReview=true
+    if(!storyFlow.locked?.length)storyFlow.citationReview=true
+    // Pin the request shape on creation only. A resumed job keeps its
+    // original cache keys and response format.
+    if(selection.provider==='local-model-pool' && selection.model==='gpt-6-luna' && !storyFlow.locked?.length)
+      storyFlow.draftSchema=true
+  }
+  if(unattended && storyFlow?.inputKind==='prose' && storyFlow.mode==='faithful' &&
+    ['grok-4.7','grok-4.7-build'].includes(selection.model)){
+    storyFlow.splitLongReview=true
+    storyFlow.directorReviewLimit=4
+    storyFlow.characterJsonObject=true
+  }
+  return {engine:AUTO_VERSION,...(unattended?{unattended:{enabled:true,phase:'production',restarts:0,restartSafe:true,passed:false}}:{}),snapshot:productionSnapshot(request.text,options,selection),cutVersion:5,...(storyFlow?{storyFlow}:{}),adaptive:!!storyFlow || (options.approvalMode==='automatic' && !request.projectId && !Object.keys(options.dialogueChanges||{}).length),runId:id,status:'running',createdAt:new Date().toISOString(),selection:{provider:selection.provider,model:selection.model},approvalMode:options.approvalMode,options,text:request.text,sourceProject:request.projectId || '',
     edits:request.edits || {},history:[],trace:[],outputs:{},partial:{},checkpoints:{},passedStops:[],polish:{},tickets:[],issues:[],usage:{requests:0,failed:0,inputChars:0,outputChars:0,observedTokens:0,observedCostUsd:null},progress:[{id:'00',name:'资料统筹'},...ROLES].map(({id,name})=>({id,name,status:'pending',detail:''}))}
 }
 function artifacts(s,details=true){
@@ -109,6 +147,7 @@ function artifacts(s,details=true){
     const {story,method,development,script,scriptRepairs,revisions,timing,sourceHash,mode,stage,referenceChars,lockedSpeechSec,reviewError}=s.storyFlow
     if(s.storyFlow.layout)out.push({id:'source-layout',name:'原镜时码、清单及原稿冲突',data:s.storyFlow.layout})
     if(s.storyFlow.chronology)out.push({id:'source-time',name:'放映顺序、时序争议与复核',data:s.storyFlow.chronology})
+    if(s.storyFlow.formatRepairs)out.push({id:'format-repairs',name:'已返回的故事格式返修',data:s.storyFlow.formatRepairs})
     if(s.storyFlow.streamRepairs)out.push({id:'stream-repairs',name:'断流补全记录',data:s.storyFlow.streamRepairs})
     if(s.storyFlow.reading)out.push({id:'story-read',name:'原稿独立读稿、逐句核验与分歧复核',data:s.storyFlow.reading})
     out.push({id:'story-intake',name:'原料分流与原作叙事依据',data:{mode,stage,method,referenceChars,sourceHash,lockedSpeechSec,reviewError}},
@@ -119,6 +158,12 @@ function artifacts(s,details=true){
       {id:'story-repairs',name:'故事及剧本返修记录',data:revisions?.length||scriptRepairs?.length?{revisions,scriptRepairs}:null})
   }
   if(s.storyFlow?.adaptedSpeech)out.push({id:'adapted-speech',name:'限定改编逐句核对',data:s.storyFlow.adaptedSpeech})
+  if(s.auditHistory?.length)out.push({id:'audit-history',name:'独立场记退回依据及返工前底稿',data:s.auditHistory})
+  if(s.independentReview){
+    const {original,...evidence}=s.independentReview
+    out.push({id:'pre-audit',name:'独立复核前的导出底稿',data:original},
+      {id:'independent-review',name:'独立场记与严格回读',data:evidence})
+  }
   if(s.revision)out.push({id:'revision',name:'修订来源和影响范围',data:s.revision})
   return [...out.filter(a=>a.data),...draftArtifacts(s)]
 }
@@ -130,17 +175,32 @@ function receipt(s,full=false){
     clips:clips.length || s.preflight?.shots?.length || 0,reviewed_clips:reviewed,
     fallback_clips:clips.filter(c=>c.sourceKind==='plan_fallback').length,
     skipped_roles:progress.filter(p=>p.status==='skipped').map(p=>p.id),
-    first_blocker:progress.find(p=>p.status==='blocked')?.id,
+    first_blocker:progress.find(p=>p.status==='blocked' || p.status==='failed')?.id,
     copyable_clips:status==='draft'&&!globalBlock?clips.filter(c=>c.draftState==='draft' && c.reviewState==='model_reviewed' &&
       c.prompt && !c.prompt.includes('```') && !s.issues.some(i=>i.clipId===c.id && i.severity==='error')).length:0,
-    model_requests:usage.requests,final_review:reviewed && reviewed===clips.length?'draft_review_recorded':'not_completed',
+    model_requests:usage.requests-(usage.notDispatched||0),
+    ...(usage.notDispatched?{request_attempts:usage.requests,not_dispatched:usage.notDispatched}:{}),
+    final_review:reviewed && reviewed===clips.length?'draft_review_recorded':'not_completed',
     approved:false,formal_delivery:false}
+  // The main issues belong to the retained, downloadable version. Report
+  // the later stop separately so a supervisor can dispatch the right role.
+  if(s.retainedPrevious && s.candidate?.interrupted && ['blocked','failed','cancelled','paused'].includes(status)){
+    const current=list(s.candidate.issues).filter(i=>i?.severity==='error')
+    summary.interrupted_repair={download:'baseline',role:summary.first_blocker??null,
+      codes:[...new Set(current.map(i=>i.code).filter(Boolean))],reason:error||current[0]?.message||status}
+  }
   if(s.storyFlow){
     const f=s.storyFlow
     summary.story={mode:f.mode,stage:f.stage,biographies:f.story?.character_bios?.length,review:f.story?.stage_review?.status,gate0:f.development?.review?.passed===true,
       stateTransitions:f.development?.bible?.state_transitions?.length||0,beats:f.development?.structure?.beat_sheet?.length,storyRevisions:f.revisions?.length||0,scriptRevisions:f.scriptRepairs?.length||0,approved:false}
   }
-  return toolReceipt({runId,engine,status,summary,selection,approvalMode,progress,usage,coverage,error,updatedAt,sourceSha256:hashText(s.text),approved:false,issues:full?s.issues:s.issues.slice(0,15),issueCount:s.issues.length,
+  const unattended=s.unattended?.enabled===true
+  if(unattended){
+    summary.unattended=unattendedSummary(s)
+    if(localAuditAtLimit(s))summary.unattended.localFinalize=true
+    if(!summary.unattended.passed)summary.copyable_clips=0
+  }
+  return toolReceipt({runId,engine,status,summary,selection,approvalMode:unattended?'unattended':approvalMode,progress,usage,coverage,error,updatedAt,sourceSha256:hashText(s.text),approved:false,issues:full?s.issues:s.issues.slice(0,15),issueCount:s.issues.length,
     limits:{maxRequests:s.options.maxRequests??null,maxRepairPasses:s.options.maxRepairPasses??4},checkpointSummary:checkpointSummary(s),
     scenes:sceneProgress(s),timing:s.preflight?.timing,quality:s.comparison?.summary,retainedPrevious:s.retainedPrevious===true,recovery:s.recovery,
     ...(s.revision?{revision:{parentRunId:s.revision.parentRunId,roleId:s.revision.roleId,mode:s.revision.mode,pending:s.revision.pending,priorRequests:s.revision.priorRequests}}:{}),
@@ -202,9 +262,10 @@ export function draftProject(plan,state){
     const localCamera=c.spatial?.camera || c.camera || ''
     const inherited=split && (!localCamera || localCamera===ref?.camera && !state.edits?.[c.id]?.camera &&
       siblings.uniform)
-    const line=ref?.line || plain.get(c.id)?.line
+    const line=ref?.line || plain.get(c.id)?.line || (event?.ledgerCast ? event.line : undefined)
     const evidenceRows=line?list(state.reading?.result?.shots).filter(r=>r.line===line):[]
     let evidence=evidenceRows.length===1?evidenceRows[0]:undefined
+    const sourceStaging=backgroundEvidence(ref)
     let oii=ref?.oii
     let note
     if(c.cutPlan){
@@ -227,12 +288,21 @@ export function draftProject(plan,state){
       if(c.modality==='t2v')for(const id of list(c.spatial?.people))cast.add(id)
       for(const a of source.characters)if(cast.has(a.id) && !people.includes(a.id))people.push(a.id)
     }
+    // T2V has no image bindings. Keep the grounded participants of this
+    // timed beat on silent inserts as well as speaking shots. The director
+    // still decides which positions project into each individual view.
+    if(!ref && !c.sceneLine && c.modality==='t2v' && c.eventIds.length===1 && event?.ledgerCast){
+      const present=new Set(list(c.spatial?.people))
+      for(const {id} of source.characters)if(present.has(id) && event.ledgerCast.includes(id) &&
+        c.refs.includes(id) && !people.includes(id))people.push(id)
+    }
     if(speaker && c.mode!=='voice_over' && !people.includes(speaker))people.push(speaker)
     return {shot_id:c.id,act:c.act || event?.act,dialogue_character_id:speaker,source_shot_id:c.sourceShotId,beat_id:event?.id || c.masterId,event_ids:c.eventIds,scene_id:sceneIds[index] || `scene_${c.act || 1}`,scene_name:c.bindings.find(a=>a.kind==='scene')?.name,character_ids:people,prop_ids:c.bindings.filter(b=>['prop','variant','detail'].includes(b.kind)).map(b=>b.id),refs:c.bindings.map(b=>b.id),
       duration_sec:c.durationSec,action:c.action,camera:inherited?'':localCamera || (note?'':ref?.camera) || '',...(note?{source_camera_note:note}:{}),...(split && ref?.camera?{source_camera_note:{sequence:ref.camera,part:parts.get(c),total:siblings.total}}:{}),dialogue:c.dialogue,dialogue_mode:c.mode,dialogue_speaker:c.speaker,dialogue_ids:c.dialogueIds,script_anchor:note?c.action.slice(0,400):event?.text?.slice(0,400),tone_style:source.toneStyle,ai_mode:c.modality,voice_profile:{timbre:c.audio?.timbre,tone:c.audio?.tone},source_location:event?.line,
       ...(space.has(c.id)?{spatial_task:space.get(c.id)}:{}),
       ...(c.staging?{staging:c.staging}:{}),
       ...(c.editSec!=null?{edit_sec:c.editSec,edit_start_sec:c.startSec,edit_end_sec:c.endSec}:{}),
+      ...(sourceStaging?{source_staging:{...sourceStaging,part:c.cutPlan?.part,total:c.cutPlan?.total}}:{}),
       oii,reading_evidence:evidence,visual_specs:c.bindings.map(b=>({id:b.id,name:b.name,kind:b.kind,parentId:b.parentId,componentIds:b.componentIds,state:c.visualState?.find(v=>v.id===(b.parentId||b.id))?.state})),visual_state:c.visualState}
   })
   const cast=(xs,key)=>xs.map(x=>({id:x.id,[key]:x.id,name:x.name,description:x.text,aliases:x.aliases}))
@@ -242,7 +312,7 @@ export function draftProject(plan,state){
   const handoff=flow && currentHandoff(flow)
   const story_handoff=handoff && {title:flow.story.title,story:flow.story.body,character_bios:handoff.bible.character_bios,ending:flow.story.ending,logline:handoff.bible.project_setup.logline,
     world:handoff.bible.world_and_assets,state_transitions:transitionBrief(handoff.bible.state_transitions),events:handoff.bible.visual_events,beats:handoff.beat_sheet,links:flow.script.links}
-  return {project_id:state.runId,...(handoff?{story_handoff,character_bios:handoff.bible.character_bios}:{}),...(state.revision && {projection_id:state.revision.projectionId}),auto_draft:true,writer_source:source,writer_clips:plan.clips,name:source.title,brief:`${source.title}｜${source.type}｜原文与源镜优先。${source.toneStyle || ''}`,genre:state.options.genre || '',world_defaults:{...flow?.world,tone_style:source.toneStyle||flow?.world?.tone_style},storyboard_settings:state.options,storyboard_meta:{vendors:[state.options.vendor],modalities:[state.options.modality],audio_mode:state.options.audioMode,aspect_ratio:state.options.aspect_ratio},
+  return {project_id:state.runId,...(flow?.directorReviewLimit===4?{director_review_limit:4}:{}),...(handoff?{story_handoff,character_bios:handoff.bible.character_bios}:{}),...(state.revision && {projection_id:state.revision.projectionId}),auto_draft:true,writer_source:source,writer_clips:plan.clips,name:source.title,brief:`${source.title}｜${source.type}｜原文与源镜优先。${source.toneStyle || ''}`,genre:state.options.genre || '',world_defaults:{...flow?.world,tone_style:source.toneStyle||flow?.world?.tone_style},storyboard_settings:state.options,storyboard_meta:{vendors:[state.options.vendor],modalities:[state.options.modality],audio_mode:state.options.audioMode,aspect_ratio:state.options.aspect_ratio},
     story_development:flow?.development??{status:'DRAFT',bible:{title:source.title,characters:assets.characters,locations:assets.scenes,props:assets.props,source_intent:source.intent,voice:source.voiceBrief,music:source.musicBrief,source_hash:contentHash(state.text)}},
     reading_brief:state.reading?.result?.brief,screenplays:[{version:1,status:'draft',title:source.title,body:source.oii?source.shots.map(r=>[r.id,r.oii.scene,r.action,...source.dialogues.filter(d=>d.shotId===r.id).map(d=>`${d.speaker}${d.mode==='voice_over'?'（画外音）':''}：“${d.text}”`)].join(' ')).join('\n'):plan.screenplay || flow?.script?.body || state.text}],characters:assets.characters,locations:assets.scenes,assets,analysis_reports:[{beats,scenes:assets.scenes}],audio_tracks:plan.tracks.map(t=>({...t,shot_id:t.clipId})),shots}
 }
@@ -253,6 +323,8 @@ export function checkResumeBudget(previous,request){
   const changed=snapshotChanges(previous)
   if(changed.length)throw inputError('续跑依据已变化，请按新版本另开任务 '+changed.join('、'))
   const {options,usage}=previous
+  if(hasUnsettledRequest(previous))
+    throw inputError('存在未结算请求，无法确认是否已计费，已禁止重复提交')
   validateProductionBudget(options)
   validateProductionBudget(request.options)
   if(!Number.isSafeInteger(usage.requests)||usage.requests<0)throw inputError('无法核实历史请求次数，禁止续跑')
@@ -260,21 +332,28 @@ export function checkResumeBudget(previous,request){
   if(repairs!=null && repairs!==(options.maxRepairPasses??4))throw inputError('续跑不得更改原返工轮次上限')
   if(next!=null && options.maxRequests!=null && next<options.maxRequests)throw inputError('续跑仅允许提高累计请求上限')
   const limit=next??options.maxRequests
-  if(limit!=null && usage.requests>=limit && !Object.keys(previous.pendingTasks||{}).length && !Object.keys(previous.recoveredTasks||{}).length)throw requestBudgetError(limit)
+  if(limit!=null && usage.requests>=limit && !Object.keys(previous.pendingTasks||{}).length && !Object.keys(previous.recoveredTasks||{}).length &&
+     !localAuditAtLimit(previous))throw requestBudgetError(limit)
   return limit
 }
-function measuredBridge(state,bridge,persist,saveMeter){
+function measuredBridge(state,bridge,persist,saveMeter,stopping,checkStorage,drain){
   state.recovery ||= {}
   const invoke=async(method,args)=>{
     let evidence
-    return withRecovery(async attempt=>{
+    return withRecovery(attempt=>onModelRoute(bridge,state.selection,args.signal,async()=>{
     evidence=undefined
+    if(drain.error)throw drain.error
     const start=Date.now(),usage=state.usage
     const stage=state.storyFlow && args.role_id==='00' && state.storyFlow.stage!=='crew'?state.storyFlow.stage:args.role_id||'00'
-    const reference=consultMethods(state,args,stage)
-    const {methodProblem,...payload}=args
+    const reference=state.unattended?.phase==='audit'?null:consultMethods(state,args,stage)
+    const {methodProblem,methodFacts,...payload}=args
     if(reference)payload.system=(payload.system||'')+reference.advice
-    const repair=/补全|分歧复核|争议方案|修复|修订|返修|退回|修正|补交|第[2-9]次/u.test(args.label||'') || args.repair===true
+    // Pin the transport format on new runs only. It participates in the
+    // request fingerprint, including paid responses awaiting recovery.
+    if(state.storyFlow?.characterJsonObject && method==='complete' && args.role_id==='03')
+      payload.responseFormat={type:'json_object'}
+    const repair=/补全|分歧复核|争议方案|修复|修订|返修|退回|修正|补交|第[2-9]次/u.test(args.label||'') || args.repair===true ||
+      assignedRepair(state.pendingRepair,method,args)
     const inputHash=contentHash([method,stage,args.role_id,state.selection,payload.system,payload.prompt,payload.responseFormat,payload.maxTokens,payload.temperature])
     if(Object.keys(state.pendingTasks||{}).length)throw taskPending()
     const recovered=state.recoveredTasks?.[inputHash]
@@ -287,11 +366,35 @@ function measuredBridge(state,bridge,persist,saveMeter){
     }
     // Reserve and checkpoint synchronously, before any await/dispatch. All
     // workers share this state and each transport retry passes this gate.
+    // Another lane can fail while this call waits for a route or a retry.
+    // Use the uncertain recovery path so in-flight siblings still settle.
+    if(state.unattended?.enabled && state.unattended.uncertain)
+      throw Object.assign(new Error('已有请求结算不明，停止派发新请求'),
+        {code:'UNSETTLED_REQUEST',not_dispatched:true,billing_uncertain:true})
+    if(state.unattended?.enabled && stopping?.())
+      throw Object.assign(new Error('宿主退出，停止派发新请求'),{code:'HOST_CHECKPOINT',recoveryStop:true})
     const limit=state.options.maxRequests
     if(limit!=null && usage.requests>=limit)throw requestBudgetError(limit)
+    if(state.unattended?.enabled){
+      try{checkStorage?.()}catch(e){drain.error=e;throw e}
+    }
     const meter=meterAttempt(usage,payload,method)
-    if(saveMeter)saveMeter(usage)
-    else if(limit!=null)persist()
+    // The reservation and the unsafe marker must become durable together.
+    // A sibling writing a full snapshot cannot clear another call's guard.
+    try{
+      if(state.unattended?.enabled){
+        state.unattended.restartSafe=false
+        persist()
+      }else if(saveMeter)saveMeter(usage)
+      else if(limit!=null)persist()
+    }catch(cause){
+      // This synchronous write precedes the bridge. No request was sent.
+      meter.cancelReservation()
+      const fault=cause?.code==='RUN_LEASE_LOST'?cause:
+        Object.assign(new Error('无法保存请求计数，未派发本次请求。',{cause}),{code:'RUN_RESERVATION_FAILED'})
+      drain.error=Object.assign(fault,{not_dispatched:true,recoveryStop:true})
+      throw drain.error
+    }
     let metered=false
     const req={...payload,...(limit!=null?{retryOnBadJson:false}:{}),retries:(args.retries||0)+attempt-1,selection:state.selection,project_id:state.sourceProject || state.revision?.projectionId || state.runId,onUsage:m=>{
       evidence=m
@@ -306,38 +409,69 @@ function measuredBridge(state,bridge,persist,saveMeter){
       return result
     }catch(e){
       error=rememberTask(state,e,evidence,{stage,inputHash,method,label:args.label})?taskPending():e
-      meter.fail()
+      const formatIssue=error===e && state.unattended?.enabled && method==='completeJson' &&
+        !args.signal?.aborted && (
+          (formatRepairStage(state.storyFlow?.stage,args.label) && args.role_id==='00') ||
+          (stage==='02' && args.role_id==='02' && meter.phase==='review' &&
+            /^智能复核 · crew_script_doctor · [1-4]$/u.test(args.label) && !e.cause && !e.response)) &&
+        confirmFormatFailure(e,evidence)
+      if(state.unattended?.enabled && error===e && !formatIssue && (unsettledFailure(e,evidence) || args.signal?.aborted)){
+        state.unattended.uncertain=true
+        state.unattended.restartSafe=false
+      }
+      meter.fail(!metered && error===e && result==null && localVeto(e))
       throw error
     }
     finally{
-      if(!metered)meter.record({input_chars:(req.system?.length||0)+(req.prompt?.length||0),output_chars:result==null?0:JSON.stringify(result).length})
+      if(!metered && !meter.delta.notDispatched)meter.record({input_chars:(req.system?.length||0)+(req.prompt?.length||0),output_chars:result==null?0:JSON.stringify(result).length})
       state.trace.push({kind:'request',stage,repair,inputHash,outputHash:result==null?null:contentHash(result),role_id:args.role_id,phase:meter.phase,usage:meter.delta,label:args.label,status:error?'failed':'returned',code:error?.code,elapsed_ms:Date.now()-start,attempt,at:new Date().toISOString(),
         ...(reference?{methods:reference.record}:{})})
-      if(saveMeter && error?.code!=='PROVIDER_TASK_PENDING')saveMeter(usage,state.trace.at(-1))
-      else persist()
+      try{
+        if(saveMeter && !state.unattended?.uncertain && error?.code!=='PROVIDER_TASK_PENDING')saveMeter(usage,state.trace.at(-1))
+        else persist()
+      }catch(cause){
+        // An attempted request must stay charged even if SQLite recovers
+        // before the error handler checkpoints the failed run.
+        if(state.unattended?.enabled)Object.assign(state.unattended,{uncertain:true,restartSafe:false})
+        // Let withRecovery classify this as uncertain, so the scheduler
+        // drains work already dispatched instead of aborting paid siblings.
+        drain.error=Object.assign(new Error('请求已派发，但回执保存失败。已停止后续请求，请核对原任务。',{cause}),
+          {code:'RUN_RECEIPT_FAILED',billing_uncertain:true})
+        throw drain.error
+      }
     }
-    },{state:state.recovery,signal:args.signal,getUsage:()=>evidence,
+    }),{state:state.recovery,signal:args.signal,
+      ...(state.unattended?.enabled?{maxAttempts:5,threshold:4,maxDelayMs:120000}:{}),getUsage:()=>evidence,
       allowContextSplit:method==='complete' && (args.role_id==='09' || !!shotLists[args.role_id]) || args.role_id==='00' && args.label?.startsWith('故事策划师 · 事件 '),onEvent:event=>{
       state.trace.push({...event,role_id:args.role_id,at:new Date().toISOString()});persist()
     }})
   }
-  return {stageReview:bridge.stageReview,current:()=>state.selection,complete:a=>invoke('complete',a),completeJson:a=>invoke('completeJson',a)}
+  return {stageReview:bridge.stageReview,crewMethodFacts,current:()=>state.selection,complete:a=>invoke('complete',a),completeJson:a=>invoke('completeJson',a)}
 }
 const polishKey=c=>contentHash([c.originalPrompt || c.prompt,Object.entries(c.evidence||{}).filter(([k])=>k!=='12').map(([k,rows])=>[k,rows.map(r=>r.hash)])])
 
 export async function runAutomatic(request={},ctx={}) {
   const {store,onProgress}=ctx
-  const group=new AbortController()
+  const group=new AbortController(),drain={}
   const signal=ctx.signal?AbortSignal.any([ctx.signal,group.signal]):group.signal
   const id=request.runId??randomUUID()
   if(!validRunId(id) || !store)throw inputError('运行编号或存储无效')
   const lease=store.claim(id)
   try {
     let s=store.read(id)
+    const localFinalize=request.action==='resume' && localAuditAtLimit(s)
+    if(ctx.restarting && (!canRestart(s) || request.action!=='resume' || s.runId!==id ||
+      s.engine!==AUTO_VERSION || !s.snapshot))throw inputError('自动恢复条件不再满足')
     if(request.action==='resume'){
       if(!s)throw inputError('未找到可恢复的任务')
       if(s.status==='draft')return receipt(s,true)
       const nextLimit=checkResumeBudget(s,request)
+      if(ctx.restarting){
+        s.unattended.restarts++
+        s.unattended.restartSafe=false
+        s.trace.push({kind:'host_restart',at:new Date().toISOString(),used:s.usage.requests})
+        lease.save(s)
+      }
       if(nextLimit!==s.options.maxRequests){
         s.trace.push({kind:'request_budget',previous:s.options.maxRequests??null,limit:nextLimit,used:s.usage.requests,at:new Date().toISOString()})
         s.options.maxRequests=nextLimit
@@ -360,13 +494,22 @@ export async function runAutomatic(request={},ctx={}) {
     }else s=init({...request,text:verifiedSource(request,store)},ctx,id)
     s.options.maxRepairPasses ??= 4
     const persist=()=>{s.updatedAt=new Date().toISOString();lease.save(s)}
+    const policy=s.unattended?.enabled?s.unattended:null
+    const checkpoint=()=>{
+      if(!policy)return
+      policy.restartSafe=!policy.uncertain && !signal.aborted && !s.error && s.status==='running' &&
+        s.usage.requests===s.trace.filter(t=>t.kind==='request').length &&
+        !s.progress.some(p=>['running','blocked','failed'].includes(p.status))
+      persist()
+      if(policy.restartSafe && ctx.stopping?.())throw Object.assign(new Error('宿主退出，保留安全断点'),{code:'HOST_CHECKPOINT'})
+    }
     const progress=(id,status,detail)=>{
       Object.assign(s.progress.find(x=>x.id===id),{status,detail})
       if(status!=='draft')persist()
       onProgress?.(receipt(s))
     }
     let lastPreview
-    const finish=(status,error)=>{
+    const finish=(status,error,forAudit=false)=>{
       s.status=status;s.error=error
       if(s.usage.outputLimitExceeded){
         const excess=s.usage.excessOutputTokens
@@ -402,11 +545,40 @@ export async function runAutomatic(request={},ctx={}) {
         s.issues.push({severity:'warning',code:'incomplete_repair',message:'本轮返工未完成。主下载保留返工前整版，未完成候选单独保存。'})
       }
       s.issues=uniqueIssues(s.issues)
+      if(forAudit){
+        s.status='running'
+        policy.phase='audit'
+        return
+      }
+      if(policy)Object.assign(policy,{phase:'stopped',reason:s.error||status,restartSafe:false,passed:false})
       persist();return receipt(s,true)
+    }
+    const audit=async()=>{
+      try{
+        await sealUnattended(s,{bridge,signal,persist:checkpoint})
+      }catch(e){
+        if(e.code==='HOST_CHECKPOINT' && policy.restartSafe)return receipt(s,true)
+        if(e.code==='AUDIT_REJECTED' && !signal.aborted &&
+           routeDenial(s,project||{shots:s.preflight.shots.map(c=>({shot_id:c.id,source_shot_id:c.sourceShotId,event_ids:c.eventIds,dialogue_ids:c.dialogueIds}))})){
+          checkpoint()
+          return null
+        }
+        s.status=signal.aborted?'cancelled':'blocked'
+        s.error=compact(e)
+        s.issues.push({severity:'error',code:e.code||'AUDIT_FAILED',message:s.error})
+        Object.assign(policy,{phase:'stopped',reason:s.error,restartSafe:false,passed:false})
+      }
+      persist();return receipt(s,true)
+    }
+    if(policy){
+      policy.phase=s.independentReview?'audit':'production'
+      delete policy.reason
     }
     delete s.retainedPrevious
     for(const p of s.progress)if(['blocked','skipped','cancelled','failed'].includes(p.status))Object.assign(p,{status:'pending',detail:''})
-    s.status='running';delete s.error;s.issues=[];persist()
+    s.status='running';delete s.error
+    s.issues=policy && s.independentReview?s.issues.filter(i=>i.severity!=='error'):[]
+    persist()
     const journal=crewSnapshot(s,persist)
     if(s.revision?.pending && !s.revision.field && s.revision.mode==='model'){
       const save=journal.save
@@ -457,9 +629,14 @@ export async function runAutomatic(request={},ctx={}) {
     try {
       signal?.throwIfAborted()
       if(Object.keys(s.pendingTasks||{}).length)await recoverTasks(s,ctx.bridge,signal,persist)
+      if(policy && s.independentReview){
+        if(!localFinalize)bridge=measuredBridge(s,ctx.bridge,persist,lease.saveMeter,ctx.stopping,lease.checkStorage,drain)
+        const result=await audit()
+        if(result)return result
+      }
       if(s.storyFlow){
         if(!ctx.bridge?.complete && !ctx.bridge?.completeJson)return finish('blocked','无可用故事模型')
-        bridge=measuredBridge(s,ctx.bridge,persist,lease.saveMeter)
+        bridge=measuredBridge(s,ctx.bridge,persist,lease.saveMeter,ctx.stopping,lease.checkStorage,drain)
         await prepareStory(s,bridge,signal,persist,progress)
       }
       let previousClocks=s.preflight?.shots
@@ -470,7 +647,8 @@ export async function runAutomatic(request={},ctx={}) {
         const requestPlan={text:spoken.text,options:s.options,edits:s.edits}
         const motion=s.adaptive && s.cutVersion>=4 && (s.motionRecords || ctx.bridge?.stageReview===true) ?
           {tasks:new Map(),records:s.motionRecords??={},retakes:s.timingEvidence,comprehensive:true}:undefined
-        makePlan=extra=>planProduction(requestPlan,{motion,adaptive:s.adaptive===true,cutVersion:s.cutVersion??0,...extra})
+        const dispatch=reviewedDispatch(s)
+        makePlan=extra=>planProduction(requestPlan,{motion,dispatch,adaptive:s.adaptive===true,cutVersion:s.cutVersion??0,...extra})
         initialPlan=await makePlan()
         plan=initialPlan
         // The old baseline used take lengths as cut lengths. Never compare or
@@ -526,8 +704,12 @@ export async function runAutomatic(request={},ctx={}) {
           return finish('blocked','时长预检未通过，请先核对原镜时码、对白窗口与生成预算')
         }
         if(!ctx.bridge?.complete && !ctx.bridge?.completeJson)return finish('blocked','无可用模型，保留预检草稿')
+        if(!plan.clips.length && /续测[：:]\s*承接\s*project_/iu.test(text)){
+          progress('00','blocked','仅有续测交接摘要，未关联原剧本')
+          return finish('blocked','交接摘要未包含原剧本，请从对应工程选择原剧本和原镜，核对后再排程')
+        }
         if(!plan.clips.length)return finish('blocked','原稿无可编排的镜头或事件，请先完成故事或剧本创作')
-        bridge??=measuredBridge(s,ctx.bridge,persist,lease.saveMeter)
+        bridge??=measuredBridge(s,ctx.bridge,persist,lease.saveMeter,ctx.stopping,lease.checkStorage,drain)
         progress('00','running','程序已建台账；指定模型独立阅读原文并核对')
         s.reading ||= {}
         reading=await jointRead({text,source:parseSource(text,s.options),bridge,selection:s.selection,signal,checkpoint:s.reading,save:persist,concurrency:s.options.concurrency})
@@ -607,6 +789,7 @@ export async function runAutomatic(request={},ctx={}) {
         progress('00','draft',`程序与模型核对：${reading.turns.length}段发言、${plan.master.length}镜、${plan.clips.length}片；成片${timing.totalSec}秒，生成${timing.generationSec}秒，${risks.length}项时长风险`)
         break
       }
+      checkpoint()
       // Limits govern dispatch, not creative identity. A raised budget must
       // leave the role source key and resumable batch fingerprints unchanged.
       const creativeOptions=creativeSettings(s.options)
@@ -615,7 +798,8 @@ export async function runAutomatic(request={},ctx={}) {
       const reconcileAssets=async()=>{
         if(reconciledVersion===s.outputs['01'].version)return
         reconciledVersion=s.outputs['01'].version
-        const continuity=continuityBindings(initialPlan,reading,s.outputs['01'].data,s.edits)
+        const continuity=continuityBindings(initialPlan,reading,s.outputs['01'].data,s.edits,
+          s.outputs['01'].stage_reviewed ? project.story_handoff : undefined)
         const next=continuity.size?await makePlan({continuity,signal,intakeCorrections}):initialPlan
         const gaps=next.issues.filter(i=>i.severity==='error' && (i.code==='cast_binding' ||
           i.code==='missing_reference' && next.clips.some(c=>c.id===i.clipId && c.sceneLine)))
@@ -632,7 +816,9 @@ export async function runAutomatic(request={},ctx={}) {
           if(!expected)continue
           const bound=new Set(c.bindings.flatMap(b=>[b.id,b.parentId,...list(b.componentIds)]))
           const before=initialPlan.clips[i].bindings.map(b=>b.id),after=c.bindings.map(b=>b.id)
-          const missing=expected.filter(a=>!bound.has(a.id) || a.holder && !c.visualState.some(v=>v.id===a.id && v.holderId===(a.release?null:a.holder)))
+          const missing=expected.filter(a=>a.mentionOnly ?
+            bound.has(a.id) || c.spatial.people.includes(a.id) || !bound.has(a.visibleId) :
+            !bound.has(a.id) || a.holder && !c.visualState.some(v=>v.id===a.id && v.holderId===(a.release?null:a.holder)))
           if(missing.length)throw Object.assign(new Error(c.id+' 资产与持有人复核失败 '+missing.map(r=>r.id).join('、')),{code:'UPSTREAM_BLOCKED'})
           audit.push({clipId:c.id,before,after,evidence:expected,approved:false})
         }
@@ -648,20 +834,21 @@ export async function runAutomatic(request={},ctx={}) {
       }
       s.preflight.continuityHints=continuityHints(plan.source)
       const ready=()=>autoDraftReadiness(project,s.outputs)
-      const routes=new Map(),reporters=new Set(),identities=[]
+      const routes=new Map(),reporters=new Set(),identities=[],mixedTargets=[]
       let nonRoutable=false,retiming
       // Local creative failures may be resolved by a sibling's upstream ticket.
       // Never replay a delivery, transport or permission failure on that basis.
       const deferred=new Set()
       const resolveTicket=t=>{
-        const routed=resolveReviewOwner(t,project,s.outputs)
+        const routed=resolveReviewOwner(t,project,s.outputs,s.polish)
         if(routed!==t)s.trace.push({kind:'review_owner_corrected',original_owner:t.owner,owner:routed.owner,field:routed.source_field,shot_ids:routed.shot_ids,at:new Date().toISOString()})
         return routed
       }
       const dispatchError=(id,error)=>{
         if(error.code!=='STAGE_REVIEW_BLOCKED')return false
         const tickets=list(error.report?.tickets).map(t=>id==='12'?resolveTicket(t):t)
-        if(id==='04' && bridge.stageReview && error.report?.checked){
+        const local=list(error.report?.localRepairs)
+        if(id==='04' && !local.length && bridge.stageReview && error.report?.checked){
           const required=timingRequest(s,plan,tickets,error.directorActions)
           if(required){
             retiming=required
@@ -669,6 +856,14 @@ export async function runAutomatic(request={},ctx={}) {
             return true
           }
         }
+        // Validate all local targets before queueRoutes commits any upstream
+        // ticket. No local request can expand to a whole-role wildcard.
+        if(local.length && (!error.report.checked || !shotLists[id] || local.some(t=>
+          t?.owner!==id || t.severity!=='error' || !canRepair(id,t.code,t.message) ||
+          !list(t.shot_ids).length || t.shot_ids.some(key=>!project.shots.some(r=>r.shot_id===key)) ||
+          t.original_owner && !tickets.some(u=>u.owner===t.original_owner && u.shot_ids.includes(t.shot_ids[0]))
+        )))return false
+        const start=identities.length
         if(!queueRoutes(routes,id,tickets,project,s.outputs,identities)){
           for(const t of tickets)if(!canRepair(t.owner,t.code,t.message)){
             const reason=`${list(t.shot_ids).join('、')} ${t.owner} 岗无权修改该字段，未重发。请核对原镜、编剧动作与预排绑定。 ${compact(t)}`
@@ -677,8 +872,14 @@ export async function runAutomatic(request={},ctx={}) {
           }
           return false
         }
+        for(const t of local)for(const key of t.shot_ids){
+          addRepair(routes,id,key,t.message)
+          identities.push(repairIdentity(id,key,t.code,t.message,project,s.outputs,t.source_field))
+          if(t.original_owner)s.trace.push({kind:'review_owner_corrected',original_owner:t.original_owner,owner:id,field:t.source_field,shot_ids:[key],at:new Date().toISOString()})
+        }
+        if(local.length)mixedTargets.push(...identities.slice(start))
         reporters.add(id)
-        s.trace.push({kind:'route',role_id:id,at:new Date().toISOString(),tickets:tickets.map(({owner,code,message,shot_ids,scene_block_id})=>({owner,code,message:compact(message),shot_ids,scene_block_id}))})
+        s.trace.push({kind:'route',role_id:id,at:new Date().toISOString(),tickets:[...tickets,...local].map(({owner,code,message,shot_ids,scene_block_id})=>({owner,code,message:compact(message),shot_ids,scene_block_id}))})
         return true
       }
       const warnings=output=>{
@@ -747,7 +948,7 @@ export async function runAutomatic(request={},ctx={}) {
         const timing=plan.clips[0]?.editSec!=null && Number(id)>=4?'duration_sec 是素材生成秒数，edit_sec 是成片取用秒数。edit_start_sec 和 edit_end_sec 是全片时码，不是镜内时间。关键动作与完整对白安排在取用窗口内，余量仅保持收势；不可截词或强行加速，无法容纳须报告。':''
         if(id==='04')project.scene_notes=sceneNotes(s.outputs['01']?.data,project.shots)
         const cutNotes=plan.clips.some(c=>c.priorCut || c.insertPart) && ['01','04','05','06','11','12'].includes(id)?
-          '原始时码仅作溯源，编剧保留原镜字段。实际执行以每片取用窗口为准。一个镜号只允许一个连续机位和景别，已拆出的插入特写按各片动作单独执行。动作与发言能并行的同步表演，不能改变因果顺序。估算偏紧且无实测截词时仅提交有依据的试读提醒。':''
+          (id==='01'?'编剧的场次块按原镜完整保留动作和剪辑描述。一个源镜可已拆成多片，S 编号不是执行片号，不能因场次内含已拆分的机位变化删改事件或要求编剧派单给下游。':'原始时码仅作溯源。每个 CLIP 执行片只允许一个连续机位和景别，已拆出的插入特写按各片动作单独执行。')+'动作与发言能并行的同步表演，不能改变因果顺序。估算偏紧且无实测截词时仅提交有依据的试读提醒。':''
         const direction=plan.clips[0]?.staging && ['04','05','06','11','12'].includes(id)?
           'staging 是本片调度预排，按单镜局部秒数执行。先明确观众要看到的结果，按 timeline 的顺序落实起势、受力与落点，保留全部原动作和因果。微表情与听说可并行，不按余量补动作。运镜按 camera 的动机、时间与入画重点设计，跟拍随人停，交接时看清双方与物件，情绪推近先给反应，落幅停稳。单一主运动，首尾匹配，避免越轴、复演邻片或提前揭示。可细调节奏和构图，禁止复制内部轨道表、字段名或估算理由到正文。镜内节奏可用自然语言说明。'+(id==='12'?reviewTiming:id==='11'?'只写表演内容，程序负责追加取用秒数和收势指令，勿重复添加。':''):''
         const choice=id==='05' && project.shots.some(c=>c.staging?.cameraOption)?
@@ -756,11 +957,14 @@ export async function runAutomatic(request={},ctx={}) {
           'spatial_task 是本岗待核清单。根据原镜和前片收幅设计，不复述问题。04明确同场机位、每人朝向、视线与接点，画外者标 offscreen。05据此落实入画范围、机位高度、角度和运镜落幅。08核实地标、门扇与铰链。仅在确有门扇交互时填写门的几何，不为提示虚构开关动作。':''
         const storyRule=project.story_handoff && ['01','02'].includes(id)?
           'story_handoff 含已审正文 story 和人物小传 character_bios。逐人检查选择、关系差异与潜台词的具体表现，禁止把小传当成补写身世的依据。按 links 将圣经事件映射到剧本 source_ids，交付用剧本事件编号。核查角色动机与代价、持物、知情变化、伏笔回收、结局与节拍预算，不得凭空补写已审剧情。':''
-        const input=[`自动文字草稿，不代表已批准。目标${s.options.vendor}、${s.options.modality}、${s.options.aspect_ratio}。按原文事实及逐镜分配，禁止因目标片长删改对白。${timing}`,id==='01' && s.preflight.continuityHints.length?`逐条检查手部与物件衔接，提示不是事实：${JSON.stringify(s.preflight.continuityHints)}`:'',id==='12'?'根据真实正文和绑定核对叙事、表演、空间和物理可行性。逐镜对照 prop_handoff 核对手别、持有人、接稳与松手顺序。起幅前、画外或跨场省略的交接只核对结果，不在镜内复演。漏掉必要交接或持物矛盾须开单。不重复机器计数和格式检查。仅对具体矛盾开单，唯一责任岗01至11。':'',...(choice?[choice]:[]),...(spatial?[spatial]:[]),...(cutNotes?[cutNotes]:[]),...(direction?[direction]:[]),...(storyRule?[storyRule]:[]),feedback].join('\n')
+        const reaction=id==='04' && project.shots.some(c=>/画外/u.test(c.action) && /泪光|眼里|眼神|眼眶|眼角|泪水/u.test(c.action))?
+          '涉及画外视线和眼部反应时，按原稿确定朝向。核算相机相对人物视线的位置，直接拍眼睛应在人物正面或斜前方，不可放在背后。明确画外对象是否落在视场外。座位和坐姿可以共用同一个固定点，勿把同一座位登记两遍。保留原稿范围，未指定的坐标是本岗的可修正方案。':''
+        const input=[`自动文字草稿，不代表已批准。目标${s.options.vendor}、${s.options.modality}、${s.options.aspect_ratio}。${id==='07'?'依据角色登记与已审资料设计全剧造型基准。':'按原文事实及逐镜分配，禁止因目标片长删改对白。'+timing}`,id==='01' && s.preflight.continuityHints.length?`逐条检查手部与物件衔接，提示不是事实：${JSON.stringify(s.preflight.continuityHints)}`:'',id==='12'?'根据真实正文和绑定核对叙事、表演、空间和物理可行性。逐镜对照 prop_handoff 核对手别、持有人、接稳与松手顺序。起幅前、画外或跨场省略的交接只核对结果，不在镜内复演。漏掉必要交接或持物矛盾须开单。不重复机器计数和格式检查。仅对具体矛盾开单，唯一责任岗01至11。':'',...(reaction?[reaction]:[]),...(choice?[choice]:[]),...(spatial?[spatial]:[]),...(cutNotes?[cutNotes]:[]),...(direction?[direction]:[]),...(storyRule?[storyRule]:[]),feedback].join('\n')
         progress(id,'running',task?'定向修复':'读取有效上游并生成')
         try {
           const inputBase=feedback?input.slice(0,-feedback.length):input
-          const {output}=await runCrewRole({bridge,store:journal,roleId:id,project,model:s.selection,input,inputBase,bindingBaseKey,clockBase,shouldYield:()=>nonRoutable || !!retiming || routes.size>0,allowBatchRedesign:!repairExhausted(),forceRegenerate:!!staleReview || !!task && !selected.length,signal,autoDraft:true,skip_upstream_reason:'自动草稿轮转，不代替人工审批',context_scope:selected.length && !staleReview?{shot_ids:selected}:{}})
+          const writableScenes=id==='01' && !custom && !staleReview?activeEditorialScenes(s.tickets.at(-1),task,prior):undefined
+          const {output}=await runCrewRole({bridge,store:journal,writableScenes,roleId:id,project,model:s.selection,input,inputBase,bindingBaseKey,clockBase,shouldYield:()=>nonRoutable || !!retiming || (policy?repairAffects(routes,id):routes.size>0),allowBatchRedesign:!repairExhausted(),forceRegenerate:!!staleReview || !!task && !selected.length,signal,autoDraft:true,skip_upstream_reason:'自动草稿轮转，不代替人工审批',context_scope:selected.length && !staleReview?{shot_ids:selected}:{}})
           if(output.generation_status!=='completed'){
             nonRoutable=true
             s.partial[id]=output
@@ -800,12 +1004,13 @@ export async function runAutomatic(request={},ctx={}) {
         let candidate=previewCrewArchive({mode:'auto',source:plan.source,plannedClips:plan.clips,plannedAssets:plan.assets,musicTimeline:plan.musicTimeline,records:Object.values(s.outputs).filter(r=>r.role_id!=='12'),options:{...s.options,allowUnreviewed:true},notes:s.issues})
         // Compiler-proven errors already have a single writable owner. Send
         // them back before spending a translation or final-reader request.
-        const blockers=candidate.issues.filter(i=>i.severity==='error' && i.clipId && !s.edits[i.clipId]?.prompt &&
-          ['sound_reference','staging_conflict','reference_missing','reference_gap','scene_geometry','spatial_missing','camera_anchor','optics','spatial_conflict','action_incomplete','action_unresolved','camera_conflict'].includes(i.code))
+        const blockers=[...candidate.issues,...gestureConflicts(candidate.clips)].filter(i=>i.severity==='error' && i.clipId && !s.edits[i.clipId]?.prompt &&
+          ((i.code==='missing_asset' && i.responsible_agent==='09') ||
+            ['sound_reference','staging_conflict','reference_missing','reference_gap','scene_geometry','spatial_missing','camera_anchor','optics','spatial_conflict','action_incomplete','action_unresolved','camera_conflict'].includes(i.code)))
         const tickets=blockers.map(i=>({owner:i.responsible_agent || (['camera_conflict','scene_geometry'].includes(i.code)?'11':''),code:i.code,
-          message:i.message,shot_ids:[i.clipId],severity:'error'})).filter(t=>['03','04','05','06','08','10','11'].includes(t.owner))
+          message:i.message,shot_ids:[i.clipId],severity:'error'})).filter(t=>['03','04','05','06','08','09','10','11'].includes(t.owner))
         if(tickets.length && dispatchError('12',{code:'STAGE_REVIEW_BLOCKED',report:{tickets:tickets.slice(0,24)}})){
-          progress('12','pending','成文预检发现动作、挂图或机位冲突，已转原岗位')
+          progress('12','pending','成文预检发现动作、道具、挂图或机位冲突，已转原岗位')
           return
         }
         for(const c of candidate.clips){
@@ -891,7 +1096,7 @@ export async function runAutomatic(request={},ctx={}) {
       const maxPass=s.options.maxRepairPasses??4
       const repairExhausted=()=>s.tickets.length>=maxPass
       for(let pass=s.pass || 0;pass<=maxPass;pass++){
-        routes.clear();reporters.clear();identities.length=0;nonRoutable=false
+        routes.clear();reporters.clear();identities.length=0;mixedTargets.length=0;nonRoutable=false
         const pending=s.pendingRepair || {}
         const paused=await scheduleRoles(ROLES,async role=>{
           if(retiming || routes.size)return 'pause'
@@ -914,7 +1119,7 @@ export async function runAutomatic(request={},ctx={}) {
             // A repair can expose a different grounded defect. Do not spend
             // another pass on the same quotation with reworded advice.
             for(;;){
-              const fixes=groundedFixes(s.outputs['02'].data,s.outputs['01'].data)
+              const fixes=await editorialFixes(s,bridge,signal,persist)
               if(!fixes.length)break
               const previous=s.tickets.filter(t=>t.stage==='before_breakdown')
               const citations=fixes.map(i=>contentHash([i.scene_block_id||i.location,i.original_content||i.evidence]))
@@ -926,7 +1131,8 @@ export async function runAutomatic(request={},ctx={}) {
               // counted correction. Never reuse the old writer as a successful fix.
               const targets={'01':[['*',correction]]}
               s.pendingRepair=pending;pending['01']=targets['01']
-              s.tickets.push({pass,stage:'before_breakdown',citations,writerVersion:s.outputs['01'].version,targets,invalidated});persist()
+              const scenes=editorialScenes(fixes,s.outputs['01'])
+              s.tickets.push({pass,stage:'before_breakdown',...(scenes?{scenes}:{}),citations,writerVersion:s.outputs['01'].version,targets,invalidated});persist()
               const repaired=await run(ROLES[0],new Map(targets['01']))
               if(repaired){delete pending['01'];persist()}
               if(!repaired || !await run(role)){
@@ -934,7 +1140,7 @@ export async function runAutomatic(request={},ctx={}) {
                 throw Object.assign(new Error('前置编剧核验未完成，保留原稿及修订记录'),{code:'UPSTREAM_BLOCKED'})
               }
             }
-            const remaining=groundedFixes(s.outputs['02'].data,s.outputs['01'].data)
+            const remaining=await editorialFixes(s,bridge,signal,persist)
             if(remaining.length){
               progress('02','blocked','当前稿仍有已核实的 A/B 级文学问题，未进入分镜')
               s.issues.push(...remaining.map(i=>({severity:'error',code:'writer_unresolved',responsible_agent:'01',message:`${i.location||''}：${i.problem||i.evidence}`})))
@@ -942,12 +1148,17 @@ export async function runAutomatic(request={},ctx={}) {
             }
             await reconcileAssets()
           }
+          if(done && !routes.size && !retiming && !nonRoutable && !deferred.size)checkpoint()
           if(done && ['02','04','11'].includes(role.id) && pauseAt(role.id))return 'pause'
         },{limit:s.approvalMode==='checkpoints'?1:s.options.concurrency??2,signal,onFatal:e=>{
           // The scheduler already prevents new roles from starting. A broken
           // transport on one lane must not discard an independent paid batch.
           // Cancellation, permission, budget and other hard stops still abort.
-          if(!e?.recoveryStop || e.recoveryReason!=='uncertain')group.abort(e)
+          // A rejected lane can exhaust its retry window while a parallel
+          // request is still generating. Stop dispatch, let that receipt land.
+          if(policy && e?.recoveryStop && (e.recoveryReason==='transient' || e===drain.error ||
+            e.code==='REQUEST_BUDGET_EXCEEDED' && e.not_dispatched===true))drain.error=e
+          else if(!e?.recoveryStop || e.recoveryReason!=='uncertain')group.abort(e)
         }})
         // The scheduler drains sibling calls before we invalidate any versions.
         // No uncertain delivery, approval conflict or transport failure may
@@ -981,7 +1192,9 @@ export async function runAutomatic(request={},ctx={}) {
         if(routes.size){
           const {fresh,skipped}=freshRepairs(routes,s.tickets,identities)
           if(skipped.length)s.trace.push({kind:'repair_skipped',at:new Date().toISOString(),skipped})
-          if(nonRoutable || repairExhausted() || !fresh.size){
+          // A repeated or exhausted side of a mixed report cannot silently
+          // disappear while only its other side receives another attempt.
+          if(nonRoutable || repairExhausted() || !fresh.size || mixedTargets.some(t=>!fresh.get(t.id)?.has(t.key))){
             const blocked=s.progress.filter(p=>p.status==='blocked')
             const details=blocked.filter(p=>!reporters.has(p.id)).map(p=>p.id+' '+p.detail)
             const code=nonRoutable?'route_conflict':repairExhausted()?'repair_limit':'repeat_repair'
@@ -1047,7 +1260,13 @@ export async function runAutomatic(request={},ctx={}) {
           }
           const blocked=s.progress.filter(row=>row.status==='blocked')
           for(const row of blocked)if(!s.issues.some(i=>i.code==='unwritable_route' && i.review_origin===row.id))s.issues.push({severity:'error',code:'stage_blocked',responsible_agent:row.id,message:`${row.name}：${row.detail}`})
-          return finish(s.retainedPrevious || blocked.length || repeat || !reviewed || repairs.size || final.status==='blocked' || status.ready.size!==ROLES.length?'blocked':'draft')
+          const rejected=s.retainedPrevious || blocked.length || repeat || !reviewed || repairs.size || final.status==='blocked' || status.ready.size!==ROLES.length
+          if(rejected || !policy)return finish(rejected?'blocked':'draft')
+          finish('draft',undefined,true)
+          const result=await audit()
+          if(result)return result
+          for(const id of s.tickets.at(-1).invalidated)deferred.delete(id)
+          continue
         }
         if(reviewed && (!s.baseline || s.comparison?.summary.net>0 && !s.comparison?.summary.regressed)){
           s.baseline=toolReceipt({...final,polish:s.polish,reviewVersion:s.outputs['12'].version})
@@ -1059,25 +1278,34 @@ export async function runAutomatic(request={},ctx={}) {
         s.pass=pass+1;s.tickets.push({pass:pass+1,targets:structuredClone(s.pendingRepair),identities:[...identities],invalidated,before:final.revision});persist()
       }
     }catch(e){
+      if(e.code==='HOST_CHECKPOINT' && policy?.restartSafe && !ctx.signal?.aborted)return receipt(s,true)
       const storyError=s.storyFlow && s.storyFlow.stage!=='crew'
+      const reviewStop=['STAGE_NEEDS_CONFIRMATION','STAGE_REVIEW_BLOCKED'].includes(e.code)
+      if(reviewStop && !ctx.signal?.aborted && s.progress[0]?.status==='running')progress('00','blocked',compact(e))
       if(storyError && !ctx.signal?.aborted){
         s.storyFlow.reviewError=e.report
         progress('00','blocked',compact(e))
       }
       s.issues.push({severity:'error',code:e.code || 'RUN_ERROR',message:compact(e)})
       if(project)try {exportNow(true)}catch{ /* keep last complete artifact */ }
-      return finish(ctx.signal?.aborted?'cancelled':storyError || stopError(e)?'blocked':'failed',compact(e))
+      return finish(ctx.signal?.aborted?'cancelled':storyError || reviewStop || stopError(e)?'blocked':'failed',compact(e))
     }
   }finally{lease.release()}
 }
 
 export function createAutomaticService({dir,readProject,preferences}={}) {
   const store=createRunStore(dir),jobs=new Map()
-  async function dispatch(request,bridge,tool=false){
+  let closing=false
+  const restart=createRestartRecovery({store,resume:(runId,bridge)=>dispatch({action:'resume',runId},bridge,false,true)})
+  async function dispatch(request,bridge,tool=false,restarting=false){
+    if(closing)throw inputError('工作台正在关闭')
     if(request.action==='version')return {engine:AUTO_VERSION,reading:'independent+reconcile',approval:'draft_only',roles:ROLES.map(r=>r.id),defaultBudgetChars:0}
-    const action=request.action || 'start',runId=request.runId ?? randomUUID()
+    const action=request.action || 'start'
+    if(action==='start' && request.options?.approvalMode==='unattended' && !validRunId(request.runId))
+      throw inputError('无人值守启动前须生成并保存 runId（16–80 位字母、数字、下划线或短横线），重发时沿用同一编号')
+    const runId=request.runId ?? randomUUID()
     if(!validRunId(runId))throw inputError('无效运行编号')
-    const previous=store.read(runId)
+    const {state:previous,active}=store.inspect(runId)
     if(action==='revise'){
       if(tool)throw inputError('请从工作台选择草稿阶段修改')
       if(!validRunId(request.parentRunId) || request.parentRunId===runId || !request.runId)throw inputError('修订需要独立编号与原任务编号')
@@ -1108,11 +1336,37 @@ export function createAutomaticService({dir,readProject,preferences}={}) {
       const text=typeof found==='string'?found:JSON.stringify(found),offset=Math.max(0,Number(request.offset)||0),limit=Math.max(1,Math.min(24000,Number(request.limit)||8000))
       return {runId,artifactId:request.artifactId,total:text.length,offset,text:text.slice(offset,offset+limit)}
     }
-    if(action==='cancel' || action==='status'){
+    // A duplicate unattended start only reads the existing receipt. It must
+    // agree with status even when a prior Host died before saving a reply.
+    const sameStart=action==='start' && previous?.unattended?.enabled===true
+    if(action==='cancel' || action==='status' || sameStart){
+      if(sameStart && request.text!=null && previous.text!==request.text)throw inputError('运行编号已用于其他原文')
       if(!previous)throw inputError('未找到任务')
-      if(action==='cancel')jobs.get(runId)?.controller.abort()
-      if(previous.status==='running' && !jobs.has(runId))previous.status='paused'
-      return receipt(previous,!tool && request.includeDetails===true)
+      if(action==='cancel'){
+        if(jobs.has(runId))jobs.get(runId).controller.abort()
+        else if(previous.status==='running' && previous.unattended?.enabled){
+          const lease=store.claim(runId)
+          try{
+            const current=store.read(runId)
+            if(current.status==='running' && current.unattended?.enabled){
+              restart.cancel(runId)
+              current.status='cancelled'
+              current.updatedAt=new Date().toISOString()
+              Object.assign(current.unattended,{restartSafe:false,phase:'stopped',passed:false,reason:'已取消'})
+              lease.save(current)
+            }
+            return receipt(current,!tool && request.includeDetails===true)
+          }finally{lease.release()}
+        }
+      }
+      if(previous.status==='running' && !active && !jobs.has(runId) && !restart.waiting(runId)){
+        previous.status='paused'
+        if(previous.unattended?.enabled && !previous.unattended.restartSafe){
+          previous.unattended.phase='stopped'
+          previous.unattended.reason='未到安全断点，可能存在未结算请求。请核对原任务后再继续。'
+        }
+      }
+      return receipt(previous,!sameStart && !tool && request.includeDetails===true)
     }
     if(!['start','resume'].includes(action))throw inputError('未知自动制作操作')
     if(jobs.has(runId) || action==='start' && previous){if(previous && request.text!=null && previous.text!==request.text)throw inputError('运行编号已用于其他原文');return receipt(previous)}
@@ -1120,18 +1374,29 @@ export function createAutomaticService({dir,readProject,preferences}={}) {
     if(action==='resume' && previous.status!=='draft')checkResumeBudget(previous,request)
     const project=request.projectId && readProject?await readProject(request.projectId):null
     if(request.projectId && project?.project_id!==request.projectId)throw inputError('项目不匹配')
-    if(!bridge)throw inputError('当前没有可用模型，不启动或恢复任务')
+    if(!bridge && !(action==='resume' && localAuditAtLimit(previous)))throw inputError('当前没有可用模型，不启动或恢复任务')
     if(!previous){
       const text=verifiedSource(request,store)
       init({...request,text},{bridge,project,preferences},runId)
     }
     if(jobs.has(runId))return receipt(store.read(runId))
+    if(closing)throw inputError('工作台正在关闭')
     const controller=new AbortController()
-    const promise=runAutomatic({...request,runId},{store,bridge,project,preferences,signal:controller.signal}).finally(()=>jobs.delete(runId))
-    jobs.set(runId,{controller,promise});promise.catch(()=>{})
+    const promise=runAutomatic({...request,runId},{store,bridge,project,preferences,signal:controller.signal,restarting,stopping:()=>closing}).finally(()=>jobs.delete(runId))
+    jobs.set(runId,{controller,promise,unattended:previous?previous.unattended?.enabled:request.options?.approvalMode==='unattended'});promise.catch(()=>{})
     const start=store.read(runId)
     if(!start){await promise;throw inputError('无法启动自动草稿')}
     return receipt(start)
   }
-  return {dispatch,async close(){for(const job of jobs.values())job.controller.abort();await Promise.allSettled([...jobs.values()].map(j=>j.promise));store.close()}}
+  return {dispatch,recover:restart.recover,async close(){
+    closing=true
+    restart.close()
+    // Give an active lane a bounded opportunity to finish its paid work.
+    // After the grace period a cancelled call is never auto-dispatched.
+    const pending=[...jobs.values()]
+    for(const job of pending)if(!job.unattended)job.controller.abort()
+    const timer=setTimeout(()=>{for(const job of pending)job.controller.abort()},15000)
+    try{await Promise.allSettled(pending.map(j=>j.promise))}
+    finally{clearTimeout(timer);store.close()}
+  }}
 }

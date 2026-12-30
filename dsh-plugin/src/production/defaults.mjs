@@ -106,6 +106,10 @@ export function resolveProductionOptions(request={},project={},preferences={}) {
     const {value}=field(key)
     if(supplied(value))options[key]=value
   }
+  // Automatic recovery can spend the request budget. Never inherit that
+  // authorization from a project, preferences or an imported script.
+  if(options.approvalMode==='unattended' && (!Object.hasOwn(request.options||{},'approvalMode') ||
+    request.options.approvalMode!=='unattended'))fail('无人值守须由本次 options.approvalMode 明确选择')
   const profile=typeof options.vendor==='string' && vendors.get(vendorKey(options.vendor))
   if(!profile)fail('目标视频模型未登记或渠道不唯一，请指定有效的厂商档案')
   options.vendor=profile.id
@@ -138,7 +142,7 @@ export function resolveProductionOptions(request={},project={},preferences={}) {
   else if(aspect.priority>modelPriority || aspect.priority===3)options.aspect_ratio=profile.aspect_ratios?.includes('16:9')?'16:9':profile.aspect_ratios?.[0] || '16:9'
   else fail(`${profile.id} 不支持所选画幅`)
 
-  for(const [key,values] of Object.entries({mode:['faithful','director','timed','strict_time','free'],approvalMode:['automatic','checkpoints'],audioMode:['native_sync','silent_for_dubbing','post','mute'],musicMode:['post','native','none'],referenceStyle:['manual','native']})) {
+  for(const [key,values] of Object.entries({mode:['faithful','director','timed','strict_time','free'],approvalMode:['automatic','checkpoints','unattended'],audioMode:['native_sync','silent_for_dubbing','post','mute'],musicMode:['post','native','none'],referenceStyle:['manual','native']})) {
     if(!values.includes(options[key]))fail(`不支持的 ${key} 设置`)
   }
   for(const key of ['targetSec','maxSec'])if(options[key]!=null){

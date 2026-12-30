@@ -10,9 +10,26 @@ export const ticketRules=`非必需的全局阐述不要求每批重复。试读
 // is a source number, never an instruction to manufacture CLIP_007.
 const refs=(message,letter)=>new Set(message.match(new RegExp('(?<![A-Za-z0-9_])'+letter+'[0-9]+(?![A-Za-z0-9_])','g'))||[])
 const asSource=id=>/^\d{1,6}$/.test(id)?'S'+id.padStart(3,'0'):id
+function negatedEstimate(prefix){
+  // “这” may refer to the immediately preceding estimate or zero margin.
+  // Never skip an intervening clause or accept a bare denial without a subject.
+  if(/(?:估算|预估|估时)(?:差额|结果)?(?:提示|显示)?(?:语速|时间)?(?:余量|窗口)(?:偏紧|不足|为零)[，,](?:但)?并非\s*$/u.test(prefix) ||
+    /(?:(?:草稿|预排|估算)(?:中)?|现有(?:证据|依据))未显示\s*$/u.test(prefix))return true
+  const denial=prefix.match(/(?:不是|并非|尚非|并不是|不等于|不代表|不能视为)\s*$/u)
+  if(!denial)return false
+  const subject=prefix.slice(0,denial.index).trimEnd().replace(/[、，。；,;]\s*(?:这|此)?$/u,'').trimEnd()
+  return /(?:(?:估算|预估|估时|推算|零余量|无余量)(?:值|结果|余量问题)?|余量\s*(?:为|是|[=:：])\s*(?:零|0(?:\.0+)?)\s*(?:毫秒|秒|ms|s)?)$/u.test(subject)
+}
 function measuredFailure(message){
   const measured=/(?:(?:实测|复测|确已)(?:核听)?|核听|试录|听审)(?:结果)?(?:显示|发现|确认)?\s*[：:]?\s*(?:对白|台词|尾字|尾音|落音)?(?:已经|已|确实)?(?:出现|发生|被)?(?:截词|截断|丢字|漏词|漏对白|被截掉|缺失)/gu
   return [...message.matchAll(measured)].some(m=>
+    // Negate only the bare noun phrase in “此估算不是实测截词”.
+    // Independent measurements in the same ticket remain hard failures.
+    !(/^实测\s*截词$/u.test(m[0]) &&
+      negatedEstimate(message.slice(0,m.index)) &&
+      /^\s*(?:的?(?:证据|依据|结论)|或必然冲突)?(?:[，。；、,;.]|$)/u.test(message.slice(m.index+m[0].length))) &&
+    !(/(?:未|没有|尚未|并未)(?:有|提供|看到|给出|发现|提交|附上)\s*$/u.test(message.slice(0,m.index)) &&
+      /^\s*(?:的)?(?:证据|依据|记录|报告|样本|数据|录音|证明)(?:[，。；、,;]|$)/u.test(message.slice(m.index+m[0].length))) &&
     !/(?:无|未|没有|未见|还没|待|需要|需)(?:(?:同期)?(?:试演|试读|试录|录音)(?:或|及|和|、))?\s*$/u.test(message.slice(0,m.index)))
 }
 // A combined estimate may reference both a line reading and a separate
@@ -94,6 +111,25 @@ export function ticketTargets(ticket,scope){
   // Plain-language source lists belong to the warning, not to nearby
   // duration numbers. Never use this projection to retarget a hard error.
   const speech=ticket.code==='speech_window' || ticket.code==='timing_estimate' && /发声|对白|台词|试读/u.test(message)
+  // A read-through recommendation can cover silent action. The host must
+  // be able to account for the complete event set, without inferred clips.
+  if(speech && ticket.code==='timing_estimate' && /试读/u.test(message) &&
+     /(?:动作|表演|执行|事件)(?:时间|时长|窗口|承载)/u.test(message) &&
+     !/发声|对白|台词|语速|口型|说话|话音|念完|读完|朗读/u.test(message) &&
+     raw.length && raw.every(id=>/^E\d+$/u.test(id)) && !sources.size && !lines.size && !refs(message,'CLIP_').size &&
+     events.size && [...events].every(id=>raw.includes(id))){
+    const mentions=new Set(events)
+    for(const [,a,b] of message.matchAll(/E(\d+)\s*[-~–—至到]\s*E(\d+)/gu)){
+      if(+b<+a || +b-+a>=32 || !Number.isSafeInteger(+b) || !Number.isSafeInteger(+a))return null
+      for(let i=+a;i<=+b;i++)mentions.add('E'+String(i).padStart(a.length,'0'))
+    }
+    const mapped=raw.map(id=>clips.filter(c=>c.event_ids?.includes(id)))
+    if(mentions.size===raw.length && [...mentions].every(id=>raw.includes(id)) &&
+       mapped.every(rows=>rows.length===1 && scope.ids.includes(rows[0].shot_id) &&
+         Array.isArray(rows[0].dialogue_ids) && !rows[0].dialogue_ids.length &&
+         (!rows[0].dialogue_mode || rows[0].dialogue_mode==='none')))
+      return {ids:[...new Set(mapped.map(([c])=>c.shot_id))],candidates:[]}
+  }
   const spoken=c=>!Array.isArray(c.dialogue_ids) || c.dialogue_ids.length>0
   const cited=new Set()
   // Numbered excerpts do not necessarily begin at 1. Only map original
@@ -235,7 +271,15 @@ export function ticketTargets(ticket,scope){
 
 // Diagnostics use program-owned labels only. Model values never become paths,
 // routing instructions, or log fields.
+// A proposed silent reading window is not a speech cue. Only recognize
+// an isolated estimate: a combined omission and timing finding needs review.
+const unmeasuredReading=/(?:时长|阅读时间|可读性)(?:可行性)?(?:尚未|还未|未)(?:经|做过)?实测/u
 function supportsAdvisory(code,message){
+  if(unmeasuredReading.test(message) && /阅读|读完|读清/u.test(message)){
+    if(/未呈现|漏掉|缺失|遗漏|未保留|未交代|删减|违反|擅自|凭空|已超|截断|实测(?:发现|显示|无法|不够)|无法读完/u.test(message))return false
+    const m=message.match(/^(?:建议|拟)?(?:在(?:诗稿|信纸|纸条|题字|画内文字|屏幕文字|书信)上(?:展示|呈现|显示)(?:原文|全文)|将(?:原文|全文)置于(?:诗稿|信纸|纸条|书信))(?:，|,|并)?(?:要求|需|须)?\s*(\d+(?:\.\d+)?)\s*秒内(?:有效|完整|清晰)?(?:阅读|读完|读清)[，,](?:时长|阅读时间|可读性)(?:可行性)?(?:尚未|还未|未)(?:经|做过)?实测[。.]?$/u)
+    if(m && Number.isFinite(Number(m[1])) && Number(m[1])>0)return code==='timing_estimate'
+  }
   if(themes[code].test(message))return true
   // A request to check the end of an utterance after recording needs both
   // a quantified window and a speech cue. A camera timing note is unrelated.
@@ -248,6 +292,7 @@ function supportsAdvisory(code,message){
     /开口|读音|念完|说完|念出|收音|咬字/u.test(message) &&
     /超窗风险|可能超窗|恐超窗|时间偏紧|余量偏紧/u.test(message)
 }
+export const hardFinding=message=>typeof message==='string' && (hard.test(message)||measuredFailure(message))
 export function checkTickets({decision,tickets,issues,patches},{role_id,scope,localIds}={}){
   const warn=decision==='warn'
   const fail=(field,code,hint)=>({error:{field,code,hint}})
@@ -255,25 +300,74 @@ export function checkTickets({decision,tickets,issues,patches},{role_id,scope,lo
   if(!Array.isArray(issues)||!issues.length||!issues.every(s=>typeof s==='string'&&s.trim()&&s.length<=600))return fail('issues','issue_text','每项是非空依据，至多 600 字')
   if(!Array.isArray(tickets)||!tickets.length||tickets.length>16||issues.length!==tickets.length)return fail('tickets','count','按 issues 顺序一项一票，最多 16 张')
   const out=[]
-  const local=decision==='route' && localIds?.length && tickets.every(t=>t?.owner===role_id)
+  // A mixed request needs both host-provided scopes. Keep the complete
+  // ordered list until every issue, owner and target has been checked.
+  const allLocal=tickets.every(t=>t?.owner===role_id)
+  const allowLocal=decision==='route' && Array.isArray(localIds) && localIds.length &&
+    (allLocal || Array.isArray(scope?.owners) && Array.isArray(scope.ids))
   for(const [i,t] of tickets.entries()){
     const bad=(key,code,hint)=>fail('tickets['+i+'].'+key,code,hint)
     if(typeof t?.owner!=='string'||!role.test(t.owner))return bad('owner','owner','责任岗须用 01 到 12 的两位字符串')
+    const local=allowLocal && t.owner===role_id
     if(!warn && !local && (role_id===t.owner || scope && !scope.owners.includes(t.owner)))return bad('owner','upstream','仅可派给真实上游，本岗问题申请 repair')
     if(typeof t.message!=='string'||t.message.length>600||t.message.trim()!==issues[i].trim())return bad('message','mismatch','逐字复制 issues['+i+']')
     const mixed=warn && mixedEstimate(t,scope)
     const target=mixed?{ids:mixed,candidates:[]}:warn && scope && !scope.ids.length?ticketTargets(t):ticketTargets(t,scope)
     if(!target || target.candidates.length || local && (!target.ids.length || target.ids.some(id=>!localIds.includes(id))))return bad('shot_ids','unknown_shot','使用与原镜、事件和对白一致的真实片号，歧义时按候选逐项确认，不得按同号替换')
     if(!(warn?advisory:actionable).has(t.code))return bad('code','category','按决定使用允许的 code')
-    if(warn && (hard.test(t.message)||measuredFailure(t.message)))return bad('code','hard','硬错误不得降级，用 route 或申请本岗 repair')
+    if(warn && hardFinding(t.message))return bad('code','hard','硬错误不得降级，用 route 或申请本岗 repair')
     if(warn && !supportsAdvisory(t.code,t.message)){
+      if(unmeasuredReading.test(t.message) && /未呈现|漏掉|缺失|遗漏|未保留/u.test(t.message))
+        return bad('code','theme','原文缺漏与未实测阅读时长混在同一项，不能整体标作提醒。保留原问题，确有上游遗漏需 route，依据不足用 clarify，不得删掉原文问题')
       const options=[...advisory].filter(code=>supportsAdvisory(code,t.message))
       return bad('code','theme',options.length?'按建议原意选择 '+options.join(' 或 '):'建议缺少估时、试读、批次或风格依据，不能标为上述提醒')
     }
     if(t.severity!=null && t.severity!==(warn?'warning':'error'))return bad('severity','severity','删除 severity，由程序确定')
     out.push({owner:t.owner,code:mixed?'timing_estimate':t.code,message:t.message.trim(),shot_ids:warn && scope && !scope.ids.length?[]:target.ids,severity:warn?'warning':'error'})
   }
-  if(local)return {redesign:[...new Set(out.flatMap(t=>t.shot_ids))]}
+  if(allowLocal && allLocal)return {redesign:[...new Set(out.flatMap(t=>t.shot_ids))]}
+  if(allowLocal && out.some(t=>t.owner===role_id))return {mixedRoute:out}
   return {tickets:out}
 }
 export const reviewTickets=(answer,opts)=>checkTickets(answer,opts).tickets??null
+
+// A final reviewer may repeat a *different shot's* existing trial-reading
+// caution alongside a real upstream defect. Validate both types separately,
+// keep the original order for scope pinning, never turn a route into a pass.
+export function continuityTickets(answer,scope,reviews){
+  const {decision,issues,tickets,patches}=answer
+  if(decision!=='route' || !Array.isArray(patches) || patches.length ||
+    !Array.isArray(issues) || !Array.isArray(tickets) || tickets.length<2 || tickets.length>16 ||
+    issues.length!==tickets.length || !tickets.some(t=>t?.code==='speech_window') ||
+    !Array.isArray(reviews) || !Array.isArray(scope?.clips) || !Array.isArray(scope.owners) || !Array.isArray(scope.ids))return
+  const checked=[],seen=new Set()
+  for(const [i,t] of tickets.entries()){
+    const warning=t?.code==='speech_window'
+    if(!Array.isArray(t?.shot_ids) || t.shot_ids.length!==1 || t.owner==='12' || !scope.owners.includes(t.owner))return
+    const [id]=t.shot_ids,rows=reviews.filter(r=>r?.shot_id===id)
+    if(rows.length!==1 || !Array.isArray(rows[0].issues) || seen.has(id) || !scope.ids.includes(id))return
+    seen.add(id)
+    const row=rows[0]
+    const result=checkTickets({decision:warning?'warn':'route',issues:[issues[i]],tickets:[t],patches},
+      {scope,role_id:'12'}).tickets?.[0]
+    if(!result || result.shot_ids.length!==1 || result.shot_ids[0]!==id)return
+    const cited=refs(result.message,'CLIP_')
+    if(cited.size!==1 || !cited.has(id))return
+    if(warning){
+      const utterances=scope.clips.filter(c=>c.shot_id===id)
+      const [note]=row.issues
+      if(row.verdict!=='APPROVED' || row.issues.length!==1 || note?.severity!=='C' ||
+         note.responsible_agent!==t.owner || !Array.isArray(row.rework_tasks) || row.rework_tasks.length ||
+         utterances.length!==1 || !utterances[0].dialogue_ids?.length ||
+         !/试读/u.test(result.message) || !/估时|估算|预估/u.test(result.message) ||
+         !/尚无实测|未实测|无实测|不构成返工|不据此判返工/u.test(result.message))return
+      const evidence=[note.problem,note.evidence,note.suggestion]
+      if(!evidence.every(v=>typeof v==='string' && v.trim()) || !/试读/u.test(evidence.join('。')) ||
+         !/估时|估算|预估/u.test(evidence.join('。')) || [...evidence,result.message].some(v=>
+           hard.test(v) || measuredFailure(v) || /矛盾|冲突|必须返工|需要返工|实际超窗|已超窗|缺失|遗漏|错位|重复动作/u.test(v)))return
+    }else if(row.verdict!=='REVISION_REQUIRED' || !row.issues.some(x=>['A','B'].includes(x?.severity)))return
+    checked.push(result)
+  }
+  if(!checked.some(t=>t.severity==='error') || reviews.some(r=>r?.verdict==='REVISION_REQUIRED' && !seen.has(r.shot_id)))return
+  return {tickets:checked}
+}

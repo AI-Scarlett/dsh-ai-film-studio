@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { inspectText, runMatrix } from '../../scripts/vendor-prompt-benchmark.mjs'
+import { inspectText, runMatrix } from './helpers/vendor-prompt-benchmark.mjs'
 import { vendorCapabilities } from '../src/storyboard/vendor-capabilities.mjs'
 import { promptDialectFor } from '../src/storyboard/prompt-dialect.mjs'
 import guides from '../src/storyboard/prompt-guides.mjs'

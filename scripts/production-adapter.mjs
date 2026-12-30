@@ -37,14 +37,13 @@ function requestOf(input,project,preferences){
   if(!['start','resume'].includes(action))invalid('只支持 start 或 resume')
   const selection=selectionOf(input.selection ?? input.model ?? input.options?.selection)
   if(action==='resume') {
-    if(!string(input.runId) || !/^[a-z0-9_-]{1,120}$/iu.test(input.runId))invalid('续跑需要有效的原 runId')
     // Never materialize today's defaults over a checkpoint's saved decisions.
     return {action,runId:input.runId,...(selection && {selection})}
   }
   if(!string(input.text) || input.text.length>150000)invalid('请提供非空正文，最多 150000 字符')
   if(input.pack!=null && (typeof input.pack!=='string' || input.pack.length>400000))invalid('原包须为最多 400000 字符的文本')
   const options=resolveProductionOptions(input,project,preferences)
-  return {action,text:input.text,options,...(selection && {selection}),
+  return {action,runId:input.runId,text:input.text,options,...(selection && {selection}),
     ...(input.pack && {pack:input.pack}),...(input.edits!=null && {edits:input.edits})}
 }
 
@@ -52,6 +51,11 @@ function requestOf(input,project,preferences){
 export async function runProductionAdapter(input,{bridge,store,storeDir,signal,onProgress,project,preferences}={}) {
   signal?.throwIfAborted()
   const request=requestOf(input,project,preferences)
+  // Share the engine's lease key rules without loading SQLite for ordinary offline plans.
+  if(request.runId!==undefined || request.action==='resume' || (bridge && request.options.approvalMode==='unattended')){
+    const {validRunId}=await import('../dsh-plugin/src/production/run-store.mjs')
+    if(!validRunId(request.runId))invalid('请提供有效的 runId（16–80 位英文字母、数字、下划线或短横线），重试或续跑时沿用原编号')
+  }
   if(!bridge) {
     if(request.action==='resume')invalid('离线试算不执行自动续跑；请由宿主显式注入 bridge 和原存储')
     const result=await planProduction(request,{signal})
@@ -61,8 +65,13 @@ export async function runProductionAdapter(input,{bridge,store,storeDir,signal,o
   if(!store && !string(storeDir))invalid('自动运行需要宿主提供 store 或隔离的 storeDir')
   if(onProgress!=null && typeof onProgress!=='function')invalid('onProgress 须为函数')
   const {runAutomatic,createRunStore}=await import('../dsh-plugin/src/production/automatic.mjs')
-  const result=await runAutomatic(request,{bridge,store:store || createRunStore(storeDir),signal,onProgress})
-  return {...result,adapterMode:'automatic'}
+  const runStore=store || createRunStore(storeDir)
+  try{
+    const result=await runAutomatic(request,{bridge,store:runStore,signal,onProgress})
+    return {...result,adapterMode:'automatic'}
+  }finally{
+    if(!store)runStore.close()
+  }
 }
 
 if(process.argv[1] && pathToFileURL(process.argv[1]).href===import.meta.url){

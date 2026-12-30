@@ -12,6 +12,16 @@ const affectedBy=id=>{
 }
 const descendants=new Map(ROLES.map(r=>[r.id,affectedBy(r.id)]))
 
+// An independent lane can still complete its current batch and keep its
+// review. Yield only when a pending upstream change invalidates that lane.
+export function repairAffects(routes,id){
+  for(const owner of routes.keys()){
+    const affected=descendants.get(owner)
+    if(!affected || affected.has(id))return true
+  }
+  return false
+}
+
 // Match the doctor's multi-scene citations against this exact screenplay, not
 // context or another scene. An invented second quotation invalidates the pair.
 export function groundedFixes(data,script){
@@ -23,17 +33,51 @@ export function groundedFixes(data,script){
   })
 }
 
+// Derive write access from the cited script itself, never from advice or
+// the model's own list of scene IDs. Keep legacy behavior for unscoped work.
+export function editorialScenes(fixes,writer){
+  const blocks=writer?.data?.scene_blocks
+  if(!writer?.stage_reviewed || !Array.isArray(blocks) || !fixes?.length)return
+  const ids=blocks.map(b=>b?.scene_block_id)
+  if(ids.some(id=>!/^E[0-9]+$/u.test(id)) || new Set(ids).size!==ids.length)return
+  const selected=new Set()
+  for(const fix of fixes){
+    const refs=resolveCitations({...fix,original_content:fix.original_content_raw||fix.original_content},writer.data)
+    if(!refs?.length || refs.some(r=>!ids.includes(r.scene)))return
+    for(const r of refs)selected.add(r.scene)
+  }
+  if(selected.size<ids.length)return ids.filter(id=>selected.has(id))
+}
+
+// A resumed task may no longer refer to the same draft.
+export function activeEditorialScenes(ticket,task,writer){
+  if(ticket?.stage==='before_breakdown' && writer?.stage_reviewed &&
+     ticket.writerVersion===writer.version && task?.size===1 && task.has('*') &&
+     JSON.stringify(ticket.targets?.['01'])===JSON.stringify([...task]))return ticket.scenes
+}
+
 // Reassign a final-text defect only if the reviewer quoted an actual
 // upstream field, that text survived composition and 11 did not author it.
-export function resolveReviewOwner(ticket,project,outputs){
+export function resolveReviewOwner(ticket,project,outputs,polish){
   const {owner,message,shot_ids:ids}=ticket||{}
-  if(owner!=='11'||!Array.isArray(ids)||ids.length!==1||typeof message!=='string')return ticket
+  if(!['05','11'].includes(owner)||!Array.isArray(ids)||ids.length!==1||typeof message!=='string')return ticket
   const id=ids[0],here=row=>row?.shot_id===id
   const final=list(project.final_segments).find(here)?.compiled_prompt
   const video=list(outputs['11']?.data?.shots).find(here)
   if(!final||!video)return ticket
   const quotes=[...message.matchAll(/[“「"]([^”」"\n]{6,200})[”」"]/gu)].map(m=>m[1].replace(/[。，；]+$/u,''))
     .filter(q=>final.includes(q) && !JSON.stringify(video.action_sequence||{}).includes(q))
+  if(owner==='05'){
+    const entry=polish?.[id],camera=list(outputs['05']?.data?.shot_camera_specs).find(here)
+    if(ticket.code!=='prompt' || !camera || outputs['11']?.generation_status!=='completed' ||
+       entry?.source!=='translation' || !entry.accepted || entry.text!==final ||
+       !/compiled_prompt/u.test(message) || !/代词|pronoun/iu.test(message) ||
+       /焦距|构图|机位|角度|光圈|运镜|色温|光源|景别|景深|对焦/u.test(message))return ticket
+    const quote=quotes.find(q=>/\b(?:her|she|his|he|him|hers|himself|herself)\b/iu.test(q))
+    if(!quote || JSON.stringify(camera).includes(quote) || JSON.stringify(video).includes(quote))return ticket
+    return {...ticket,owner:'11',original_owner:owner,source_field:'translation',
+      message:'核实译文人称与原稿身份，仅修本片提示词，重译后再审。原工单岗位指令无效。依据：'+message}
+  }
   const handoff=text(list(outputs['04']?.data?.shots).find(here)?.prop_handoff)
   const delivery=list(outputs['06']?.data?.shot_performances).filter(here)
   const movement=/重复|回跳|二次|再次|两次|重述/u.test(message) && quotes.some(q=>q.length>=10 && handoff.includes(q))
@@ -110,6 +154,12 @@ export function invalidateForRepair(s,repairs){
     const row=s.outputs[id]
     if(row?.human_decision || ['APPROVED','LOCKED','REJECTED','ARCHIVED'].includes(row?.status))throw Object.assign(new Error(`岗位 ${id} 已有人工决定或锁定，禁止自动覆盖`),{code:'UPSTREAM_BLOCKED'})
   }
+  // A scoped 11 rework may keep exactly the same source prose. Its old
+  // machine translation must still be rechecked, never erase a user's edit.
+  const clips=repairs.get('11')
+  if(clips)for(const cache of [s.polish,s.priorPolish])for(const [id,item] of Object.entries(cache||{})){
+    if((clips.has('*') || clips.has(id)) && item?.source==='translation' && !s.edits?.[id]?.prompt)delete cache[id]
+  }
   for(const p of s.progress)if(affected.has(p.id)){
     p.status='pending';p.detail=repairs.has(p.id)?'等待定向返工':'等待上游返工后重验'
     const cached=s.checkpoints[p.id]
@@ -136,7 +186,7 @@ export function meterAttempt(usage,args,method){
   const delta=metrics()
   const targets=[usage,role[phase],delta]
   for(const dest of targets)dest.requests++
-  return {phase,delta,record(m){
+  return {phase,delta,cancelReservation(){for(const dest of targets)dest.requests--},record(m){
     for(const dest of targets){
       dest.inputChars+=Number(m.input_chars)||0;dest.outputChars+=Number(m.output_chars)||0
       const observed=m.observed_tokens??(m.token_count_status==='observed'?m.tokens_used:undefined)
@@ -153,5 +203,22 @@ export function meterAttempt(usage,args,method){
       }
       if(m.observed_cost_usd!=null && Number.isFinite(Number(m.observed_cost_usd)))dest.observedCostUsd=(dest.observedCostUsd||0)+Number(m.observed_cost_usd)
     }
-  },fail(){for(const dest of targets)dest.failed++}}
+  },fail(local=false){
+    for(const dest of targets){
+      dest.failed++
+      if(local)dest.notDispatched=(dest.notDispatched||0)+1
+    }
+  }}
+}
+
+// A routed assignment can start a fresh crew run at attempt one. This is
+// accounting only. Never forward the queue or change a transport retry flag.
+export function assignedRepair(pending,method,{role_id:id,label,methodFacts}){
+  const rows=pending?.[id]
+  if(method!=='complete' || !Array.isArray(rows) || !rows.length || !/^0[1-9]$|^1[01]$/u.test(id) ||
+     !label?.startsWith('虚拟剧组 '+id+' '))return false
+  // Stale dependencies may add unrelated shots alongside the requested ones.
+  const batch=shotLists[id]?new Set(list(methodFacts).map(s=>s.id)):null
+  return rows.some(row=>Array.isArray(row) && row.length===2 && typeof row[0]==='string' && !!row[0] &&
+    (row[0]==='*' || !batch || batch.has(row[0])))
 }

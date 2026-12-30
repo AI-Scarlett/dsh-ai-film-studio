@@ -3,6 +3,7 @@ import {assetSheet} from '../storyboard/asset-sheet.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {scriptCounts} from '../prop-counts.mjs'
 
+export const overShoulder=clip=>/^(?:反打[\s/·-]*)?(?:OTS|过肩(?:镜头)?)(?:[\s/·-]*反打)?$/iu.test(String(clip.camera||'').trim())
 const list = x => Array.isArray(x) ? x : []
 const unique = xs => [...new Set(xs.filter(Boolean))]
 const mapById = rows => new Map(list(rows).map(r=>[r.id,r]))
@@ -231,10 +232,45 @@ export function planAssets(source={},clips=[],options={},continuity=new Map()) {
     }
     if(clip.continuingActor && !spatial.lock && !requested.length && !hidden.has(clip.continuingActor) &&
       actors.some(a=>a.id===clip.continuingActor))refs.add(clip.continuingActor)
+    // Only a split of the very same event may carry an explicit two-person
+    // action forward. No inference from the global cast or a nearby scene.
+    const previous=clips[index-1]
+    // An explicitly marked over-the-shoulder reverse in a two-person
+    // exchange includes the listener's shoulder. Never infer the other
+    // actor from an unqualified reverse, off-screen voice or scene change.
+    if(previous && actors.length===2 && !requested.length && !spatial.lock && !frame && location &&
+       !previous.spatial?.lock && previous.spatial?.sceneId===location.id && previous.sceneLine===clip.sceneLine &&
+       clip.mode==='on_screen' && previous.mode==='on_screen' && speaker &&
+       overShoulder(clip) &&
+       !/独自|单人|空镜|画外|离开|出画|空肩|净肩/u.test(text)){
+      const other=actors.find(a=>a.id!==speaker.id)
+      const prior=list(bindings[previous.id]).filter(b=>b.kind==='character')
+      if(other && !hidden.has(other.id) && prior.length===1 && prior[0].id===other.id &&
+         actorIn(previous.speaker||'',actors)?.id===other.id){
+        refs.add(other.id)
+        spatial.people=unique([...list(spatial.people),other.id])
+      }
+    }
+    if(previous && !requested.length && !spatial.lock && !frame && clip.cutPlan?.part>1 &&
+      clip.masterId && clip.masterId===previous.masterId && previous.cutPlan?.part===clip.cutPlan.part-1 &&
+      list(clip.eventIds).length===1 && previous.eventIds?.length===1 && previous.eventIds[0]===clip.eventIds[0] &&
+      !previous.spatial?.lock && !list(previous.refs).length &&
+      /^(?:最后|随后|接着|此时|最终)?(?:两人|二人|他们俩|她们俩)(?:共同|一起|同时|合力)(?:托住|抬起|接住|捧住|握住|扶住|拉住|举起|放下|抱住)/u.test(text)){
+      const pair=actors.filter(a=>mentions(a,scenes[index-1]) && bindings[previous.id]?.some(b=>b.kind==='character' && b.id===a.id))
+      if(pair.length===2 && !pair.some(a=>hidden.has(a.id)) &&
+        !actors.some(a=>!pair.includes(a) && (refs.has(a.id)||mentions(a,scenes[index-1])))){
+        for(const a of pair)refs.add(a.id)
+        spatial.people=unique([...list(spatial.people),...pair.map(a=>a.id)])
+      }
+    }
     const additions=continuity.get(clip.id)
     if(additions && !spatial.lock){
       for(const row of additions){
         if(hidden.has(row.id) || !assets.has(row.id))continue
+        if(row.mentionOnly){
+          if(!requested.length && row.id!==speaker?.id && assets.get(row.id).kind==='character' && refs.has(row.visibleId))refs.delete(row.id)
+          continue
+        }
         refs.add(row.id)
         if(Number.isInteger(row.visibleQuantity) && row.visibleQuantity>0 &&
           row.visibleQuantity===assets.get(row.id).quantity)visibleCount.set(row.id,row.visibleQuantity)

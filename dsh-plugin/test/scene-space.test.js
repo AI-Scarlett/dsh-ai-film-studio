@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {validShotIR} from './fixtures/shot-ir.mjs'
 import {mapShot,spaceText,screenMap,spatialSequence,spaceErrors,spatialBodyErrors,sceneSpaceErrors,layoutErrors,projectPoint} from '../src/production/scene-space.mjs'
-import {spatialFindings} from '../src/crew/spatial.mjs'
+import {sceneLight} from '../src/craft.mjs'
+import {spatialFindings,spatialContract} from '../src/crew/spatial.mjs'
 import {compileShotPrompt,compileProjectPrompts} from '../src/storyboard/video-prompt-compiler.mjs'
 import {compileBoundaryFrame} from '../src/storyboard/image-prompt-compiler.mjs'
 import {resolveFrameContinuity} from '../src/storyboard/prompt-linter.mjs'
@@ -222,4 +223,18 @@ test('masks crossing an internal cut are trimmed and rebased when splitting by v
   const s={...a,post_masks:[{target:'纸面',start_sec:1,end_sec:3}],spatial_lock:{...lock(front),cuts:[{...back,at:2,anchor:'客座北侧',facing:'南墙'}]}}
   const {shots}=planClips([s],{vendor:'minimax-h3@api',modality:'t2v'})
   assert.deepEqual(shots.map(x=>x.post_masks.map(m=>[m.start_sec,m.end_sec])),[[[1,2]],[[0,1]]])
+})
+
+test('art treats an empty openings list as a scoped register and the eye as a per-shot coordinate',()=>{
+  for(const brief of [sceneLight,spatialContract('08').geometry]){
+    assert.match(brief,/openings=\[\] 表示本场未登记/u)
+    assert.match(brief,/逐镜机位 view\.eye 可变/u)
+    assert.match(brief,/开合或依赖具体窗户采光，仍须核对/u)
+    assert.doesNotMatch(brief,/只有确实不存在/u)
+  }
+  const room={points:{教室后墙:[0,4],机位点:[0,-3]},landmarks:['教室后墙'],openings:[],furniture:[],slots:[]}
+  assert.deepEqual(layoutErrors(room),[])
+  const missing={...room,points:{...room.points,落地窗:[1,4]},landmarks:['教室后墙','落地窗']}
+  assert.match(layoutErrors(missing).join(),/缺门窗/u)
+  assert.match(layoutErrors({...missing,openings:[{place:'落地窗',kind:'窗',operation:'固定',passable:true}]}).join(),/通行能力无效/u)
 })

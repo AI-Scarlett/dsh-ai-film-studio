@@ -67,9 +67,13 @@ function classifyProviderFailure(failure) {
 function providerTextFailure(text) {
   const value = String(text ?? "").trim()
   if (!value || value.length > 1200) return null
-  if (!/antigravity|no longer supported|download and install the latest|version.*(not supported|outdated)|insufficient balance|余额不足|invalid api key|unauthorized|rate limit|too many requests|model.*(not found|not available|unavailable|does not exist)|no such model|context length|content policy|safety|blocked by/i.test(value)) {
-    return null
-  }
+  // A broken checks array still belongs to the JSON parser. Only
+  // remove this exact data field from the notice probe; retain the
+  // original text for parsing and all independent rejection signals.
+  const notice=/"checks"\s*:\s*\[/u.test(value) && !/"error"\s*:/u.test(value)
+    ?value.replace(/"rule_id"\s*:\s*"AI_SAFETY_VIOLATION"/gu,'')
+    :value
+  if (!/antigravity|no longer supported|download and install the latest|version.*(not supported|outdated)|insufficient balance|余额不足|invalid api key|unauthorized|rate limit|too many requests|model.*(not found|not available|unavailable|does not exist)|no such model|context length|content policy|safety|blocked by|内容审核|违规内容/i.test(notice)) return null
   // A Gate 0 rule such as AI_SAFETY_VIOLATION can appear in a short
   // successful JSON response. Only inspect the error in a provider envelope.
   // Keep plain-text notices and actual stream failures actionable.
@@ -81,7 +85,7 @@ function providerTextFailure(text) {
       if (!parsed.message || Object.keys(parsed).some(k=>!['message','code','status','type'].includes(k))) return null
     } catch { /* classify notices with a non-JSON payload below */ }
   }
-  return classifyProviderFailure({ message: value })
+  return classifyProviderFailure({ message: notice })
 }
 
 // Keep only service rejection evidence. Never propagate a raw endpoint, headers,
@@ -124,6 +128,34 @@ export function takeInterruptedJson(error){
   const text=interrupted.get(error)
   interrupted.delete(error)
   return text
+}
+
+// Narrative Markdown recovery needs the failed replies in their original
+// order. Keep them off the error, including its stack and serialized details.
+// Only a locally rejected, completed response can be sent for separate
+// formatting work. Error codes and HTTP 200 alone cannot establish that.
+const parsedCompletions=new WeakSet()
+const confirmedFormatFailures=new WeakSet()
+export function confirmFormatFailure(error,usage){
+  if(!parsedCompletions.delete(error) || error.code!=='LLM_BAD_JSON' ||
+    usage?.status!=='success' || usage.error_code || usage.output_chars!==error.details?.output_chars ||
+    !Number.isSafeInteger(usage.output_chars) || usage.output_chars<=0 || usage.output_chars>32000 ||
+    !Number.isSafeInteger(usage.observed_output_tokens) || usage.observed_output_tokens<=0 ||
+    [error,error.details,usage].some(v=>v.billing_uncertain || v.billingUnknown || v.mayHaveBilled ||
+      v.maybeCharged || v.billingRisk || v.billing_risk || v.partial || v.partial_output || v.partialOutput ||
+      v.task_id || v.prediction_id || v.taskId || v.predictionId || v.retryable===false))return false
+  confirmedFormatFailures.add(error)
+  return true
+}
+export function takeFormatFailure(error){
+  return confirmedFormatFailures.delete(error)
+}
+
+const jsonFallbacks = new WeakMap()
+export function takeJsonRecoveryCandidates(error) {
+  const candidates = jsonFallbacks.get(error)
+  jsonFallbacks.delete(error)
+  return candidates || []
 }
 
 /** Error raised for one failed model call, carrying a stable machine code. */
@@ -346,6 +378,9 @@ function extractBalancedSlices(text) {
       slices.push({ type: startCh, text: text.slice(i, closedAt + 1) })
       i = closedAt + 1
     } else {
+      // A broken JSON envelope still owns its children. Restarting at
+      // the next brace could promote a nested patch or approval to root.
+      if (looksStructured(text.slice(i))) return []
       i += 1
     }
   }
@@ -356,6 +391,8 @@ function extractBalancedSlices(text) {
   })
   return slices.map((entry) => entry.text)
 }
+
+const looksStructured = text => /^(?:\{\s*(?:["“”]|[a-zA-Z_$][\w$]*\s*:)|\[\s*[[{])/u.test(text)
 
 function tryParseJsonCandidate(candidate) {
   for (const variant of [candidate, repair(candidate)]) {
@@ -370,15 +407,21 @@ function tryParseJsonCandidate(candidate) {
  * Loose JSON reader: strips thinking tags, Markdown fences and prose around
  * the object, skips `[footnote]` markers in prose, repairs common syntax bugs,
  * and retries once after quoting bare keys. It never invents fields; a body it
- * cannot repair raises `LLM_BAD_JSON` with details so callers can recover.
+ * cannot repair raises `LLM_BAD_JSON` with content-free diagnostics.
  */
 export function parseJsonLoose(raw) {
-  const rawText = String(raw ?? "").trim()
-  if (!rawText) throw new LlmBridgeError("模型返回为空", "LLM_BAD_JSON", { kind: "empty", raw: "" })
+  const source = String(raw ?? "")
+  const rawText = source.trim()
+  if (!rawText) throw new LlmBridgeError("模型返回为空", "LLM_BAD_JSON", { kind: "empty", output_chars: source.length })
+  // For a complete JSON body, Markdown and thinking tags inside strings
+  // are data. Do not scan them as independent provider responses.
+  if (rawText.startsWith("{") || rawText.startsWith("[")) {
+    try { return JSON.parse(rawText) } catch { /* continue with the loose reader */ }
+  }
   const text = stripThinkingTags(rawText)
 
   const candidates = []
-  const fenced = extractFencedBlocks(text)
+  const fenced = looksStructured(text) ? [] : extractFencedBlocks(text)
   candidates.push(...fenced)
 
   const searchBody = fenced.length > 0 ? `${fenced.join("\n")}\n${text}` : text
@@ -402,22 +445,13 @@ export function parseJsonLoose(raw) {
     if (parsed.ok) return parsed.value
   }
 
-  if (start < 0) {
-    const friendly = providerTextFailure(text)
-    if (friendly) throw new LlmBridgeError(friendly.message, friendly.code, { text: text.slice(0, 800) })
-    throw new LlmBridgeError(`模型返回不是 JSON：${text.slice(0, 160)}`, "LLM_BAD_JSON", {
-      kind: "non_json",
-      raw: text,
-    })
-  }
   const friendly = providerTextFailure(text)
-  if (friendly) throw new LlmBridgeError(friendly.message, friendly.code, { text: text.slice(0, 800) })
-  const snippet = fallbackSlice || text.slice(start)
-  throw new LlmBridgeError(
-    `模型返回的 JSON 无法解析（末尾：${snippet.slice(-160)}）`,
-    "LLM_BAD_JSON",
-    { kind: "bad_syntax", head: snippet.slice(0, 400), tail: snippet.slice(-400), raw: text },
-  )
+  if (friendly) throw new LlmBridgeError(friendly.message, friendly.code, { kind: "provider_notice", output_chars: source.length })
+  const kind = start < 0 ? "non_json" : "bad_syntax"
+  const reason = start < 0 ? "模型返回不是 JSON" : "模型返回的 JSON 无法解析"
+  const error = new LlmBridgeError(`${reason}（${source.length} 字符）`, "LLM_BAD_JSON", { kind, output_chars: source.length })
+  jsonFallbacks.set(error, [text])
+  throw error
 }
 
 /** Extract the JSON field/schema guidance from a system/user prompt when present. */
@@ -825,7 +859,12 @@ export class LlmBridge {
       return parseJsonLoose(raw)
     } catch (error) {
       if (!(error instanceof LlmBridgeError) || error.code !== "LLM_BAD_JSON") throw error
-      if (request.retryOnBadJson === false) throw error
+      if (request.retryOnBadJson === false) {
+        if (error.details?.kind==='bad_syntax' && typeof raw==='string' &&
+            /^\s*\{[\s\S]*\}\s*$/u.test(raw) && !request.signal?.aborted && !this.usageWriteFailed)
+          parsedCompletions.add(error)
+        throw error
+      }
       const kind = error.details?.kind
       const shouldRetry = kind === "non_json" || request.retryOnSyntaxError === true
       if (!shouldRetry) throw error
@@ -835,10 +874,12 @@ export class LlmBridge {
         return parseJsonLoose(recoveredRaw)
       } catch (retryError) {
         if (retryError instanceof LlmBridgeError && retryError.code === "LLM_BAD_JSON") {
+          jsonFallbacks.set(retryError, [raw, recoveredRaw, ...takeJsonRecoveryCandidates(retryError)].filter(Boolean))
           retryError.details = {
             ...retryError.details,
-            firstRaw: raw,
-            recoveredRaw,
+            retried: true,
+            first_kind: kind,
+            first_output_chars: error.details.output_chars,
           }
         }
         throw retryError

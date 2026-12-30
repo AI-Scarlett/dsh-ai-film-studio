@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {precheckStoryBible} from '../../.dsh/skills/story-developer/pre-check.mjs'
+import {precheckStoryBible} from '../src/production/story-precheck.mjs'
 import {shortYearHint} from '../src/production/story-acts.mjs'
 import {validateStoryBible} from '../src/story-development.mjs'
 import {precheckDelivery} from '../src/production/delivery-precheck.mjs'

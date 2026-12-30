@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {runMatrix} from '../../scripts/vendor-prompt-benchmark.mjs'
+import {runMatrix} from './helpers/vendor-prompt-benchmark.mjs'
 import {readStyle,restoreStyle} from '../src/storyboard/style-lock.mjs'
 import {validateRewrittenPrompt} from '../src/storyboard/prompt-integrity.mjs'
 import {compileShotPrompt} from '../src/storyboard/video-prompt-compiler.mjs'

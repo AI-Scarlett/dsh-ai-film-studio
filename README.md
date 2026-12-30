@@ -22,7 +22,7 @@
 
 ### 创作方法库与问题反查
 
-在「生产统筹」展开「创作方法库」，可以按读稿、时序、故事、剧本、分镜、提示词、工程与评测筛选，搜索“推拒”“发声窗口”“精细动作”“轴线”等问题。两批共 31 个仓库、75 条方法，其中 65 条用于创作，10 条用于工程与评测。每条记录给出症状、处理方法、反证检查和固定版本出处。搜索在本地完成，不启动生产任务。
+在「生产统筹」展开「创作方法库」，可以按读稿、时序、故事、剧本、分镜、提示词、工程与评测筛选，搜索“推拒”“发声窗口”“精细动作”“轴线”等问题。共 32 个仓库、81 条方法，其中 71 条用于创作，10 条用于工程与评测。每条记录给出症状、处理方法、反证检查和固定版本出处。搜索在本地完成，不启动生产任务。
 
 自动草稿的创作岗位按需参考一条方法，返修按具体问题最多参考两条。原稿、改编授权和厂商限制优先。独立读稿、裁决和终审不加载方法。任务里的「案例方法与问题反查」分开统计随请求提供的方法和本地待核问题。下载对应记录可查来源和版本。方法匹配不会自行发起模型请求，随请求附加的文字计入输入。检索命中不能证明模型采纳或作品质量提升。
 
@@ -120,7 +120,19 @@ node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs --full --strict fi
 - 外部单元用 `### U1 [6s]` 或 `### 单元 U1（6 秒）`，正文放在 text 代码块。每个动作段标 `[0-3s]` 或 `[00:00-00:03]`。叠字表分别注明任务编号、所属单元、镜内秒数、成片入出点、区域和文案。跨镜贴屏需分段定位。
 - 剧本用 `角色：[对白] 原词` 或 `角色：[OS/画外音] 原词`，锁定标记放句末。后期录音单独注明声源、逐字原词、入出点。纯文字预检无法验证实际口型和屏幕可读性。
 
-**当前构建 0.18.16** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.16) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.16/release/0.18.16/manifest.json) · MIT License
+### 无人值守的文字草稿验收
+
+在工作台选「无人值守」，或在 `film_prepare_materials` 的 `stage: "auto"` 请求里明确设置 `options.approvalMode: "unattended"`。原来的默认模式不变。每个任务累计请求上限默认 105 次，可在启动时设置 `options.maxRequests`（1–1000），包含自动返工、传输重试和独立复核。返工轮次由 `options.maxRepairPasses` 控制（0–4，默认 4）。工具调用方须在首次启动前生成并保存唯一的 `runId`（可用 UUID），同一次操作的重发、查状态及取产物沿用该编号。工作台会自动生成编号。存在费用未明的请求时，续跑和创建修订分支均会被拦截。
+
+当 00–12 岗全部完成，插件把原稿和逐镜证据送入新的独立阅读上下文，沿用指定模型。只有原文、挂图、台词和音轨核对齐全，且附录副本严格回读零错误、零警告，才返回 `summary.unattended.passed=true`。可下载 `pre-audit` 底稿和 `independent-review` 记录。独立场记否决后，仅在每项问题可凭原句定位到 04、05、06、10 或 11 岗的具体镜头时，才在预算内派单并重验受影响岗位。退回稿另存为 `audit-history`。原句未改、工单重复或缺少新终审时不会再次送审。多句同镜、缺机位或逐镜依据不足等情况会保留底稿和具体原因。
+
+无人值守模式在每次向模型发出请求前检查任务盘可用容量，至少保留 128 MiB，大任务按最近快照的四倍加 32 MiB 提高门槛。余量不足或无法读取时停止派发，不扣本次请求额度。空间检查不能阻止其他程序随后写满磁盘。
+
+任务在宿主中运行。宿主重新加载插件并提供模型桥后，只有无在途请求的安全断点可自动续跑，最多两次。取消、费用不明、模型或原稿变化会停止。请求额度耗尽后，若仍需调用模型，须显式提高上限。若最后一次独审恰好用完额度，且通过回执和原稿均已完整保存，插件可在安全断点恢复后仅执行本地验收。它会重建核对材料并校验原始引文，不再请求模型。回执有误时停止并保留原因。文字验收通过的状态仍为 `draft`，不触发人工批准、图片生成、配音、视频生成或对外发布。
+
+无分场的古籍段落可在独立自动任务中显式使用 `options.inputKind="prose"`、`storyMode="faithful"` 和 `mode="faithful"`。原文留作对照，后续仍要核对五段故事、剧本、引语归属和事件顺序。已带剧本、镜号或时间轴的素材沿用原入口。仅需试排朗读时，在本地 `planProduction` 使用 `options.inputKind="narration"`。此入口按原文生成旁白时窗，不代编视觉动作，音轨和画面仍待独审，不用于自动改编。
+
+**当前本地构建 0.18.21** · 上一公开版 0.18.16 · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.16) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.16/release/0.18.16/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 

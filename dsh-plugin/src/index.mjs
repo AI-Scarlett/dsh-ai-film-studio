@@ -441,7 +441,7 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_prepare_materials",
-    "独立前置资料生产。stage:auto 自动草稿，action:start/resume/status/cancel/artifact，text 原稿、selection:{provider,model}、options，续跑传 runId。options.storyMode 默认 auto，原稿重建故事用 faithful，拉片仅改指定元素时另填 options.adaptationBrief，保留原作核心、钩子、叙事节奏与回收并允许精简对白用 original，定稿直通用 direct。targetSec 为秒数。只查状态或按 artifactId、offset、limit 读产物，不生成媒体、不审批。也兼容 stage:story/screenplay/breakdown/plan/assets/prompts。",
+    "独立前置资料生产。stage:auto 自动草稿，action:start/resume/status/cancel/artifact，text 原稿、selection:{provider,model}、options，续跑传 runId。仅在用户明确选择无人值守时传 options.approvalMode=unattended。无人值守首次启动必须预先生成并保存 runId（16–80 位英文字母、数字、下划线或短横线），重发沿用原编号。累计请求上限 options.maxRequests 默认105，安全断点可在宿主重启后续跑，含独立场记和严格回读。options.storyMode 默认 auto，原稿重建故事用 faithful，拉片仅改指定元素时另填 options.adaptationBrief，保留原作核心、钩子、叙事节奏与回收并允许精简对白用 original，定稿直通用 direct。targetSec 为秒数。只查状态或按 artifactId、offset、limit 读产物，不生成媒体、不审批。也兼容 stage:story/screenplay/breakdown/plan/assets/prompts。",
     async (bridge, request) => {
       if(request.stage!=='auto')return prepareMaterials({bridge,request,store:storyboardStore,rules:storyboardRules,generateStoryboard})
       // Local installations may receive an explicitly staged UTF-8 document.
@@ -779,6 +779,12 @@ export function apply(ctx, config = {}) {
       { ...config, requestTimeoutMs: config.llmTimeoutMs },
     )
     setLlmBridge(bridge)
+    // Reattach only after the usage store and the Host model route are ready.
+    // A workbench refresh or a status lookup must never submit a new request.
+    const recoveryWarning=()=>ctx.logger?.warn?.("dsh-ai-film-studio: automatic draft recovery unavailable, check the saved run")
+    void storyboardReady.then(()=>{
+      if(llmBridge===bridge)return automatic.recover(bridge,recoveryWarning)
+    }).catch(recoveryWarning)
     aiCtx.effect(
       () => registerAuthenticatedPrefix(aiCtx.webServer, aiCtx.connection,
         "/film-studio/ai",

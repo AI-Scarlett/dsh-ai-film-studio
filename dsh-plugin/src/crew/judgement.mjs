@@ -1,3 +1,4 @@
+import {writerIdentity} from './writer-contract.mjs'
 import {craftByRole} from '../craft.mjs'
 // One short brief per call. Professional viewpoints are not extra model calls.
 import {photographyBrief} from '../production/optics.mjs'
@@ -32,8 +33,14 @@ export function roleBrief(id) {
 const delivery = {
   '01':{title:'',logline:'',scene_blocks:[{scene_block_id:'',scene_name:'',scene_id:'',event_ids:[],time_weather:'',characters:[],visible_ids:[],voice_only_ids:[],prop_ids:[],prop_states:[],beat_result:'',action_and_dialogue:[{type:'action',content:'',after_dialogue_id:''},{type:'dialogue',speaker:'',line:'',emotion_cue:''}],sfx_cue:''}]},
   '02':{overall_score:0,issues:[{issue_id:'',severity:'A|B|C',location:'',original_content:'',problem:'',evidence:'',suggestion:'',revised_content:''}],final_recommendation:''},
-  '03':{characters:[{character_id:'',name:'',age:null,identity:'',psychology:{desire:'',fear:''},voice_profile:{voice_id:'',timbre:'',speaking_rate:'',verbal_habits:''}}],relations:[{relation_id:'',source_character:'',target_character:'',actual_relation:'',change_trigger:''}]},
-  '04':{shots:[{shot_id:'',scene_id:'',beat_id:'',event_ids:[],duration_sec:0,narrative_purpose:'',trigger:'',goal:'',info_change:'',reaction:'',prop_handoff:'',edit_cue:'',audience_focus:'',sound_design:'',sfx:'',shot_size_intent:'',camera:'',action:'',dialogue:'',spatial_lock:{}}]},
+  '03':{
+    characters:[{character_id:'',name:'',age:null,identity:'',behavior:'',distinctive_details:'',
+      psychology:{desire:'',fear:'',arc:''},
+      voice_profile:{voice_id:'',timbre:'',speaking_rate:'',verbal_habits:'',basis:''}}],
+    relations:[{relation_id:'',source_character:'',target_character:'',actual_relation:'',
+      knowledge_boundary:'',power_balance:'',public_goals:'',unspoken_concerns:'',change_trigger:''}]
+  },
+  '04':{shots:[{shot_id:'',scene_id:'',beat_id:'',event_ids:[],duration_sec:0,narrative_purpose:'',trigger:'',goal:'',info_change:'',reaction:'',prop_handoff:'',edit_cue:'',audience_focus:'',sound_design:'',sfx:'',shot_size_intent:'',camera:'',action:'',dialogue:'',spatial_lock:{axis_id:'',camera_side:'',camera_anchor:'',camera_facing:'',cut_type:'',transition_reason:'',match_in:'',match_out:'',positions:[],reference_ids:[]}}]},
   '05':{shot_camera_specs:[{shot_id:'',shot_size:'',focal_length:'',aperture:'',focus_target:'',depth_of_field:'',camera_height:'',camera_angle:'',composition:'',framing_must_include:[],camera_motion:{primary:'',start_framing:'',speed:'',path:'',end_framing:''},color_temperature:'',lighting_contrast:'',light_quality:'',shadow_detail:'',lighting_change:'',lighting:{key_light:'',fill_light:''}}]},
   '06':{shot_performances:[{shot_id:'',character_id:'',start_pose:'',end_pose:'',micro_timeline:[{time:'',action:''}],listening_response:'',vocal_direction:''}]},
   '07':{character_visual_assets:[{character_id:'',visual_dna_locked:{age_appearance:'',hair:'',skin_and_marks:'',body_proportion:''},base_reference_sheet_spec:{views:['front','side','back'],background_mode:'white',base_attire:'',consistency_anchor_prompt:'',prompt_zh:'',prompt_en:''}}]},
@@ -47,26 +54,88 @@ const delivery = {
 const guidance={
   '01':'首稿先做场尾到下一场开头的无声试演：逐人核对谁先知道什么、站坐、左右手、持物、衣着与位置。前一拍双手被占用，后一拍若要牵手或做别的事，先给合理的放置或接手动作，不能让道具消失。只在原文允许范围内补最小过渡并标注提案，绝不改变原句或核心事实。保留发言、说话人、画外来源及听者动作，按场景顺序交完整scene_blocks；台词逐字只交一次，动作只写本拍可见变化，背景不重复，不复述自检过程。',
   '02':'独立反证：先查01是否已经补齐，不重复报原稿旧错。分数为0到100；无问题交空数组。A/B需逐字引用确实矛盾的原句、场号和最小可执行修改。口语、重复修辞、建议片长及可用调度解决的偏好不算硬错。',
-  '03':'沿用角色编号，每人独立的 voice_id 和可执行的音色、语速提案；voice_profile.timbre 仅写跨镜稳定的音色，禁用镜号或本镜临时表演说明，哭腔、停顿等情境变化留给06。无依据不猜族裔。关系变化的触发必须发生在决定之前，不能将尚未发生的反应当成前因。',
-  '04':'每镜先定 shot_size_intent、相对地标的 camera_anchor 与 camera_facing，交给05设计焦距、焦点和运动。每镜一行；凡需跟踪遮罩、后期叠字或屏幕替换，按本镜可见区间在 post_masks 列对象 target、asset_id、跟踪区域 region、动作 action、text、镜内秒数 start_sec 与 end_sec，区分叠加和独立字卡。按本次镜号与时长，dialogue 是原句字符串，无则空串。每项用短句说明上镜触发、人物此刻想办的事、观众何时看到何事、听者反应、动作落点、现场声与剪辑点。背景参考不等于换场；挂图不等于人都在画内。逐件核对双手占用、接稳后松手、再次使用前如何放置。spatial_lock 按空间约定，match_in/out 记录可见起落变化；不复抄整套动作或资产表。分批仅交shots，不交全局导演阐述。短窗眨眼、抬头与开口同步；在edit_cue注明试读风险，按前后镜号提出画外音或后配可用的声先入、声延续及余量，不能挤占下句、重复念、截字、加速、擅改画内口型或时码。',
-  '05':'继承04的机位朝向和景别，不复写空间锁。胶片格式不能替代焦距，不重复动作和剧情，禁止备选方案。',
+  '03':[
+    '逐一对照本批角色名单，沿用角色编号与姓名，含沉默的听者。每人只交一条。独角戏的 characters 只有一条，relations 填 []，不得把关系记录放进 characters。behavior 摘录该人原有动作或措辞，distinctive_details 写换人测试的具体结果，说明互换后哪件事不成立。独角戏用本人的辨识点，不虚构对手。',
+    '按人物分别核对事件先后。psychology.desire 只写开场可证的公开目标，不能倒填后续反应或他人的愿望。fear 写有依据的顾虑。arc 按原场写初始认知、触发、冲突、选择、实际代价或观众理解的变化。坚持不变也要指出行动依据。',
+    'relations 只连本批有依据的双方，无关系填 []。actual_relation 写真实关系，knowledge_boundary 分别写双方在触发前后各知道什么，区分观众所知和人物所知。power_balance 写谁能做何决定，public_goals 和 unspoken_concerns 分列双方目标与顾虑。change_trigger 写触发在先、各自反应在后。',
+    '没说出口不能证明不知情。缺证的心理、代价和知情程度注明原文未明，表演推测须写明是假设及其依据。无依据不猜族裔。每人独立的 voice_id，voice_profile.timbre 仅写跨镜稳定的音色，禁用镜号，哭腔、停顿等临时变化交06。basis 标清声线、语速和措辞的原文依据或创作提案，不替无声者加台词。'
+  ].join(''),
+  '04':'本批每个场景第一镜在 spatial_lock 提交完整 layout 和本镜 view，即使单人也须列出所有出镜者的 world_mark 和坐标，只有一个人时也要交。后镜可用 spatial_lock.layout_ref 引用本批同场首镜 shot_id，省略 layout，仍填本镜 view 和 positions。镜头切换不能增删固定地标。shot_size_intent 只填单个明确景别（如特写），构图、必入画主体和理由另列，勿拼接进景别。每镜先定 shot_size_intent、相对地标的 camera_anchor 与 camera_facing，交给05设计焦距、焦点和运动。每镜一行；凡需跟踪遮罩、后期叠字或屏幕替换，按本镜可见区间在 post_masks 列对象 target、asset_id、跟踪区域 region、动作 action、text、镜内秒数 start_sec 与 end_sec，区分叠加和独立字卡。按本次镜号与时长，dialogue 是原句字符串，无则空串。每项用短句说明上镜触发、人物此刻想办的事、观众何时看到何事、听者反应、动作落点、现场声与剪辑点。背景参考不等于换场；挂图不等于人都在画内。逐件核对双手占用、接稳后松手、再次使用前如何放置。spatial_lock 按空间约定，match_in/out 记录可见起落变化；不复抄整套动作或资产表。分批仅交shots，不交全局导演阐述。短窗眨眼、抬头与开口同步；在edit_cue注明试读风险，按前后镜号提出画外音或后配可用的声先入、声延续及余量，不能挤占下句、重复念、截字、加速、擅改画内口型或时码。',
+  '05':'继承04的机位朝向和景别，shot_size 逐字沿用 shot_size_intent，不能增删描述。静机 camera_motion 仅填 primary 为固定，不输出空的运动子字段。不复写空间锁。胶片格式不能替代焦距，不重复动作和剧情，禁止备选方案。',
   '06':'每位画内人物各一行，逐镜覆盖character_ids，画外者明确标画外，不补其可见动作。禁止用斜杠、顿号或合并ID。无对白人物不跟读；按台词触发与局部时间写听者从何处看向何处、接触点及停止姿态。vocal_direction只写本镜情绪、语调、轻重和节奏，不引述原话、不写镜号、不重复03常态音色；时间轴和动作不再复述台词。空镜只记录必要可见动作，不新增人物。',
   '07':'每位角色一份中英白底三视图，正、侧、背等比例；只填已有生物事实，文化服饰与族裔分离。无人物时 character_visual_assets 交空数组。',
   '08':'每场一份中英无人场景三视图（正、左、右），明确地标、方向和光源。平开门逐扇继承04的 id、active_leaf、hinge_side、swing。',
   '09':'服装必须有非空且唯一的 costume_id，道具必须有非空且唯一的 prop_id。逐件给出中英白底道具三视图（正、侧、背）。时间线只写初态和发生变化的真实 shot_id，交接先接稳再松，未见数量不臆造，无对应项用空数组。',
-  '10':'剧情首尾帧任务标为 I2V_KEYFRAME，分别对应摄影表的起幅和落幅，保留焦距、机位和清晰范围。逐字保留色温、反差、光质和阴影。每镜一行，reference_slots 按本镜 refs 与 visual_specs 原序继承变体图 ID 与序号。parentId、componentIds 不是替代ID。复用只写本镜用法，不复抄资产主档、对白和动作时间轴。reference_slots 每项只填 asset_id。变体注明state_source；无参考填[]。',
+  '10':'同一个 shot_id 只交一个 image_tasks 对象，一套 reference_slots。参考视频或多图参考只设计一张起幅关键帧 I2V_KEYFRAME，落幅仅供连续性检查，禁止另列尾帧任务或把两个时刻画在一起。保留摄影表焦距、机位和清晰范围。逐字保留色温、反差、光质和阴影。每镜一行，reference_slots 按本镜 refs 与 visual_specs 原序继承变体图 ID 与序号。parentId、componentIds 不是替代ID。复用只写本镜用法，不复抄资产主档、对白和动作时间轴。reference_slots 每项只填 asset_id。变体注明state_source；无参考填[]。',
   '11':'摄影设计由05在分镜阶段锁定，按其焦点和起落幅写表演，缺项退05，禁止临时选择焦距或改变运镜。每镜一行，asset_refs 原序照抄10号 reference_slots 的 asset_id；dialogue 仅填本片逐字原话，无则空串。动作三段各一句：起势→一个主变化与可见听者反应→落点。用目光、手位和节奏承接情绪，不切镜、不写心理解释、不重复演同一动作。',
   '12':'确认摄影表与正文逐镜一致，包括机位朝向、景别、焦距光圈、构图、焦点景深、光源色温、运镜速度路径和起落幅。逐镜比对 final_segments 的实际 compiled_prompt、reference_list 与原文和接点。每镜 prompt_quote 从本镜正文逐字引用至少8字，或原样复制 prompt_fingerprint；context_compared 含本镜及存在的实际前镜ID。无冲突时两数组为空。区分硬冲突和试读估算。若唯一疑点是自然语速估时偏紧，且无实测截词或必然冲突依据，只在 issues 记录 C 级试读建议，不能据此判定必须返工。已确认超窗、动作与口型不可兼容、对白缺失仍须退回并引用证据。APPROVED仅代表语义认可，非人工审批。退回时 issues 含 severity(A/B/C/D)、location、problem、evidence、suggestion、responsible_agent；一处缺陷只写一次，不在rework_tasks复述。',
 }
 export const autoCrewFields=id=>Object.keys(delivery[id] || {})
+// A silent block has no spoken anchor. Preserve the grouping chosen by
+// the previous writer, including scenes that span several source events.
+// Projection uses the assembled screenplay's indices, never those of
+// a one-scene response. The writer's original event order stays locked.
+export function sceneReviewPermission(draft,ids,path){
+  if(!ids?.length)return true
+  const [root,index,field]=path
+  return root==='scene_blocks' && Number.isInteger(index) && path.length>=3 &&
+    !['scene_block_id','event_ids'].includes(field) &&
+    ids.includes(draft.scene_blocks[index]?.scene_block_id)
+}
+
+export function sceneRepairBrief(previous,lockEvents=false,writableScenes){
+  const {turns}=writerIdentity()
+  const rows=(previous?.scene_blocks||[]).map(b=>[b.scene_block_id,...(lockEvents?[b.event_ids]:[]),turns(b.action_and_dialogue)])
+  const fields=lockEvents?'scene_block_id、event_ids、发言表':'scene_block_id、发言表'
+  const events=lockEvents?'无声场也按下表原场号交付，逐场照录完整 event_ids，不得拆场、合场或用场内某个事件号另编场号。':''
+  const scope=lockEvents && writableScenes?.length?'\n本次仅可修改 '+writableScenes.join('、')+'。只返回这些完整原场，其他场由程序继承。以下是待修场的当前版本，保留与意见无关的已审修改。'+
+    JSON.stringify(previous.scene_blocks.filter(b=>writableScenes.includes(b.scene_block_id))):''
+  return '\n原场号和发言顺序锁定，片号不是场号。只交受影响的完整原场。返工意见不得重排、增删或改写对白和说话人，只校正意见指明的动作、反应时机或 prop_states 道具衔接，场内人物及原始事件不变。同步表演写入发言 emotion_cue，仅整句结束后的独立反应标 after_dialogue_id。无法兼容请列 unresolved_issues。'+
+    events+'原场表各列为 '+fields+'。发言表每行是说话人、原话、是否画外。'+JSON.stringify(rows)+scope
+}
 // For a targeted literary repair, scene IDs can be localized. Match by the
 // complete spoken sequence (never fuzzy text or array position alone).
-const turnsOf=b=>(b.action_and_dialogue || []).filter(x=>x.type==='dialogue').map(x=>[x.speaker,x.line])
-export function mergeSceneDraft(previous,patch){
+export function mergeSceneDraft(previous,patch,characters,lockEvents=false,writableScenes){
   const before=previous?.scene_blocks,after=patch?.scene_blocks
   if(!Array.isArray(before)||!before.length)return patch
-  const reject=message=>{throw Object.assign(new Error(message+'，保留上一版'),{code:'SCENE_MISMATCH'})}
-  if(!Array.isArray(after)||!after.length)reject('返工未交付分场')
+  const reject=(message,reason='speech')=>{throw Object.assign(new Error(message+'，保留上一版'),{code:'SCENE_MISMATCH',reason})}
+  if(!Array.isArray(after)||!after.length)reject('返工未交付分场','missing_blocks')
+  const {turns}=writerIdentity(characters)
+  const turnsOf=b=>{
+    const rows=turns(b?.action_and_dialogue)
+    if(rows.some(([id])=>id===null))reject('发言人重名，须按登记编号唯一定位')
+    return rows
+  }
+  if(lockEvents){
+    const originals=new Map(before.map(b=>[b.scene_block_id,b]))
+    const seen=new Set()
+    const reference=b=>JSON.stringify([b.scene_block_id,b.event_ids]).slice(0,600)
+    for(const [i,row] of after.entries()){
+      const label='返修第'+(i+1)+'块'
+      const old=originals.get(row?.scene_block_id)
+      if(!old){
+        const ids=row?.event_ids
+        const found=Array.isArray(ids)&&ids.length?before.filter(b=>JSON.stringify(b.event_ids)===JSON.stringify(ids)):[]
+        const tip=found.length===1?'请按原场表重交 '+reference(found[0]):'请按原场表核对完整 event_ids 与场号'
+        reject(label+'场号未登记，'+tip,'unknown_scene')
+      }
+      if(seen.has(old))reject(label+'重复交付，请合成一个完整原场 '+reference(old),'duplicate_scene')
+      seen.add(old)
+      if(JSON.stringify(row.event_ids)!==JSON.stringify(old.event_ids))
+        reject(label+'事件范围或次序不符，请按原场重交 '+reference(old),'scene_events')
+      if(after.length>=before.length && old!==before[i])reject(label+'整稿场序不符，应为 '+reference(before[i]),'scene_order')
+    }
+  }
+  if(lockEvents && writableScenes?.length){
+    // Validate even an over-broad response before retaining only the
+    // commissioned scenes. Never trust the patch's own patched_scenes.
+    const touched=new Set(writableScenes)
+    const selected=after.filter(b=>touched.has(b.scene_block_id))
+    if(selected.length!==touched.size)reject('必须交齐指定原场 '+writableScenes.join('、'),'missing_target')
+    if(selected.length<before.length){
+      return mergeSceneDraft(previous,{...patch,scene_blocks:selected},characters,true)
+    }
+  }
   if(after.length>=before.length){
     if(JSON.stringify(before.flatMap(turnsOf))!==JSON.stringify(after.flatMap(turnsOf)))reject('整稿发言、说话人或顺序改变')
     return patch
@@ -107,7 +176,7 @@ const readingCheck={
   '12':'对照本镜原始证据与联合读稿，核验画内外身份、揭示时机和物件状态。以本片实际分配对比，不强求把相邻镜台词补回。',
 }
 const firstCheck={
-  '04':'首镜建轴；同场match逐字承接收幅，反打不自动换A/B。越轴必须reestablish，非match写可见过渡transition_reason。只在实际操作门时锁门扇，不从静态门景猜开向。逐镜核对发言人：on_screen不可标offscreen，画外发声不等于露脸。全场角色不等于本镜入画名单；画外站位、听者和视线目标不自动列入reference_ids，只引用本片refs，保留变体ID。腾手和再次持物须给有据可查的接点。',
+  '04':'首镜建轴；同场match逐字承接收幅，反打不自动换A/B。越轴必须reestablish，非match写可见过渡transition_reason。只在实际操作门时锁门扇，不从静态门景猜开向。逐镜核对发言人：on_screen不可标offscreen，画外发声不等于露脸。全场角色不等于本镜入画名单；画外站位、听者和视线目标不自动列入reference_ids，只引用本片refs，保留变体ID。腾手和再次持物须给有据可查的接点。双手分持逐物登记 asymmetry，absent 只填对侧没有的物件名。持物不变逐字沿用 feature 和 absent。实际换手在本项 change_evidence 引用 action 中单个动作分句。',
   '05':'按04画内边界取景，绝不能同时写后景有人和人物不入画。机位所在侧不等于朝向。必入画只列明确可见物；不在身上不等于不入画，物在旁边也不等于必须入画。对焦点与清晰范围须可同时成立。',
   '07':'角色与衣着只做基准图，临时状态分列；不为每个镜头再设计基础外观。',
   '08':'地标只锁固定场地和门扇，不把某镜临时道具位置、人物是否背负或是否入画写成全场禁令。逐镜比对04的axis_id、camera_side和camera_anchor；不能按朝向反推机位侧，矛盾须列镜号和证据。',

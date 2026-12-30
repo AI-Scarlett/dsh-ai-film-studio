@@ -33,6 +33,9 @@ export function performanceTargets(shot,director,characters=[]) {
   const candidates=new Set(array(characters).filter(c=>name && [actorId(c),c?.name,...array(c?.aliases)].includes(name)).map(actorId).filter(Boolean))
   const speaker=hasLine ? explicit || (cast.has(name) || positions.has(name) || /^C\d+$/u.test(name) ? name : candidates.size===1 ? [...candidates][0] : '') : ''
   const voiceOnly=hasLine && ['voice_over','offscreen','narration','inner_monologue'].includes(shot.dialogue_mode || shot.dialogue?.mode || director?.dialogue_mode)
+  // A purely acoustic role needs a voice performance, but no screen
+  // position. Keep missing, ambiguous or invalid visual positions unresolved.
+  const soundOnly=voiceOnly && speaker && !cast.has(speaker) && !positions.has(speaker)
   if(speaker)cast.add(speaker)
   if(hasLine && !speaker)for(const candidate of candidates)cast.add(candidate)
   const required=[],visible=[],offscreen=[],unresolved=[]
@@ -40,7 +43,7 @@ export function performanceTargets(shot,director,characters=[]) {
     const side=positions.get(id)
     if(['left','center','right'].includes(side))visible.push(id)
     else if(side==='offscreen')offscreen.push(id)
-    else unresolved.push(id)
+    else if(!soundOnly || speaker!==id)unresolved.push(id)
     if(side!=='offscreen' || speaker===id || (hasLine && !speaker))required.push(id)
   }
   return {required,visible,offscreen,unresolved,speaker,voiceOnly}
@@ -51,6 +54,7 @@ export function sourceKey(project, role) {
   const script = project.screenplays?.at(-1)
   const report = project.analysis_reports?.at(-1)
   return digest({ brief, genre, story_development, narrative_design, world_defaults, storyboard_settings,
+    ...(role.id==='07' && project.auto_draft && project.story_handoff?.story?{appearanceStory:project.story_handoff.story}:{}),
     script: [script?.version, script?.body], report: Number(role.id) >= 4 ? report : null,
     cast: Number(role.id) >= 3 ? [characters, locations] : null,
     shots: Number(role.id) >= 4 ? project.shots?.map(s => [shotId(s), s.scene_id, s.duration_seconds, s.parameters?.storyboard || Object.fromEntries(Object.entries(s).filter(([k])=> !["review_status","review_issue","review_repair_hint","updated_at"].includes(k)))]) : null,
@@ -63,6 +67,8 @@ export function currentRoles(project, outputs) {
     if (record?.mode !== "formal" || !["APPROVED", "LOCKED"].includes(record.status) ||
         !record.human_decision || !auditGate(record.data?.production_constraint_audit).may_formal_deliver ||
         record.source_key !== sourceKey(project, role)) continue
+    if(role.id==='03' && (Array.isArray(record.data?.characters) || array(project.characters).length) &&
+      coverageIssues('03',record.data,[],project.characters).length)continue
     if (role.upstream.every(id => ready.has(id) && record.dependencies?.[id] === outputs[id].version)) ready.add(role.id)
   }
   return ready
@@ -75,10 +81,43 @@ export function missingVisuals(project,data){
   const rows=array(data?.character_visual_assets)
   return visualRoster(project).filter(id=>rows.filter(r=>r?.character_id===id).length!==1)
 }
+
+// The literary C1, C2 … addresses are row numbers, not cast IDs. Match
+// against the project before assigning those addresses or reusing a draft.
+export function characterRosterIssues(data,cast){
+  if(!Array.isArray(data?.characters))return ['缺少 characters 数组']
+  const expected=new Map(),seen=new Set(),issues=[]
+  const name=v=>typeof v==='string'?v.trim():''
+  for(const person of array(cast)){
+    const id=person?.character_id || person?.id
+    if(!id || expected.has(id))issues.push('项目登记缺少或重复角色编号 '+(id||''))
+    else expected.set(id,name(person.name))
+  }
+  for(const [i,row] of data.characters.entries()){
+    const field='characters['+i+']',id=row?.character_id
+    if(!row || typeof row!=='object' || Array.isArray(row)){
+      issues.push(field+' 须为人物档案')
+      continue
+    }
+    if(Array.isArray(cast) || id!=null){
+      if(!name(id))issues.push(field+' 缺少 character_id')
+      else if(seen.has(id))issues.push(field+' 重复角色编号 '+id)
+      else if(Array.isArray(cast) && !expected.has(id))issues.push(field+' 未登记角色编号 '+id)
+      else if(expected.get(id) && name(row.name)!==expected.get(id))issues.push(field+' 的姓名与 '+id+' 登记不符')
+      seen.add(id)
+    }
+    if(['relation_id','source_character','target_character','actual_relation','knowledge_boundary','power_balance','public_goals','unspoken_concerns','change_trigger'].some(k=>Object.hasOwn(row,k)) &&
+      !['identity','behavior','distinctive_details','psychology','voice_profile'].some(k=>row[k]))
+      issues.push(field+' 是关系记录，不可代替人物档案。双方关系仅填入顶层 relations。')
+  }
+  for(const id of expected.keys())if(!seen.has(id))issues.push('缺少登记角色 '+id)
+  if(Array.isArray(cast) && expected.size<2 && data.relations?.length)issues.push('没有双方角色，relations 应为 []')
+  return issues
+}
 // Compact drafts omit inherited lock copies. Gate concrete contradictions,
 // not absent duplicate fields. Group by shot: the repair queue keys by shot ID.
 const handoffCodes=new Set(['scene_geometry','axis_flip','position_flip','view_flip','door_geometry','door_move','door_still','door_jump','door_flip','door_topology',
-  'speaker_visibility','offscreen_reference','camera_landmark','prop_visibility','prop_custody_gap'])
+  'speaker_visibility','contact_onset','offscreen_reference','camera_landmark','prop_visibility','prop_custody_gap'])
 function checkHandoff(id,data,project,outputs,ready,add){
   if(id==='12')for(const row of array(data.reviews))for(const msg of craftErrors(id,row))add('review_evidence',msg,id,shotId(row))
   if(id==='10'){
@@ -143,6 +182,7 @@ export function autoDraftReadiness(project,outputs={}) {
       if (id==='01' && out.auto_draft)for(const message of writerIssues(project,data))add('WRITER_CONTRACT',message)
       if (id==='02' && (data.overall_score==null || !Number.isFinite(Number(data.overall_score)))) add('MISSING_FIELD','缺少剧本核对评分')
       const arrays={'03':['characters'],'07':['character_visual_assets'],'08':['scenes'],'09':['costumes','props']}[id] || []
+      if(id==='03' && Array.isArray(data.characters))for(const message of characterRosterIssues(data,out.auto_draft?project.characters:undefined))add('CHARACTER_ROSTER',message)
       if(id==='07' && out.auto_draft)for(const actor of missingVisuals(project,data))add('MISSING_VISUAL',`角色造型缺失或重复：${actor}`)
       for(const field of arrays) {
         if(!Array.isArray(data[field])) add('MISSING_FIELD',`缺少 ${field}，本片无该项也须给出空数组`)
@@ -227,6 +267,12 @@ export function batchScope(project, outputs, batch) {
         if (key==='shots' || Object.values(shotLists).includes(key)) return ids.has(shotId(row))
         if (row?.shot_id) return ids.has(shotId(row))
         if (!["characters","scenes","props","costumes","character_visual_assets","scene_env_locks","beats","locations","uploads","scene_blocks"].includes(key)) return true
+        // 09 can create a design after the shot's reference slots were
+        // frozen. Only retain an actual in-batch state; roleSlice then
+        // bounds prior state and marks unbound designs read-only.
+        if (key==='props' && project.auto_draft===true && data===outputs['09']?.data &&
+            Array.isArray(row?.state_timeline) &&
+            row.state_timeline.some(t=>ids.has(t?.shot_id || t?.clip_id)))return true
         if (key==='beats' && !rows.some(r=>r.beat_id || r.beat_ids?.length)) return true
         if (key==='scene_blocks' && !rows.some(r=>r.scene_block_id)) return true
         const ref = row?.character_id || row?.prop_id || row?.scene_id || row?.scene_block_id || row?.beat_id || row?.asset_id || row?.id
@@ -238,7 +284,16 @@ export function batchScope(project, outputs, batch) {
   const report=filter(project.analysis_reports?.at(-1))
   if(report?.analysis) report.analysis=filter(report.analysis)
   const segments=Array.isArray(project.final_segments) ? project.final_segments.filter(s=>ids.has(shotId(s)) || ids.has(s.clip_id)) : undefined
-  return { project: { ...filter(project), previous_shot:prev, next_shot:next, shots:batch, assets:filter(project.assets), camera_plan:filter(project.camera_plan),
+  // Project only the immutable per-cut line IDs for beats straddling
+  // a batch. Keep the other cut's script and payload outside this scope.
+  const shared=new Set()
+  const beats=report?.beats || report?.analysis?.beats || project.beats
+  for(const b of Array.isArray(beats)?beats:[]){
+    if(Array.isArray(b?.shot_ids) && b.shot_ids.length>1 && b.shot_ids.some(id=>ids.has(id)) &&
+       Array.isArray(b.dialogue_ids) && b.dialogue_ids.length)for(const id of b.shot_ids)shared.add(id)
+  }
+  const splitLines=project.shots.filter(s=>shared.has(shotId(s))).map(s=>({shot_id:shotId(s),dialogue_ids:s.dialogue_ids}))
+  return { project: { ...filter(project), ...(splitLines.length?{split_lines:splitLines}:{}), previous_shot:prev, next_shot:next, shots:batch, assets:filter(project.assets), camera_plan:filter(project.camera_plan),
     ...(segments && {final_segments:segments}), performance_plan:filter(project.performance_plan), analysis_reports:[report].filter(Boolean) },
     outputs: Object.fromEntries(Object.entries(outputs).map(([id,out]) => [id,{role_id:id,version:out.version,status:out.status,data:filter(out.data)}])) }
 }
@@ -266,11 +321,16 @@ function reviewIssues(row, label) {
   if (rejected) errors.push(`${label} 终审未通过`)
   return errors
 }
-export function coverageIssues(id, data, shots) {
+export function coverageIssues(id, data, shots, characters) {
   const key = shotLists[id]
   if (!key) {
     const fields = { "01":["screenplay_text"],"02":["overall_score"],"03":["characters"],"07":["character_visual_assets"],"08":["scenes"],"09":["costumes","props"] }[id] || []
     if (id === "02" && data?.issues?.some?.(issue => ["A","B"].includes(issue?.severity))) return ["剧本存在待处理的 A/B 问题"]
+    if(id==='03' && data?.characters?.length){
+      // In manual authoring 03 can be the first role to assign cast IDs.
+      const known=array(characters).length && characters.every(c=>c?.character_id || c?.id)
+      return characterRosterIssues(data,known?characters:undefined)
+    }
     return fields.filter(field => data?.[field] == null || (["characters","character_visual_assets","scenes"].includes(field) && !data[field]?.length)).map(field => "缺少 "+field)
   }
   const list = Array.isArray(data?.[key]) ? data[key] : []
@@ -323,6 +383,10 @@ export async function decideRole(store, project, {role_id:id,version,action,fiel
   const fields = reviewFields(out.data)
   if (field && !fields.includes(field)) reject("字段不存在")
   if (!negative) {
+    if(id==='03'){
+      const issues=coverageIssues(id,out.data,[],project.characters)
+      if(issues.length)reject(issues.slice(0,5).join('；'))
+    }
     const spatial=spatialFindings(id,out.data,project.shots,outputs)
     if(spatial.length) reject(spatial.map(f=>f.message).slice(0,5).join('；'))
     const audit=out.data?.production_constraint_audit

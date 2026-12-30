@@ -5,7 +5,7 @@ import {movementOf,positiveMotionText} from '../storyboard/staging.mjs'
 const value=x=>Array.isArray(x)?x.filter(Boolean).join('、'):typeof x==='string'||typeof x==='number'?String(x).trim():''
 const concrete=x=>typeof x==='string' && !!x.trim() && !/待确认|待核|同上|见备注|未知|待定|待补|未提供|^(?:相对地标的位置|朝向的具体目标|相对高度|具体对焦主体|景深和清晰范围|必须入画的接触点|色温或冷暖|拍摄角度|光源与方向|构图|无|不详|默认|自动|沿用|不变|略|N\/?A|null|undefined|tbd|[-—…]+)[。.]?$/iu.test(x.trim())
 const motionFields=['start_framing','speed','path','end_framing']
-export const movementBrief='静机明确固定机位，以构图和入画范围说明全程保持的画面，省略运动字段。移动镜头只选一个主运动，camera_motion 必填 start_framing 起幅、speed 速度节奏、path 何时因何可见变化沿何方向移动、end_framing 停在哪里及落幅构图。运动窗口服从本镜取用时间，主体动不等于摄影机动。'
+export const movementBrief='静机必须填 camera_motion.primary 为固定，以构图和入画范围说明全程保持的画面。静机仅省略起幅、速度、路径、落幅四个子字段，空字符串等同未填。移动镜头只选一个主运动，camera_motion 必填 start_framing 起幅、speed 速度节奏、path 何时因何可见变化沿何方向移动、end_framing 停在哪里及落幅构图。运动窗口服从本镜取用时间，主体动不等于摄影机动。'
 export const photographyBrief=lightBrief+'分镜即完成摄影设计。逐镜写 shot_size、focal_length（全画幅等效mm，微距也写焦距）、aperture（f/数值）、camera_height、camera_angle、composition、framing_must_include、focus_target（对焦的具体主体）、depth_of_field（近远清晰范围）、lighting.key_light（光源和方向）、color_temperature（色温或明确冷暖）、camera_motion.primary。'+movementBrief
 export const boardOpticsFields=[...lightKeys,...directionFields,'camera_anchor','camera_facing','camera_height','framing_must_include','focal_length','aperture','focus_target','focus_point','depth_of_field','color_temperature','white_balance','light_source']
 export const boardOpticsBrief=directing+photographyBrief.replace('camera_angle','angle').replace('lighting.key_light','lighting')+' camera_anchor 写相对实物的机位，camera_facing 写朝向。framing_must_include 写必入画主体。字段不得留作提示词阶段再定。'

@@ -1,4 +1,5 @@
 import {unitHeader} from './import-units.mjs'
+import {speechQuotes,withoutSpeech} from './speech-quotes.mjs'
 import {readCopy} from '../exporters/copy-prompt.mjs'
 import {readLongUnits} from './unit-audit.mjs'
 import {attachmentIssues} from './attachment-plan.mjs'
@@ -8,20 +9,28 @@ import {computeDialogueMinDuration} from '../storyboard/prompt-linter.mjs'
 import {oiiSpeechSeconds,OII_VOICE_PAD} from './planner.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {readStyle} from '../storyboard/style-lock.mjs'
-import {masterCamera,shotStyle} from './shot-master.mjs'
+import {masterCamera,shotStyle,shotStyleInput} from './shot-master.mjs'
 
 const list = v => Array.isArray(v) ? v : []
 const clean = s => String(s ?? '').trim()
 const words = s => clean(s).replace(/\s+/gu,'')
-const quotes = /“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|"([^"\n]+)"/gu
 // The renderer appends labelled ambience after dialogue. Timing notes may
 // quote a cue word. Do not swallow quoted speech or unlabelled extra lines.
-const spoken = s => [...s.matchAll(quotes)].flatMap(m=>{
-  const text=m.slice(1).find(Boolean), before=s.slice(0,m.index),after=s.slice(m.index+m[0].length)
+const spoken = s => [...speechQuotes(s)].flatMap(({text,index,end})=>{
+  const before=s.slice(0,index),after=s.slice(end)
   if(/(?:^|[。.]\s*)(?:环境音|Ambient sound)[:：][^“”「」『』"\n]*?(?:避开|避让|错开|压低至|对齐)\s*$/iu.test(before) &&
     /^(?:的)?(?:字头|字尾|起音|尾音|重音)/u.test(after))return []
   return [text]
 })
+// A fixture outside the frame describes illumination, not a speaker.
+// Remove just that modifier and noun before checking voice cues. Keep
+// other off-screen labels even when they share the same sentence.
+const voiceMode=value=>{
+  const text=value.replace(/\boff[- ]?screen\s+(?:(?:soft|hard|diffused|warm|cool|natural|artificial|overhead|practical|key|fill|rim|back|side|main|ambient|directional|white|studio|window|motivated)\s+){0,5}(?:light(?:ing|s)?|lamps?|softbox|light source)\b/giu,'')
+  const off=/画外音|旁白|\bvoice[- ]?over\b|\boff[- ]?screen\b/iu.test(text)
+  if(off && /\bon[- ]screen dialogue with synchronized lips by\b/iu.test(text))return 'ambiguous'
+  return off?'voice_over':'on_screen'
+}
 const soundOf = s => /^overall_soundscape:/mu.test(s) ? s.match(/^overall_soundscape:[ \t]*(.*)$/mu)[1] : /^subject_definitions:/mu.test(s) ? '' : s
 const seconds = s => s.split(':').reduce((n,x)=>60*n+Number(x),0)
 const fields = ['subject_definitions','summary','retention_analysis','detailed_description','overall_soundscape','non_diegetic_music']
@@ -106,8 +115,8 @@ export function parsePack(markdown) {
         if(Array.isArray(pair) && pair.length===2 && pair.every(v=>typeof v==='string' && v.trim())) audio={speechRoute:'post',speaker:pair[0],dialogue:pair[1]}
       } catch { /* Incomplete jobs cannot substitute for actual dialogue. */ }
     }
-    const voiceText=tagged?prompt.split(/^(?:detailed_description|integrated_multimodal_description):/mu).at(-1).split(/<d>/iu)[0]:sound.split(/[“「"]/u)[0]
-    const mode=!dialogue?'none':/画外音|旁白|voice.over|off.screen/iu.test(voiceText)?'voice_over':'on_screen'
+    const voiceText=tagged?prompt.split(/^(?:detailed_description|integrated_multimodal_description):/mu).at(-1).split(/<d>/iu)[0]:sound.split(/[“「『"]/u)[0]
+    const mode=!dialogue?'none':voiceMode(voiceText)
     const modality=header.match(/(?:模态[：:]|｜)\s*(ref_video|i2v|t2v|multi_ref|multi_shot|start_end|v2v)/u)?.[1]
     return {id,...restored,imported:true,audio,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,...timing,...(cut?{editSec:Number(cut[1])}:{}),prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
   })
@@ -115,7 +124,7 @@ export function parsePack(markdown) {
 
 function auditBindings(clip,prompt,add) {
   if(['i2v','start_end','t2v'].includes(clip.modality)) return
-  const definitions=prompt.match(/^subject_definitions:(.*)$/mu)?.[1] || prompt.replace(quotes,'')
+  const definitions=prompt.match(/^subject_definitions:(.*)$/mu)?.[1] || withoutSpeech(prompt)
   const rows=list(clip.bindings)
   const names=rows.filter(r=>r.subject).map(r=>{
     const terms=[r.name,...list(r.aliases)].map(x=>clean(x).split(/[（(]/u)[0]).filter(Boolean)
@@ -166,7 +175,7 @@ function checkText(clip,profile,style,add) {
   if(!prompt) {add('prompt_missing','缺少最终投喂正文');return}
   if(clip.draft) add('draft_prompt','原包标记为待修复草稿')
   const h3=profile?.prompt_template==='h3_six_section' || /^subject_definitions:/mu.test(prompt)
-  const visual=prompt.replace(quotes,'')
+  const visual=withoutSpeech(prompt)
   if(h3) {
     const rows=prompt.split('\n')
     if(rows.length!==6 || fields.some((k,i)=>!rows[i]?.startsWith(k+':') || !rows[i].slice(k.length+1).trim())) add('invalid_sections','六段式标题、顺序或内容不完整')
@@ -187,7 +196,7 @@ function checkText(clip,profile,style,add) {
 // Only flag an explicit reversal of the same object. Other wording requires
 // semantic review; assigning an event identifier never certifies meaning.
 export function reversedAction(original,rendered) {
-  const text=String(rendered||'').replace(quotes,'')
+  const text=withoutSpeech(String(rendered||''))
   const pairs=[['打开','关上'],['拿起','放下'],['穿上','脱下'],['进入','离开'],['推开','关上'],['举起','放下']]
   for(const [a,b] of pairs) for(const [from,to] of [[a,b],[b,a]]){
     const source=String(original||'')
@@ -250,7 +259,7 @@ export function auditDelivery(source={},clips=[],options={}) {
         for(const reason of attachmentIssues(c))add('attachment_mismatch',reason)
       // Recompute from the source and the actual camera evidence. Neither a
       // model-supplied style nor a hand-edited clipboard payload can self-certify.
-      const style=source.toneStyle && !c.imported && c.shotMaster ? shotStyle(source.toneStyle,masterCamera(c),profile?.lang) : source.toneStyle
+      const style=source.toneStyle && !c.imported && c.shotMaster ? shotStyle(shotStyleInput(source,c),masterCamera(c),profile?.lang) : source.toneStyle
       if(c.shotMaster && style && c.shotMaster.style!==style && profile?.lang!=='en')add('style_changed','镜头主档与锁定风格不一致')
       checkText(c,profile,profile?.lang==='en' && /\p{Script=Han}/u.test(style) ? c.toneStyle : style,add)
     }
@@ -258,10 +267,11 @@ export function auditDelivery(source={},clips=[],options={}) {
     const payload=clean(c.prompt), sound=soundOf(payload)
     if(!planOnly && payload){
       const actionText=payload.match(/^detailed_description:\s*(.+)$/mu)?.[1] ||
-        payload.match(/【完整脚本】([^【\n]+)/u)?.[1]?.replace(quotes,'')
+        withoutSpeech(payload.match(/【完整脚本】([^【\n]+)/u)?.[1]||'')
       const detail=actionText?.split(/。前[\d.]+秒/u)[0].replace(/[。！.\s]+$/u,'')
       if(c.staging){
-        for(const [role,fields] of [['05',c.shotIR?.camera?.camera_motion],['11',{action:detail||c.action}]]){
+        for(const [role,fields] of [['05',c.shotIR?.camera?.camera_motion],
+          ...list(c.performances).map(p=>['06',{microTimeline:p?.micro_timeline}]),['11',{action:detail||c.action}]]){
           if(!fields)continue
           for(const message of stagingDefects(c.staging,fields)){
             issues.push({code:'staging_conflict',severity:'error',clipId:c.id,responsible_agent:role,message})
@@ -284,17 +294,19 @@ export function auditDelivery(source={},clips=[],options={}) {
         const value=clean(audio[key]), route=audio[key+'Route']
         if(!value || !route) continue
         const section=key==='music' && /^non_diegetic_music:/mu.test(payload) ? payload.match(/^non_diegetic_music:(.*)$/mu)[1] : sound
-        const found=words(section.replace(quotes,'')).includes(words(value))
+        const found=words(withoutSpeech(section)).includes(words(value))
         if(route==='native' && !found && !(profile?.lang==='en' && /\p{Script=Han}/u.test(value))) add('audio_missing',`原生${label}未出现在最终正文`)
         if(route!=='native' && found) add('audio_route',`非原生${label}重复出现在正文`)
       }
     }
-    if(!planOnly && !post && pieces.length && !c.imported && (audio.sourceMode || c.mode)==='voice_over' && !/画外音|旁白|voice[- ]?over|off.screen/iu.test(sound)) add('voice_mode','画外音标记丢失')
+    if(!planOnly && !post && pieces.length && !c.imported && (audio.sourceMode || c.mode)==='voice_over' && voiceMode(withoutSpeech(sound))!=='voice_over') add('voice_mode','画外音标记丢失')
     const primary=pieces[0] || ''
     const window=speechWindow(c)
     if(window===null)add('speech_window','镜内发声窗口缺失、重复、越界或起止顺序无效')
     const available=window?Math.round((window.endSec-window.startSec)*1000)/1000:edit
-    const estimate=computeDialogueMinDuration({dialogue:primary,voice_profile:{speaking_rate:/放慢语速|慢速/u.test(sound)?'slow':audio.rate}}).min_duration_sec
+    // The extractor already removed the speaker. A colon inside the line
+    // (主簿白：…) must not discard spoken words from its time budget.
+    const estimate=computeDialogueMinDuration({dialogue:primary && '发言：'+primary,voice_profile:{speaking_rate:/放慢语速|慢速/u.test(sound)?'slow':audio.rate}}).min_duration_sec
     const minSec=Number(c.minSec)>0 && (!primary || primary===clean(c.dialogue)) ? Number(c.minSec) : Math.max(Number(c.minSec)||0,estimate)
     const checkTiming=(minimum,spokenSec)=>{
       if(minimum>dur+0.0005) add('dialogue_too_long',`当前 ${dur} 秒，按动作或对白预算至少需要 ${minimum} 秒`)

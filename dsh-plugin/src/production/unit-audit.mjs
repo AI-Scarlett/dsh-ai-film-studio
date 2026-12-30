@@ -1,5 +1,6 @@
 import {indexBoard} from './board-readback.mjs'
 import {timedSpeech} from './import-speech.mjs'
+import {speechQuotes,withoutSpeech} from './speech-quotes.mjs'
 import {splitUnits,unitHeader,phaseWindows} from './import-units.mjs'
 // Import external timed U-sections as evidence. Never execute pasted commands,
 // annex examples, quality checklists or emergency replacement prompts.
@@ -16,15 +17,19 @@ import {layoutErrors} from './scene-space.mjs'
 function readTurns(text,cast){
   const turns=[]
   // Preserve the voice route when a speaker has an explicit audio label.
-  text=text.replace(/([\p{L}\p{N}·_]+)[：:]\s*\[(OS(?:\/画外音)?|旁白|画外音|对白)\]\s*([“「"])/giu,
+  text=text.replace(/([\p{L}\p{N}·_]+)[：:]\s*\[(OS(?:\/画外音)?|旁白|画外音|对白)\]\s*([“「『"])/giu,
     (_,name,kind,quote)=>(kind==='对白'?'':'画外音 ')+name+'：'+quote)
-  const pattern=/([\p{L}\p{N}·_]{1,48})(?:[（(][^）)\n]*[）)])?[ \t]*[：:][ \t]*[“「"]([^”」"\n]+)[”」"]/gu
-  let last=0
-  for(const m of text.matchAll(pattern)){
+  const pattern=/([\p{L}\p{N}·_]{1,48})(?:[（(][^）)\n]*[）)])?[ \t]*[：:][ \t]*$/u
+  let last=0,previousEnd=0
+  for(const {text:line,index,end} of speechQuotes(text)){
+    const m=text.slice(previousEnd,index).match(pattern)
+    previousEnd=end
+    if(!m)continue
     const tag=m[1]
-    const fragment=text.slice(Math.max(last,m.index-150),m.index+tag.length).split(/\n|[。！？；]/u).at(-1)
+    const start=index-m[0].length
+    const fragment=text.slice(Math.max(last,start-150),start+tag.length).split(/\n|[。！？；]/u).at(-1)
     const context=fragment.replace(/\[[^\]\n]{1,40}\]/gu,'')
-    last=m.index+m[0].length
+    last=end
     if(/^(?:Sound|SFX|音效|拟音|环境声|环境音)$/iu.test(tag))continue
     let speaker=tag
     if(!cast.has(tag) && /说|喊|道|问|吼|答|补刀|甩锅|追问|叹|念|开口|低语|鞠躬/u.test(tag)){
@@ -55,7 +60,7 @@ function readTurns(text,cast){
       const name=[...cast.keys()].find(n=>subject.startsWith(n))
       if(name)speaker=cast.get(name)
     }
-    turns.push({speaker,text:m[2],...(voiceOver?{voiceOver:true}:{})})
+    turns.push({speaker,text:line,...(voiceOver?{voiceOver:true}:{})})
   }
   return turns
 }
@@ -160,7 +165,7 @@ export function readSections(text) {
       const budget=computeDialogueMinDuration({dialogue:lines.length?'发言：'+lines.map(t=>t.text).join('，'):'',speech_rate:/缓慢|温厚平缓|慢拍|哽咽/u.test(body)?'slow':'normal'})
       if(budget.min_duration_sec>end-start+0.001)
         add('speech_budget',from+'–'+to+' 对白建议预留 '+budget.min_duration_sec+' 秒，需试读或核对跨镜声音','review')
-      const visual=body.replace(/“[^”]*”|「[^」]*」|"[^"]*"/gu,'')
+      const visual=withoutSpeech(body)
       const newView=/景别[：:]|反打|过肩|越肩|硬切|切至|切到|切回/u.test(visual)
       if(newView && /(?:双人|三人|多人)(?!床|沙发|座椅|餐桌|桌|位沙发)|双前景|过肩|越肩|对坐/u.test(visual) && !(/画(?:面)?左/u.test(visual) && /画(?:面)?右/u.test(visual)) && !/画外|被遮挡|前后重叠/u.test(visual))unmapped.push(from)
       const mask=visual.match(/(?:遮罩|后期叠字|跟踪替字)[：:]\s*([^。；，,]{1,60})/u)
@@ -211,7 +216,8 @@ export function unitFindings(text,parsed) {
       const id=header.match(/镜号[：:]\s*([^\s｜]+)/u)?.[1]||String(i+1)
       const restored=readCopy(header,payload)
       if(restored.unitIssues?.length || !restored.copy_prompt && /挂图清单[：:]\s*\x60|模态：(?:i2v|start_end)/u.test(header)){
-        out.push({category:'copy_binding',claim:id+' 固定挂图别名或正文回读不一致，禁止放行',location:id,severity:'blocker',evidence:payload.split('\n')[0].slice(0,500)||header.split('\n')[0]})
+        const missing=!header.includes('<!-- film-bind ')
+        out.push({category:'copy_binding',claim:id+(missing?' 缺少固定挂图别名校验凭据，旧稿或凭据已移除。请从原工程核对绑定后重新导出，禁止放行':' 固定挂图别名或正文回读不一致，禁止放行'),location:id,severity:'blocker',evidence:payload.split('\n')[0].slice(0,500)||header.split('\n')[0]})
       }
     }
   }

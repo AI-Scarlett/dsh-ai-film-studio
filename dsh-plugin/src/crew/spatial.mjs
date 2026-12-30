@@ -1,5 +1,9 @@
+import {framingWindow} from './three-person-framing.mjs'
+import {withoutDoorDeparture} from '../storyboard/doorway.mjs'
+import {frontAnchorConflict} from '../production/camera-risks.mjs'
+import {overShoulder} from '../production/assets.mjs'
 import {maskBrief} from '../production/mask-schedule.mjs'
-import {geometryBrief,cutBrief,mapShot,spatialSequence,viewChanged,sceneSpaceErrors} from '../production/scene-space.mjs'
+import {projectPoint,validView,geometryBrief,inheritedGeometry,cutBrief,mapShot,screenMap,views,spatialSequence,viewChanged,sceneSpaceErrors} from '../production/scene-space.mjs'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { opticsErrors,photographyBrief } from '../production/optics.mjs'
 
@@ -21,16 +25,32 @@ function actors(s) {
 // Remove only the denied interaction. A second affirmative operation in
 // the same clause (e.g. 没开门但敲了门) must still trigger the geometry check.
 export function doorEvidence(text){
-  return text.replace(/(?:不曾|没有|并未|尚未|不再|无需|禁止|避免|不要|不得|不能|不敢|不|未|没)(?:再|去|曾|用手|伸手|直接|涉及|需要|发生)*(?:(?:触碰|碰到|接触|碰|操作|推开|拉开|打开|关闭|敲击|拍打|转动|握住|推|拉|开|关|敲|拍|撞|踢)(?:了|过|动|任何|这扇|那扇|木|玻璃|店|大|铁|两侧的)*门(?:扇|板|把手|闩|轴|锁)?|门扇(?:交互|动作|操作|开合|移动))/gu,' ')
+  // Strip clearly attributed speech before splitting at punctuation inside
+  // the quote. A request to open the door is not an opening on screen.
+  return withoutDoorDeparture(text)
+    .replace(/(?:说|喊|叫|问|答|催|台词|对白|画外音)(?:话|着|道|出|到|了一声)?\s*[：:]?\s*(?:“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|"[^"\n]*")/gu,' ')
+    // An expressly leafless, open passage has no hinge to operate.
+    .replace(/(?:无|没有|未装|不设)门扇(?=$|[，、,；。;\s]|的?门洞|常开|始终敞开)/gu,' ')
+    // 门房 names a place. Keep any second object (打开门房的木门).
+    .replace(/门房/gu,' ')
+    // A stationary gap is a location. Preserve changes in aperture and
+    // contact in the same sentence, including a subsequent affirmative knock.
+    .replace(/(?:贴近|靠近|凑近|望向|朝向|看向|盯着|对着|隔着|透过)门缝(?=$|[\s，。；,;、！!？?]|(?:说|喊|问|叫|答|看|往|向|等待|停住))/gu,' ')
+    .replace(/(?<![开推拉掩关敲]了?(?:一[条道])?)门缝(?![^，。；,;\n]{0,12}(?:变宽|变窄|收窄|合拢))(?=(?:里|中|内|间)?(?:忽然|突然|渐渐|慢慢|也)?(?:(?:透|漏|渗|洒|射|映|流)[^，。；,;\n]{0,19}光|一[亮暗]|亮起|亮了|暗下|变亮|变暗))/gu,' ')
+    .replace(/无(?:开|关|推|拉|敲)门(?:声|动作)?(?=$|[\s，。；,;、！!？?]|但|却|又|随后)/gu,' ')
+    .replace(/(?:不曾|没有|并未|尚未|不再|无需|禁止|避免|不要|不得|不能|不敢|无(?=(?:开|关|推|拉|敲)门动作)|不|未|没)(?:再|去|曾|用手|伸手|直接|涉及|需要|发生)*(?:(?:触碰|碰到|接触|碰|操作|推开|拉开|打开|关闭|敲击|拍打|转动|握住|推|拉|开|关|敲|拍|撞|踢)(?:了|过|动|任何|这扇|那扇|木|玻璃|店|大|铁|两侧的)*门(?:扇|板|把手|闩|轴|锁)?|门扇(?:交互|动作|操作|开合|移动))/gu,' ')
 }
+// Long material and colour descriptions can separate the verb from 门.
+// Do not cross a clause or a second movement toward a doorway.
+export const doorKnock=text=>/敲(?:击|打|响|了)?(?:(?!(?:跑|走|冲|赶|奔|退|移)(?:向|到|出|进|过))[^，。；,;！!？?\n]){0,10}门(?!诊|外汉|口|帘)/u.test(text)
 function doorAction(s) {
   if(s?.spatial_lock?.door)return true
   // “拍向玻璃门” describes the camera, “敞开的门” describes a state.
   // Remove only the ambiguous verb, not a second operation in that clause.
   return [s?.action,s?.image_description,s?.blocking_summary,...list(s?.actions).map(v=>[v?.verb,v?.target_id].join(' '))]
-    .some(value=>String(value||'').split(/[，。；,;\n]/u).some(part=>{
-      const text=doorEvidence(part).replace(/(?<!手|掌|拳)(?:拍向|拍摄|拍到|拍出|拍下)|(?:敞开|打开|半开|关闭)(?=的|着的)|关着的/gu,'')
-      return doors.test(text) && !nonHinged.test(text)
+    .some(value=>doorEvidence(value).split(/[，。；,;\n]/u).some(part=>{
+      const text=part.replace(/(?<!手|掌|拳)(?:拍向|拍摄|拍到|拍出|拍下)|(?:敞开|打开|半开|关闭)(?=的|着的)|关着的/gu,'')
+      return (doors.test(text) || doorKnock(text)) && !nonHinged.test(text)
     }))
 }
 function continuous(a,b) {
@@ -49,19 +69,48 @@ const jobFields={
   '11':'shots[].spatial_lock 继承04，asset_refs 按10号确实存在的绑定写入；单镜起止手位和门的角度承接，不凭空镜像，不靠文字改写锁定事实。',
   '12':'reviews[].context_compared 至少列本镜、非首镜列实际前镜ID；核04/05/06/08/10/11的轴线、姿态、参照和开关接点，标明责任岗、镜号、证据和返工字段。'
 }
+export const directorShotRules='不同 scene_id 必须用 reestablish 并交代可见过渡。同场 match、reframe 保持轴线与侧别，空镜也一样。neutral 表示中性机位，不能代替未知侧别。从 A 或 B 改为 neutral 或反向切换须用 reestablish，写明可见过渡。包括 reframe 和 reestablish 在内，每镜 spatial_lock 的 match_in 与 match_out 均必填，分别描述本镜起幅和收幅可见状态，不可清空。仅同场且本镜 cut_type=match 时，match_in 须逐字继承前镜 match_out。对照前镜最后视角（有 cuts 取末项）和本镜起幅，eye、target、hfov 任一改变即用 reframe，换轴或越轴用 reestablish，写明 transition_reason 和可见接点。重构图或重建轴线时仍须延续实际状态，接点描述可随取景变化。'+
+  'positions 逐人覆盖本片 character_ids，登记站位不强求同框。有平面图与机位时所有人物均填 screen_side=auto，画外者也一样。offscreen 是投影结果，不能手填来掩盖入画。前镜人物若未列在本片，仅可保留已登记、全程投影在画外且不挂图的站位。按原文和固定站位取景，不虚构离场或遮挡。'+
+  '有明确平开门交互时，沿用已有门锁。若原稿和场景资料均未定铰链侧或开向，04 可在 transition_reason 标明导演拟定、待核，按操作侧和推拉关系设计首版，不冒充原文事实。08 在后续核实并继承，04 不得向下游 08 派单。缺操作依据、与已锁条件矛盾或无法实现仍须退回。'
+
+// The stored screen_side describes the opening only. An earlier participant
+// may stay offscreen without a reference, but cannot re-enter on a later cut.
+export function directorPositionError(lock,characterIds,registered){
+  if(lock?.positions==null)return
+  const reason=lock.layout?.points && lock.view?
+    '本片站位超出登记人物，画外人物必须已登记，填写 screen_side=auto 并核实全程投影为 offscreen':
+    '本片站位超出登记人物，画外人物必须已登记并明确标记 offscreen'
+  if(!Array.isArray(lock.positions))return reason
+  const people=new Set(list(characterIds))
+  for(const p of lock.positions){
+    const id=p?.character_id
+    if(people.has(id))continue
+    if(!registered?.has(id))return reason+'。核对项目登记 ID 和本片 character_ids。'
+    const hint=reason+'。'+id+' 不在本片 character_ids '+JSON.stringify([...people])+'。保留实际站位，按原稿核对本镜取景，不得补挂参考。'
+    if(p.screen_side!=='offscreen' || lock.reference_ids?.includes?.(id))return hint+framingWindow(lock,people,registered)
+    if(lock.view || list(lock.cuts).length)for(const [i,v] of views(lock).entries()){
+      const point=screenMap(lock,v).find(x=>x.kind==='person' && x.name===id)
+      if(point?.side!=='offscreen')return hint+'核对 spatial_lock.'+(i?'cuts['+(i-1)+']':'view')+' 的 eye、target 和 hfov。'
+    }
+  }
+}
 export function spatialContract(roleId) {
   if (!jobFields[roleId]) return null
-  return {version:2,geometry:geometryBrief+cutBrief+(['04','11','12'].includes(roleId)?maskBrief:''),assignment:jobFields[roleId],
+  return {version:2,geometry:(roleId==='08'?inheritedGeometry:geometryBrief)+cutBrief+(['04','11','12'].includes(roleId)?maskBrief:''),assignment:jobFields[roleId],
     scope:'每镜交付机位参照物、朝向和完整摄影设计。空间锁在相邻同场、多人、平开门交互或有上游空间锁时必填。只记录确实入画/使用的参考；未提供依据则列待核问题，不能杜撰资产或默认通过。总片长是预算提示，超出可建议调整或增补镜头，不得删戏、改对白或挤压动作。',
-    spatial_lock:{axis_id:'稳定的动作轴或人物连线ID',camera_side:'A|B|neutral',camera_anchor:'相对于固定建筑/桌角的机位',camera_facing:'镜头朝向的实物或人物',cut_type:'match|reframe|reestablish',match_in:'接续前镜的可见落点',match_out:'本镜末态',positions:[{character_id:'人物ID',world_mark:'固定地标名',screen_side:'有平面图填auto，单人简镜可填left|center|right|offscreen',facing:'身体朝向',gaze_target:'视线对象'}],reference_ids:['本镜必要的资产ID，无挂图填空数组']},
-    cut:'同场match保持同一轴与侧别，match_in逐字继承前镜match_out。改变构图用reframe，改变轴或越轴用reestablish，附transition_reason与可见过渡。',
+    spatial_lock:{axis_id:'稳定的动作轴或人物连线ID',camera_side:'A|B|neutral',camera_anchor:'相对于固定建筑/桌角的机位',camera_facing:'镜头朝向的实物或人物',cut_type:'match|reframe|reestablish',...(roleId==='04'?{transition_reason:'reframe 和 reestablish 须写前后可见接点，反打保持同侧'}:{}),match_in:'接续前镜的可见落点',match_out:'本镜末态',positions:[{character_id:'人物ID',world_mark:'固定地标名',screen_side:'有平面图填auto，单人简镜可填left|center|right|offscreen',facing:'身体朝向',gaze_target:'视线对象'}],reference_ids:['本镜必要的资产ID，无挂图填空数组']},
+    cut:roleId==='04'?directorShotRules:'同场match保持同一轴与侧别，match_in逐字继承前镜match_out。改变构图用reframe，改变轴或越轴用reestablish，附transition_reason与可见过渡。',
     door:'仅平开门交互加 spatial_lock.door={id,active_leaf:left|right|single,hinge_side:left|right,swing:inward|outward,view_side:inside|outside,actor_id,actor_side:inside|outside,motion:push|pull|hold,from:closed|ajar|open,to:closed|ajar|open}。左右固定以门外朝门内为准。绕固定铰链转动，不平移。手先触自由边/把手，避让扫掠区后过门，动作完成才松手。未转动（敲门）用hold。'
   }
 }
 
-function inspectDoor(door,people,report) {
+function inspectDoor(door,people,report,openings,action) {
   const fail=message=>report('door_geometry',message,'spatial_lock.door')
+  if(!door && doorKnock(action))return fail('敲门仍需04重交本镜的完整 spatial_lock.door（门扇ID、操作人、铰链与开向）。只敲不转动时用 motion=hold 且 from 与 to 相同。')
   if(!door || !present(door.id) || !leftRight.includes(door.hinge_side) || !['single',...leftRight].includes(door.active_leaf) || !['inward','outward'].includes(door.swing)) return fail('缺少门扇ID、铰链侧、活动扇或开向')
+  const opening=list(openings).find(o=>o?.kind==='门' && o.place===door.id)
+  const operation=String(opening?.operation??'').replace(/(?:非|不是|并非|不采用|不支持|无)(?:双扇|两扇|对开|双开)/gu,'')
+  if(door.active_leaf==='single' && /双扇|两扇|对开|双开/u.test(operation))fail('同一门洞登记为双扇门。仅操作一扇也须按门外朝内指定 active_leaf=left 或 right，铰链在对应外缘，不能用 single。')
   if(!sides.includes(door.actor_side) || !sides.includes(door.view_side) || !present(door.actor_id) || !people.includes(clean(door.actor_id))) fail('缺少门内外机位、操作人或所在侧，或操作人不匹配')
   if(door.active_leaf!=='single' && door.active_leaf!==door.hinge_side) fail('双扇平开门的铰链须固定在活动扇外缘')
   const from=aperture.indexOf(door.from),to=aperture.indexOf(door.to)
@@ -109,6 +158,63 @@ function topologyConflicts(landmark,lock,required,report){
   }
 }
 
+// Only infer the foreground actor when a two-person, on-screen
+// over-the-shoulder shot supplies both IDs and an unambiguous speaker.
+export function shoulderActor(shot){
+  if(!overShoulder(shot) || shot.dialogue_mode!=='on_screen' || /空肩|净肩|独自|单人|画外|离开|出画/u.test(shot.action))return
+  const speaker=clean(shot.dialogue_character_id),ids=actors(shot)
+  if(ids.length===2 && speaker && ids.includes(speaker))return ids.find(n=>n!==speaker)
+}
+// Suggestions only. Project both anchors before proposing a leaf edit.
+// Retain the axis side, and never move the actors or modify the lock.
+// A reference arrangement, never a change to the actual floor plan.
+// The camera is north of north-facing actors. Body right projects left.
+export function seatedPairBrief(setting){
+  if(!/坐在.{0,20}(?:旁边|身边|一旁|[左右]边|[左右]侧)|并排坐/u.test(setting) ||
+    /对坐|面对面|背对背|分坐两侧|隔桌/u.test(setting))return ''
+  const ears=[...new Set([...setting.matchAll(/([左右])耳(?:上|边)?(?:戴|佩|有|的)/gu)].map(m=>m[1]))]
+  const ear=ears.length===1?ears[0]:''
+  const dir=ear==='左'?-1:1
+  const view={eye:[ear?dir:0,3],target:[0,0],hfov:52}
+  const seats=[[-0.5,0],[0.5,0]]
+  const projection=seats.map(p=>projectPoint(p,view)?.side)
+  if(projection[0]!=='right' || projection[1]!=='left')return ''
+  return '仅在原文没有锁定方位、既有布局或机位时，可按下列并排双人示例设计。以原文位置、指定手别与已锁定接点为准。两人朝北，西座[-0.5,0]在画右，东座[0.5,0]在画左。坐在某人右边者用东座，坐在某人左边者用西座。北侧机位向南拍，view='+JSON.stringify(view)+'。镜头间若改变视角，填写 reframe 与 transition_reason。相机不在布景内，camera_anchor 与 camera_facing 写在 spatial_lock 内。拍清两人面部、发言口型和关键持物。'+
+    (/床边|床沿/u.test(setting)?'若同坐床边，床只登记一件，床中心可取[0,-0.5]，两座在床北缘。保持左右手的持续状态与接触对象。':'')+
+    (/凑近|倾身|探身|前倾/u.test(setting)?'若仍坐在原座，仅上身前倾或凑近，动作须按预排时刻演出，保留原座 world_mark。只有实际走位换座才变更点位，须在该人物 positions 项的 move_evidence 逐字引用真实走位动作，不能放在 spatial_lock 根部。':'')+
+    (ear?'同场全镜写清该佩戴者的 spatial_lock.asymmetry，owner、part、side、feature、absent 核对同一人和同一物件，勿补造其他穿戴。参考机位在北侧朝南，演员面向北，若采用此机位则 camera_anchor、camera_facing 和坐标必须一致。为看清本人'+ear+'耳，机位在该耳一侧斜前方。若原文未指定座次，可安排佩戴者坐在'+(dir===1?'东':'西')+'座。转向时据实际角度说明可见范围，不可把佩戴换边或强求被遮挡的耳朵仍可见。':'')
+}
+export function framingHint(lock,near,far,over=false){
+  const view=lock?.view
+  const pointFor=id=>lock?.layout?.points?.[list(lock.positions).find(p=>clean(p?.character_id)===id)?.world_mark]
+  const a=pointFor(near),b=pointFor(far)
+  if(!validView(view) || !projectPoint(a,view) || !projectPoint(b,view))return ''
+  const dx=b[0]-a[0],dy=b[1]-a[1]
+  if(Math.hypot(dx,dy)<1e-5)return ''
+  const sign=Math.sign(dx*(view.eye[1]-a[1])-dy*(view.eye[0]-a[0]))
+  const candidates=[]
+  if(over && sign){
+    for(const offset of [.28,.23,.18,.13,.08]){
+      const eye=[a[0]-.45*dx-sign*offset*dy,a[1]-.45*dy+sign*offset*dx].map(n=>Number(n.toFixed(4)))
+      candidates.push({eye,target:b,hfov:view.hfov})
+    }
+  }else if(!over){
+    const points=[projectPoint(a,view),projectPoint(b,view)]
+    if(points.every(p=>p.depth>0 && Number.isFinite(p.u))){
+      const width=Math.max(...points.map(p=>Math.abs(p.u)))*Math.tan(view.hfov*Math.PI/360)
+      const hfov=Math.ceil(360/Math.PI*Math.atan(width/.85))
+      if(hfov>view.hfov && hfov<=100)candidates.push({...view,hfov})
+    }
+  }
+  const v=candidates.find(t=>{
+    const n=projectPoint(a,t),f=projectPoint(b,t)
+    return n && f && n.side!=='offscreen' && f.side!=='offscreen' && (!over || n.depth<f.depth && Math.abs(n.u)>.3)
+  })
+  if(!v)return ''
+  const fields=over?{eye:v.eye,target:v.target,hfov:v.hfov}:{hfov:v.hfov}
+  return ' 仅供复核的双点投影候选 '+JSON.stringify(fields)+'。若符合原稿和轴线，逐项修改 spatial_lock.view 下对应字段，不能替换整个 view。不得用 hidden 隐藏局部入画的人物站位，核对遮挡和相邻机位。'
+}
+
 export function spatialFindings(roleId,data,shots=[],outputs={}) {
   if(roleId==='09')return propFindings(data,shots)
   if(!table[roleId]) return []
@@ -142,6 +248,14 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
     if (!relevant) continue
     if (!lock || typeof lock!=='object') {report('missing_lock','缺少导演空间锁','spatial_lock','04');continue}
     if(roleId==='04') {
+      // An opening cue may name a whole action. Require an unambiguous
+      // first frame when the director also gives contact a later onset.
+      const contact=String(s.action||'').match(/^\s*(\d+(?:\.\d+)?)\s*(?:秒|s)起[^，；。]{0,18}(?:手指|指尖|手掌|手背)(?:落在|落到|触上|碰到|按到)/u)
+      const opening=String(s.edit_cue||'').split(/[，。；;]/u)[0]
+      if(contact && Number(contact[1])>0 && /^(?:开场|开镜|起幅|首帧)(?:直接|就)?(?:落在|切到|切入|对准)[^。；]{1,22}(?:触摸|触碰|轻触|按住|摸着)/u.test(opening) &&
+        !/尚未|没有|未触|未碰|前一|之前|准备|将要|即将|刚要|悬停|悬在|伸向|起势|靠近/u.test(opening)){
+        report('contact_onset','edit_cue 的开场触碰与 action 在 '+contact[1]+' 秒才开始接触的描述容易误读。按原文和预排写明首帧手与物是否接触，再写触碰动作和切点。核对发言人朝向与机位，后镜 gaze_target 须承接前镜收势或交代视线转移。','edit_cue')
+      }
       const names=[...new Set([...actors(s),...actors(original)])]
       for(const key of ['axis_id','camera_anchor','camera_facing','match_in','match_out']) if(!present(lock[key])) report('missing_anchor',`空间锁缺少 ${key}`,`spatial_lock.${key}`)
       if(!['A','B','neutral'].includes(lock.camera_side) || !['match','reframe','reestablish'].includes(lock.cut_type)) report('invalid_axis','机位侧或衔接类型未明确')
@@ -151,6 +265,21 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       const refs=list(lock.reference_ids).map(clean)
       if(!Array.isArray(lock.reference_ids) || refs.some(x=>!x) || refs.length!==new Set(refs).size) report('invalid_refs','参考资产ID为空、重复或缺少清单','spatial_lock.reference_ids')
       const speaker=clean(original.dialogue_character_id || original.dialogue?.character_id)
+      if(speaker && original.dialogue_mode==='on_screen' && present(original.dialogue?.line ?? original.dialogue?.text ?? original.dialogue)){
+        const conflict=frontAnchorConflict(s,speaker,continuous(prev,s)?prev:null)
+        if(conflict)report('speaker_visibility',conflict,'spatial_lock.view')
+      }
+      const shoulder=shoulderActor(original)
+      if(shoulder && (!refs.includes(shoulder) || !list(lock.positions).some(p=>clean(p?.character_id)===shoulder && p.screen_side!=='offscreen'))){
+        report('shoulder_visibility',shoulder+' 是原稿过肩镜头的前景人物。将肩部保留在取景内，登记站位和 reference_ids，按实际机位投影，禁止整人标画外或补新反应。'+framingHint(lock,shoulder,speaker,true),'spatial_lock.positions')
+      }
+      const pair=list(lock.positions)
+      if(pair.length===2 && pair.every(p=>p?.screen_side==='offscreen') && !list(lock.cuts).length &&
+          [s.camera,s.info_change,s.edit_cue].some(note=>typeof note==='string' &&
+            /同框|[两二]人入画|双人构图/u.test(note) &&
+            !/不(?:再|要|能|得|必|需|用|是|要求|采用|保持)?(?:两人|二人|双人)?(?:同框|入画|构图)|(?:避免|无需|没有|取消|放弃|非|未|禁止|不做|不作).{0,6}(?:同框|双人构图|入画)|画外|不入画|不要求|仅拍|只拍|空镜|上(?:一|个)?镜|前镜|下镜|下一镜/u.test(note))){
+        report('pair_visibility','镜头要求同框，两个站位却都投影到画外。请核对入画人物、接触点和取景。'+framingHint(lock,...people),'spatial_lock.view')
+      }
       const offered=new Set(list(original.refs).map(v=>clean(v?.asset_id || v?.id || v)))
       for(const p of list(lock.positions))if(p?.screen_side==='offscreen'){
         const actor=clean(p.character_id)
@@ -163,23 +292,27 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       }
       if(continuous(prev,s) && prev.spatial_lock) {
         const old=prev.spatial_lock
-        if(lock.cut_type!=='reestablish' && (old.axis_id!==lock.axis_id || old.camera_side!==lock.camera_side && ![old.camera_side,lock.camera_side].includes('neutral'))) report('axis_flip',`同场 ${sid(prev)} ${clean(old.axis_id)} / ${clean(old.camera_side)} → ${clean(lock.axis_id)} / ${clean(lock.camera_side)}，反打不自动换侧；若确需越轴须重建并写可见过渡。`)
-        if(lock.cut_type==='match' && old.match_out!==lock.match_in) report('unmatched_cut','前镜收幅与起幅接点不一致','spatial_lock.match_in')
+        const neutralChange=old.camera_side!==lock.camera_side && [old.camera_side,lock.camera_side].includes('neutral')
+        if(lock.cut_type!=='reestablish' && (old.axis_id!==lock.axis_id || old.camera_side!==lock.camera_side)){
+          const guidance=neutralChange?'同场 match 和 reframe 须保持侧别，空镜也不默认改为 neutral。若确需切换至中性机位或从中性机位换侧，用 reestablish 并写明可见过渡。':'反打不自动换侧；若确需越轴须重建并写可见过渡。'
+          report('axis_flip',`同场 ${sid(prev)} ${clean(old.axis_id)} / ${clean(old.camera_side)} → ${clean(lock.axis_id)} / ${clean(lock.camera_side)}，${guidance}`)
+        }
+        if(lock.cut_type==='match' && old.match_out!==lock.match_in) report('unmatched_cut','前镜收幅与起幅接点不一致。本镜 cut_type=match，spatial_lock.match_in 须逐字继承前镜 '+sid(prev)+' 的 match_out。','spatial_lock.match_in')
         if(lock.cut_type!=='match' && !present(lock.transition_reason)) report('missing_transition','重新构图或建轴须说明过渡','spatial_lock.transition_reason')
         if(lock.cut_type==='match' && old.door && lock.door && old.door.view_side!==lock.door.view_side) report('view_flip','门内外反向机位须重构图或建轴','spatial_lock.cut_type')
-        if(lock.view && old.view && viewChanged(old,lock) && lock.cut_type==='match') report('scene_geometry','观察点改变须明确 reframe 或 reestablish 并写理由')
+        if(lock.view && old.view && viewChanged(old,lock) && lock.cut_type==='match') report('scene_geometry','观察点改变须明确 reframe 或 reestablish 并写理由。核对前镜末视角和本镜起幅的 eye、target、hfov，在本镜 spatial_lock 修正 cut_type 和 transition_reason。')
         if(!lock.view && !present(lock.transition_reason)) for(const p of list(lock.positions)) {
           const before=list(old.positions).find(a=>a?.character_id===p?.character_id)
           if(leftRight.includes(before?.screen_side) && leftRight.includes(p?.screen_side) && before.screen_side!==p.screen_side) report('position_flip',`${p.character_id} 从 ${sid(prev)} 的 ${before.screen_side} 无过渡翻至 ${p.screen_side}，核对人物走位或重构图接点。`,'spatial_lock.positions')
         }
       }
-      if(prev?.scene_id && s.scene_id && s.scene_id!==prev.scene_id && lock.cut_type!=='reestablish') report('scene_axis','切换场景须明确重建空间','spatial_lock.cut_type')
+      if(prev?.scene_id && s.scene_id && s.scene_id!==prev.scene_id && lock.cut_type!=='reestablish') report('scene_axis',`切换场景须明确重建空间。前镜 ${sid(prev)} 从 ${prev.scene_id} 切到本镜 ${s.scene_id}，请用 reestablish 并写明 transition_reason。`,'spatial_lock.cut_type')
       if(doorAction(s) || doorAction(original)) {
         const door=lock.door
-        inspectDoor(door,people,report)
+        const action=doorEvidence(s.action)
+        inspectDoor(door,people,report,lock.layout?.openings,action)
         if(door?.id) {
-          const action=String(s.action || '')
-          if(/敲.{0,6}门/u.test(action) && !/开门|推开|拉开|打开|关门|开启/u.test(action) && door.from!==door.to) report('door_move','单纯敲门不得改变门扇开度','spatial_lock.door')
+          if(doorKnock(action) && !/开门|推开|拉开|打开|关门|开启|由窄变宽/u.test(action) && door.from!==door.to) report('door_move','单纯敲门不得改变门扇开度','spatial_lock.door')
           if(/门缝由窄变宽|(?:推开|拉开|打开|开启).{0,6}门/u.test(action) && door.from===door.to) report('door_still','开门动作缺少开度变化','spatial_lock.door')
           const key=JSON.stringify([s.scene_id,door.id,door.active_leaf]),last=lastDoor.get(key)
           if(last && (last.hinge_side!==door.hinge_side || last.swing!==door.swing)) report('door_flip','同一门扇铰链侧或内外开向翻转','spatial_lock.door')
