@@ -9,6 +9,10 @@ Use the locally built npm archive for 0.18.21. The links below refer to the prev
 - SHA-256: https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip.sha256
 - Release manifest: https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.16/release/0.18.16/manifest.json
 
+v0.18.21 is an unpublished test build. The following checksum URL is reserved for a future release.
+
+`https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.21/dsh-ai-film-studio-0.18.21.zip.sha256`
+
 The root bundle includes its public workflow files in `package/.dsh/skills/`. Keep them with the extracted package. To check a delivery after extraction, run `node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs path/to/prompt-pack.json` from `package/`.
 
 For offline checks, copy only `package/.dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs`. Run `node pre-check.bundle.mjs --full --strict film.md`. Exit codes 0, 1 and 2 mean passed, blocked and review required. Node 18.20.4 was tested for this standalone checker. The studio requires Node 22 or later.

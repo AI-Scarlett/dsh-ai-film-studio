@@ -8,6 +8,10 @@ The camera view now determines screen position at each cut. The set plan preserv
 
 **Local build 0.18.21** · Previous release 0.18.16 · [GitHub Release downloads](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.16) · [Download ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip.sha256) · MIT License
 
+v0.18.21 is an unpublished test build. The following checksum URL is reserved for a future release.
+
+`https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.21/dsh-ai-film-studio-0.18.21.zip.sha256`
+
 **Compatibility boundary:** DSH 0.3.0-rc.1 WebServer owner-Peer and official Plugin Manager contracts are supported, with legacy authentication fallback retained. Only `web` is declared in `compatibility.profiles`; DSH Desktop runtime acceptance has not been performed.
 
 

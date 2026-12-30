@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { testBatches } from "./test-batches.mjs"
 import { cleanupDeferredTempDirs } from "./temp-cleanup.mjs"
 
 const testDirectory = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -28,7 +29,9 @@ const files = directories.flatMap(dir => {
   return names.map(file => join(dir, file))
 })
 console.log(`Running ${full ? "plugin and root integration" : "standalone plugin"} tests (${files.length} files)`)
-const tests = spawnSync(process.execPath, ["--test", ...files], { stdio: "inherit" })
-cleanupDeferredTempDirs()
-if (tests.error) throw tests.error
-process.exit(tests.status ?? 1)
+for (const batch of testBatches(files)) {
+  const tests = spawnSync(process.execPath, ["--test", ...batch], { stdio: "inherit" })
+  cleanupDeferredTempDirs()
+  if (tests.error) throw tests.error
+  if (tests.status !== 0) process.exitCode = tests.status ?? 1
+}

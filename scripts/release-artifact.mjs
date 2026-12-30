@@ -183,7 +183,19 @@ async function build() {
     await writeFile(archivePath, archiveBytes)
     const digest = sha256(archiveBytes)
     await writeFile(shaPath, `${digest}  ${archiveName}\n`)
-    const manifest = JSON.parse(await readFile(manifestPath, "utf8"))
+    // A new version has no prior manifest. Only bootstrap a missing file.
+    let manifest
+    try {
+      manifest = JSON.parse(await readFile(manifestPath, "utf8"))
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error
+      manifest = {
+        artifact: {},
+        release: {},
+        license: { spdxId: packageJson.license, file: license.name },
+        source: { repository: packageJson.repository.url.replace(/\.git$/u, "") }
+      }
+    }
     manifest.distributionVersion = version
     manifest.artifact.file = archiveName
     manifest.artifact.bytes = archiveBytes.length
