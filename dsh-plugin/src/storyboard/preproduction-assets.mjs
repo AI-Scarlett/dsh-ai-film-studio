@@ -9,7 +9,7 @@ const id = value => String(value ?? '').replace(/^@/,'').trim()
 const array = value => Array.isArray(value) ? value.filter(Boolean) : []
 const parts = value => (Array.isArray(value) ? value : [value]).map(oneLine).filter(Boolean)
 const join = values => [...new Set(values.flatMap(parts))].join('，')
-const sec = n => Math.round(n*100)/100
+const sec = n => Math.round(n*1000)/1000
 const shotId = (shot,index) => id(shot.shot_id || shot.id || `S${index+1}`)
 const assetId = row => id(row.id || row.asset_id || row.character_id || row.scene_id || row.prop_id)
 const kinds = {characters:'character',scenes:'scene',props:'prop'}
@@ -159,8 +159,11 @@ function soundtrack(shots,assets,meta,issue) {
   let cursor = 0
   for (const [i,shot] of shots.entries()) {
     const key = shotId(shot,i), resolve = frameResolver(shot,assets)
-    const duration = Number(shot.duration_sec ?? shot.duration_seconds)
-    const valid = Number.isFinite(duration) && duration > 0
+    const generated = Number(shot.duration_sec ?? shot.duration_seconds)
+    const duration = shot.edit_sec ?? generated
+    const valid = Number.isFinite(generated) && Number.isFinite(duration) && duration > 0 && duration<=generated+.0005
+    if(shot.edit_start_sec!=null && cursor!=null && (!Number.isFinite(shot.edit_start_sec) || Math.abs(shot.edit_start_sec-cursor)>.0005))
+      issue('EDIT_START_MISMATCH','剪入起点与上一段落点不符，请核对独立插入段',key,undefined,'blocker')
     if (!valid) issue('INVALID_SHOT_DURATION','缺有效时长，暂不推算本镜及后续镜头的绝对时间',key,undefined,'blocker')
     const end = valid && cursor !== null ? sec(cursor+duration) : null
     const location = resolve(shot.scene_name || shot.scene || shot.scene_id)

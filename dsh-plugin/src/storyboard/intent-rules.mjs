@@ -1,3 +1,6 @@
+import {speechBudget} from '../production/dialogue-lines.mjs'
+import {lostActions} from '../production/clip-evidence.mjs'
+import {editSegments} from '../production/edit-map.mjs'
 import { actionLimit, countActions, stagePerformance } from "./staging.mjs"
 export { actionLimit }
 import { referenceErrors,deriveReferenceRole } from "./reference-policy.mjs"
@@ -154,6 +157,24 @@ export function validateIntentSlots(shot,{durationSec,modality,isSpecialDuration
     errors.push("机位与视线物理互斥：角色低头看下方且需拍清面部时禁止使用俯视/俯拍机位，请改为平视偏低或微仰视")
   }
 
+  const cut=shot.edit_sec??durationSec
+  if(!isSpecialDuration && (shot.edit_sec!=null || shot.source_takes!=null || shot.speech_window!==undefined)){
+    if(!Number.isFinite(cut) || cut<=0 || cut>durationSec+.0005)errors.push('剪入长度无效或超过素材时长')
+    const takes=editSegments({durationSec,editSec:cut,startSec:0,endSec:cut,editRecord:{takes:shot.source_takes}},message=>errors.push(message))
+    const phases=(Array.isArray(shot.action_phases)?shot.action_phases:[]).flatMap(p=>{
+      const m=String(p?.t||'').match(/^(\d+(?:\.\d+)?)s?\s*[-–—~至]\s*(\d+(?:\.\d+)?)s?$/iu)
+      return m?[{start:+m[1],end:+m[2],body:String(p.motion||'')}]:[]
+    })
+    for(const p of lostActions(phases,takes.map(t=>t.source)))
+      errors.push('动作段 '+p.start+'–'+p.end+'s 未剪入，请调整取用或明示尾帧保持')
+    const w=shot.speech_window
+    if(w!==undefined && (![w?.startSec,w?.endSec].every(Number.isFinite) || w.startSec<0 || w.endSec<=w.startSec || w.endSec>cut+.0005))
+      errors.push('镜内发声窗口超出成片取用范围或无效')
+    else if(native){
+      const budget=speechBudget(dialogue,w?w.endSec-w.startSec:cut,shot.speaking_rate||shot.voice_profile?.speaking_rate)
+      if(budget.extreme)errors.push(budget.message)
+    }
+  }
   // 分镜层硬约束 3：台词字数与时长硬算式（Dialogue-Duration Pacing）
   if (dialogue && audioMode !== "silent_for_dubbing" && shot.native_audio !== false && !isSpecialDuration && Number.isFinite(Number(durationSec)) && Number(durationSec) > 0) {
     const pacing = computeDialogueMinDuration(shot)

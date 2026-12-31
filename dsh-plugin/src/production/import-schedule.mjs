@@ -24,7 +24,7 @@ function columns(row){
     detail:find(/合成|文案|文本|叠加内容|处理与文字/u),asset:find(/绑定资产/u),action:find(/动作/u)}
 }
 
-function invalidRegion(region){
+export function invalidRegion(region){
   // Normalized opposite corners and percentage x/y/width/height are
   // different coordinate systems. Descriptive regions are also supported.
   const tuple=region.match(/\[\s*([+\-.\d,\s]+)\s*\]/u)

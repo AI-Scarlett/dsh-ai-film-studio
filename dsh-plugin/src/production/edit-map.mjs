@@ -1,4 +1,4 @@
-import {speechLength} from './dialogue-lines.mjs'
+import {speechBudget,speechLength} from './dialogue-lines.mjs'
 
 const ms=n=>Math.round(n*1000)/1000
 const near=(a,b)=>Math.abs(a-b)<.0005
@@ -48,7 +48,7 @@ export function editSegments(u,fail){
   const edit=u.editSec??u.durationSec
   const takes=u.editRecord?.takes??(near(edit,u.durationSec)?[[0,u.durationSec]]:null)
   if(!takes)return []
-  if(!takes.length || takes.some(r=>!valid(r) || r[1]>u.durationSec+.0005)){
+  if(!Array.isArray(takes) || !takes.length || takes.some(r=>!valid(r) || r[1]>u.durationSec+.0005)){
     fail('素材内取用越界、空缺或逆序')
     return []
   }
@@ -91,16 +91,17 @@ function soundMap(u,end,issue){
       }
       issue('speech_route','第 '+r.line+' 句已排'+(post?'后配':'跨切')+'，须核对原词、口型与实际音轨','review')
     }
-    if(length(r.program)<speechLength(w.text)/4.2-1e-8)
-      issue('speech_rate','第 '+r.line+' 句声音映射短于 4.2 字/秒估时，请试读','review')
+    const budget=speechBudget(w.text,length(r.program),w.direction)
+    if(budget.message && (r.route!=='sync' || length(r.program)<w.end-w.start-.0005))
+      issue('speech_rate','第 '+r.line+' 句声音映射 '+budget.message,budget.extreme?'blocker':'review')
     assigned.set(w,r)
   }
   return assigned
 }
 
 // A booked range is not a recording. Even with arbitrarily fast speech a
-// single take must intersect every window. A reading-rate estimate can only
-// trigger review. Explicit mapped audio is checked independently above.
+// single take must intersect every window. Aggregate estimates trigger
+// review. Extreme speeds on explicit windows are checked separately.
 export function checkEditTimeline(units,visible=[]){
   const inserts=units.flatMap(u=>[...(u.insertsBefore||[]),...(u.insertsAfter||[])])
   const stop=[...units,...inserts].reduce((end,u)=>Math.max(end,u.endSec),0)
@@ -136,11 +137,11 @@ export function checkEditTimeline(units,visible=[]){
     timeline.speechUnits++
     timeline.characters+=entry.voices.reduce((n,w)=>n+w.characters,0)
     const sync=windows.filter(w=>!mapped.has(w) || mapped.get(w).route==='sync')
-    const demand=w=>speechLength(w.text)/timeline.rate
+    const demand=w=>w.minimum??speechBudget(w.text,edit).minimum
     const estimate=sync.reduce((n,w)=>n+demand(w),0)
     if(estimate>edit+1e-8){
       timeline.overBudget.push(u.id)
-      issue('edit_estimate','按 4.2 字/秒估算需 '+estimate.toFixed(2)+' 秒，取用 '+edit+' 秒，请试读','review')
+      issue('edit_estimate','按逐句语速估算需 '+estimate.toFixed(2)+' 秒，取用 '+edit+' 秒，请试读','review')
     }
     const pending=sync.filter(w=>!mapped.has(w))
     if(!pending.length)continue
@@ -163,7 +164,7 @@ export function checkEditTimeline(units,visible=[]){
       timeline.impossible.push(u.id)
       issue('speech_span','连续取用 '+edit+' 秒无法同时取到预排发声，间隔 '+ms(right-left)+' 秒。请核实多段取用、跨切或后配')
     }else if(minimum>edit+1e-8 && minimum>estimate+1e-8)
-      issue('speech_span_estimate','按预排位置和 4.2 字/秒估计连续取用至少 '+minimum.toFixed(2)+' 秒，须试读','review')
+      issue('speech_span_estimate','按预排位置和逐句语速估计连续取用至少 '+minimum.toFixed(2)+' 秒，须试读','review')
   }
   const notes=visible.join('\n')
   const total=notes.match(/成片(?:沿用|总时长[：:]?)\s*(\d+(?:\.\d+)?)\s*秒/u)
@@ -184,7 +185,7 @@ export function checkEditTimeline(units,visible=[]){
 // same shot, but must not advance the program clock a second time.
 export function checkNativeEdits(clips,failures,warnings){
   const units=[],seen=new Map()
-  let cursor=0,generatedSec=0
+  let cursor=0,generatedSec=0,characters=0,speechUnits=0
   for(const c of clips){
     const id=c.id??c.shot_id
     const fail=message=>failures.push(id+' '+message)
@@ -204,13 +205,34 @@ export function checkNativeEdits(clips,failures,warnings){
     const w=c.speechWindow!==undefined?c.speechWindow:c.speech_window
     if(w!==undefined && (!valid([w?.startSec,w?.endSec]) || w.endSec>editSec+.0005))
       fail('镜内发声窗口超出成片取用范围或无效')
-    if(c.dialogue && w===undefined && editSec<durationSec)warnings.push(id+' 取用段缺发声时窗')
+    const line=c.dialogue?.line||c.dialogue?.text||(typeof c.dialogue==='string' && c.dialogue)||c.audio?.dialogue||c.production_note?.post_dialogue?.[1]
+    if(line && w===undefined && !c.speechWindows && editSec<durationSec)warnings.push(id+' 取用段缺发声时窗')
+    const voices=[]
+    if(c.speechWindows?.length){
+      for(const [i,cue] of c.speechWindows.entries()){
+        const window=[cue.start,cue.end]
+        const program=projectSource(takes,window)
+        if(takes.length && !program.length){
+          if(!takes.some(({source:[a,b]})=>Math.min(b,cue.end)-Math.max(a,cue.start)>.0005))
+            fail('第 '+(i+1)+' 句发声窗与素材内取用无交集')
+          else warnings.push(id+' 第 '+(i+1)+' 句预排窗仅部分落入取用段，需标出实录入出点')
+        }
+        voices.push({line:i+1,speaker:cue.speaker,voiceOver:cue.voiceOver,characters:speechLength(cue.text),basis:cue.source,window,program})
+      }
+      if(!seen.has(id)){characters+=voices.reduce((n,r)=>n+r.characters,0);speechUnits++}
+    }else if(typeof line==='string' && line && (w===undefined || valid([w?.startSec,w?.endSec]))){
+      const span=w?w.endSec-w.startSec:editSec
+      const budget=speechBudget(line,span,[c.speaking_rate,c.copy_prompt||c.prompt||c.compiled_prompt].join(' '))
+      if(budget.message)(budget.extreme?failures:warnings).push(id+' 对白 '+budget.message)
+      voices.push({characters:speechLength(line),basis:w?'edit':'whole',window:w?[w.startSec,w.endSec]:[0,editSec]})
+      if(!seen.has(id)){characters+=speechLength(line);speechUnits++}
+    }
     if(!seen.has(id)){
       seen.set(id,[startSec,endSec])
       cursor=endSec
     }
     generatedSec=ms(generatedSec+durationSec)
-    units.push({id,durationSec,program:[startSec,endSec],takes,speechWindow:w})
+    units.push({id,durationSec,program:[startSec,endSec],takes,speechWindow:w,voices})
   }
-  return {generatedSec,programEndSec:cursor,units}
+  return {generatedSec,programEndSec:cursor,units,characters,speechUnits}
 }

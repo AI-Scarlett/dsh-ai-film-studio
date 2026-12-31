@@ -1,7 +1,6 @@
 // Record where each quotation occurs before matching voice cues. A phase
 // gives an upper bound, never a measured recording or an exact in/out point.
-import {computeDialogueMinDuration} from '../storyboard/prompt-linter.mjs'
-import {speechLength} from './dialogue-lines.mjs'
+import {speechBudget} from './dialogue-lines.mjs'
 import {speechQuotes} from './speech-quotes.mjs'
 import {timeValue,phaseWindows} from './import-units.mjs'
 const os=/画外音|[（(]\s*画外\s*[）)]|旁白|\bOS\b/iu
@@ -16,9 +15,6 @@ function explicitRange(prefix,u){
   if(u.segments?.length && !segment)return {start:NaN,end:NaN}
   const offset=segment?segment.source[0]-segment.program[0]:-u.startSec
   return {start:Number((start+offset).toFixed(3)),end:Number((end+offset).toFixed(3))}
-}
-function minimum(text,slow){
-  return computeDialogueMinDuration({dialogue:'发言：'+text,speech_rate:slow?'slow':'normal'}).min_duration_sec
 }
 export function timedSpeech(u,turns,cast,add,script=[]){
   const windows=[]
@@ -83,11 +79,8 @@ export function timedSpeech(u,turns,cast,add,script=[]){
       continue
     }
     if(!explicit)add('speech_phase',label+' 仅按动作段估算，未指定逐句发声时窗，请核对实际入出点','review')
-    const n=speechLength(text),span=end-start
-    const slow=/慢拍|放慢|缓慢|慢速|慢半拍|童声|低语|温厚平缓|哽咽/u.test(prefix)
-    const min=minimum(text,slow)
-    if(min>span+.001)
-      add('speech_budget',label+'，'+n+' 字 / '+(n/span).toFixed(2)+' 字每秒，建议预留 '+min+' 秒，请试读并核对停顿','review')
+    const {minimum:min,message,extreme}=speechBudget(text,end-start,prefix)
+    if(message)add('speech_budget',label+'，'+message,extreme && explicit?'blocker':'review')
     if(phases.some(p=>p.end>start && p.end<end))
       add('speech_cut',label+' 跨切点，请核对连续音轨','review')
     if(phase){
@@ -95,7 +88,7 @@ export function timedSpeech(u,turns,cast,add,script=[]){
       shared.get(phase).push({min,explicit})
     }
     const speaker=row?.speaker || (cast.has(turn?.speaker)?turn.speaker:'')
-    windows.push({start,end,text,voiceOver,speaker,source:explicit?'explicit':'phase'})
+    windows.push({start,end,text,voiceOver,speaker,minimum:min,direction:prefix,source:explicit?'explicit':'phase'})
   }
   const tracks=new Map()
   for(const w of windows.filter(w=>w.source==='explicit').sort((a,b)=>a.start-b.start)){

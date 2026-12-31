@@ -69,7 +69,7 @@ function inventory(source,issue) {
         row.aliases=unique([row.name,'纸包',...(row.name.includes('红')?['红纸包','红包']:[]),...row.aliases.filter(a=>!money.test(a) && !/零钱/u.test(a))])
         description=`${row.name}，沿用原稿纸张与折痕，内物不可见。`
       }
-      const sheet=assetSheet(kind,{prompt:description,prompt_en:raw.prompt_en})
+      const sheet=assetSheet(kind,{...raw,prompt:description,prompt_en:raw.prompt_en})
       Object.assign(row,sheet.prompts)
       if (kind==='character') row.anchors=unique([...list(raw.anchors),...String(raw.text || '').split(/[，。；]/u).filter(t=>/头发|短发|长发|发髻|马尾|纹身|花臂|棉袄|穿着|身穿/u.test(t))]).slice(0,6)
       if (kind==='prop') {

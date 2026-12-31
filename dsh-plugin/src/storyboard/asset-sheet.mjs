@@ -23,6 +23,13 @@ const sheets = {
   },
 }
 
+const fiveViews={
+  ...sheets.character,
+  views:['front','left three-quarter','left profile','right profile','back'],
+  zh:'人物五视图白底，纯白背景（#FFFFFF），全身展示，同一人从左到右正面、左前四十五度、左侧面、右侧面、背面，头脚完整、等高对齐、服饰发型一致，白衣以轮廓光分离',
+  en:'Full-body five-view turnaround on a pure white background (#FFFFFF), same person front, left three-quarter, left profile, right profile and back from left to right, head to toe at equal scale, matching hair and costume, edge lighting for white clothing',
+}
+
 // Strip previous sheet instructions before re-compiling saved prompts. A bare
 // 2×2 can also be an actual dimension, so only remove layout expressions.
 function stripLegacyLayout(value) {
@@ -35,20 +42,28 @@ function stripLegacyLayout(value) {
 }
 
 export function assetSheet(kind, input = {}) {
-  const rule = sheets[String(kind).replace(/s$/, '')] || sheets.character
+  const baseSheet = sheets[String(kind).replace(/s$/, '')] || sheets.character
+  const character=baseSheet===sheets.character
+  const count=input.view_count??input.views?.length
+  const five=count!=null?Number(count)===5:/(?:五|5)视图|\bfive[- ]view\b/iu.test([input.prompt,input.prompt_en,input.description].join(' '))
+  const rule=character && five?fiveViews:baseSheet
   const custom = [input.negative_constraints || input.negative_prompt, input.negative_prompt_en, input.world_defaults?.forbidden_items].flat().filter(Boolean)
   function negative(english) {
     const base = english ? `${rule.negEn}, text, watermark, logo` : `${rule.neg}, 文字, 水印, 台标`
     const extras = custom.flatMap(s => String(s).split(/[,，、;；]/)).map(s => s.trim()).filter(s => s &&
       /\p{Script=Han}/u.test(s) !== english && !/拼图|分屏|视图|白底|split screen|collage|white background|views?/i.test(s) &&
-      (rule === sheets.character || !/畸形手|多指|脸崩|磨皮|网红滤镜|分身|deformed hands|extra fingers|distorted face|beauty filter/i.test(s)))
+      (character || !/畸形手|多指|脸崩|磨皮|网红滤镜|分身|deformed hands|extra fingers|distorted face|beauty filter/i.test(s)))
     return [...new Set([...base.split(', '), ...extras])].join(', ')
   }
   function apply(value, english = false) {
     if (!value) return ''
     const spec = english ? rule.en : rule.zh
-    const clean = stripLegacyLayout(String(value).replace(spec, ''))
-    const normalized = rule===sheets.character && !english ? clean.replace(/人物三视图白底|人物白底三视图|纯白底(?:（#FFFFFF）)?(?:人物)?(?:全身)?三视图/gu,'') : clean
+    let clean = stripLegacyLayout(String(value).replace(spec, ''))
+    if(character){
+      const other=rule===fiveViews?sheets.character:fiveViews
+      clean=clean.replace(english?other.en:other.zh,'')
+    }
+    const normalized = !character ? clean : clean.replace(/人物[三五35]视图白底|人物白底[三五35]视图|纯白底(?:（#FFFFFF）)?(?:人物)?(?:全身)?[三五35]视图|(?:人物)?[三五35]视图|\b(?:three|five|3|5)[- ]views?\b/giu,'')
     const body = normalized.replace(/单一?角度|单视图|单幅参考图|半身|胸上|(?:中性)?(?:白灰色?|浅灰色?|灰色|棋盘格|中性)(?:无缝)?(?:背景|底)|single[- ]view|one view only|chest-up|(?:on a )?(?:(?:light )?gr[ae]y|neutral|checkerboard)(?: seamless)? background/gi, '').replace(/^[，,。 .；;]+/, '')
     return enrichVisual(spec + (english ? '. ' : '。') + body,kind,input.world_defaults,input,english)
   }

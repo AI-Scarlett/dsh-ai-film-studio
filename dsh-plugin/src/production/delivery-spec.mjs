@@ -10,7 +10,7 @@ import {splitUnits} from './import-units.mjs'
 const light={
   lighting_contrast:'(?:光影)?反差',
   light_quality:'(?:软硬)?光质',
-  shadow_detail:'阴影(?:落点)?(?:与?补光)?',
+  shadow_detail:'阴影(?:落点)?(?:与?补光)?|阴影与辅光',
 }
 const state={
   position_and_orientation:'位置(?:与?朝向)?|起',
@@ -50,11 +50,11 @@ function inspectShot(reg,id,camera,states,scope='shotRows'){
   for(const [label,values] of Object.entries(states))check('状态继承 '+label,state,values)
 }
 function statesOf(text){
-  const parts=[...text.matchAll(/(?:start_state|end_state|起始状态|结束状态)\s*[:：=]/giu)]
+  const parts=[...text.matchAll(/(?:start_state|end_state|起始状态|结束状态|起幅状态|落幅状态)\s*[:：=]/giu)]
   if(!parts.length)return {'':readFields(text,state)}
   const out={start_state:{},end_state:{}}
   for(const [i,m] of parts.entries()){
-    const key=/start|起始/iu.test(m[0])?'start_state':'end_state'
+    const key=/start|起始|起幅/iu.test(m[0])?'start_state':'end_state'
     out[key]=readFields(text.slice(m.index+m[0].length,parts[i+1]?.index),state)
   }
   return out
@@ -104,13 +104,14 @@ function readTable(reg,headers,row){
     const lightId=/变体/u.test(label)?byTime(location,label):location
     reg.lights.push(lightId)
   }
-  const shot=get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^(?:S\d+|CLIP_\d+)\b/iu)?.[0]
+  const shot=get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^(?:[SU]\d+|CLIP_\d+)\b/iu)?.[0]
   if(!shot)return
   // Costume, prop and voice ledgers can repeat a shot ID once per entry. They never
   // supply camera evidence. A missing camera row must still be reported.
   if(headers.length===7 && headers.join('|')==='镜号|档案 ID|登记方式|人物或持有人|09 状态|11 全镜起势|11 全镜落点')return
   if(headers.length===4 && headers.join('|')==='镜号|角色 ID|发言人|原句')return
   if(headers.length===4 && headers.join('|')==='镜号|合成图 ID|固定挂图名|来源主资产 ID')return
+  if(/^U\d+/iu.test(shot) && !headers.some(h=>/景别|焦距|机位|摄影|状态继承/u.test(h)))return
   if(reg.nativeShots){
     if(reg.nativeShots.has(shot))reg.warn(shot+' 摄影表重复登记')
     reg.nativeShots.add(shot)
@@ -144,8 +145,12 @@ function markdown(reg,parsed){
     }
     if(/^#+\s/u.test(line)){
       if(/^#{1,2}\s/u.test(line))imageSection=/生图|资产提示词|双语|空景提示词/u.test(line)
-      const entry=imageSection && reg.nativeIds && raw.match(/^#### .+（主资产[^）]*）\s+\x60([^\x60]+)\x60\s*$/u)
+      const entry=imageSection && reg.nativeIds && raw.match(/^#### .+?(?:（主资产[^）]*）)?\s+\x60([^\x60]+)\x60\s*$/u)
       current=entry?entry[1]:idOf(line)
+      if(imageSection && reg.nativeIds && current && !entry && /^#{3,4}\s+@?(?:CHAR|PROP|SCENE|SC)_/iu.test(line)){
+        reg.nativeIds.set(current,current)
+        reg.assets.add(current)
+      }
       if(entry){
         reg.nativeIds.set(current,current)
         reg.assets.add(current)
@@ -159,7 +164,7 @@ function markdown(reg,parsed){
       current=canon(alias)
       reg.assets.add(current)
     }
-    const lang=line.match(/^(?:-\s*)?(?:(\S+)\s+)?(中文|英文|English|CN|EN|ZH)(?:\s*(?:生图)?(?:提示词|Prompt))?\s*[：:]\s*(.*)$/iu)
+    const lang=line.match(/^(?:-\s*)?(?:(\S+)\s+)?(中文|英文|English|CN|EN|ZH)(?:\s*(?:生图)?(?:提示词|(?:Image\s+)?Prompt))?\s*[：:]\s*(.*)$/iu)
     if(lang && (current || imageSection)){
       const id=idOf(lang[1])||current
       if(/中文|CN|ZH/iu.test(lang[2]))addImage(reg,id,lang[3])
@@ -181,8 +186,11 @@ function markdown(reg,parsed){
     }
     // An inline table was already checked in the visible-row pass.
     if(!markers.length && !board.split('\n').some(line=>checkedRows.has(line.trim()))){
-      const camera=readCamera(board)
-      inspectShot(reg,u.id,camera,statesOf(board),hasCameraData(camera)?'unitSpecs':null)
+      const inline=u.prompt.split(/^(?:声音设计|音轨)[：:]/mu)[0].split('\n')
+        .filter(line=>/^(?:摄影参数|【整体设定】|起幅状态|落幅状态)/u.test(line)).join('\n')
+      const fields=board+'\n'+inline
+      const camera=readCamera(fields)
+      inspectShot(reg,u.id,camera,statesOf(fields),hasCameraData(camera)?'unitSpecs':null)
     }
     references(reg,u.prompt)
   }
@@ -241,6 +249,7 @@ export function checkProductionSpec(input,parsed,warnings,full=false,native){
     if(native){reg.nativeIds=new Map();reg.nativeShots=new Set()}
     markdown(reg,parsed)
     if(native){
+      reg.units=native.length
       for(const c of native){
         if(!reg.nativeShots.has(c.id))reg.warn(c.id+' 缺少对应的逐镜摄影与状态继承记录')
         references(reg,c.copy_prompt||c.prompt)

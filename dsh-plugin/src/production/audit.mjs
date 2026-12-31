@@ -77,6 +77,10 @@ function refs(header) {
 export function parsePack(markdown) {
   const text=String(markdown ?? '').replace(/\r\n?/gu,'\n')
   const vendor=text.match(/(?:厂商档案|视频厂商档案)[：:]\s*`?([\w.-]+@[\w.-]+)/u)?.[1]
+  // Accept only an exact channel and mode in the introduction.
+  const intro=text.split(/^###\s+镜头/mu)[0]
+  const profiles=[...intro.matchAll(/(?:^|｜)[ \t　]*([\w.-]+@[\w.-]+)[ \t　]*｜[ \t　]*(ref_video|i2v|t2v|multi_ref|multi_shot|start_end|v2v)[ \t　]*(?=｜|$)/gmu)]
+  const profile=profiles.length===1?profiles[0]:null
   let cursor=0
   if(unitHeader.test(text)){
     const units=readLongUnits(text)
@@ -95,14 +99,20 @@ export function parsePack(markdown) {
     const {prompt}=restored
     const id=blocks?'B'+header.match(/^\d+/u)[0]:header.match(/镜号[：:]\s*([^\s｜]+)/u)?.[1] || header.match(/^([A-Za-z][\w.-]*)/u)?.[1] || `S${String(i+1).padStart(2,'0')}`
     const durationSec=Number(header.match(/(?:时长[：:]|｜)\s*约?\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/iu)?.[1] || 0)
+    const trims=[...header.matchAll(/^- 取材[ \t　]+(\d+:[0-5]\d(?:\.\d{1,3})?)–(\d+:[0-5]\d(?:\.\d{1,3})?)[ \t　]*→[ \t　]*成片[ \t　]+(\d+:[0-5]\d(?:\.\d{1,3})?)–(\d+:[0-5]\d(?:\.\d{1,3})?)[ \t　]*$/gmu)]
+    const trim=trims[0]
     const range=header.match(/(?:时间范围|时间轴)[：:]\s*([\d:]+(?:\.\d+)?)\s*[-–~至]\s*([\d:]+(?:\.\d+)?)/u)
-    const startSec=range ? Math.round(seconds(range[1])*1000)/1000 : cursor
-    const endSec=range ? Math.round(seconds(range[2])*1000)/1000 : startSec+durationSec
+    const startSec=range ? Math.round(seconds(range[1])*1000)/1000 : trim?seconds(trim[3]):cursor
+    const endSec=range ? Math.round(seconds(range[2])*1000)/1000 : trim?seconds(trim[4]):startSec+durationSec
     const cut=header.match(/^- 剪辑取用：([\d.]+) 秒/mu)
     const editErrors=[]
     if(/^- 剪辑取用[：:]/mu.test(header) && (!cut || (header.match(/^- 剪辑取用[：:]/gmu)||[]).length!==1))
       editErrors.push('剪辑取用重复或无法解析')
     const editRecord=readEditRecord(header,msg=>editErrors.push(msg))
+    if(/^- 取材[ \t　]/mu.test(header)){
+      if(trims.length!==1 || cut || range || editRecord.takes)editErrors.push('取材与成片时码重复或无法解析')
+      else editRecord.takes=[[seconds(trim[1]),seconds(trim[2])]]
+    }
     if(cut && !range)editErrors.push('剪辑取用缺少成片时码')
     const markers=header.match(/^- 镜内发声窗口.*$/gmu)||[]
     const bounds=markers.length===1 && markers[0].match(/^-\s*镜内发声窗口[：:]\s*(\d+(?:\.\d+)?)\s*[-–至]\s*(\d+(?:\.\d+)?)\s*秒\s*$/u)
@@ -127,7 +137,7 @@ export function parsePack(markdown) {
     const voiceText=tagged?prompt.split(/^(?:detailed_description|integrated_multimodal_description):/mu).at(-1).split(/<d>/iu)[0]:sound.split(/[“「『"]/u)[0]
     const mode=!dialogue?'none':voiceMode(voiceText)
     const modality=header.match(/(?:模态[：:]|｜)\s*(ref_video|i2v|t2v|multi_ref|multi_shot|start_end|v2v)/u)?.[1]
-    return {id,...restored,imported:true,audio,editErrors,editRecord,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,...timing,...(cut?{editSec:Number(cut[1])}:{}),prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
+    return {id,...restored,imported:true,header:header.split("\n")[0],metadata:header,audio,editErrors,editRecord,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor || profile?.[1],modality:modality || profile?.[2],mode,durationSec,startSec,endSec,...timing,...(cut?{editSec:Number(cut[1])}:trim?{editSec:Math.round((endSec-startSec)*1000)/1000}:{}),prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
   })
 }
 

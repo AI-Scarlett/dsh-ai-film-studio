@@ -8,7 +8,13 @@ function number(s) {
   return b === undefined ? digits.indexOf(a) : 10*(a ? digits.indexOf(a) : 1)+(b ? digits.indexOf(b) : 0)
 }
 // Only resolve a number immediately attached to a known item. Never count views, IDs or mentions.
-function totals(text,name) {
+// Use only registered spellings, never a fuzzy suffix match (e.g. 包 vs 钱包).
+const knownAliases=new Map([['中国结',['红结']],['红结',['中国结']]])
+function totals(text,name,aliases=[]) {
+  const terms=new Set([name,...list(aliases),...list(knownAliases.get(name))])
+  return [...terms].filter(x=>typeof x==='string' && x).flatMap(x=>literalTotals(text,x))
+}
+function literalTotals(text,name) {
   if (!name) return []
   const result=[]
   for (const part of String(text).split(name).slice(0,-1)) {
@@ -35,7 +41,7 @@ export function scriptCounts(body, props=[]) {
   }
   for(const p of list(props)) {
     if(!p?.name) continue
-    const count=initial.get(p.name) ?? totals(body,p.name)[0]
+    const count=initial.get(p.name) ?? totals(body,p.name,p.aliases)[0]
     if(count!=null && p.quantity!=null && p.quantity!==count) errors.push(`${p.name}：剧本${count}，物品表${p.quantity}`)
     if(count!=null) initial.set(p.name,count)
   }
@@ -61,8 +67,8 @@ export function lockShots(shots,props=[],script=null) {
     for(const p of catalog.values()) {
       const state=states.find(s=>s && (s.prop_id===p.key || s.id===p.key || s.name===p.name)) || {}
       const object=objects.find(s=>s.asset_id===p.key || s.name===p.name)
-      if(!object && !ids.includes(p.key) && !visual.includes(p.name) && !Object.keys(state).length) continue
-      const values=totals(visual,p.name)
+      const values=totals(visual,p.name,p.aliases)
+      if(!object && !values.length && !ids.includes(p.key) && !visual.includes(p.name) && !Object.keys(state).length) continue
       const start=p.count ?? state.start_quantity ?? state.quantity ?? values[0] ?? object?.count
       const end=state.end_quantity ?? start
       if(start==null && end==null && state.visible_quantity==null) continue
@@ -79,7 +85,7 @@ export function lockShots(shots,props=[],script=null) {
         else if(script) pending.splice(change,1)
       }
       if(values.some(n=>![start,end,visible].includes(n))) fail(`画面数量与总数${start}不符`)
-      locks.push({prop_id:p.key,name:p.name,name_en:p.name_en || state.name_en,start_quantity:start,end_quantity:end,visible_quantity:visible,event_id:state.event_id,quantity_reason:reason})
+      locks.push({prop_id:p.key,name:p.name,...(Array.isArray(p.aliases)?{aliases:p.aliases}:{}),name_en:p.name_en || state.name_en,start_quantity:start,end_quantity:end,visible_quantity:visible,event_id:state.event_id,quantity_reason:reason})
       p.count=end
     }
     if(i===shots.length-1 && pending.length) errors.push(...pending.map(c=>`${c.name}：分镜遗漏剧本数量变化${c.from}→${c.to}`))
@@ -94,12 +100,22 @@ export function countText(shot,lang='zh',boundary='') {
     return lang==='en' ? `${s.name_en || s.name}: exactly ${n} total${show?`, ${v} visible`:''}, no duplicates` : `${s.name}总数严格为${n}${show?`，画面仅见${v}`:''}，不得凭空增减`
   }).join(lang==='en'?'; ':'；')
 }
+// Printed locks must also be verifiable after the source project is gone.
+// Subsets smaller than the lock are normal in close-ups.
+export function quantityConflicts(text){
+  const errors=[]
+  for(const m of text.matchAll(/([\p{L}\d_]{1,30})总数严格为(\d+)(?:→(\d+))?/gu)){
+    const limit=Math.max(+m[2],+(m[3]??m[2]))
+    for(const n of totals(text,m[1]))if(n>limit)errors.push(m[1]+' 数量锁冲突：上限 '+limit+'，画面出现 '+n)
+  }
+  return [...new Set(errors)]
+}
 export function countErrors(text,locks,lang) {
   const errors=[]
   for(const s of list(locks)) {
     const rule=countText({prop_counts:[s]},lang)
     const allowed=[s.start_quantity,s.end_quantity,s.visible_quantity]
-    if(!text.includes(rule) || totals(text,s.name).some(n=>!allowed.includes(n))) errors.push(`${s.name}数量锁缺失或冲突：${rule}`)
+    if(!text.includes(rule) || totals(text,s.name,s.aliases).some(n=>!allowed.includes(n))) errors.push(`${s.name}数量锁缺失或冲突：${rule}`)
   }
   return errors
 }

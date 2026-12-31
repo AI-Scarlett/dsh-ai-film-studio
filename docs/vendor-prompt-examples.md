@@ -33,7 +33,7 @@
 
 ```text
 绑定图 @CHAR_01_岑岚 ｜ @PROP_01_铜铃
-灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚。@PROP_01_铜铃。正面，画面中央；铜铃位于胸前，完整。0-5s 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。5-10s 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚（人物身份）。@PROP_01_铜铃（道具形态）。正面，画面中央；铜铃位于胸前，完整。0-5s 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。5-10s 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## 通义万相 Wan 2.7 · 文生视频
@@ -44,7 +44,7 @@
 - 公开依据：[阿里云 · 视频生成 Prompt 指南](https://help.aliyun.com/zh/model-studio/text-to-video-prompt) · [万相 2.7 · 参考生视频](https://help.aliyun.com/zh/model-studio/video-to-video-guide)
 
 ```text
-灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。正面，画面中央；铜铃位于胸前，完整。0-4s 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。4-8s 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。正面，画面中央；铜铃位于胸前，完整。0-4s 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。4-8s 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## MiniMax H3 · 参考生成
@@ -56,10 +56,10 @@
 
 ```text
 绑定图 @CHAR_01_岑岚 ｜ @PROP_01_铜铃
-subject_definitions: @CHAR_01_岑岚 <Subject 1> 岑岚。@PROP_01_铜铃
+subject_definitions: @CHAR_01_岑岚 <Subject 1> 岑岚（人物身份）。@PROP_01_铜铃（道具形态）
 summary: 灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。影调风格：蓝灰晨雾与暖铜反光
 retention_analysis: 单人画面，仅岑岚入镜。无字幕，无画面文字，无水印
-detailed_description: 正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。铜铃停在肩侧
+detailed_description: 正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。铜铃停在肩侧
 overall_soundscape: 岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声
 non_diegetic_music: none
 ```
@@ -73,7 +73,7 @@ non_diegetic_music: none
 
 ```text
 绑定图 @CHAR_01_岑岚 ｜ @PROP_01_铜铃
-灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚。@PROP_01_铜铃。正面，画面中央；铜铃位于胸前，完整。0-4s 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。4-8s 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚（人物身份）。@PROP_01_铜铃（道具形态）。正面，画面中央；铜铃位于胸前，完整。0-4s 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。4-8s 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## Kling 3.0 · 多素材参考
@@ -85,7 +85,7 @@ non_diegetic_music: none
 
 ```text
 绑定图 @CHAR_01_岑岚 ｜ @PROP_01_铜铃
-灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚。@PROP_01_铜铃。正面，画面中央；铜铃位于胸前，完整。0-4s 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。4-8s 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚（人物身份）。@PROP_01_铜铃（道具形态）。正面，画面中央；铜铃位于胸前，完整。0-4s 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。4-8s 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## Veo 3.1 · 文生视频
@@ -96,7 +96,7 @@ non_diegetic_music: none
 - 公开依据：[Google Cloud · 视频生成最佳实践](https://docs.cloud.google.com/gemini/platform/models/video/best-practice) · [manallen · 双人对白分模型对照](https://github.com/manallen/awesome-ai-video-prompts/blob/main/prompts/scenes/scene-04-two-person-dialogue.json)
 
 ```text
-lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the window holding a brass bell in her right hand. Lens: 50mm; Aperture: f/5.6; Shot size: medium close-up; Height: 1.5m; Angle: eye level; Camera position: left of the window; Facing: Lan; Focus: Lan's eyes; Depth of field: Face and prop sharp, soft background; Composition: Face and working hand both in frame; Light source: Blue dawn light catches the rim; Color temperature: 6200K; Contrast: medium contrast; Light quality: soft light; Shadows: shadow detail preserved; Keep in frame: brass bell; Camera movement: static camera. front view, centered; Lan, holding brass bell; brass bell is at chest height, intact. The wrist is relaxed, Lan lifts brass bell with her right hand, from chest height to her shoulder, The opening faces down as her wrist rises slowly. Her wrist stops beside her shoulder as the clapper swings back to center, fingers maintain a firm grip. Her brow relaxes as she looks out to sea. Lan (soft clear voice, normal pace) speaks with synchronized lip movement: "The boat is back.". One chime above distant surf. brass bell settles at her shoulder. Single subject framing of Lan. no subtitles, no on-screen text, no watermark. Tone & Style: Blue-grey morning mist and warm brass reflections.
+lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the window holding a brass bell in her right hand. Lens: 50mm; Aperture: f/5.6; Shot size: medium close-up; Height: 1.5m; Angle: eye level; Camera position: left of the window; Facing: Lan; Focus: Lan's eyes; Depth of field: Face and prop sharp, soft background; Composition: Face and working hand both in frame; Light source: Blue dawn light catches the rim; Color temperature: 6200K; Contrast: medium contrast; Light quality: soft light; Shadows: shadow detail preserved; Keep in frame: brass bell; Camera movement: static camera. front view, centered; Lan, holding brass bell; brass bell is at chest height, intact. The wrist is relaxed, Lan The opening faces down as her wrist rises slowly. Lan lifts brass bell with her right hand, from chest height to her shoulder, Lan Her wrist stops beside her shoulder as the clapper swings back to center, fingers maintain a firm grip. Her brow relaxes as she looks out to sea. brass bell settles at her shoulder. Lan (soft clear voice, normal pace) speaks with synchronized lip movement: "The boat is back.". One chime above distant surf. Single subject framing of Lan. no subtitles, no on-screen text, no watermark. Tone & Style: Blue-grey morning mist and warm brass reflections.
 ```
 
 ## Sora 2（已停服，仅历史参考） · 文生视频
@@ -107,7 +107,7 @@ lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the wind
 - 公开依据：[OpenAI · Sora 视频服务状态与历史示例](https://developers.openai.com/api/docs/guides/video-generation) · [OpenAI · Sora 2 提示手册（归档）](https://developers.openai.com/cookbook/examples/sora/sora2_prompting_guide.md)
 
 ```text
-lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the window holding a brass bell in her right hand. Lens: 50mm; Aperture: f/5.6; Shot size: medium close-up; Height: 1.5m; Angle: eye level; Camera position: left of the window; Facing: Lan; Focus: Lan's eyes; Depth of field: Face and prop sharp, soft background; Composition: Face and working hand both in frame; Light source: Blue dawn light catches the rim; Color temperature: 6200K; Contrast: medium contrast; Light quality: soft light; Shadows: shadow detail preserved; Keep in frame: brass bell; Camera movement: static camera. front view, centered; Lan, holding brass bell; brass bell is at chest height, intact. The wrist is relaxed, Lan lifts brass bell with her right hand, from chest height to her shoulder, The opening faces down as her wrist rises slowly. Her wrist stops beside her shoulder as the clapper swings back to center, fingers maintain a firm grip. Her brow relaxes as she looks out to sea. Lan (soft clear voice, normal pace) speaks with synchronized lip movement: "The boat is back.". One chime above distant surf. brass bell settles at her shoulder. Single subject framing of Lan. no subtitles, no on-screen text, no watermark. Tone & Style: Blue-grey morning mist and warm brass reflections.
+lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the window holding a brass bell in her right hand. Lens: 50mm; Aperture: f/5.6; Shot size: medium close-up; Height: 1.5m; Angle: eye level; Camera position: left of the window; Facing: Lan; Focus: Lan's eyes; Depth of field: Face and prop sharp, soft background; Composition: Face and working hand both in frame; Light source: Blue dawn light catches the rim; Color temperature: 6200K; Contrast: medium contrast; Light quality: soft light; Shadows: shadow detail preserved; Keep in frame: brass bell; Camera movement: static camera. front view, centered; Lan, holding brass bell; brass bell is at chest height, intact. The wrist is relaxed, Lan The opening faces down as her wrist rises slowly. Lan lifts brass bell with her right hand, from chest height to her shoulder, Lan Her wrist stops beside her shoulder as the clapper swings back to center, fingers maintain a firm grip. Her brow relaxes as she looks out to sea. brass bell settles at her shoulder. Lan (soft clear voice, normal pace) speaks with synchronized lip movement: "The boat is back.". One chime above distant surf. Single subject framing of Lan. no subtitles, no on-screen text, no watermark. Tone & Style: Blue-grey morning mist and warm brass reflections.
 ```
 
 ## Runway Gen-4.5 · 图生视频
@@ -119,7 +119,7 @@ lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the wind
 
 ```text
 References @FRAME_DEMO_1_A_首帧
-@FRAME_DEMO_1_A_首帧 lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the window holding a brass bell in her right hand. Lens: 50mm; Aperture: f/5.6; Shot size: medium close-up; Height: 1.5m; Angle: eye level; Camera position: left of the window; Facing: Lan; Focus: Lan's eyes; Depth of field: Face and prop sharp, soft background; Composition: Face and working hand both in frame; Light source: Blue dawn light catches the rim; Color temperature: 6200K; Contrast: medium contrast; Light quality: soft light; Shadows: shadow detail preserved; Keep in frame: brass bell; Camera movement: static camera. front view, centered; Lan, holding brass bell; brass bell is at chest height, intact. The wrist is relaxed, Lan lifts brass bell with her right hand, from chest height to her shoulder, The opening faces down as her wrist rises slowly. Her wrist stops beside her shoulder as the clapper swings back to center, fingers maintain a firm grip. Her brow relaxes as she looks out to sea. Silent. brass bell settles at her shoulder. Single subject framing of Lan. no subtitles, no on-screen text, no watermark. Tone & Style: Blue-grey morning mist and warm brass reflections.
+@FRAME_DEMO_1_A_首帧 front view, centered; Lan, holding brass bell; brass bell is at chest height, intact. The wrist is relaxed, Lan The opening faces down as her wrist rises slowly. Lan lifts brass bell with her right hand, from chest height to her shoulder, Lan Her wrist stops beside her shoulder as the clapper swings back to center, fingers maintain a firm grip. Lens: 50mm; Aperture: f/5.6; Shot size: medium close-up; Height: 1.5m; Angle: eye level; Camera position: left of the window; Facing: Lan; Focus: Lan's eyes; Depth of field: Face and prop sharp, soft background; Composition: Face and working hand both in frame; Light source: Blue dawn light catches the rim; Color temperature: 6200K; Contrast: medium contrast; Light quality: soft light; Shadows: shadow detail preserved; Keep in frame: brass bell; Camera movement: static camera. Her brow relaxes as she looks out to sea. brass bell settles at her shoulder. lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the window holding a brass bell in her right hand. Silent. Single subject framing of Lan. no subtitles, no on-screen text, no watermark. Tone & Style: Blue-grey morning mist and warm brass reflections.
 ```
 
 ## Luma Ray 3.2 · 首尾帧
@@ -131,7 +131,7 @@ References @FRAME_DEMO_1_A_首帧
 
 ```text
 References @FRAME_DEMO_1_A_首帧 ｜ @FRAME_DEMO_1_B_尾帧
-From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the window holding a brass bell in her right hand. Lens: 50mm; Aperture: f/5.6; Shot size: medium close-up; Height: 1.5m; Angle: eye level; Camera position: left of the window; Facing: Lan; Focus: Lan's eyes; Depth of field: Face and prop sharp, soft background; Composition: Face and working hand both in frame; Light source: Blue dawn light catches the rim; Color temperature: 6200K; Contrast: medium contrast; Light quality: soft light; Shadows: shadow detail preserved; Keep in frame: brass bell; Camera movement: static camera. front view, centered; Lan, holding brass bell; brass bell is at chest height, intact. The wrist is relaxed, Lan lifts brass bell with her right hand, from chest height to her shoulder, The opening faces down as her wrist rises slowly. Her wrist stops beside her shoulder as the clapper swings back to center, fingers maintain a firm grip. Her brow relaxes as she looks out to sea. Silent. brass bell settles at her shoulder. Single subject framing of Lan. no subtitles, no on-screen text, no watermark. Tone & Style: Blue-grey morning mist and warm brass reflections.
+From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. front view, centered; Lan, holding brass bell; brass bell is at chest height, intact. The wrist is relaxed, Lan The opening faces down as her wrist rises slowly. Lan lifts brass bell with her right hand, from chest height to her shoulder, Lan Her wrist stops beside her shoulder as the clapper swings back to center, fingers maintain a firm grip. Lens: 50mm; Aperture: f/5.6; Shot size: medium close-up; Height: 1.5m; Angle: eye level; Camera position: left of the window; Facing: Lan; Focus: Lan's eyes; Depth of field: Face and prop sharp, soft background; Composition: Face and working hand both in frame; Light source: Blue dawn light catches the rim; Color temperature: 6200K; Contrast: medium contrast; Light quality: soft light; Shadows: shadow detail preserved; Keep in frame: brass bell; Camera movement: static camera. Her brow relaxes as she looks out to sea. brass bell settles at her shoulder. lighthouse watch room: Lan, a short-haired lighthouse keeper, stands at the window holding a brass bell in her right hand. Silent. Single subject framing of Lan. no subtitles, no on-screen text, no watermark. Tone & Style: Blue-grey morning mist and warm brass reflections.
 ```
 
 ## Pika 2.2 · 文生视频
@@ -142,7 +142,7 @@ From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. ligh
 - 公开依据：[Scenario · Pika 文生视频](https://docs.scenario.com/get-started/generation/video-generation/video-generation-pika)
 
 ```text
-灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。静音。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。铜铃停在肩侧。静音。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## Pika 2.2 · 图生视频
@@ -154,7 +154,7 @@ From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. ligh
 
 ```text
 绑定图 @FRAME_DEMO_1_A_首帧
-@FRAME_DEMO_1_A_首帧 灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。静音。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+@FRAME_DEMO_1_A_首帧 正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。目光越过窗框，眉头逐渐松开。铜铃停在肩侧。灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。静音。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## Pika 2.2 · 多素材参考
@@ -166,18 +166,19 @@ From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. ligh
 
 ```text
 绑定图 @CHAR_01_岑岚 ｜ @PROP_01_铜铃
-灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚。@PROP_01_铜铃。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。静音。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚（人物身份）。@PROP_01_铜铃（道具形态）。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。静音。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## Pika 2.2 · 关键帧过渡
 
 - 厂商档案：`pika22-frames@scenario` ｜ 5 秒 ｜ 16:9 ｜ 静音画面，后期配音
-- 制作备注：纯文本，不挂参考图。
+- 制作备注：`@（人物参考图）` 铜铃 · 胸前；`@（人物参考图）` 铜铃 · 肩侧
 - 观察点：核对相邻关键帧的主体位置、视线与光向，用连续变化连接，不要把素材列表误当作硬切镜头。
 - 公开依据：[Scenario · Pika 关键帧转场](https://docs.scenario.com/get-started/generation/video-generation/video-generation-pika)
 
 ```text
-灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。静音。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+绑定图 @CHAR_opening_铜铃_胸前 ｜ @CHAR_closing_铜铃_肩侧
+@CHAR_opening_铜铃_胸前，@CHAR_closing_铜铃_肩侧。灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。Element 1 铜铃 · 胸前（前后镜衔接）。Element 2 铜铃 · 肩侧（前后镜衔接）。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。静音。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## PixVerse V7 · 多素材参考
@@ -189,7 +190,7 @@ From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. ligh
 
 ```text
 绑定图 @CHAR_01_岑岚 ｜ @PROP_01_铜铃
-灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚。@PROP_01_铜铃。正面，画面中央；铜铃位于胸前，完整。[0s-5s] 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。[5s-10s] 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚（人物身份）。@PROP_01_铜铃（道具形态）。正面，画面中央；铜铃位于胸前，完整。[0s-5s] 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。[5s-10s] 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## Seedance 2.5 · 多素材参考
@@ -201,7 +202,7 @@ From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. ligh
 
 ```text
 绑定图 @CHAR_01_岑岚 ｜ @PROP_01_铜铃
-灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚。@PROP_01_铜铃。正面，画面中央；铜铃位于胸前，完整。0-6s 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。6-12s 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚（人物身份）。@PROP_01_铜铃（道具形态）。正面，画面中央；铜铃位于胸前，完整。0-6s 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。6-12s 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## 可灵 Kling 4.5 Preview · 图生视频
@@ -213,7 +214,7 @@ From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. ligh
 
 ```text
 绑定图 @FRAME_DEMO_1_A_首帧
-@FRAME_DEMO_1_A_首帧 灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。正面，画面中央；铜铃位于胸前，完整。0-7s 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。7-15s 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
+@FRAME_DEMO_1_A_首帧 灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。正面，画面中央；铜铃位于胸前，完整。0-7s 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。7-15s 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。影调风格：蓝灰晨雾与暖铜反光。
 ```
 
 ## HappyOyster 1.5 快乐生蚝 · 实时导演（仅提示词） · 多素材参考
@@ -225,5 +226,5 @@ From @FRAME_DEMO_1_A_首帧 transition naturally to @FRAME_DEMO_1_B_尾帧. ligh
 
 ```text
 绑定图 @CHAR_01_岑岚 ｜ @PROP_01_铜铃
-【世界观】灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。【人物】岑岚按参考图保持外观和各自音色。【风格】蓝灰晨雾与暖铜反光。【场景】正面构图，面部与持物的手都在画内；窗外的蓝色晨光照亮铃口。【完整脚本】灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚。@PROP_01_铜铃。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚用右手举起铜铃，动作从胸前延伸到肩侧，手腕缓缓抬高，铃口始终朝下。 岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。【负面清单】不加画外解说，不让配乐盖过现场声。
+【世界观】灯塔值班室，短发女守塔人@CHAR_01_岑岚 站在窗前，右手握住@PROP_01_铜铃。【人物】岑岚按人物参考保持身份外观。【风格】蓝灰晨雾与暖铜反光。【场景】正面构图，面部与持物的手都在画内；窗外的蓝色晨光照亮铃口。【完整脚本】灯塔值班室，短发女守塔人岑岚站在窗前，右手握住铜铃。镜头焦距：50mm；光圈：f/5.6；景别：中近景；机高：1.5m；角度：平视；机位：窗框左侧；朝向：岑岚；对焦：岑岚的眼睛；景深：面部与道具清晰，背景稍虚；构图：正面构图，面部与持物的手都在画内；光源：窗外的蓝色晨光照亮铃口；色温：6200K；反差：中反差；光质：柔光；阴影与辅光：暗侧保留细节；入画：铜铃；运镜：固定机位。@CHAR_01_岑岚（人物身份）。@PROP_01_铜铃（道具形态）。正面，画面中央；铜铃位于胸前，完整。 手腕放松，岑岚手腕缓缓抬高，铃口始终朝下。 岑岚用右手举起铜铃，动作从胸前延伸到肩侧，岑岚在肩侧停住，铃舌轻晃后落回中央，手指牢牢握住。目光越过窗框，眉头逐渐松开。岑岚以正面入镜，嘴唇清晰张合，自然的眨眼与呼吸微动，用轻柔清晰的声音，正常语速，开口说道：“船回来了。”。一声短促的铃响，远处传来潮声。铜铃停在肩侧。单人画面，仅岑岚入镜。无字幕，无画面文字，无水印。【负面清单】不加画外解说，不让配乐盖过现场声。
 ```

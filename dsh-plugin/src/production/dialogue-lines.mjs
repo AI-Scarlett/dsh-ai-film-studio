@@ -10,6 +10,19 @@ export function speechCounts(text){
   const words=(raw.replace(/[\p{Script=Han}\d]/gu,' ').match(/\p{L}+(?:['’]\p{L}+)*/gu)||[]).length
   return {chars,words}
 }
+export function speechBudget(text,span,direction=''){
+  const {chars,words}=speechCounts(text)
+  const slow=/慢拍|放慢|缓慢|慢速|慢半拍|慢悠悠|童声|儿童|低语|温厚平缓|哽咽|\bslow\b/iu.test(direction)
+  const minimum=chars/(slow?3:4.2)+words/(slow?2.2:2.8)
+  const rate=(chars+words)/span
+  // This safety bound is an editorial sanity check, not a vendor restriction.
+  const extreme=chars/8.4+words/5.6>span+.0005
+  const message=minimum>span+.0005
+    ? (chars+words)+' 字 / '+rate.toFixed(2)+' 字每秒，净发声窗 '+Number(span.toFixed(3))+' 秒，'+(slow?'慢速或童声':'常速')+'估时 '+Number(minimum.toFixed(3))+' 秒，'+(extreme?'严重超速，请重排或拆句':'请试读')
+    : ''
+  return {minimum,message,extreme}
+}
+
 export function speechLength(text){
   const {chars,words}=speechCounts(text)
   return chars+words

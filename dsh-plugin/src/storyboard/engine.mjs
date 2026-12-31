@@ -541,7 +541,7 @@ ${worldBrief ? `项目默认基调：${worldBrief}\n` : ''}1. 每个角色必须
 ${learnedBlock(learned)}
 
 ━━━━ 资产设定铁律 ━━━━
-1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，固定服装和发型、明确年龄体型，不带剧情道具，views 只写 ["front","side","back"]，至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。仅未具名的多人背景群演，原稿未指定年龄时在中文 prompt 明示多人、年龄未指定，prompt_en 同义，不补造年龄分布。
+1. 角色：默认人物三视图白底，同一人全身正面、侧面、背面水平等高排列，固定服装和发型、明确年龄体型，不带剧情道具，默认 views 写 ["front","side","back"]，项目明确要求五视图时改为 view_count=5 和 ["front","left three-quarter","left profile","right profile","back"]，中英文同步，至少 3 个可复现锚点（生物骨相/发色 + 材质/颜色/磨损/配饰）。仅未具名的多人背景群演，原稿未指定年龄时在中文 prompt 明示多人、年龄未指定，prompt_en 同义，不补造年龄分布。
 ${environmentSheetRules(axes.aspect.id)}
 4. 每个角色/场景/道具的关键特征词必须固定，供跨镜头复用；同一实体在不同批次里锚点不能漂移。
 5. 已锁定资产不要重复生成；拆解已识别的实体必须逐一输出，名称一致。
@@ -587,7 +587,7 @@ ${scene.text}`
 
 【抽取与写法要求】
 ${sceneLight}
-1. 角色：人物三视图白底，同一人全身正面、侧面、背面水平等高排列，views 只写 ["front","side","back"]，不带剧情道具，必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中只基于档案描述个人特征（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
+1. 角色：默认人物三视图白底，同一人全身正面、侧面、背面水平等高排列，默认 views 写 ["front","side","back"]，项目明确要求五视图时改为 view_count=5 和 ["front","left three-quarter","left profile","right profile","back"]，中英文同步，不带剧情道具，必须输出 ethnicity（生物族裔/物种）和 cultural_style（文化/时代服饰体系），并在 anchors 与 prompt、prompt_en 中只基于档案描述个人特征（肤色、眉眼骨相、鼻梁、发质发色）与文化服饰细节写实，禁止只写空泛标签或触发刻板服饰；至少给出 3 个具体骨相锚点，不足则标记缺失，禁止占位补齐。
 ${environmentSheetRules(axes.aspect.id)}文字内容须后期添加或放入经批准的首帧。
 4. 已锁定资产不要写入输出；只提取本段真正出现或被明确指代的资产。
 5. 完整覆盖本批次涉及的所有实体，不得按数量上限删减；同名角色换装或场景变体应区分状态。
@@ -992,10 +992,11 @@ function clampDuration(value, budget) {
 
 /** `mm:ss` for one absolute second count. */
 function stamp(totalSeconds) {
-  const safe = Math.max(0, Math.round(totalSeconds))
+  const ticks = Math.max(0, Math.round(totalSeconds*1000))
+  const safe = Math.floor(ticks/1000)
   const minutes = Math.floor(safe / 60)
   const seconds = safe % 60
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}` + (ticks%1000?'.'+String(ticks%1000).padStart(3,'0'):'')
 }
 
 /**
@@ -1161,7 +1162,7 @@ export function normalizeAssets(payload, existing = {}, options = {}) {
 import {shotSpecs} from '../visual-lock.mjs'
 function pickSourceFields(row = {}) {
   const keys = ['prop_states','prop_counts','quantity_errors','source_shot_ids','source_shot_id','source_time_range','source_artifact_ids','source_version_id','clip_id','clip_index','clip_count','event_ids','beat_ids','scene_block_id','scene_title','scene_name','shot_title','title','name','episode','narrative_purpose','blocking_summary','action_sequence','audio_mood','editing_transition','independent_start','frame_continuity','pipeline_mode','planning_instruction','dialogue_lines','dialogue_voice_id','source_segments','duration_estimated']
-  keys.push('visual_specs','timeline_id','story_date','season','world_defaults','layout_status','scene_reference_sha256','spatial_lock','spatial_topology_locked',...boardOpticsFields)
+  keys.push('required_masks','states','edit_sec','speech_window','source_takes','post_masks','visual_specs','timeline_id','story_date','season','world_defaults','layout_status','scene_reference_sha256','spatial_lock','spatial_topology_locked',...boardOpticsFields)
   return Object.fromEntries(keys.filter(key => row?.[key] != null).map(key => [key, row[key]]))
 }
 
@@ -1307,6 +1308,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     const stableShotId = String(raw?.shot_id ?? raw?.id ?? '').trim() || `SHOT_${String(shotOffset + index + 1).padStart(4, '0')}`
     const shotWorld=raw.story_date && raw.world_defaults?raw.world_defaults:axes.worldDefaults
     const frameOptions = { world_defaults:shotWorld, assets, imageModel: axes.image_model, aspect: axes.aspect.id, toneStyle: axes.tone_style }
+    const editDuration=Number.isFinite(raw?.edit_sec) && raw.edit_sec>0 ? raw.edit_sec : duration
     const frameSource = { ...raw, shot_id: stableShotId, duration_sec: duration, action, action_phases: actionPhases, dialogue, refs }
     const boundaryFrames = {
       start: compileBoundaryFrame(frameSource, 'start', frameOptions),
@@ -1374,9 +1376,11 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
       scene_id: String(raw?.scene_id ?? raw?.scene ?? '').trim(),
       event_id: String(raw?.event_id || raw?.event_ids?.[0] || '').trim(),
       source_artifact_ids: Array.isArray(raw?.source_artifact_ids) ? raw.source_artifact_ids.map(String) : [],
-      time_range: special ? "" : `${stamp(cursor)} - ${stamp(cursor + duration)}`,
+      time_range: special ? "" : `${stamp(cursor)} - ${stamp(cursor + editDuration)}`,
       duration_sec: duration,
-      ...(raw?.edit_sec!=null?{edit_sec:raw.edit_sec}:{}),
+      ...(raw?.edit_sec!=null?{edit_sec:raw.edit_sec,edit_start_sec:cursor,edit_end_sec:Math.round((cursor+editDuration)*1000)/1000}:{}),
+      ...(raw?.source_takes!==undefined?{source_takes:raw.source_takes}:{}),
+      ...(raw?.speech_window!==undefined?{speech_window:raw.speech_window}:{}),
       connect_prev: Boolean(raw?.connect_prev),
       ref_mapping: refMapping,
       refs,
@@ -1444,7 +1448,7 @@ export function normalizeShots(rawShots, { axes, assets, startAt = 0, shotOffset
     }
     shots.push(shot)
     priorEndState = shot.end_state || priorEndState
-    if (!special && Number.isFinite(duration)) cursor += duration
+    if (!special && Number.isFinite(duration)) cursor = Math.round((cursor + editDuration)*1000)/1000
     const rawNum = typeof raw?.duration_sec === 'number'
       ? raw.duration_sec
       : Number(String(raw?.duration_sec ?? '').trim().replace(/(秒|sec|seconds|s)$/i, '').trim())
@@ -1579,7 +1583,7 @@ export function normalizeSingleShot(payload, { axes, assets, previous, next, sho
   const raw = payload?.shot ?? payload
   if (!raw || typeof raw !== 'object') throw new Error('模型没有返回可用的分镜')
   const merged = { ...original, ...raw, shot_id: original?.shot_id ?? original?.id ?? raw.shot_id ?? raw.id }
-  for (const key of ['event_id','event_ids','beat_id','beat_type','script_anchor','source_text','source_shot_ids','dialogue','dialogue_speaker','duration_sec']) {
+  for (const key of ['event_id','event_ids','beat_id','beat_type','script_anchor','source_text','source_shot_ids','dialogue','dialogue_speaker','duration_sec','edit_sec','source_takes','speech_window','states','required_masks']) {
     if (original?.[key] != null) merged[key] = original[key]
   }
   const { shots } = normalizeShots([merged], {
@@ -1587,7 +1591,7 @@ export function normalizeSingleShot(payload, { axes, assets, previous, next, sho
     assets,
     preserveDuration: original?.duration_sec != null,
     previous,
-    startAt: 0,
+    startAt: original?.edit_start_sec ?? decodeStamp(original?.time_range?.split('-')[0] ?? previous?.time_range?.split('-').pop()) ?? 0,
     shotOffset: 0,
   })
   const shot = shots[0]
@@ -1595,11 +1599,15 @@ export function normalizeSingleShot(payload, { axes, assets, previous, next, sho
   if (original?.time_range) return { ...shot, time_range: original.time_range }
   if (shot.shot_id != null && previous?.time_range) {
     const start = decodeStamp(String(previous.time_range).split('-').pop()) ?? 0
-    shot.time_range = `${stamp(start)} - ${stamp(start + shot.duration_sec)}`
+    shot.time_range = `${stamp(start)} - ${stamp(start + (shot.edit_sec??shot.duration_sec))}`
   }
   if (next?.time_range) {
     const end = decodeStamp(String(next.time_range).split('-')[0]) ?? 0
-    if (end > 0) shot.time_range = `${stamp(Math.max(0, end - shot.duration_sec))} - ${stamp(end)}`
+    if (end > 0) {
+      const start=Math.max(0,end-(shot.edit_sec??shot.duration_sec))
+      shot.time_range=stamp(start)+' - '+stamp(end)
+      if(shot.edit_sec!=null)Object.assign(shot,{edit_start_sec:start,edit_end_sec:end})
+    }
   }
   return shot
 }

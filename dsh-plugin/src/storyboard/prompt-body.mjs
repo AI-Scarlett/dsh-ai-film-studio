@@ -275,7 +275,8 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     }
     const [who,limb,verb,target,from,to,before,after]=[a.actor_id,a.body_part,a.verb,a.target_id,a.source_position,a.target_position,a.state_before,a.state_after].map(render)
     const chinese = zh && /\p{Script=Han}/u.test(verb)
-    const object = verb.endsWith(target) ? '' : target
+    // A self target describes posture, not an object to append to an already complete verb.
+    const object = verb.endsWith(target) || target===who || /齐声|同时开口/u.test(verb) ? '' : target
     const held = shot.start_state?.characters?.[cleanId(a.actor_id)]?.held_props || shot.start_state?.held_props
     const carried = Array.isArray(held) && held.length===1 ? render(held[0]?.name || held[0]?.asset_id || held[0]) : ''
     const prop = carried && !verb.includes(carried) && !object.includes(carried) && /^(?:递到|递给|交给|送到|送给)$/u.test(verb) ? `把${carried}` : ''
@@ -319,8 +320,12 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
       const {who,before,core,path,verb,object,limb}=operation
       const lead=detail.startsWith(who)?detail:who+(zh && /\p{Script=Han}/u.test(detail)?'':' ')+detail
       const complete=[verb,object,limb].every(v=>!v || detail.includes(v))
-      return p.t+' '+phrase([placement,first?before:'',preceding,lead,...extra,
-        finish && !complete?core:'',finish?path:'',following,finish && !detail.includes(landing)?landing:''])
+      // A hold or settle describes the result. Keep the path on this
+      // final beat, but don't repeat the lift after the hand has stopped.
+      const settle=finish && /停住|停在|静止|保持不动|\b(?:stops?|holds? still|comes? to rest|settles?)\b/iu.test(detail)
+      const move=finish?[!complete?core:'',path]:[]
+      return p.t+' '+phrase([placement,first?before:'',preceding,...(settle?move:[]),lead,...extra,
+        ...(settle?[]:move),following,finish && !detail.includes(landing)?landing:''])
     }
     return p.t+" "+phrase([placement,preceding,anchor,motion,...extra,following,motion.includes(landing) ? '' : landing])
   })

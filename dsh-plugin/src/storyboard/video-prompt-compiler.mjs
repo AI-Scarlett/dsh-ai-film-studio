@@ -189,7 +189,7 @@ export function compileShotPrompt(shot, {
   }
   const line = dialogueContent(shot)
   audioMode = clipAudioMode(shot, capability, audioMode, Boolean(line))
-  if (Array.isArray(shot.dialogue)) errors.push('多句结构化对白须先按说话人拆分为独立镜头')
+  if (Array.isArray(shot.dialogue)) errors.push('工作室编译规则：多句结构化对白须先按说话人拆分为独立镜头')
   else if (line) shot={...shot, dialogue:line, dialogue_mode:resolveDialogueMode(shot), native_audio:audioMode==='native_sync',
     vocal_direction:shot.vocal_direction || shot.dialogue?.tone,
     dialogue_speaker:shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker || voiceOverPrefix(dialogueText(shot))}
@@ -226,7 +226,7 @@ export function compileShotPrompt(shot, {
     transformed.push({ field: "duration_sec", from: duration, to: null, reason: "禁止静默截短；拆成两镜、换模型或缩短动作" })
   }
   if (actionCount > capability.max_actions) {
-    errors.push(`${vendor} 单镜动作数 ${actionCount} 超过上限 ${capability.max_actions}，须拆镜`)
+    errors.push(`${capability.max_actions_kind==='heuristic' || capability.action_limit==='heuristic'?'工作室拆镜规则（'+vendor+'）':vendor} 单镜动作数 ${actionCount} 超过上限 ${capability.max_actions}，须拆镜`)
   }
   const shotContract = validateShotForDelivery(shot,{durationSec:duration,maxActions:capability.max_actions,modality:mode,isSpecialDuration,capability,audioMode,assets,deliveryKind})
   errors.push(...shotContract.errors)

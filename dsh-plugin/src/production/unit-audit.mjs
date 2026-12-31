@@ -91,6 +91,23 @@ const norm = s=>s.normalize('NFKC').replace(/[\s\p{P}]/gu,(c,i,t)=>c==='.' && /\
 const timeRange=/(\d+:\d{2}(?:\.\d+)?)\s*[-–—~至]\s*(\d+:\d{2}(?:\.\d+)?)/u
 const assetId=/(?:CHAR|SCENE|SC|PROP)_\d+/gu
 
+// A native heading can wrap a reading copy with per-line source cues.
+// Preserve those cues rather than averaging every speaker over the cut.
+export function readNativeSound(c,failures,warnings){
+  const prompt=c.copy_prompt||c.prompt||''
+  if(c.speechWindow!==undefined || !/^(?:声音设计|音轨)[：:]/mu.test(prompt) ||
+    !/^\s*(?:成片\s*)?\d[\d:.]*(?:s|秒)?\s*[-–—~至]\s*\d[\d:.]*(?:s|秒)?\s+/imu.test(prompt))return
+  const add=(code,message,severity='blocker')=>(severity==='blocker'?failures:warnings).push(c.id+' '+message)
+  const cast=new Map()
+  const turns=readTurns(prompt,cast)
+  for(const t of turns)cast.set(t.speaker,t.speaker)
+  const unit={...c,prompt,phases:phaseWindows(prompt),segments:editSegments(c,()=>{})}
+  const windows=timedSpeech(unit,turns,cast,add)
+  if(!windows.length)return
+  c.speechWindows=windows
+  if(windows.length<turns.length)warnings.push(c.id+' 部分发言没有单独的发声窗，须逐句核对')
+}
+
 export function readLongUnits(text) {
   return readSections(text).units
 }

@@ -24,6 +24,10 @@ node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept fi
 
 跨 Agent 验收固定运行 `node pre-check.bundle.mjs --accept film.md`。必须保留原始 JSON 和退出码。该模式强制执行全案、制作包和渠道检查及严格退出，分列 checks.production、checks.handoff 与 checks.channel。比较结果时先核对 receipt.version、checkerSha256、inputSha256 和命令。只有退出 0 且 ready=true 才代表本地文字检查通过。缺渠道证据、模型创作意见、未实测的口型或媒体状态分别报告。旧参数仅用于定位单项问题。外部结构化输入 `film-delivery/v1` 和多段剪辑、音画映射、状态台账示例见分镜技能。
 
+每份可投喂的最终文件都要单独运行 `--accept` 并保留对应回执。合订稿、单独分镜、不同渠道导出各自验收。页尾 `status=success` 仅描述本地编译，不能替代验收、试读或实投。保留原词、说话人和跨镜承接，改编须另列授权与逐句对照。
+
+按素材坐标记录 `source_takes`，按剪入时长 `edit_sec` 累计成片和附录。镜内发声窗以成片本镜为零点，外部 U 单元的声音设计默认按素材计时。净窗按常速中文每秒 4.2 字、慢速或童声 3 字估算，英文分别为每秒 2.8 和 2.2 词。超出估时要试读，明确窗口超过每秒 8.4 字或 5.6 英文词按工作室规则阻断，混合语言按各自耗时相加。动作配额和多句拆镜属于工作室制作规则。厂商实际限制以具体渠道与模态的档案为准。
+
 全案 Markdown 保留故事圣经、Gate 0、节拍或大纲、场次剧本、剧本质检、资产清单、双语提示和分镜章节。故事原始对象放入 json 围栏。Gate 0 表格分列规则 ID、状态、证据和解释。`--all` 强制检查全案。单独制片表或 JSON 用 `--full`。全案检查也可由 `--full` 识别标题后触发。
 
 `specChecks.assets` 仍统计表内已识别的资产 ID，`baseAssets` 按基础编号去重。`sceneVariants` 统计登记、实际引用、灯光或单元时段中识别出的不同场景与时段组合，同场景的多个名称不重复计数。`referenced` 是投喂正文独立引用数。3 人物、2 道具、2 场景展开为 4 个场景时段，若均使用，分别得到 7 个基础资产、4 个场景变体、9 个引用。辅助物件按名称另核。

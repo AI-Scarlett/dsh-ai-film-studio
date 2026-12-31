@@ -288,6 +288,8 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       clip_id: shot.clip_id,
       time_range: shot.time_range,
       edit_sec: shot.edit_sec,
+      required_masks:shot.required_masks??masks.rows.filter(m=>m.shot_id===shotId).map(m=>[m.asset_id,m.target].filter(Boolean).join(' ')),
+      states:shot.states,
       source_takes: shot.source_takes,
       edit_start_sec:shot.edit_start_sec,
       title,
@@ -557,7 +559,8 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       const durLabel = seg.duration_sec != null ? `${seg.duration_sec} 秒` : "未定时长"
       lines.push(`- ${seg.edit_sec!=null?'生成':''}时长：${durLabel} ｜ 场景：${seg.scene || "未标注场景"}`)
       if(seg.edit_sec!=null)lines.push(`- 剪辑取用：${seg.edit_sec} 秒`)
-      if(seg.source_takes!==undefined)lines.push('- 剪辑依据：'+JSON.stringify({takes:seg.source_takes}))
+      const requiredMasks=seg.required_masks?.length?seg.required_masks:undefined
+      if(seg.source_takes!==undefined || requiredMasks || seg.states)lines.push('- 剪辑依据：'+JSON.stringify({takes:seg.source_takes,requiredMasks,states:seg.states}))
       if(seg.speech_window!==undefined)lines.push(seg.speech_window?
         `- 镜内发声窗口：${seg.speech_window.startSec}–${seg.speech_window.endSec} 秒`:'- 镜内发声窗口：无可用区间')
       lines.push(`- 厂商：${seg.vendor_id || structured.header.vendor_profile}${seg.prompt_dialect?.template_label ? `（${seg.prompt_dialect.template_label}）` : ""} ｜ 模态：${seg.mode} ｜ 镜号：${seg.shot_id}`)
@@ -624,7 +627,14 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
         [...result.failures,...result.warnings].slice(0,3).join('。'),'')
     }
   }
-  lines.push('本地校验不代表厂商已接受请求、媒体已生成或项目已获审批。', '',
+  if(total){
+    const review=precheckDelivery(lines.join('\n'),{accept:true})
+    const {production,handoff,channel}=review.checks
+    if(production.failures || channel.failures)success=false
+    lines.push('**导出时回读**：制作 '+production.status+' ｜ 全案 '+handoff.status+' ｜ 渠道 '+channel.status+
+      ' ｜ 实投未核验。修改、合订或拆分后须重新验收。','')
+  }
+  lines.push('本地校验不代表厂商已接受请求、媒体已生成或项目已获审批。编译状态仅覆盖本地片段，请对最终文件另跑 --accept 核实制作、上游与渠道。', '',
     total ? `**编译状态**：${passed}/${total} 个片段通过本地检查；提示词包 status=${success ? 'success' : 'draft'}。` : '**编译状态**：未编译。')
 
   return lines.join("\n")

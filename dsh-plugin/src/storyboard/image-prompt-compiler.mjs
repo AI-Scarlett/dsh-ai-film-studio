@@ -109,12 +109,12 @@ export function compileBoundaryFrame(shot = {}, boundary = 'start', options = {}
 }
 
 // These are authoring strategies, not API support or compliance claims.
-function renderImage(parts, model, kind, aspect, english, hasRefs) {
+function renderImage(parts, model, kind, aspect, english, hasRefs, input) {
   const say = (zh, en) => label(zh, en, english)
   const family = model.toLowerCase().replace(/[-_\s]/g,'')
   const content = kind === 'keyframe'
     ? unique([say('单幅电影静帧，画面仅表现这一瞬间','Single cinematic still showing one instant'), ...parts.map(clean)])
-    : [assetSheet(kind).apply(unique(parts.map(clean)).join(say('。','. ')), english)]
+    : [assetSheet(kind,input).apply(unique(parts.map(clean)).join(say('。','. ')), english)]
   const ratio = say(`${aspect} 画幅`,`${aspect} aspect ratio`)
   if (family.includes('midjourney')) return `${content.join(', ')} --ar ${aspect}`
   if (family.includes('sdxl') || family.includes('stablediffusion')) return [...content,ratio].join(', ')
@@ -161,8 +161,8 @@ export function compileImagePrompt(input = {}, options = {}) {
     const context=visualContext(kind,lock,input,isEnglish,parts.join(' '))
     if(context) parts.push(context)
   }
-  const zh = !missing.length && zhParts.length ? renderImage(zhParts,model,kind,aspect,false,refs.length) : ''
-  const english = !missing.length && enParts.length ? renderImage(enParts,model,kind,aspect,true,refs.length) : ''
+  const zh = !missing.length && zhParts.length ? renderImage(zhParts,model,kind,aspect,false,refs.length,input) : ''
+  const english = !missing.length && enParts.length ? renderImage(enParts,model,kind,aspect,true,refs.length,input) : ''
   if (!missing.length && (!zh || !english)) warnings.push(zh ? '缺少独立英文稿，未伪造翻译' : '缺少独立中文稿，未伪造翻译')
   const prompt = language === 'en' ? english : language === 'zh' ? zh : zh || english
   const directions=mode === 'asset' ? assetSheet(kind,{...input,world_defaults:lock}).fields : {negative_prompt: unique(['text, subtitles, watermark, logo, split screen, collage',lock.forbidden_items, ...strings(input.negative_constraints || input.negative_prompt).map(usable)]).join(', ')}

@@ -31,6 +31,8 @@ function trackStates(u,history,fail,review){
       if(k==='identity')fail('identity_conflict',id+' 同一实体的身份发生变化')
       else if(!named(reason))review('state_reason',id+' '+k+' 变化缺交接、动作或灯态依据')
     }
+    if(after.count===0 && named(after.holder) && !/^(?:无|空|无人|none)$/iu.test(after.holder))
+      review('empty_holder',id+' 数量归零仍有持有人，请区分库存与实体转手')
     if(before.count!==undefined && before.count+delta!==after.count)
       fail('state_balance',id+' 数量不守恒，期初 '+before.count+'，增减 '+delta+'，期末 '+after.count)
     const next={...prev}

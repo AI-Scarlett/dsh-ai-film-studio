@@ -1,9 +1,11 @@
+import {actionWindows,checkClipEvidence,suppliedMasks} from './clip-evidence.mjs'
+import {checkContinuity} from './continuity-readback.mjs'
+import {splitUnits,unitHeader} from './import-units.mjs'
 import {checkNativeEdits} from './edit-map.mjs'
 import {deliverySchema,renderDelivery} from './delivery-document.mjs'
 import {checkHandoff} from './handoff-check.mjs'
-import {unitHeader} from './import-units.mjs'
 import {prepareCopies} from '../exporters/copy-prompt.mjs'
-import {readSections,unitFindings} from './unit-audit.mjs'
+import {readSections,unitFindings,readNativeSound} from './unit-audit.mjs'
 import {parsePack} from './audit.mjs'
 import {maskSchedule,maskReadback} from './mask-schedule.mjs'
 import {checkProductionSpec} from './delivery-spec.mjs'
@@ -78,8 +80,7 @@ function checkInventory(parsed,warnings){
       }
     }
     for(const job of u.post_masks){
-      if(!/\[[\s\d.,]+\]/u.test(job.region||''))warnings.push(u.id+' '+job.target+' 缺归一化区域，须定位跟踪')
-      else if(/逐张|[二三四五六七八九十\d]组四角/u.test(job.action))
+      if(/逐张|[二三四五六七八九十\d]组四角/u.test(job.action))
         warnings.push(u.id+' '+job.target+' 多个目标共用一个区域，须拆分定位')
     }
   }
@@ -98,7 +99,7 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
   if(typeof input==='string'){
     parsed=unitHeader.test(input)?readSections(input):null
     const clips=parsed?.units.length?parsed.units:parsePack(input)
-    if(!parsed?.units.length && /^## 一、素材资产提示词\s*$/mu.test(input) && /^### 镜头\s*\d+/mu.test(input))native=clips
+    if(!parsed?.units.length && /^## 一、素材资产提示词\s*$/mu.test(input) && /^### 镜头\s*(?:[SU]|CLIP_)?\d+/mu.test(input))native=clips
     if(parsed?.units.length)coverage={
       units:clips.length,pickups:parsed.pickups.length,
       overlays:clips.reduce((n,c)=>n+c.post_masks.length,0),
@@ -121,13 +122,29 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
         checkInventory(parsed,warnings)
       }
     }
-    if(!coverage && (accept || clips.some(c=>c.editSec!=null || c.editErrors?.length || c.editRecord?.takes)))
+    if(!coverage && (accept || native || clips.some(c=>c.editSec!=null || c.editErrors?.length || c.editRecord?.takes || c.speechWindow!==undefined || c.dialogue))){
+      for(const clip of clips)readNativeSound(clip,failures,warnings)
       nativeTimeline=checkNativeEdits(clips,failures,warnings)
+      const units=clips.map(c=>({...c,header:c.header||c.id,metadata:c.metadata||'',prompt:c.copy_prompt||c.prompt,
+        phases:actionWindows(c.copy_prompt||c.prompt||'')}))
+      continuity=checkContinuity({units,visible:splitUnits(input.split(/\r?\n/u)).visible})
+      for(const o of continuity.observations)(o.severity==='blocker'?failures:warnings).push(o.unit+' '+o.message)
+      if(accept && (native || /^###\s+镜头/mu.test(input))){
+        coverage={units:units.length,pickups:0,overlays:suppliedMasks(input).length,inserts:0}
+        const voices=units.flatMap(c=>c.speechWindows??(c.dialogue || c.audio?.dialogue?[{voiceOver:c.mode==='voice_over',timed:!!c.speechWindow}]:[]))
+        const voiceOver=voices.filter(c=>c.voiceOver).length
+        readback={phases:units.reduce((n,u)=>n+u.phases.length,0),bindings:units.reduce((n,u)=>n+u.bindings.length,0),
+          dialogue:voices.length-voiceOver,voiceOver,speech:voices.length,locked:null,timedSpeech:voices.filter(c=>c.timed || c.source).length}
+        if(units.length>1 && continuity.unitsWithStates<units.length)
+          warnings.push('跨镜结构化状态台账覆盖 '+continuity.unitsWithStates+'/'+units.length+' 单元，未覆盖部分须按原文复核')
+      }
+    }
+    checkClipEvidence(clips,parsed?.timeline??nativeTimeline,input,failures,warnings,{accept})
     failures.push(...maskReadback(input,clips))
     for(const item of unitFindings(input,parsed)) (item.severity==='blocker'?failures:warnings).push((item.location && !item.claim.startsWith(item.location)?item.location+' ':'')+item.claim)
-    for(const c of clips){
+    for(const [index,c] of clips.entries()){
       if(!c.prompt || c.draft)failures.push(c.id+' 无有效投喂正文或仍是待修复草稿')
-      if(!c.unit && c.unitIssues?.some(i=>i.code==='copy_binding') && !failures.some(s=>s.startsWith(c.id+' ')))failures.push(c.id+' 绑定未通过')
+      if(!c.unit && c.unitIssues?.some(i=>i.code==='copy_binding') && !failures.some(s=>s.startsWith(c.id+' ') || s.startsWith((index+1)+' 缺少固定挂图')))failures.push(c.id+' 绑定未通过')
     }
     if(clips.some(c=>c.unit)){
       for(const i of maskSchedule(clips).issues)(i.severity==='blocker'?failures:warnings).push(i.message)
@@ -139,8 +156,16 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
       const segments=pack.video_prompt_groups.flatMap(g=>g.segments)
       count=segments.length
       for(const seg of segments)if(!seg?.copy_prompt || !Array.isArray(seg.copy_bindings) || !seg.format_check?.ok)failures.push(seg?.shot_id+' 缺少已复核的投喂正文或绑定表')
-      if(segments.some(s=>s?.edit_sec!=null || s?.source_takes!=null))
-        checkNativeEdits(segments,failures,warnings)
+      if(accept || segments.some(s=>s?.edit_sec!=null || s?.source_takes!=null || s?.speech_window!==undefined))
+        nativeTimeline=checkNativeEdits(segments,failures,warnings)
+      if(segments.some(s=>s?.states!=null)){
+        const units=segments.map(c=>({id:c.shot_id,header:c.shot_id,metadata:'',prompt:c.copy_prompt||c.compiled_prompt||'',
+          phases:actionWindows(c.copy_prompt||c.compiled_prompt||''),editRecord:{states:Array.isArray(c.states)?c.states:[]}}))
+        for(const c of segments)if(c.states!=null && !Array.isArray(c.states))failures.push(c.shot_id+' 剪辑依据 states 须为数组')
+        continuity=checkContinuity({units,visible:[]})
+        for(const o of continuity.observations)(o.severity==='blocker'?failures:warnings).push(o.unit+' '+o.message)
+      }
+      checkClipEvidence(segments,nativeTimeline,pack,failures,warnings,{accept})
       prepareCopies(pack)
       if(!pack.format_check?.ok)failures.push(...(pack.format_check?.errors?.length?pack.format_check.errors:['未通过交付校验']))
       failures.push(...maskReadback(pack.mask_schedule,segments))
@@ -158,5 +183,5 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
   failures.push(...upstreamErrors,...channelErrors)
   warnings.push(...upstreamNotes,...channelNotes)
   const {status}=summary(failures,warnings)
-  return {...(accept?{checks,continuity,timeline:parsed?.timeline??nativeTimeline}:{}),ok:!failures.length,status,ready:status==='passed',count,...(lengths?{promptLimits:lengths}:{}),...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+  return {...(accept?{checks,continuity,timeline:parsed?.timeline??nativeTimeline}:{}),ok:!failures.length,status,ready:status==='passed',count,...(lengths?{promptLimits:lengths}:{}),...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage}:{}),...(readback?{readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
 }
