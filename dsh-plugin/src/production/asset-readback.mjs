@@ -2,7 +2,7 @@
 import {scriptRows} from './dialogue-lines.mjs'
 
 export const canon=s=>String(s??'').replace(/^@/u,'').replace(/^SC_/iu,'SCENE_')
-export const base=id=>id.match(/^(?:SCENE|CHAR|PROP|ASSET)_\d+/u)?.[0]??id
+export const base=id=>id.match(/^(?:SCENE|CHAR|PROP|ASSET)_\d+[A-Z]?/u)?.[0]??id
 export const scene=id=>id.startsWith('SCENE_')
 const period=/^SCENE_\d+_(DAY|DAWN|DUSK|NIGHT|EVENING|MORNING|NOON|AFTERNOON|MIDNIGHT)(?:_|$)/u
 export const variant=id=>id.match(period)?.[1]

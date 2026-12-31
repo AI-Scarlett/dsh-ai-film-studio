@@ -1,3 +1,4 @@
+import {nativeTurnConflict,resolveAudioMode} from './audio-policy.mjs'
 import { createHash } from "node:crypto"
 import { isSimplifiedStateShot, resolveShotType, validateCameraMotion } from "./shot-contract.mjs"
 import { validateStateTransition } from "../continuity-state.mjs"
@@ -171,7 +172,9 @@ export function auditPromptExecutability(compiled = {}, shot = {}) {
 
   // 8. Audio & dialogue feasibility
   const dialogueText = text(shot.dialogue?.line ?? shot.dialogue?.text ?? shot.dialogue) || (typeof shot.voice_over === 'string' ? shot.voice_over : '')
-  const audioError = list(compiled.errors).some(err => /音频|台词|音色|对白|audio/i.test(text(err)))
+  const issue=resolveAudioMode(shot,compiled.vendor_id,compiled.audio_mode)==='native_sync' && nativeTurnConflict(shot)
+  if(issue)finding(blockers,'DIALOGUE_TURNS_CONFLICT','dialogue',issue,'逐句保留发言人和画内外，拆分后重新编译')
+  const audioError = issue || list(compiled.errors).some(err => /音频|台词|音色|对白|audio/i.test(text(err)))
   if (dialogueText && !text(shot.dialogue_speaker || shot.dialogue?.speaker || shot.speaker)) {
     humanReviewItems.push({ type: "DIALOGUE_SPEAKER_CHECK", field: "dialogue_speaker", message: "存在台词但未标注说话人，请人工核对声音归属。" })
   }
@@ -206,7 +209,7 @@ export function auditPromptExecutability(compiled = {}, shot = {}) {
     const totalWeight = items.reduce((sum, item) => sum + item.weight, 0)
     return totalWeight ? Math.round(items.reduce((sum, item) => sum + item.score * item.weight, 0) / totalWeight) : 0
   }
-  const score = weightedAvg(dimensions)
+  const score = issue?Math.min(74,weightedAvg(dimensions)):weightedAvg(dimensions)
   const promptQualityScore = weightedAvg(dimensions.filter((d) => d.category === "prompt_quality"))
   const executionFeasibilityScore = weightedAvg(dimensions.filter((d) => d.category === "execution_feasibility"))
   const promptFingerprint = fingerprint(prompt)

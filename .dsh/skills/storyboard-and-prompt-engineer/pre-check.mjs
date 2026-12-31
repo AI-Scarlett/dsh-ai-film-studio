@@ -4,9 +4,9 @@ export {precheckDelivery,isPrecheckEntry}
 export {renderDelivery} from '../../../dsh-plugin/src/production/delivery-document.mjs'
 
 export function runDeliveryCli(){
-  executePrecheck((raw,args)=>precheckDelivery(
+  executePrecheck((raw,args,options)=>precheckDelivery(
     raw.trimStart().startsWith('{')?JSON.parse(raw):raw,
-    {accept:args.includes('--accept'),full:args.includes('--full'),all:args.includes('--all'),promptLimits:args.includes('--prompt-limits')}
+    {...options,accept:args.includes('--accept'),full:args.includes('--full'),all:args.includes('--all'),promptLimits:args.includes('--prompt-limits')}
   ),['--full','--all','--prompt-limits','--accept'],import.meta.url)
 }
 

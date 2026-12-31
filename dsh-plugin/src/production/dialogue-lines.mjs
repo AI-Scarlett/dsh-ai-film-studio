@@ -237,7 +237,7 @@ export function scriptRows(lines,voiceOnly){
       plainScene=false
       const level=head[1].length,title=head[2].replace(/[*_\x60]/gu,'')
       sections.length=level
-      const skip=/^附录/u.test(title) || board.test(title) || level>1 && /附录|示例|质检|审核|审查|分镜|提示词|回溯|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title)
+      const skip=/^附录/u.test(title) || board.test(title) || level>1 && !scene.test(raw) && /回溯/u.test(title) || level>1 && /附录|示例|质检|审核|审查|分镜|提示词|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title)
       const named=!skip && /(?:场次|分场|拍摄|正片|完整|终版)剧本|(?:^|[、\s.])剧本(?:$|正文|[（(：:\s])|screenplay|screenwriter/iu.test(title)
       const possible=scene.test(raw)||/^四、\s*$/u.test(title)
       if(named && !sections.some(s=>s.appendix))sections.length=0

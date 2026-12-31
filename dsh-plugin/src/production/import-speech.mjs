@@ -3,7 +3,7 @@
 import {speechBudget} from './dialogue-lines.mjs'
 import {speechQuotes} from './speech-quotes.mjs'
 import {timeValue,phaseWindows} from './import-units.mjs'
-const os=/画外音|[（(]\s*画外\s*[）)]|旁白|\bOS\b/iu
+const os=/画外音|[（(]\s*画外(?:[·，,]|\s*[）)])|旁白|\bOS\b/iu
 const cue=/(?<![\d.])(\d+(?::\d+)?(?:\.\d+)?(?:[ \t]*(?:s|秒))?)\s*[-–—~至]\s*(\d+(?::\d+)?(?:\.\d+)?(?:[ \t]*(?:s|秒))?)(?![\d.])/giu
 const norm=t=>t.replace(/[\s，。！？、,.!?…]/gu,'')
 function explicitRange(prefix,u){
@@ -37,7 +37,11 @@ export function timedSpeech(u,turns,cast,add,script=[]){
     const prefix=u.prompt.slice(Math.max(phase?.offset??0,last),index).split(/[\n。；]/u).at(-1)
     last=end
     if(/(?:\[(?:音效|SFX)|(?:音效|拟音|屏幕文案|字幕)[：:])/iu.test(prefix))continue
-    candidates.push({text,prefix,phase,range:explicitRange(prefix,u)})
+    const after=u.prompt.slice(end).match(/^[ \t]*[|｜][ \t]*(\d+(?:\.\d+)?(?:s|秒)?\s*[-–—~至]\s*\d+(?:\.\d+)?(?:s|秒))/iu)
+    const before=explicitRange(prefix,u),suffix=after&&explicitRange(after[1],u)
+    if(after)last+=after[0].length
+    if(before && suffix && (before.start!==suffix.start||before.end!==suffix.end))add('speech_cue','同一句前后发声窗冲突')
+    candidates.push({text,prefix,phase,range:before||suffix})
   }
   // The audio section can repeat a visual line or join two parts of a
   // single utterance across cuts. Match only overlapping, same-route text.

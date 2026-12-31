@@ -22,7 +22,7 @@ const present=v=>typeof v==='string' && !!v.trim() && !/^(?:[-—–/]+|待补(?
 const clean=s=>s.replace(/[\x60*\\]/gu,'').trim()
 const cells=s=>clean(s).replace(/^\||\|$/gu,'').split('|').map(c=>c.trim())
 const rows=v=>Array.isArray(v)?v:[]
-const asset=/\b(?:(?:SCENE|SC|CHAR|PROP|ASSET)_\d+(?:_[\p{L}\p{N}_]+)?|BG_[\p{L}\p{N}_]+)/iu
+const asset=/\b(?:(?:SCENE|SC|CHAR|PROP|ASSET)_\d+[A-Z]?(?:_[\p{L}\p{N}_]+)?|BG_[\p{L}\p{N}_]+)/iu
 const idOf=s=>canon(String(s??'').match(asset)?.[0])
 function readFields(text,schema){
   const fields={}
@@ -130,7 +130,7 @@ function readTable(reg,headers,row){
   return shot
 }
 function markdown(reg,parsed){
-  const checkedRows=new Set()
+  const checkedRows=new Set(),imageCards=new Set()
   let headers=null,current='',imageSection=false
   for(const raw of parsed.visible){
     const line=clean(raw)
@@ -147,9 +147,11 @@ function markdown(reg,parsed){
       if(/^#{1,2}\s/u.test(line))imageSection=/生图|资产提示词|双语|空景提示词/u.test(line)
       const entry=imageSection && reg.nativeIds && raw.match(/^#### .+?(?:（主资产[^）]*）)?\s+\x60([^\x60]+)\x60\s*$/u)
       current=entry?entry[1]:idOf(line)
-      if(imageSection && reg.nativeIds && current && !entry && /^#{3,4}\s+@?(?:CHAR|PROP|SCENE|SC)_/iu.test(line)){
-        reg.nativeIds.set(current,current)
-        reg.assets.add(current)
+      if(imageSection && current && !entry && /^#{3,4}\s+@?(?:CHAR|PROP|SCENE|SC)_/iu.test(line)){
+        if(reg.nativeIds){
+          reg.nativeIds.set(current,current)
+          reg.assets.add(current)
+        }else imageCards.add(current)
       }
       if(entry){
         reg.nativeIds.set(current,current)
@@ -172,6 +174,9 @@ function markdown(reg,parsed){
     }
     readCoverage(reg,line)
   }
+  // A separate asset register is authoritative. Cards must not silently
+  // repair a missing or mismatched entry in that register.
+  if(!reg.assets.size)for(const id of imageCards)if(reg.images.has(id))reg.assets.add(id)
   reg.units=parsed.units.length
   for(const u of parsed.units){
     const label=clean(u.header)
@@ -187,11 +192,13 @@ function markdown(reg,parsed){
     // An inline table was already checked in the visible-row pass.
     if(!markers.length && !board.split('\n').some(line=>checkedRows.has(line.trim()))){
       const inline=u.prompt.split(/^(?:声音设计|音轨)[：:]/mu)[0].split('\n')
+        .map(line=>line.replace(/^【(?:12\s*\+\s*3\s*)?摄影参数】/u,'摄影参数：'))
         .filter(line=>/^(?:摄影参数|【整体设定】|起幅状态|落幅状态)/u.test(line)).join('\n')
       const fields=board+'\n'+inline
       const camera=readCamera(fields)
       inspectShot(reg,u.id,camera,statesOf(fields),hasCameraData(camera)?'unitSpecs':null)
     }
+    for(const id of u.slotIds||[])reg.used.add(canon(id))
     references(reg,u.prompt)
   }
 }

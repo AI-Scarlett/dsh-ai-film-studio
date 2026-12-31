@@ -131,8 +131,16 @@ export function checkEditTimeline(units,visible=[]){
       takes:u.segments,sourceVersion:u.editRecord.sourceVersion,voices:windows.map((w,i)=>({line:i+1,speaker:w.speaker,voiceOver:w.voiceOver,window:[w.start,w.end],
         basis:w.source,characters:speechLength(w.text),mapped:mapped.get(w)}))}
     timeline.units.push(entry)
-    timeline.generatedSec=ms(timeline.generatedSec+u.durationSec)
-    timeline.usedSec=ms(timeline.usedSec+edit)
+    if(u.postOnly){
+      if(windows.length||u.turns.length||u.bindings.length||!u.post_masks.length||!/片名|标题卡/u.test(u.prompt))
+        issue('post_title','后期标题卡须有对应排版任务，不得带发声或视频挂图')
+      if(edit<3)issue('title_read','片名卡仅 '+edit+' 秒，建议预留至少 3 秒','review')
+      entry.postOnly=true
+      timeline.insertSec=ms(timeline.insertSec+edit)
+    }else{
+      timeline.generatedSec=ms(timeline.generatedSec+u.durationSec)
+      timeline.usedSec=ms(timeline.usedSec+edit)
+    }
     if(!windows.length)continue
     timeline.speechUnits++
     timeline.characters+=entry.voices.reduce((n,w)=>n+w.characters,0)

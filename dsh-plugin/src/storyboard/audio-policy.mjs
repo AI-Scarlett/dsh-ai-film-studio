@@ -33,3 +33,19 @@ export function isVoiceOver(shot) {
   return Boolean(shot.voice_over || shot.is_os || shot.dialogue?.is_os || voiceOverPrefix(dialogueText(shot)) ||
     [shot.dialogue_mode, shot.dialogue?.mode, shot.dialogue?.type, shot.dialogue_type, shot.dialogue_speaker, shot.dialogue?.speaker, shot.speaker, shot.tone, shot.speech_tone].some(value => offscreen.test(value)))
 }
+
+// The native body encoder takes one voice per clip. The recording list
+// can contain several. Never flatten distinct turns into the first voice.
+export function nativeTurnConflict(shot={}){
+  const rows=[shot.dialogues,shot.dialogue_lines,shot.dialogue].find(v=>Array.isArray(v)&&v.length)
+  const description='原生对白有多位发言人或画内外切换，请按轮次拆镜并保留原句，或明确分轨后配'
+  if(rows){
+    const active=rows.filter(r=>typeof r==='string'?r.trim():r?.line||r?.text)
+    const speakers=new Set(active.map(r=>String(r?.speaker||r?.character_id||'').replace(/^@/u,'')).filter(Boolean))
+    const modes=new Set(active.map(r=>r?.mode||r?.dialogue_mode).filter(Boolean))
+    if(speakers.size>1 || modes.size>1)return description
+    if(active.length && !dialogueText(shot).trim())return '原生对白只提供了分句表，请生成带发言人和原句的逐镜对白'
+  }
+  const labels=new Set([...dialogueText(shot).matchAll(/(?:^|[\n；;｜|])\s*([\p{L}\p{N}_·]{1,20})[：:]/gu)].map(m=>m[1]))
+  return labels.size>1?description:''
+}

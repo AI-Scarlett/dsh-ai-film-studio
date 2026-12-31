@@ -52,6 +52,32 @@ function checkMasks(c,text,rows,warn,fail,accept){
       warn((j.target||'后期任务')+' 缺归一化区域，须定位跟踪')
   }
   if(!accept)return
+  // Co-visible physical surfaces need separate tracking coordinates. Successive
+  // captions at the same location are intentionally allowed.
+  const regions=new Map(),copies=new Map()
+  for(const j of jobs){
+    if(!Number.isFinite(j.start_sec)||!Number.isFinite(j.end_sec))continue
+    const match=(j.action||'').match(/(纸条|纸张|红纸|卡片|标签|标牌|信封|票据|贴纸|结心)\s*([0-9一二三四五六七八九十]+)/u)
+    const box=String(j.region).match(/\[[\s\d.,]+\]/u)?.[0]
+    if(!box)continue
+    let coords
+    try{coords=JSON.parse(box)}catch{continue}
+    if(coords.length!==4)continue
+    const name=match?match[1]+match[2]:''
+    const previous=regions.get(coords.join())
+    if(previous && previous.start_sec<j.end_sec-.0005 && j.start_sec<previous.end_sec-.0005){
+      const message=previous.target+' 和 '+j.target+' 同时使用相同遮罩框，核对独立载体'
+      if(name && previous.name && name!==previous.name)fail(message)
+      else warn(message)
+    }
+    if(!previous || j.end_sec>previous.end_sec)regions.set(coords.join(),{...j,name})
+    if(match && /同文|字形完全一致|文字完全相同|同一段(?:文字|题字)|同一份文案/u.test(text)){
+      const value=String(j.text||'').replace(/\s/gu,'')
+      const prior=copies.get(match[1])
+      if(prior && prior.value!==value)fail(prior.target+' 和 '+j.target+' 标明同文的载体贴字不一致')
+      else copies.set(match[1],{value,target:j.target})
+    }
+  }
   // Semantic clues are review leads. Never infer exact artwork or timecodes.
   const paper=/手写字|毛笔字|纸(?:面|上|条).{0,16}(?:字迹|文字|字形)|字形.{0,12}纸条/u
   const paperTargets=details.filter(t=>/纸条|纸面|红纸|信纸|手写|毛笔|墨迹|贴字/u.test(t))
@@ -114,6 +140,15 @@ export function checkClipEvidence(clips,timeline,input,failures,warnings,{accept
       warn('片名入画与禁字冲突，须注明后期合成或核准首帧')
     checkMasks(c,visual,masks,warn,fail,accept)
     if(accept){
+      if(/【[^】\n]{0,18}(?:硬伤已修|已软化|修复S\d+|改稿备注|待修改)[^】\n]*】/u.test(visual))
+        warn('投喂正文夹带修订批注，请移入制作备注')
+      if(/(?:光圈\s*f\s*\/|机位高度|机高\s*[\d约])/iu.test(c.metadata||'') &&
+        !/(?:f\s*\/\s*\d|光圈|机位高度|机高|景深|反差|光质|阴影)/iu.test(visual))
+        warn('摄影与光影仅见制作备注，复制正文缺少镜头参数，请按镜补入')
+      for(const p of phases){
+        if(/^(?:标题卡|片名卡)[｜|，。：:\s]/u.test(p.body) && p.end-p.start<3)
+          warn('片名卡仅 '+Number((p.end-p.start).toFixed(3))+' 秒，建议独立排版并预留至少 3 秒')
+      }
       if(c.speechWindows?.length>2)warn('单元包含 '+c.speechWindows.length+' 段发声，核对分句、口型和拆镜')
       const scene=c.metadata?.match(/场景[：:]\s*[\x60*]*(SC(?:ENE)?_\d+)/u)?.[1]?.replace('SC_','SCENE_')
       const bound=[...text.split('\n')[0].matchAll(/@SC(?:ENE)?_(\d+)/gu)].map(m=>'SCENE_'+m[1])

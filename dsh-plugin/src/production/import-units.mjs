@@ -73,7 +73,8 @@ export function splitUnits(lines){
     const profile=pick(/(?:^|[\s[｜|])(?:vendor|厂商(?:档案)?|渠道)\s*[:：=]\s*([\w.-]+@[\w.-]+)/gimu,'渠道')
     const mode=pick(/(?:^|[\s[｜|])(?:modality|模态)\s*[:：=]\s*([\w.-]+)/gimu,'模态')
     const global=defaults.length===1?defaults[0]:null
-    u.vendor=profile||global?.[1]
+    u.postOnly=/\[vendor=post-edit\]/u.test(title) && mode==='title_card' && !profile
+    u.vendor=u.postOnly?'post-edit':profile||global?.[1]
     u.declaredMode=mode||(!profile || profile===global?.[1]?global?.[2]:undefined)
     u.vendorSource=profile?'unit':global?'document':null
     const program=spec.match(/(?:^|[\s[（(｜|])成片(?:取用|入出点?|时码)?\s*[:：]?\s*(\d+:\d{2}(?:\.\d+)?)\s*[-–—~至]\s*(\d+:\d{2}(?:\.\d+)?)(?:\s*[｜|]\s*(\d+(?:\.\d+)?)\s*秒)?/mu)

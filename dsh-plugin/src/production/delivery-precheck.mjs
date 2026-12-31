@@ -2,7 +2,8 @@ import {actionWindows,checkClipEvidence,suppliedMasks} from './clip-evidence.mjs
 import {checkContinuity} from './continuity-readback.mjs'
 import {splitUnits,unitHeader} from './import-units.mjs'
 import {checkNativeEdits} from './edit-map.mjs'
-import {deliverySchema,renderDelivery} from './delivery-document.mjs'
+import {auditNativeTable,executableTurns,compareSpeech} from './turn-proof.mjs'
+import {deliverySchema,renderDelivery,checkNativeRef,importCase,checkCase} from './delivery-document.mjs'
 import {checkHandoff} from './handoff-check.mjs'
 import {prepareCopies} from '../exporters/copy-prompt.mjs'
 import {readSections,unitFindings,readNativeSound} from './unit-audit.mjs'
@@ -19,6 +20,7 @@ function readPromptLimits(clips,failures,warnings,accept){
   const profiles=vendorCapabilities()
   const groups=new Map()
   for(const c of clips){
+    if(c.postOnly)continue
     const profile=profiles.find(p=>p.id===c.vendor || !accept && !c.unit && p.aliases?.includes(c.vendor))
     if(accept && c.unit && !c.declaredMode)warnings.push(c.id+' 未声明模态，仅按绑定推测 '+c.modality)
     if(accept && profile && c.modality && !profile.modes.includes(c.modality))
@@ -89,12 +91,18 @@ function checkInventory(parsed,warnings){
     warnings.push('正文要求后期贴图或叠字，缺少带入出点及归一化区域的遮罩台账')
 }
 
-export function precheckDelivery(input,{full=false,all=false,promptLimits=false,accept=false}={}){
+export function precheckDelivery(input,{full=false,all=false,promptLimits=false,accept=false,source,peer}={}){
   if(accept)full=all=promptLimits=true
-  if(input?.schema===deliverySchema)input=renderDelivery(input)
+  const legacy=input?.schema==='dsh-full-case/1.0'?input:null
+  const doc=legacy?importCase(legacy):input?.schema===deliverySchema?input:null
+  if(doc)input=renderDelivery(doc)
   const channelErrors=[],channelNotes=[],upstreamErrors=[],upstreamNotes=[]
   let continuity,nativeTimeline
   const failures=[],warnings=[]
+  const evidence={}
+  if(doc && accept && doc.units.some(u=>Object.hasOwn(u,"nativeRef")))evidence.nativeRef=checkNativeRef(doc,failures)
+  if(input?.schema && !doc && Array.isArray(input.units))
+    failures.push('未支持的单元格式 '+String(input.schema).slice(0,80)+'，请导出 film-delivery/v1 或可回读 Markdown，不能只更改 schema 名称')
   let count=0,coverage,readback,parsed,native,lengths
   if(typeof input==='string'){
     parsed=unitHeader.test(input)?readSections(input):null
@@ -104,6 +112,12 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
       units:clips.length,pickups:parsed.pickups.length,
       overlays:clips.reduce((n,c)=>n+c.post_masks.length,0),
       inserts:clips.reduce((n,c)=>n+c.insertsBefore.length+(c.insertsAfter?.length||0),0),
+    }
+    if(coverage && clips.some(c=>c.postOnly)){
+      coverage.postOnly=clips.filter(c=>c.postOnly).length
+      coverage.generated=clips.length-coverage.postOnly
+      coverage.inserts+=coverage.postOnly
+      coverage.overlays-=clips.filter(c=>c.postOnly).reduce((n,c)=>n+c.post_masks.length,0)
     }
     if(coverage){
       const voiceOver=parsed.script.filter(t=>t.voiceOver).length
@@ -117,13 +131,16 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
     if(parsed?.units.length){
       continuity=parsed.continuity
       if(accept){
-        if(clips.length>1 && continuity.unitsWithStates<clips.length)
-          warnings.push('跨镜结构化状态台账覆盖 '+continuity.unitsWithStates+'/'+clips.length+' 单元，未覆盖部分须按原文复核')
+        const generated=clips.filter(c=>!c.postOnly)
+        const tracked=generated.filter(c=>c.editRecord.states?.length).length
+        if(generated.length>1 && tracked<generated.length)
+          warnings.push('跨镜结构化状态台账覆盖 '+tracked+'/'+generated.length+' 单元，未覆盖部分须按原文复核')
         checkInventory(parsed,warnings)
       }
     }
     if(!coverage && (accept || native || clips.some(c=>c.editSec!=null || c.editErrors?.length || c.editRecord?.takes || c.speechWindow!==undefined || c.dialogue))){
       for(const clip of clips)readNativeSound(clip,failures,warnings)
+      if(accept)evidence.board=auditNativeTable(input,clips,failures,warnings)
       nativeTimeline=checkNativeEdits(clips,failures,warnings)
       const units=clips.map(c=>({...c,header:c.header||c.id,metadata:c.metadata||'',prompt:c.copy_prompt||c.prompt,
         phases:actionWindows(c.copy_prompt||c.prompt||'')}))
@@ -139,6 +156,31 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
           warnings.push('跨镜结构化状态台账覆盖 '+continuity.unitsWithStates+'/'+units.length+' 单元，未覆盖部分须按原文复核')
       }
     }
+    if(legacy){
+      checkCase(legacy,clips,failures)
+      evidence.importedSchema=legacy.schema
+      warnings.push('仅从单元 JSON 回读投喂与整段时码，未提供的全案章节、素材取用和摄影参数须另行核实')
+    }
+    if(accept||source!=null||peer!=null){
+      const turns=executableTurns(clips)
+      if(readback){
+        readback.promptTurns=turns.length
+        readback.promptOffscreen=turns.filter(t=>t.voiceOver).length
+      }
+      if(source!=null)evidence.source=compareSpeech(source,turns,'对照剧本',failures,warnings)
+      if(peer!=null){
+        const other=peer?.schema===deliverySchema?renderDelivery(peer):
+          peer?.schema==='dsh-full-case/1.0'?renderDelivery(importCase(peer)):peer
+        if(typeof other!=='string')failures.push('渠道对照须使用交付 Markdown 或 film-delivery/v1')
+        else{
+          const reference=parsePack(other)
+          const peerFailures=[],peerNotes=[]
+          auditNativeTable(other,reference,peerFailures,peerNotes)
+          if(peerFailures.length)warnings.push('对照渠道自身有 '+peerFailures.length+' 条分镜表冲突，请分别验收两个文件')
+          evidence.peer=compareSpeech(executableTurns(reference),turns,'对照渠道',failures,warnings)
+        }
+      }
+    }
     checkClipEvidence(clips,parsed?.timeline??nativeTimeline,input,failures,warnings,{accept})
     failures.push(...maskReadback(input,clips))
     for(const item of unitFindings(input,parsed)) (item.severity==='blocker'?failures:warnings).push((item.location && !item.claim.startsWith(item.location)?item.location+' ':'')+item.claim)
@@ -150,6 +192,7 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
       for(const i of maskSchedule(clips).issues)(i.severity==='blocker'?failures:warnings).push(i.message)
     }
   }else{
+    if(source!=null||peer!=null)failures.push('对照检查需要交付 Markdown 或 film-delivery/v1')
     if(promptLimits)channelErrors.push('渠道长度回读需要带厂商、模态和投喂原文的 Markdown 文件')
     const pack=structuredClone(input?.prompt_pack??input)
     if(Array.isArray(pack?.video_prompt_groups)){
@@ -183,5 +226,16 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
   failures.push(...upstreamErrors,...channelErrors)
   warnings.push(...upstreamNotes,...channelNotes)
   const {status}=summary(failures,warnings)
-  return {...(accept?{checks,continuity,timeline:parsed?.timeline??nativeTimeline}:{}),ok:!failures.length,status,ready:status==='passed',count,...(lengths?{promptLimits:lengths}:{}),...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage}:{}),...(readback?{readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+  if(accept){
+    const groups=new Map()
+    for(const raw of new Set(warnings)){
+      const message=raw.replace(/^(?:U|S)\d+\s+/u,'').replace(/（S\d+）$/u,'')
+      const kind=['基础摄影','摄影光影','状态继承','灯态编号没有登记','缺少可核验的渠道','未声明模态','无逐句净发声窗','摄影与光影仅见','可见福字','合计建议时长','未找到发声时窗','按分镜表原时长','缺素材内入出点'].find(s=>message.includes(s))||message
+      const row=groups.get(kind)||{kind,count:0,example:raw}
+      row.count++
+      groups.set(kind,row)
+    }
+    evidence.warningGroups=[...groups.values()].filter(g=>g.count>1).sort((a,b)=>b.count-a.count)
+  }
+  return {...(accept||source!=null||peer!=null?{evidence}:{}),...(accept?{checks,continuity,timeline:parsed?.timeline??nativeTimeline}:{}),ok:!failures.length,status,ready:status==='passed',count,...(lengths?{promptLimits:lengths}:{}),...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage}:{}),...(readback?{readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
 }

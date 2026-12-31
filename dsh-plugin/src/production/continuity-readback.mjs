@@ -58,7 +58,7 @@ export function checkContinuity({units,visible}){
     const location=alias(get(/^(?:场景|scene_id)/iu))
     const light=get(/主光|光源/u)
     if(location && light){
-      const key=get(/^(?:灯态|光照变体|lighting_id)$/iu)||''
+      const key=get(/^(?:灯态(?:键)?(?:\s*[（(]light[)）])?|光照变体|lighting_id)$/iu)||''
       if(!lights.has(location))lights.set(location,[])
       const entries=lights.get(location)
       if(entries.some(e=>e.key===key && e.light!==light))

@@ -1,3 +1,4 @@
+import {readAnnex} from './import-annex.mjs'
 import {checkContinuity} from './continuity-readback.mjs'
 import {readEditRecord,editSegments,checkEditTimeline} from './edit-map.mjs'
 import {vendorCapabilities} from '../storyboard/vendor-capabilities.mjs'
@@ -51,7 +52,7 @@ function readTurns(text,cast){
         if(clause===tag && !/^(?:微笑|嘴角|语调|像|低声|轻声|大声|含笑|笑|怒|缓缓|轻轻|冷冷|点头|摇头|开口|沉声)/u.test(tag))break
       }
     }else if(cast.has(tag))speaker=cast.get(tag)
-    const voiceOver=/画外音|旁白|\bOS\b/iu.test(fragment) || /[（(]\s*(?:画外音?|旁白|OS)\s*[）)]/iu.test(m[0])
+    const voiceOver=/画外音|旁白|\bOS\b/iu.test(fragment) || /[（(]\s*(?:画外音?|旁白|OS)(?:[·，,]|\s*[）)])/iu.test(m[0])
     if(!cast.has(speaker) && /说|喊|答|问|嘟囔|开口|低语|画外音|旁白/u.test(tag)){
       // Use a named subject only. In "A asks B", B is not the speaker.
       const subjects=[...context.matchAll(/@CHAR_\d+(?:_[\p{L}\p{N}]+)?/gu)]
@@ -128,6 +129,7 @@ export function readSections(text) {
     u.declaredMode??=tables[0].mode
     u.vendorSource='table'
   }
+  const annex=readAnnex(text,units)
   const script=dialogueLines(text)
   const namesInScript=[...new Set(script.map(t=>t.speaker).filter(Boolean))]
   const cast=new Map(namesInScript.sort((a,b)=>b.length-a.length).map(x=>[x,x]))
@@ -161,6 +163,9 @@ export function readSections(text) {
     const names=[...header.matchAll(/@(?:CHAR|SCENE|SC|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu)].map(m=>m[0])
     const declared=plain(u.metadata).match(/(?:挂图清单|绑定图|References)\s*[：:]([^\n]+)/iu)?.[1]||''
     const refs=[...new Set([...([refLine,declared,header].join(' ')).matchAll(assetId)].map(m=>m[0]))]
+    const slots=[...firstLine.matchAll(/(?:\[?Image\s+(\d+)\]?)\s*=\s*@?((?:CHAR|SCENE|PROP|SC)_\d+[A-Z]?(?:_[\p{L}\p{N}_]+)?)/gu)]
+    u.slotIds=slots.map(m=>m[2])
+    for(const id of u.slotIds)if(!refs.includes(id))refs.push(id)
     const prev=spec.match(/@(U\d+)_(?:尾帧|end_frame)/iu)?.[1].toUpperCase()
     const frameMode=names.some(n=>n.startsWith('@FRAME_'))||/\bFrames\b|I2V|延续帧|首尾帧|首帧静帧/iu.test(spec)
     const inferred=names.filter(n=>n.startsWith('@FRAME_')).length===2 || /start_end|首尾帧|尾帧静帧/iu.test(spec)?'start_end':frameMode?'i2v':refs.length||/References|ref_video/iu.test(spec)?'ref_video':'t2v'
@@ -169,6 +174,18 @@ export function readSections(text) {
     const issues=[]
     const add=(code,message,severity='blocker')=>issues.push({code,message,severity})
     u.editRecord=readEditRecord(u.metadata,message=>add('edit_record',message))
+    if(slots.some((m,j)=>+m[1]!==j+1))add('slot_order','Image 槽位须从 1 起连续且不重复')
+    const slotNames=plain(u.metadata).match(/^\s*-\s*绑定[：:]\s*([^｜|\n]+)/mu)?.[1]
+    if(slotNames && slots.length){
+      const expected=[...slotNames.matchAll(/@([\p{L}\p{N}_]+)/gu)].map(m=>m[1])
+      if(expected.length && expected.join()!==u.slotIds.join())add('slot_order','绑定清单与 Image 槽位不一致')
+    }
+    if(u.annex){
+      for(const key of ['takes','requiredMasks'])if(u.annex[key]!==undefined){
+        if(u.editRecord[key]!==undefined && JSON.stringify(u.editRecord[key])!==JSON.stringify(u.annex[key]))add('edit_record','剪辑依据与附录冲突 '+key)
+        else u.editRecord[key]=u.annex[key]
+      }
+    }
     u.segments=editSegments(u,message=>add('edit_source',message))
     for(const message of u.headerErrors)add('unit_header',message)
     if(u.declaredMode && ((frameMode && modality!==inferred) || (refs.length && modality==='t2v')))
@@ -178,7 +195,7 @@ export function readSections(text) {
     seen.add(u.id)
     if(u.durationSec && Math.abs(u.reelEndSec-u.reelStartSec-u.durationSec)>.001)
       add('unit_duration','标称 '+u.durationSec+' 秒，源窗 '+(u.reelEndSec-u.reelStartSec).toFixed(2)+' 秒，须标明实际取用和独立插入时长','review')
-    const missing=refs.filter(id=>!names.some(n=>n==='@'+id || n.startsWith('@'+id+'_')))
+    const missing=refs.filter(id=>!u.slotIds.includes(id) && !names.some(n=>n==='@'+id || n.startsWith('@'+id+'_')))
     if(names.some(n=>/^@SC_|^@(?:CHAR|PROP|SCENE)_\d+$/u.test(n)))
       add('alias_legacy','已按原名读取简写资产，交付前需核对完整别名和场景变体','review')
     if(missing.length || frameMode && !names.some(n=>n.startsWith('@FRAME_')))add('copy_binding','缺少固定别名绑定头或实际输入帧 '+missing.join('、'))
@@ -235,7 +252,8 @@ export function readSections(text) {
     // A heading is a provenance reference, not exclusive ownership.
     // Several new edits may legitimately refer to the same original.
     const origin=plain(u.header).match(/原镜\s*[：:]?\s*(S\d+(?:\s*[-–—~至]\s*S?\d+)?)/iu)?.[1]
-    u.origin=mapping?.trim()||origin
+    u.origin=mapping?.trim()||origin||plain(u.header).match(/[（(](S\d+[a-z]?)[)）]/iu)?.[1]
+    if(u.annex?.origin && u.origin && u.origin!==u.annex.origin)add('edit_record','原镜与剪辑附录不符')
     u.sourceShots=[]
     if(mapping && !u.pickup){
       for(const part of mapping.trim().split(/\s*[,，、;；]\s*/u)){
@@ -255,6 +273,12 @@ export function readSections(text) {
       bindings:refs.map(id=>({id,name:id})),unitIssues:issues})
   }
   attachSchedule(visible,units)
+  for(const message of annex.errors)units[0]?.unitIssues.push({code:'appendix',severity:'blocker',message})
+  const maskIds=new Set(units.flatMap(u=>u.post_masks.map(m=>m.target)))
+  for(const [u,m] of annex.masks){
+    if(maskIds.has(m.target))u.unitIssues.push({code:'mask_duplicate',severity:'blocker',message:'遮罩表和附录重复登记 '+m.target})
+    else u.post_masks.push(m)
+  }
   const timeline=units.length?checkEditTimeline(units,visible):null
   const continuity=checkContinuity({units,visible})
   return {units,pickups,visible,script,spoken,owners,timeline,continuity}

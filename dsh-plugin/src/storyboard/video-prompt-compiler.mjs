@@ -14,7 +14,7 @@ import { countActions, describeAction } from "./shot-contract.mjs"
 import { measurePrompt, resolveDuration } from "./prompt-measure.mjs"
 import { validateShotForDelivery } from "./validate-shot.mjs"
 import { assembleBody, dialogueContent, forbiddenBody, resolver } from "./prompt-body.mjs"
-import { clipAudioMode, supportsNativeAudio, voiceOverPrefix, dialogueText } from './audio-policy.mjs'
+import { clipAudioMode, supportsNativeAudio, voiceOverPrefix, dialogueText, nativeTurnConflict } from './audio-policy.mjs'
 import { resolveDialogueMode, resolveFrameContinuity } from './prompt-linter.mjs'
 import { finalizePromptText } from '../exporters/final-prompt.mjs'
 import {lockShots,countText,countErrors} from '../prop-counts.mjs'
@@ -125,6 +125,8 @@ export function compileShotPrompt(shot, {
   if (!modality && deliveryKind==='prompt_text') modality=shot?.ai_mode || shot?.modality || referenceMode(capability?.modes)
   const warnings = []
   const errors = []
+  const voiceIssue=nativeTurnConflict(shot)
+  if(voiceIssue && clipAudioMode(shot,capability||{},audioMode,true)==='native_sync')errors.push(voiceIssue)
   shot = mapShot({...shot})
   errors.push(...(shot.spatial_errors||[]))
   const scene=assets.scenes?.find?.(r=>String(r.id||r.scene_id).replace(/^@/,'')===String(shot.scene_id||'').replace(/^@/,''))
@@ -589,7 +591,7 @@ export function compileCachedShot(shot, options = {}) {
     source_hash:contentHash(shot),
     previous_hash:contentHash(options.prevShot || null),
     global_style:options.globalStyle || '',
-    finalizer_version:6,
+    finalizer_version:7,
     world_defaults:options.world_defaults || null,
     shot_review_status: String(shot?.review_status || ""),
     shot_stale: Boolean(shot?.stale || shot?.invalidated_at),
