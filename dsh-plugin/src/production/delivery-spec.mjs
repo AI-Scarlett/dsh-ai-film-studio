@@ -276,5 +276,5 @@ export function checkProductionSpec(input,parsed,warnings,full=false,native){
   const missingPrompt=missingEvidence(required.filter(id=>!id.startsWith('BG_')),[...bilingual,...timedImages])
   if(missingPrompt.length||!images.length)reg.warn('缺少中英双语生图提示词 '+missingPrompt.join('、'))
   return {units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,baseAssets:baseAssets.size,sceneVariants:sceneVariants.size,referenced:used.length,unregistered:absent,unused,...(textOnly.length?{textOnly}:{}),
-    ...(coveredComponents.length?{coveredComponents,layoutSlots:reg.layoutSlots}:{}),lightingRows:lights.length,bilingual:bilingual.length}
+    ...(coveredComponents.length?{coveredComponents,layoutSlots:reg.layoutSlots}:{}),lightingRows:lights.length,bilingual:bilingual.length,...(missingPrompt.length?{missingBilingual:missingPrompt}:{})}
 }

@@ -1,3 +1,6 @@
+import {checkContinuity} from './continuity-readback.mjs'
+import {readEditRecord,editSegments,checkEditTimeline} from './edit-map.mjs'
+import {vendorCapabilities} from '../storyboard/vendor-capabilities.mjs'
 import {indexBoard} from './board-readback.mjs'
 import {timedSpeech} from './import-speech.mjs'
 import {speechQuotes,withoutSpeech} from './speech-quotes.mjs'
@@ -32,7 +35,11 @@ function readTurns(text,cast){
     last=end
     if(/^(?:Sound|SFX|音效|拟音|环境声|环境音)$/iu.test(tag))continue
     let speaker=tag
-    if(!cast.has(tag) && /说|喊|道|问|吼|答|补刀|甩锅|追问|叹|念|开口|低语|鞠躬/u.test(tag)){
+    // Resolve an exact bound alias only. Never strip the ID from an
+    // unrelated tag or use the text of the line to guess its speaker.
+    const ref=text[start-1]==='@' && tag.match(/^(CHAR_\d+)(?:_([\p{L}\p{N}_]+))?$/u)
+    if(ref && cast.has('@'+tag))speaker=cast.get('@'+tag)
+    else if(!cast.has(tag) && /说|喊|道|问|吼|答|补刀|甩锅|追问|叹|念|开口|低语|鞠躬/u.test(tag)){
       // A subject can precede coordinates or an action separated by commas.
       // Do not select the object of “A asks B” as the speaker.
       const clauses=context.split(/[，、,：:—]/u).reverse()
@@ -44,7 +51,7 @@ function readTurns(text,cast){
         if(clause===tag && !/^(?:微笑|嘴角|语调|像|低声|轻声|大声|含笑|笑|怒|缓缓|轻轻|冷冷|点头|摇头|开口|沉声)/u.test(tag))break
       }
     }else if(cast.has(tag))speaker=cast.get(tag)
-    const voiceOver=/画外音|旁白|\bOS\b/iu.test(fragment)
+    const voiceOver=/画外音|旁白|\bOS\b/iu.test(fragment) || /[（(]\s*(?:画外音?|旁白|OS)\s*[）)]/iu.test(m[0])
     if(!cast.has(speaker) && /说|喊|答|问|嘟囔|开口|低语|画外音|旁白/u.test(tag)){
       // Use a named subject only. In "A asks B", B is not the speaker.
       const subjects=[...context.matchAll(/@CHAR_\d+(?:_[\p{L}\p{N}]+)?/gu)]
@@ -90,6 +97,20 @@ export function readLongUnits(text) {
 export function readSections(text) {
   const lines=text.split(/\r?\n/u)
   const {units,pickups,visible,missingGroups}=splitUnits(lines)
+  // An exact model_id AND channel on the same row can name a profile.
+  // A brand, an alias or a fallback instruction alone cannot select one.
+  const tables=visible.flatMap((line,i)=>{
+    const m=plain(line).match(/^\|\s*模型\s*\|\s*([\w./-]+)\s*[（(]([\w.-]+)[）)]\s*\|$/u)
+    if(!m)return []
+    const mode=plain(visible[i+1]||'').match(/^\|\s*模态\s*\|\s*([\w-]+)\b/u)?.[1]
+    return vendorCapabilities().filter(p=>p.model_id===m[1] && p.channel===m[2].toLowerCase()).map(p=>({id:p.id,mode}))
+  })
+  if(tables.length===1)for(const u of units){
+    if(u.vendor)continue
+    u.vendor=tables[0].id
+    u.declaredMode??=tables[0].mode
+    u.vendorSource='table'
+  }
   const script=dialogueLines(text)
   const namesInScript=[...new Set(script.map(t=>t.speaker).filter(Boolean))]
   const cast=new Map(namesInScript.sort((a,b)=>b.length-a.length).map(x=>[x,x]))
@@ -106,6 +127,12 @@ export function readSections(text) {
     const name=cells[id+1]?.split(/[（(]/u)[0].trim()
     if(id>0 && name && cast.has(name))cast.set('@'+cells[id],name)
   }
+  for(const u of units){
+    for(const [alias,id,name] of u.prompt.split('\n')[0].matchAll(/@(CHAR_\d+)_([\p{L}\p{N}_]+)/gu)){
+      const owner=cast.get('@'+id)
+      if(cast.has(name) && (!owner || owner===cast.get(name)))cast.set(alias,cast.get(name))
+    }
+  }
   const spoken=text=>readTurns(text,cast)
   const seen=new Set(),boardIds=new Map(),owners=new Map(),aliases=new Map()
   for(const [i,u] of [...units,...pickups].entries()){
@@ -119,15 +146,21 @@ export function readSections(text) {
     const refs=[...new Set([...([refLine,declared,header].join(' ')).matchAll(assetId)].map(m=>m[0]))]
     const prev=spec.match(/@(U\d+)_(?:尾帧|end_frame)/iu)?.[1].toUpperCase()
     const frameMode=names.some(n=>n.startsWith('@FRAME_'))||/\bFrames\b|I2V|延续帧|首尾帧|首帧静帧/iu.test(spec)
-    const modality=names.filter(n=>n.startsWith('@FRAME_')).length===2 || /start_end|首尾帧|尾帧静帧/iu.test(spec)?'start_end':frameMode?'i2v':refs.length||/References|ref_video/iu.test(spec)?'ref_video':'t2v'
+    const inferred=names.filter(n=>n.startsWith('@FRAME_')).length===2 || /start_end|首尾帧|尾帧静帧/iu.test(spec)?'start_end':frameMode?'i2v':refs.length||/References|ref_video/iu.test(spec)?'ref_video':'t2v'
+    const modality=u.declaredMode || inferred
     const turns=spoken(prompt)
     const issues=[]
     const add=(code,message,severity='blocker')=>issues.push({code,message,severity})
+    u.editRecord=readEditRecord(u.metadata,message=>add('edit_record',message))
+    u.segments=editSegments(u,message=>add('edit_source',message))
+    for(const message of u.headerErrors)add('unit_header',message)
+    if(u.declaredMode && ((frameMode && modality!==inferred) || (refs.length && modality==='t2v')))
+      add('mode_binding','声明模态与实际绑定图或帧槽冲突')
     if(!Number.isFinite(u.startSec+u.endSec) || !prompt || !u.durationSec || !Number.isFinite(u.durationSec) || !(u.endSec>u.startSec))add('unit_incomplete','缺少可读投喂正文、时长或有效时间窗')
     if(seen.has(u.id))add('unit_duplicate','单元编号重复')
     seen.add(u.id)
-    if(u.durationSec && Math.abs(u.endSec-u.startSec-u.durationSec)>.001)
-      add('unit_duration','标称 '+u.durationSec+' 秒，源窗 '+(u.endSec-u.startSec).toFixed(2)+' 秒，须标明实际取用和独立插入时长','review')
+    if(u.durationSec && Math.abs(u.reelEndSec-u.reelStartSec-u.durationSec)>.001)
+      add('unit_duration','标称 '+u.durationSec+' 秒，源窗 '+(u.reelEndSec-u.reelStartSec).toFixed(2)+' 秒，须标明实际取用和独立插入时长','review')
     const missing=refs.filter(id=>!names.some(n=>n==='@'+id || n.startsWith('@'+id+'_')))
     if(names.some(n=>/^@SC_|^@(?:CHAR|PROP|SCENE)_\d+$/u.test(n)))
       add('alias_legacy','已按原名读取简写资产，交付前需核对完整别名和场景变体','review')
@@ -182,6 +215,10 @@ export function readSections(text) {
     if(!u.speechWindows.length && phases.length>1 && turns.length && !phases.some(m=>spoken(m.body).length))
       add('speech_window','对白未绑定到动作时间段，需说明各句发声时窗或后期音轨','review')
     const mapping=plain(u.metadata).match(/映射原镜\s*[:：]\s*([^｜|\n（(]+)/iu)?.[1]
+    // A heading is a provenance reference, not exclusive ownership.
+    // Several new edits may legitimately refer to the same original.
+    const origin=plain(u.header).match(/原镜\s*[：:]?\s*(S\d+(?:\s*[-–—~至]\s*S?\d+)?)/iu)?.[1]
+    u.origin=mapping?.trim()||origin
     u.sourceShots=[]
     if(mapping && !u.pickup){
       for(const part of mapping.trim().split(/\s*[,，、;；]\s*/u)){
@@ -201,7 +238,9 @@ export function readSections(text) {
       bindings:refs.map(id=>({id,name:id})),unitIssues:issues})
   }
   attachSchedule(visible,units)
-  return {units,pickups,visible,script,spoken,owners}
+  const timeline=units.length?checkEditTimeline(units,visible):null
+  const continuity=checkContinuity({units,visible})
+  return {units,pickups,visible,script,spoken,owners,timeline,continuity}
 }
 
 // Compare complete delivery sections before model batching. Evidence must be
@@ -222,9 +261,13 @@ export function unitFindings(text,parsed) {
     }
   }
   if(!unitHeader.test(text))return out
-  const {units,pickups,visible,script,spoken,owners}=parsed||readSections(text)
+  const {units,pickups,visible,script,spoken,owners,continuity}=parsed||readSections(text)
   const push=(category,claim,evidence,location,severity='blocker')=>{
     out.push({category,claim,evidence:evidence.slice(0,900),location,severity})
+  }
+  for(const item of continuity.observations){
+    const location=item.unit||'L'+item.line
+    push(item.code,location+' '+item.message,item.evidence,location,item.severity)
   }
   for(const u of [...units,...pickups]){
     for(const issue of u.unitIssues)push(issue.code,u.id +(u.pickup?' 补拍 ':' ')+issue.message,issue.evidence||(/^copy_|frame_reference/.test(issue.code)?u.prompt.split('\n')[0]||u.header:u.header),u.id,issue.severity)
@@ -302,7 +345,9 @@ export function unitFindings(text,parsed) {
         const row=rows[j]
         if(!row.rest || (t.speaker && row.speaker!==t.speaker) || row.speaker!==rows[i].speaker)break
         if(row.rest.startsWith(remaining)){
-          if(rows.slice(0,i).some(r=>r.rest))
+          const skipped=rows.slice(0,i).filter(r=>r.rest && !r.reported)
+          for(const earlier of skipped)earlier.reported=true
+          if(skipped.length)
             push('speech_order','请核对发言顺序或未对应的前句',t.text,'L'+t.line,'review')
           for(let n=i;n<j;n++)rows[n].rest=''
           row.rest=row.rest.slice(remaining.length)

@@ -326,6 +326,8 @@ export function compileReport(result) {
     const shortTitle=title && title.length<=32 && !c.prompt?.includes(title) && !(audio.dialogue && title.includes(audio.dialogue)) ? title : c.id
     return {group_index:i+1,segments:[{shot_id:c.id,title:shortTitle,duration_sec:c.durationSec,scene:inline(scene),vendor_id:vendor,mode:c.modality,
       time_range:`${clock(c.startSec)}-${clock(c.endSec)}`,edit_sec:c.editSec,speech_window:speechWindow(c),
+      // The native staging plan keeps the opening and trims the settling tail.
+      ...(c.editSec!=null?{source_takes:c.sourceTakes??[[0,c.editSec]]}:{}),
       dialogue_mode:audio.sourceMode || c.mode,prompt_dialect:c.dialect,compiled_prompt:c.prompt,
       required_reference_ids:['ref_video','multi_ref','multi_shot'].includes(c.modality)?list(c.bindings).map(b=>b.id):[],
       reference_list:c.referenceList || [],frame_sources:['i2v','start_end'].includes(c.modality)?list(c.bindings).map(b=>({id:b.id})):[],previous_id:clips[i-1]?.id,

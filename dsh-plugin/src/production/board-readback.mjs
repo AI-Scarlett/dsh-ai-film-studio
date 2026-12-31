@@ -38,7 +38,7 @@ export function compareProjection(id,headers,row,names,warn){
 export function indexBoard(unit,source,seen,add){
   const matches=[...source.matchAll(/^(?:-\s*|\|\s*)(S\d+)\s*[｜|]\s*(\d+(?:\.\d+)?)\s*[-–—~至]\s*(\d+(?:\.\d+)?)s/gimu)]
   if(!matches.length)return
-  const offset=+matches[0][2]===0?0:unit.startSec
+  const offset=+matches[0][2]===0?0:(unit.reelStartSec??unit.startSec)
   const shots=matches.map((m,i)=>({
     id:m[1].toUpperCase(),number:Number(m[1].slice(1)),start:+m[2]-offset,end:+m[3]-offset,
     source:source.slice(m.index,matches[i+1]?.index).split(/\n\s*\n/u)[0],

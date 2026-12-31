@@ -1,3 +1,5 @@
+import {checkNativeEdits} from './edit-map.mjs'
+import {deliverySchema,renderDelivery} from './delivery-document.mjs'
 import {checkHandoff} from './handoff-check.mjs'
 import {unitHeader} from './import-units.mjs'
 import {prepareCopies} from '../exporters/copy-prompt.mjs'
@@ -11,11 +13,22 @@ import {checkPromptLimit} from '../storyboard/prompt-dialect.mjs'
 
 // Recount both rendered forms. Never accept supplied counts, infer a channel
 // from a brand, or treat a local text pass as vendor acceptance.
-function readPromptLimits(clips,failures,warnings){
+function readPromptLimits(clips,failures,warnings,accept){
   const profiles=vendorCapabilities()
   const groups=new Map()
   for(const c of clips){
-    const profile=profiles.find(p=>p.id===c.vendor || p.aliases?.includes(c.vendor))
+    const profile=profiles.find(p=>p.id===c.vendor || !accept && !c.unit && p.aliases?.includes(c.vendor))
+    if(accept && c.unit && !c.declaredMode)warnings.push(c.id+' 未声明模态，仅按绑定推测 '+c.modality)
+    if(accept && profile && c.modality && !profile.modes.includes(c.modality))
+      failures.push(c.id+' '+profile.id+' 不支持 '+c.modality)
+    if(accept && profile){
+      const {min,max,enum:allowed}=profile.duration
+      if(c.durationSec<min || c.durationSec>max || allowed?.length && !allowed.includes(c.durationSec))
+        failures.push(c.id+' 生成时长不在 '+profile.id+' 档案范围内')
+      if(profile.max_reference_images!=null && c.bindings?.length>profile.max_reference_images)
+        failures.push(c.id+' 参考图数量超过 '+profile.id+' 档案上限')
+      if(profile.pending_reasons?.length)warnings.push(profile.id+' 档案待核实 '+profile.pending_reasons.join('、'))
+    }
     if(!profile || !profile.modes.includes(c.modality)){
       warnings.push(c.id+' 缺少可核验的渠道与模态，未判定提示词长度')
       continue
@@ -26,7 +39,7 @@ function readPromptLimits(clips,failures,warnings){
     if(!groups.has(key))groups.set(key,{vendor:profile.id,modality:c.modality,source:profile.source_url,
       counting:raw.counting,limit:raw.limit,status:'within_limit',shots:[]})
     const group=groups.get(key)
-    group.shots.push({id:c.id,native:raw.value,copy:copy?.value??null})
+    group.shots.push({id:c.id,native:raw.value,copy:copy?.value??null,...(accept?{source:c.vendorSource||'header'}:{})})
     if(raw.ok===false || copy?.ok===false){
       group.status='over_limit'
       failures.push(c.id+' '+key+' 正文或挂图稿超过渠道上限 '+raw.limit+' '+raw.counting+'，请拆镜或精简后复核')
@@ -38,7 +51,48 @@ function readPromptLimits(clips,failures,warnings){
   return [...groups.values()]
 }
 
-export function precheckDelivery(input,{full=false,all=false,promptLimits=false}={}){
+function summary(failures,warnings){
+  const status=failures.length?'blocked':warnings.length?'review_required':'passed'
+  return {status,ready:status==='passed',failures:new Set(failures).size,warnings:new Set(warnings).size}
+}
+
+function checkInventory(parsed,warnings){
+  const {units,visible}=parsed
+  const notes=visible.join('\n')
+  const claimed=notes.match(/时间段[：:]\s*(\d+)\s*个/u)
+  const phases=units.reduce((n,u)=>n+u.phases.length,0)
+  if(claimed && +claimed[1]!==phases)warnings.push('动作时间段声明 '+claimed[1]+' 个，实际 '+phases+' 个')
+  const shared=units.filter(u=>u.speechWindows.some((w,i,all)=>w.source==='phase' &&
+    all.some((v,j)=>j<i && v.source==='phase' && v.start===w.start && v.end===w.end)))
+  if(shared.length && /每句独占/u.test(notes))warnings.push('台词声明逐句独占，实际共用动作段 '+shared.map(u=>u.id).join('、'))
+  const ids=new Set()
+  let repeated=false
+  for(const u of units){
+    const m=u.origin?.match(/^S(\d+)(?:\s*[-–—~至]\s*S?(\d+))?$/iu)
+    if(m && !u.sourceShots.length && !u.editRecord.sourceVersion){
+      const start=+m[1],end=Number(m[2]||m[1])
+      if(!Number.isSafeInteger(end) || end<start || end-start>=800){warnings.push(u.id+' 原镜范围不可读');continue}
+      for(let n=start;n<=end;n++){
+        if(ids.has(n))repeated=true
+        ids.add(n)
+      }
+    }
+    for(const job of u.post_masks){
+      if(!/\[[\s\d.,]+\]/u.test(job.region||''))warnings.push(u.id+' '+job.target+' 缺归一化区域，须定位跟踪')
+      else if(/逐张|[二三四五六七八九十\d]组四角/u.test(job.action))
+        warnings.push(u.id+' '+job.target+' 多个目标共用一个区域，须拆分定位')
+    }
+  }
+  if(repeated)warnings.push('原镜编号重复引用，最高 S'+[...ids].reduce((a,b)=>Math.max(a,b),0)+'，请补来源版本及拆分对照')
+  if(!units.some(u=>u.post_masks.length) && units.some(u=>/核准贴图|跟踪替字|后期叠字|逐帧贴/u.test(u.prompt)))
+    warnings.push('正文要求后期贴图或叠字，缺少带入出点及归一化区域的遮罩台账')
+}
+
+export function precheckDelivery(input,{full=false,all=false,promptLimits=false,accept=false}={}){
+  if(accept)full=all=promptLimits=true
+  if(input?.schema===deliverySchema)input=renderDelivery(input)
+  const channelErrors=[],channelNotes=[],upstreamErrors=[],upstreamNotes=[]
+  let continuity,nativeTimeline
   const failures=[],warnings=[]
   let count=0,coverage,readback,parsed,native,lengths
   if(typeof input==='string'){
@@ -58,7 +112,17 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false}
         timedSpeech:clips.reduce((n,u)=>n+u.speechWindows.length,0)}
     }
     count=clips.length
-    if(promptLimits)lengths=readPromptLimits(clips,failures,warnings)
+    if(promptLimits)lengths=readPromptLimits(clips,channelErrors,channelNotes,accept)
+    if(parsed?.units.length){
+      continuity=parsed.continuity
+      if(accept){
+        if(clips.length>1 && continuity.unitsWithStates<clips.length)
+          warnings.push('跨镜结构化状态台账覆盖 '+continuity.unitsWithStates+'/'+clips.length+' 单元，未覆盖部分须按原文复核')
+        checkInventory(parsed,warnings)
+      }
+    }
+    if(!coverage && (accept || clips.some(c=>c.editSec!=null || c.editErrors?.length || c.editRecord?.takes)))
+      nativeTimeline=checkNativeEdits(clips,failures,warnings)
     failures.push(...maskReadback(input,clips))
     for(const item of unitFindings(input,parsed)) (item.severity==='blocker'?failures:warnings).push((item.location && !item.claim.startsWith(item.location)?item.location+' ':'')+item.claim)
     for(const c of clips){
@@ -69,12 +133,14 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false}
       for(const i of maskSchedule(clips).issues)(i.severity==='blocker'?failures:warnings).push(i.message)
     }
   }else{
-    if(promptLimits)failures.push('渠道长度回读需要带厂商、模态和投喂原文的 Markdown 文件')
+    if(promptLimits)channelErrors.push('渠道长度回读需要带厂商、模态和投喂原文的 Markdown 文件')
     const pack=structuredClone(input?.prompt_pack??input)
     if(Array.isArray(pack?.video_prompt_groups)){
       const segments=pack.video_prompt_groups.flatMap(g=>g.segments)
       count=segments.length
       for(const seg of segments)if(!seg?.copy_prompt || !Array.isArray(seg.copy_bindings) || !seg.format_check?.ok)failures.push(seg?.shot_id+' 缺少已复核的投喂正文或绑定表')
+      if(segments.some(s=>s?.edit_sec!=null || s?.source_takes!=null))
+        checkNativeEdits(segments,failures,warnings)
       prepareCopies(pack)
       if(!pack.format_check?.ok)failures.push(...(pack.format_check?.errors?.length?pack.format_check.errors:['未通过交付校验']))
       failures.push(...maskReadback(pack.mask_schedule,segments))
@@ -83,9 +149,14 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false}
       }
     }
   }
-  const handoff=(full||all) && checkHandoff(input,parsed,all,failures,warnings)
   const specChecks=checkProductionSpec(input,parsed,warnings,full||all,native)
+  const handoff=(full||all) && checkHandoff(input,parsed,all,upstreamErrors,upstreamNotes,specChecks)
   if(!count)failures.push('没有可复核镜头')
-  const status=failures.length?'blocked':warnings.length?'review_required':'passed'
-  return {ok:!failures.length,status,ready:status==='passed',count,...(lengths?{promptLimits:lengths}:{}),...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+  const checks=accept?{
+    production:summary(failures,warnings),handoff:summary(upstreamErrors,upstreamNotes),channel:summary(channelErrors,channelNotes)
+  }:undefined
+  failures.push(...upstreamErrors,...channelErrors)
+  warnings.push(...upstreamNotes,...channelNotes)
+  const {status}=summary(failures,warnings)
+  return {...(accept?{checks,continuity,timeline:parsed?.timeline??nativeTimeline}:{}),ok:!failures.length,status,ready:status==='passed',count,...(lengths?{promptLimits:lengths}:{}),...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
 }

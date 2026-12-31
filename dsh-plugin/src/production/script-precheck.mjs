@@ -1,4 +1,5 @@
 import {dialogueLines,speechLength,scriptRows} from './dialogue-lines.mjs'
+import {literaryQuestions} from './literary-review.mjs'
 export {dialogueLines}
 
 /**
@@ -38,7 +39,8 @@ export function precheckScript(script, locks = {}) {
       if(hit)failures.push({rule,line:hit.index+1,detail:word})
     }
   }
-  return { ok: failures.length === 0, failures, warnings,
+  const questions=literaryQuestions(turns,locks.character_bios)
+  return { ok: failures.length === 0, failures, warnings,...(questions.length?{literaryQuestions:questions}:{}),
     ...(locks.lockedDialogueLines?.length?{lockSource:markedLocks?'inline':'lines'}:{}),
     dialogueCount:turns.filter(t=>!t.voiceOver).length,voiceOverCount:turns.filter(t=>t.voiceOver).length,speechCount:turns.length, lockedCount:turns.filter(t=>t.locked || (!markedLocks && locks.lockedDialogueLines?.includes(t.line))).length }
 }

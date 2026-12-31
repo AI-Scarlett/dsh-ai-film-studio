@@ -288,6 +288,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       clip_id: shot.clip_id,
       time_range: shot.time_range,
       edit_sec: shot.edit_sec,
+      source_takes: shot.source_takes,
       edit_start_sec:shot.edit_start_sec,
       title,
       duration_sec: item.duration_sec ?? shot.duration_sec ?? null,
@@ -556,6 +557,7 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       const durLabel = seg.duration_sec != null ? `${seg.duration_sec} 秒` : "未定时长"
       lines.push(`- ${seg.edit_sec!=null?'生成':''}时长：${durLabel} ｜ 场景：${seg.scene || "未标注场景"}`)
       if(seg.edit_sec!=null)lines.push(`- 剪辑取用：${seg.edit_sec} 秒`)
+      if(seg.source_takes!==undefined)lines.push('- 剪辑依据：'+JSON.stringify({takes:seg.source_takes}))
       if(seg.speech_window!==undefined)lines.push(seg.speech_window?
         `- 镜内发声窗口：${seg.speech_window.startSec}–${seg.speech_window.endSec} 秒`:'- 镜内发声窗口：无可用区间')
       lines.push(`- 厂商：${seg.vendor_id || structured.header.vendor_profile}${seg.prompt_dialect?.template_label ? `（${seg.prompt_dialect.template_label}）` : ""} ｜ 模态：${seg.mode} ｜ 镜号：${seg.shot_id}`)

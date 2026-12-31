@@ -63,4 +63,4 @@ export async function resumeDraft(runId, host) {
 
 显式指定 `targetSec` 和 `contextCards` 的新自动任务使用第六版排时。无对白、无固定时码且没有绑定原镜或分场时长时，在排演前尝试均衡各镜。为避免无依据地拖长画面，目标分配给每镜额外的时间最多两秒，且不超过该镜原时长的一半。目标不可达时回到原字幕阅读预算，保留时长差异，不篡改已登记的镜头。旧任务继续使用原排时版本。
 
-制作包执行 `node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --full --prompt-limits --strict film.md` 可额外核对渠道提示词长度。Vercel 的 [Seedance 参考生视频说明](https://vercel.com/docs/ai-gateway/modalities/video-generation/reference-to-video) 使用 [Image 1]、[Video 1] 指定素材。2026-12-31 查阅时该节未注明提示词字符上限，不套用其他模型的限制。仅按文本复核时可使用 `--full --strict`，不代表已出图、已生成视频或渠道已验收。
+跨 Agent 完整验收固定运行 `node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept film.md`，保留原始回执和退出码。单项排查时执行 `node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --full --prompt-limits --strict film.md` 可额外核对渠道提示词长度。Vercel 的 [Seedance 参考生视频说明](https://vercel.com/docs/ai-gateway/modalities/video-generation/reference-to-video) 使用 [Image 1]、[Video 1] 指定素材。2026-12-31 查阅时该节未注明提示词字符上限，不套用其他模型的限制。仅按文本复核时可使用 `--full --strict`，不代表已出图、已生成视频或渠道已验收。

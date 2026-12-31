@@ -2,7 +2,7 @@
 name: asset-lead-and-coverage-qc
 description: AI短剧防线二。按 A/B/C 三级提取美术资产，给每个入画路人固化不超过 15 字的视觉锚点，登记场景平面图和单侧细节，回溯实体覆盖率及新空景一致性。剧本通过 script-qc 之后、分镜之前使用。
 whenToUse: 终版剧本已通过防线一。先做资产提取，再做覆盖率校验；覆盖率不是 100% 就只补漏提实体，不重做已登记资产。
-version: 2.1.1
+version: 2.2.0
 metadata:
   stage: Defense Line 2 - Asset Extraction and Coverage QC
   role_type: producer_and_gatekeeper
@@ -13,6 +13,8 @@ metadata:
 ## 适用场景
 
 剧本通过 `script-qc` 之后、分镜之前。两个串行子步骤都在本技能内完成，但输出必须分成 Step A 与 Step B，不能用提取结果自己宣布覆盖率通过。
+
+手部、饰物、换装等局部卡按人物 ID 分开，保留母资产与适用镜号。道具数量按同一实体记持有人、期初、增减原因和期末，回查交接双方。场景同一时段有多种开关或主光状态时，给每种灯态唯一键并逐镜引用。后期贴字按每个可独立移动的载体给出规划框、入出点和待跟踪标记，独立片名卡另计时长。
 
 ## 输入与输出 Schema
 

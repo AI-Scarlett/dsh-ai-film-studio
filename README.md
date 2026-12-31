@@ -77,10 +77,10 @@
 从发布包取出单个文件 `package/.dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs`。运行只需要 Node.js，已单独验证 Node 18.20.4。完整工作室仍要求 Node 22 或以上。
 
 ~~~sh
-node pre-check.bundle.mjs --full --strict film.md
+node pre-check.bundle.mjs --accept film.md
 ~~~
 
-完整交付使用 `--full`，自动核对逐镜光影、起止状态、场景灯光、双语提示词、覆盖率记录和正文资产引用。缺少资料时输出警告。片段可省略 `--full`，程序根据实际章节和结构字段识别全案。JSON 支持 shots、shot_camera_specs、a_tier_assets、scene_lighting、image_prompts 和 coverage_qc。只交分镜而没有可投喂正文时仍会报告缺少可复核镜头。编号与字段检查不能证明自然语言中的每项实体都已登记。
+仅检查制片字段时使用 `--full`，自动核对逐镜光影、起止状态、场景灯光、双语提示词、覆盖率记录和正文资产引用。缺少资料时输出警告。片段可省略 `--full`，程序根据实际章节和结构字段识别全案。JSON 支持 shots、shot_camera_specs、a_tier_assets、scene_lighting、image_prompts 和 coverage_qc。只交分镜而没有可投喂正文时仍会报告缺少可复核镜头。编号与字段检查不能证明自然语言中的每项实体都已登记。
 
 逐句时窗可写 1–3s、1秒–3秒、00:01.0–00:03.0。默认相对单元起点，全片时码需注明“成片”。`readback.timedSpeech` 包含按所在动作段估算的条目，`readback.phaseSpeech` 单列估算数。估算或缺时窗会提示复核。
 
@@ -93,7 +93,7 @@ node pre-check.bundle.mjs --full --strict film.md
 ~~~sh
 node .dsh/skills/story-developer/pre-check.mjs --strict story.json
 node .dsh/skills/script-qc/pre-check.mjs --strict script.md
-node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --all --strict film.md
+node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept film.md
 ~~~
 
 在 `storyboard-and-prompt-engineer` 目录中，完整插件包内也可运行 `pre-check.js` 或 `pre-check.bundle.js`，两者均为 ESM 包装入口。单文件离线运行请复制 `pre-check.bundle.mjs`。自定义命令行脚本须显式调用 `runDeliveryCli()`，仅导入模块不会读取标准输入或输出报告。
@@ -102,6 +102,8 @@ node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --all --str
 import { runDeliveryCli } from "./pre-check.bundle.mjs"
 runDeliveryCli()
 ~~~
+
+跨 Agent 验收固定运行 `node pre-check.bundle.mjs --accept film.md`。必须保留原始 JSON 和退出码。该模式强制执行全案、制作包和渠道检查及严格退出，分列 checks.production、checks.handoff 与 checks.channel。比较结果时先核对 receipt.version、checkerSha256、inputSha256 和命令。只有退出 0 且 ready=true 才代表本地文字检查通过。缺渠道证据、模型创作意见、未实测的口型或媒体状态分别报告。旧参数仅用于定位单项问题。外部结构化输入 `film-delivery/v1` 和多段剪辑、音画映射、状态台账示例见分镜技能。
 
 全案 Markdown 保留故事圣经、Gate 0、节拍或大纲、场次剧本、剧本质检、资产清单、双语提示和分镜章节。故事原始对象放入 json 围栏。Gate 0 表格分列规则 ID、状态、证据和解释。`--all` 强制检查全案。单独制片表或 JSON 用 `--full`。全案检查也可由 `--full` 识别标题后触发。
 
@@ -112,7 +114,7 @@ runDeliveryCli()
 对准备交给制作人员的最终文件执行以下命令。
 
 ```sh
-node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs --full --strict film.md
+node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept film.md
 ```
 
 - 退出码 0 表示本地预检通过。退出码 1 表示结构或内容有阻断问题。退出码 2 表示仍需核对语速、后配、贴屏、时钟或其他提示。
@@ -132,15 +134,11 @@ node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs --full --strict fi
 
 无分场的古籍段落可在独立自动任务中显式使用 `options.inputKind="prose"`、`storyMode="faithful"` 和 `mode="faithful"`。原文留作对照，后续仍要核对五段故事、剧本、引语归属和事件顺序。已带剧本、镜号或时间轴的素材沿用原入口。仅需试排朗读时，在本地 `planProduction` 使用 `options.inputKind="narration"`。此入口按原文生成旁白时窗，不代编视觉动作，音轨和画面仍待独审，不用于自动改编。
 
-**当前本地构建 0.18.21** · 上一公开版 0.18.16 · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v0.18.16) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.16/dsh-ai-film-studio-0.18.16.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v0.18.16/release/0.18.16/manifest.json) · MIT License
-
-v0.18.21 仍在测试，尚未发布。以下是预留的校验文件地址，正式发布后才可使用。
-
-`https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.21/dsh-ai-film-studio-0.18.21.zip.sha256`
+**正式版 1.18.22** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v1.18.22) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.22/dsh-ai-film-studio-1.18.22.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.22/dsh-ai-film-studio-1.18.22.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v1.18.22/release/1.18.22/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 
-**自动更新说明：** 同版直接提示已是最新版本。请优先使用发布页提供的完整提交安装地址，而不是版本标签。0.18.16 通过当前 Profile 的 DSH 官方插件管理器更新，不再查找本机 `dsh` 命令。旧版本按标签安装的用户需要手动迁移一次：在 DSH 插件管理器中将来源固定到 v0.18.16 对应的完整 40 位 commit SHA；之后插件内自动更新会由 DSH 官方管理器处理。
+**自动更新**　请将发布页提供的完整 40 位提交地址填入 DSH 官方插件管理器。按标签安装的用户需要手动迁移一次，之后插件通过当前 Profile 的官方管理器更新。同版检查会提示已是最新版本。
 
 **验收边界：**源码、构建与发布包校验不等于真实 DSH Desktop 运行验收；也未调用真实视频模型验证生成效果。模型资料来源和适用边界见案例依据。
 

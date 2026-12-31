@@ -136,6 +136,7 @@ export function findBible(text){
 export function scriptLocks(bible){
   const era=bible?.era_env_lock
   return {
+    character_bios:bible?.character_bios,
     anachronismBlacklist:era?.era_tech_rules?.anachronism_blacklist,
     forbiddenSlang:era?.era_dialogue_rules?.forbidden_modern_slang??era?.era_dialogue_rules?.forbidden_terms,
   }

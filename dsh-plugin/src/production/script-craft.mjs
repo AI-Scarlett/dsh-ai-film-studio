@@ -1,5 +1,6 @@
 // These indices never create dialogue, a new cast member or a script line.
 // Read only the signed event table and exact spans of the current draft.
+import {literaryGuide} from './literary-review.mjs'
 import {parseSource} from './source.mjs'
 const list=x=>Array.isArray(x)?x:[]
 const str=x=>typeof x==='string'?x.trim():''
@@ -54,7 +55,7 @@ export function scriptBeats(bible,selected=bible?.visual_events){
 }
 export const sceneGuide='scene_focus 仅定位原文。bio 指小传 evidence 在本事件出现的人名，核对其压力下的选择如何被看见。prop_from 是道具与前次事件，沿用已达到的状态，核对物件这次对人物有何不同，勿重演取得过程。check_contrast 提醒对照所说与所做，允许以沉默、停手等原有表现保留言外之意。不能把小传结论说出口、提前揭示或为提示增添动作。'
 export const voiceGuide='把角色姓名暂时遮住，按对方是谁、此刻知道什么、想得到或回避什么，检查称呼、措辞和应答是否能区分说话人。不要靠新加口头禅、口音或身世解释区分。锁定的原话与声源只读。'
-export const readbackGuide='playable 指向当前 source.body 的一基行号。核对同场动作是否已传达台词信息，前后行只提供位置，不能据此推定听者或触发关系。复述也可能是掩饰、反问、回扣或故意重复。保留这些作用及必要的留白。心理概括要核实有无能让观众感知的原有声画依据。不得根据提示自动删戏。'
+export const readbackGuide=literaryGuide+'playable 指向当前 source.body 的一基行号。核对同场动作是否已传达台词信息，前后行只提供位置，不能据此推定听者或触发关系。复述也可能是掩饰、反问、回扣或故意重复。保留这些作用及必要的留白。心理概括要核实有无能让观众感知的原有声画依据。不得根据提示自动删戏。'
 
 // Use registered speech records, not quotations taken from signs or titles.
 // Deliberate repetition and offscreen narration require a separate reading.

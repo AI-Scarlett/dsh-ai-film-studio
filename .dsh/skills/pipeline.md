@@ -19,19 +19,21 @@
 ~~~sh
 node .dsh/skills/story-developer/pre-check.mjs --strict story.json
 node .dsh/skills/script-qc/pre-check.mjs --strict script.md
-node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --all --strict film.md
+node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept film.md
 ~~~
+
+跨 Agent 验收固定运行 `node pre-check.bundle.mjs --accept film.md`。必须保留原始 JSON 和退出码。该模式强制执行全案、制作包和渠道检查及严格退出，分列 checks.production、checks.handoff 与 checks.channel。比较结果时先核对 receipt.version、checkerSha256、inputSha256 和命令。只有退出 0 且 ready=true 才代表本地文字检查通过。缺渠道证据、模型创作意见、未实测的口型或媒体状态分别报告。旧参数仅用于定位单项问题。外部结构化输入 `film-delivery/v1` 和多段剪辑、音画映射、状态台账示例见分镜技能。
 
 全案 Markdown 保留故事圣经、Gate 0、节拍或大纲、场次剧本、剧本质检、资产清单、双语提示和分镜章节。故事原始对象放入 json 围栏。Gate 0 表格分列规则 ID、状态、证据和解释。`--all` 强制检查全案。单独制片表或 JSON 用 `--full`。全案检查也可由 `--full` 识别标题后触发。
 
 `specChecks.assets` 仍统计表内已识别的资产 ID，`baseAssets` 按基础编号去重。`sceneVariants` 统计登记、实际引用、灯光或单元时段中识别出的不同场景与时段组合，同场景的多个名称不重复计数。`referenced` 是投喂正文独立引用数。3 人物、2 道具、2 场景展开为 4 个场景时段，若均使用，分别得到 7 个基础资产、4 个场景变体、9 个引用。辅助物件按名称另核。
 
-完整制片文件使用 storyboard-and-prompt-engineer/pre-check.bundle.mjs --full --strict，片段复核可省略 --full。核对 specChecks 中的镜头、资产与光影记录，逐项解释未登记或未用的资产。
+单独排查制片字段使用 storyboard-and-prompt-engineer/pre-check.bundle.mjs --full --strict，片段复核可省略 --full。核对 specChecks 中的镜头、资产与光影记录，逐项解释未登记或未用的资产。
 
 - specChecks.units 统计主单元，shotRows 统计独立分镜记录，unitSpecs 统计仅在单元层面核对的摄影记录。readback.phases 只计投喂正文的动作段。一个单元内可以有多段动作，缺少独立镜号行时 shotRows 为 0。旧版 specChecks.shots 已拆分。
 - 完整交付按镜号核查 12 项基础摄影与 3 项光影参数。只有单元摄影表时按单元核查。单元资料无法证明每次切镜都已独立填写。缺项按编号列为待复核。
 
-- 分镜与投喂包交付前对最终 Markdown 或 JSON 运行 storyboard-and-prompt-engineer/pre-check.mjs --strict。只有 ready=true 且与实际镜头、叠字、资产和声音清单一致才标记程序通过。status=review_required 须逐项试读或复核，不得按 ok 单独放行。逐段核对绑定头、内联别名、帧输入与遮罩时间，失败时退回重编译。
+- 分镜与投喂包交付前对最终 Markdown 或 JSON 运行 storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept。只有 ready=true 且与实际镜头、叠字、资产和声音清单一致才标记程序通过。status=review_required 须逐项试读或复核，不得按 ok 单独放行。逐段核对绑定头、内联别名、帧输入与遮罩时间，失败时退回重编译。
 
 - 圣经资产数量、五幕估算时长、场次/景别词、模糊年代、黑名单：`story-developer/pre-check.mjs` 的 `precheckStoryBible`。默认使用 project_setup 的单集时长和集数，显式调用参数优先。时长估算只针对五幕正文，须另做对白试读。
 - 对白超过 18 字、书面语、热词、跨时代物品：`script-qc/pre-check.mjs` 的 `precheckScript`。

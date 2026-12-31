@@ -1,4 +1,5 @@
 import {manifestRows} from '../reference-manifest.mjs'
+import {readEditRecord} from './edit-map.mjs'
 import {unitHeader} from './import-units.mjs'
 import {speechQuotes,withoutSpeech} from './speech-quotes.mjs'
 import {readCopy} from '../exporters/copy-prompt.mjs'
@@ -98,6 +99,11 @@ export function parsePack(markdown) {
     const startSec=range ? Math.round(seconds(range[1])*1000)/1000 : cursor
     const endSec=range ? Math.round(seconds(range[2])*1000)/1000 : startSec+durationSec
     const cut=header.match(/^- 剪辑取用：([\d.]+) 秒/mu)
+    const editErrors=[]
+    if(/^- 剪辑取用[：:]/mu.test(header) && (!cut || (header.match(/^- 剪辑取用[：:]/gmu)||[]).length!==1))
+      editErrors.push('剪辑取用重复或无法解析')
+    const editRecord=readEditRecord(header,msg=>editErrors.push(msg))
+    if(cut && !range)editErrors.push('剪辑取用缺少成片时码')
     const markers=header.match(/^- 镜内发声窗口.*$/gmu)||[]
     const bounds=markers.length===1 && markers[0].match(/^-\s*镜内发声窗口[：:]\s*(\d+(?:\.\d+)?)\s*[-–至]\s*(\d+(?:\.\d+)?)\s*秒\s*$/u)
     const timing=markers.length?{speechWindow:bounds?{startSec:Number(bounds[1]),endSec:Number(bounds[2])}:null}:{}
@@ -121,7 +127,7 @@ export function parsePack(markdown) {
     const voiceText=tagged?prompt.split(/^(?:detailed_description|integrated_multimodal_description):/mu).at(-1).split(/<d>/iu)[0]:sound.split(/[“「『"]/u)[0]
     const mode=!dialogue?'none':voiceMode(voiceText)
     const modality=header.match(/(?:模态[：:]|｜)\s*(ref_video|i2v|t2v|multi_ref|multi_shot|start_end|v2v)/u)?.[1]
-    return {id,...restored,imported:true,audio,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,...timing,...(cut?{editSec:Number(cut[1])}:{}),prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
+    return {id,...restored,imported:true,audio,editErrors,editRecord,title:header.split('\n')[0].split('｜')[1]?.trim() || '',vendor:header.match(/厂商[：:]\s*([\w.-]+@[\w.-]+)/u)?.[1] || vendor,modality,mode,durationSec,startSec,endSec,...timing,...(cut?{editSec:Number(cut[1])}:{}),prompt,dialogue,dialogueIds:[],eventIds:[],bindings:refs(header),action:prompt.match(/^detailed_description:(.*)$/mu)?.[1]?.trim() || '',speaker:'',draft:/待修复草稿/u.test(header)}
   })
 }
 

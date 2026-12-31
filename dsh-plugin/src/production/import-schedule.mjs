@@ -1,3 +1,4 @@
+import {projectSource} from './edit-map.mjs'
 import {checkSourceShots} from './board-readback.mjs'
 // Editorial inserts occupy program time. Tracking layers only occupy local
 // intervals on their source unit. Never add the duration of an overlay.
@@ -19,7 +20,7 @@ function columns(row){
   const id=find(/^(?:UI|遮罩|任务|叠字|PM)(?:\s*\/\s*遮罩)?\s*(?:ID|编号)$/iu)
   if(id<0)return
   return {id,kind:find(/^(?:性质|类型|任务类型)$/u),source:find(/单元|目标画面|关联源镜/u),
-    local:find(/镜内|单元内|start_sec/u),program:find(/成片/u),region:find(/区域|region/iu),
+    onSource:find(/素材内/u),local:find(/素材内|镜内|单元内|start_sec/u),program:find(/成片/u),region:find(/区域|region/iu),
     detail:find(/合成|文案|文本|叠加内容|处理与文字/u),asset:find(/绑定资产/u),action:find(/动作/u)}
 }
 
@@ -92,7 +93,7 @@ export function attachSchedule(lines,units){
       const unit=byId.get(row[0].toUpperCase())
       const [start,end,...rest]=pair(row[overview.span],false)
       const length=Number(row[overview.length]?.replace(/\s*(?:秒|s)$/iu,''))
-      if(!unit || rest.length || !near(start,unit.startSec) || !near(end,unit.endSec) || !near(length,unit.durationSec))
+      if(!unit || rest.length || !near(start,unit.startSec) || !near(end,unit.endSec) || !near(length,unit.editSec??unit.durationSec))
         issue(row[0]+' 单元总览与实际投喂单元或时间窗不符',line,unit)
       if(unit)checkSourceShots(unit,row[overview.shots],message=>issue(message,line,unit))
       const tags=t=>t?.match(/@[\p{L}\p{N}_]+/gu)?.join(' ')||''
@@ -125,20 +126,27 @@ export function attachSchedule(lines,units){
     seen.add(id)
     if(/独立(?!信息层)|插入|片尾|片头/u.test(kind)){
       if(!near(start,0)){bad('独立段须从本段 0 秒开始');continue}
-      inserts.push({id,startSec:a,endSec:b,line})
+      if(invalidRegion(region))bad('独立段区域无效')
+      inserts.push({id,startSec:a,endSec:b,line,region,text:detail})
     }else if(/叠|遮罩|跟踪/u.test(kind)){
-      if(!unit || end>unit.durationSec+0.0005 || !near(unit.startSec+start,a) || !near(unit.startSec+end,b)){
+      const onSource=schema.onSource>=0
+      if(!unit || start<0 || (onSource?!projectSource(unit.segments,[start,end]).some(p=>near(p[0],a) && near(p[1],b)):
+        end>(unit.editSec??unit.durationSec)+0.0005 || !near(unit.startSec+start,a) || !near(unit.startSec+end,b))){
         bad('遮罩缺少所属单元或镜内与成片时间不符')
         continue
       }
-      checkSourceShots(unit,source,bad,{start,end})
+      const segment=unit.segments.find(s=>s.program[0]<=a+.0005 && s.program[1]>=b-.0005)
+      const offset=segment?segment.source[0]-segment.program[0]:0
+      const span=segment?{start:a+offset,end:b+offset}:{start,end}
+      if(!segment && unit.editSec!=null)unit.unitIssues.push({code:'mask_cut',severity:'review',message:id+' 缺素材定位或跨取用段，请分段跟踪'})
+      if(segment)checkSourceShots(unit,source,bad,span)
       if(schema.action>=0 && !action)bad('缺少叠加动作')
       if(invalidRegion(region))bad('遮罩矩形越界、倒置或尺寸无效')
       const prop=[asset,region].join(' ').match(/\bPROP_\d+/iu)?.[0]
       if(prop && !unit.bindings.some(b=>b.id===prop))bad('贴屏载体 '+prop+' 未绑定到本单元')
       const job={target:id,action:action||kind,asset_id:asset||region.match(/PROP_\d+/u)?.[0]||'',region,text:detail,start_sec:start,end_sec:end}
-      unit.post_masks.push(job)
-      checkLayer(unit,job,line)
+      unit.post_masks.push({...job,start_sec:Number((a-unit.startSec).toFixed(3)),end_sec:Number((b-unit.startSec).toFixed(3))})
+      if(segment)checkLayer(unit,{...job,start_sec:span.start,end_sec:span.end},line)
     }else bad('未识别的后期任务类型')
   }
   close()
@@ -147,14 +155,23 @@ export function attachSchedule(lines,units){
   let cursor=0,n=0
   function consume(unit){
     const {line,...item}=inserts[n++]
+    if(/片名|字卡/u.test(item.text) && item.endSec-item.startSec<3)
+      unit.unitIssues.push({code:'card_read',severity:'review',message:item.id+' 字卡不足 3 秒，请试读核对可读性',evidence:line})
     if(!near(cursor,item.startSec))issue(item.id+' 独立段与时间轴重叠或断开',line,unit)
     cursor=item.endSec
     return item
   }
-  for(const u of units){
+  const transitionNotes=lines.filter(line=>/白闪|闪白|转场|独立插入/u.test(line)).join('\n')
+  for(const [index,u] of units.entries()){
     u.insertsBefore=[]
     while(n<inserts.length && inserts[n].startSec<u.startSec)u.insertsBefore.push(consume(u))
-    if(!near(cursor,u.startSec))u.unitIssues.push({code:'unit_gap',severity:'blocker',message:'前后单元时间窗不连续，需列出独立插入段'})
+    if(!near(cursor,u.startSec)){
+      const skipped=units[index-1]?.sourceShots.at(-1)+1
+      const missing=u.explicitEdit && u.startSec>cursor && !inserts.length &&
+        u.sourceShots[0]===skipped+1 && new RegExp('\\bS0*'+skipped+'\\b','iu').test(transitionNotes)
+      u.unitIssues.push({code:'unit_gap',severity:missing?'review':'blocker',
+        message:'前后单元时间窗不连续 '+cursor+'–'+u.startSec+' 秒，需核实独立插入段'})
+    }
     cursor=u.endSec
   }
   const last=units.at(-1)

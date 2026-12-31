@@ -1,3 +1,4 @@
+import {literaryGuide} from '../production/literary-review.mjs'
 import {resolveCitations} from './doctor-citations.mjs'
 
 const rows=v=>Array.isArray(v)?v:[]
@@ -9,7 +10,7 @@ const sceneId=b=>text(b?.scene_block_id)
 const entries=b=>rows(b?.action_and_dialogue)
 const quietPurpose=/过渡|呼吸|日常|留白|余韵|铺垫|空镜|停顿/u
 const structure='行动场看目标、受阻后的选择和后果。日常、过渡、留白可只承载一处关系、情绪或认知变化，以原有动作和前后反应为据，不为凑冲突加戏。'
-const diagnosis='问题与解决方案分开。先根据引文和前因后果核实 problem，再看 suggestion 是否可行。方案触及锁定事实时保留问题、另提不改锁定内容的办法。'
+const diagnosis=literaryGuide+'问题与解决方案分开。先根据引文和前因后果核实 problem，再看 suggestion 是否可行。方案触及锁定事实时保留问题、另提不改锁定内容的办法。'
 const history='按场序核对本人上次在场的动作与信息来源。只列候选，不凭同场、称谓、画外音或观众所知推断角色知情。缺席只提示核对，不补戏。关系变化在 change_trigger 标明场号和触发动作，knowledge_boundary 区分谁何时得知、谁仍未知。'
 
 // A silent moment can also be an action beat. Never classify it as

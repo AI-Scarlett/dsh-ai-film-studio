@@ -4,14 +4,18 @@ import {computeDialogueMinDuration} from '../storyboard/prompt-linter.mjs'
 import {speechLength} from './dialogue-lines.mjs'
 import {speechQuotes} from './speech-quotes.mjs'
 import {timeValue,phaseWindows} from './import-units.mjs'
-const os=/画外音|旁白|\bOS\b/iu
+const os=/画外音|[（(]\s*画外\s*[）)]|旁白|\bOS\b/iu
 const cue=/(?<![\d.])(\d+(?::\d+)?(?:\.\d+)?(?:[ \t]*(?:s|秒))?)\s*[-–—~至]\s*(\d+(?::\d+)?(?:\.\d+)?(?:[ \t]*(?:s|秒))?)(?![\d.])/giu
 const norm=t=>t.replace(/[\s，。！？、,.!?…]/gu,'')
 function explicitRange(prefix,u){
   const m=[...prefix.matchAll(cue)].filter(m=>/[:秒s]/iu.test(m[0])).at(-1)
   if(!m)return
-  const base=/(?:成片|全片|绝对时码)\s*[：:]?\s*$/u.test(prefix.slice(0,m.index))?u.startSec:0
-  return {start:timeValue(m[1])-base,end:timeValue(m[2])-base}
+  const start=timeValue(m[1]),end=timeValue(m[2])
+  if(!/(?:成片|全片|绝对时码)\s*[：:]?\s*$/u.test(prefix.slice(0,m.index)))return {start,end}
+  const segment=u.segments?.find(s=>s.program[0]<=start && s.program[1]>=end)
+  if(u.segments?.length && !segment)return {start:NaN,end:NaN}
+  const offset=segment?segment.source[0]-segment.program[0]:-u.startSec
+  return {start:Number((start+offset).toFixed(3)),end:Number((end+offset).toFixed(3))}
 }
 function minimum(text,slow){
   return computeDialogueMinDuration({dialogue:'发言：'+text,speech_rate:slow?'slow':'normal'}).min_duration_sec

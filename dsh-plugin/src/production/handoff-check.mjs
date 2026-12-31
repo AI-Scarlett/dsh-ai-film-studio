@@ -70,7 +70,7 @@ function verifyBodies(lines,bible,warnings,failures){
 
 // --full also accepts a standalone production pack. --all explicitly asks
 // for the upstream stages, even if the document has lost its headings.
-export function checkHandoff(input,parsed,all,failures,warnings){
+export function checkHandoff(input,parsed,all,failures,warnings,spec){
   if(typeof input!=='string'){
     if(all)failures.push('全案检查需要含章节和故事附录的 Markdown，结构化制片包请使用 --full')
     return
@@ -80,7 +80,10 @@ export function checkHandoff(input,parsed,all,failures,warnings){
   const find=re=>heads.find(h=>re.test(h.title))
   const gate=find(sections.独立审查)
   if(!all && !gate && !find(sections.故事圣经) && !find(/全案交付包|全量交付包/u))return
-  for(const [name,re] of Object.entries(sections))if(!find(re))failures.push('全案缺少章节 '+name)
+  for(const [name,re] of Object.entries(sections)){
+    if(name==='双语提示' && spec?.assets>0 && spec.bilingual>=spec.assets && !spec.missingBilingual?.length)continue
+    if(!find(re))failures.push('全案缺少章节 '+name)
+  }
   const bible=findBible(input)
   const story=bible?precheckStoryBible(bible):null
   if(!story)warnings.push('全案缺少可解析的故事圣经 JSON，无法核验五幕及审查依据')
@@ -96,5 +99,5 @@ export function checkHandoff(input,parsed,all,failures,warnings){
   for(const row of script.warnings)warnings.push('剧本 L'+row.line+' '+row.rule+' '+row.detail)
   const end=heads.find(h=>h.i>gate?.i && /^##\s/u.test(visible[h.i]))?.i
   const gate0=gateCheck(gate?visible.slice(gate.i,end):[],bible,failures,warnings)
-  return {story:story?.ok??null,gate0,script:script.ok,speech:script.speechCount}
+  return {story:story?.ok??null,gate0,script:script.ok,speech:script.speechCount,literaryQuestions:script.literaryQuestions||[]}
 }
