@@ -71,3 +71,21 @@ test('歌手、助手、选手和水手离场仍记位移，否定和意图不�
     assert.deepEqual(physicalBeats(action,'',[{cue:'离开',kind:'gesture'}]),[],action)
   }
 })
+
+test('同一扇门的开启结果只占一个动作，扶门、再次开门和其他物件分别计时',async()=>{
+  const {actionDemand}=await import('../src/storyboard/staging.mjs')
+  const {cutBrief}=await import('../src/crew/cut-contract.mjs')
+  const staging={timeline:[{kind:'prop',cue:'打开',startSec:0.25,endSec:1.75},
+    {kind:'gesture',cue:'扶门',startSec:1.75,endSec:2.75}]}
+  const shot_id='S1',source=[{shot_id,action:'她打开门，扶门倾听。',staging}]
+  for(const cause of ['推门使门开启','推开门使门打开','拉开门，让门扇缓缓打开']){
+    const action='她'+cause+'，扶门倾听。'
+    const {beats}=actionDemand(staging,action)
+    assert.deepEqual(beats.map(b=>b.verb),[cause,'扶门'])
+    assert.equal(beats[0].end,1+cause.length)
+    assert.ok(cutBrief(source,[{shot_id,action}]).includes(JSON.stringify([cause,'扶门'])))
+    assert.equal(actionDemand(staging,action+'随后又打开另一扇门。').beats.length,3)
+  }
+  assert.equal(actionDemand(staging,'她推开门，打开柜子，扶门倾听。').beats.length,3)
+  assert.deepEqual(physicalBeats('她没有推门使门开启。她说“推开门使门打开”。'),[])
+})

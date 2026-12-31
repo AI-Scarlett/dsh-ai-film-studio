@@ -60,13 +60,28 @@ export function activeEditorialScenes(ticket,task,writer){
 // upstream field, that text survived composition and 11 did not author it.
 export function resolveReviewOwner(ticket,project,outputs,polish){
   const {owner,message,shot_ids:ids}=ticket||{}
-  if(!['05','11'].includes(owner)||!Array.isArray(ids)||ids.length!==1||typeof message!=='string')return ticket
+  if(!['05','08','11'].includes(owner)||!Array.isArray(ids)||ids.length!==1||typeof message!=='string')return ticket
   const id=ids[0],here=row=>row?.shot_id===id
   const final=list(project.final_segments).find(here)?.compiled_prompt
   const video=list(outputs['11']?.data?.shots).find(here)
   if(!final||!video)return ticket
   const quotes=[...message.matchAll(/[“「"]([^”」"\n]{6,200})[”」"]/gu)].map(m=>m[1].replace(/[。，；]+$/u,''))
     .filter(q=>final.includes(q) && !JSON.stringify(video.action_sequence||{}).includes(q))
+  if(owner==='08'){
+    if(ticket.code!=='camera' || !message.includes('compiled_prompt') || !/阴影/u.test(message) ||
+      !/投影|主光/u.test(message) || /场景表|场景图|场景主档|场景光|灯光登记|换光|变体/u.test(message) ||
+      outputs['05']?.generation_status!=='completed' || !outputs['05'].stage_reviewed ||
+      !canRepair('05',ticket.code,message))return ticket
+    const rows=list(outputs['05'].data?.shot_camera_specs).filter(here)
+    const c=rows[0],key=text(c?.lighting?.key_light),shadow=text(c?.shadow_detail)
+    const cited=[...message.matchAll(/[“「"]([^”」"\n]+)[”」"]/gu)]
+    if(rows.length!==1 || quotes.length!==2 || cited.length!==2 || new Set(quotes).size!==2 ||
+       !quotes.every(q=>!JSON.stringify(video).includes(q)) ||
+       !quotes.some(q=>q.includes('阴影') && shadow.includes(q)) ||
+       !quotes.some(q=>/投影|主光/u.test(q) && key.includes(q) && !JSON.stringify(outputs['08']?.data||{}).includes(q)))return ticket
+    return {...ticket,owner:'05',original_owner:owner,source_field:'lighting.key_light+shadow_detail',
+      message:'核对本镜主光来向与阴影去向，明确投影的主体。只改有误的摄影字段，不得据左右相反直接翻转灯位或阴影。原异议：'+message}
+  }
   if(owner==='05'){
     const entry=polish?.[id],camera=list(outputs['05']?.data?.shot_camera_specs).find(here)
     if(ticket.code!=='prompt' || !camera || outputs['11']?.generation_status!=='completed' ||
@@ -112,7 +127,18 @@ export function repairIdentity(id,key,code,message,project,outputs,sourceField){
     list(b.event_ids).some(k=>list(shot.event_ids).includes(k))):
     shot && shotLists[id]?list(data?.[shotLists[id]]).filter(r=>r.shot_id===key):data
   const field=sourceField || code
-  return {id,key,code,assets,hash:digest([id,key,field,assets,shot,evidence])}
+  // Only narrow a path that our resolver actually traced to a single
+  // delivery row. A generic code or a path supplied as prose is not proof.
+  let local
+  if(shotLists[id] && Array.isArray(evidence) && evidence.length===1 &&
+    ['sfx','composition','camera_motion.path','framing_must_include','focus_target',
+      'spatial_lock.camera_anchor','spatial_lock.camera_facing'].includes(sourceField)){
+    local=sourceField.split('.').reduce((v,k)=>v && Object.hasOwn(v,k)?v[k]:undefined,evidence[0])
+  }
+  const hash=digest([id,key,field,assets,shot,local==null?evidence:[code,local]])
+  // Retain the exact instruction until dispatch without duplicating it
+  // in persisted tickets (targets already contains the actual instruction).
+  return Object.defineProperty({id,key,code,field,assets,hash},'message',{value:text(message)})
 }
 // Only accept explicit, grounded routes to actual ancestors. An unknown ID
 // must not silently widen a scoped ticket to '*'.

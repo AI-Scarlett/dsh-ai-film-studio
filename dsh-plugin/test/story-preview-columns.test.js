@@ -288,7 +288,7 @@ test('定向返修被拒不能提示整组事件覆盖或授权另一组，锁�
       calls++
       return {decision:'repair',issues:['核对'],patches:[{path:['events',90],value:'越界',basis:'source'}]}
     },{...scope,allowPatch:()=>false,repairLimit:4,proseRecheck:true}),{code:'STAGE_REVIEW_BLOCKED'})
-    assert.equal(calls,5)
+    assert.equal(calls,2)
   }
 })
 

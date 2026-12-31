@@ -91,3 +91,16 @@ test('unopened contents and mismatched speaker or quantity evidence cannot silen
   assert.equal(state(r,0,'bag').state,'封口')
   assert.equal(r.issues.filter(x=>x.severity==='error').length,5)
 })
+
+test('量词前缀道具的唯一简称能挂回原 ID，同名歧义、对白和明确画外不自动关联',()=>{
+  const props=[{id:'P001',name:'最后一枝向日葵'}]
+  const clips=[{id:'S1',action:'许晴接稳向日葵'},{id:'S2',action:'她说“向日葵”'},
+    {id:'S3',action:'许晴接稳向日葵',spatial:{offscreenIds:['P001']}}]
+  const ids=rows=>rows.map(a=>a.id)
+  const {bindings}=planAssets({props},clips)
+  assert.deepEqual(ids(bindings.S1),['P001'])
+  assert.deepEqual(ids(bindings.S2),[])
+  assert.deepEqual(ids(bindings.S3),[])
+  assert.deepEqual(ids(planAssets({props:[...props,{id:'P002',name:'另一枝向日葵'}]},clips).bindings.S1),[])
+  assert.equal(props[0].aliases,undefined)
+})

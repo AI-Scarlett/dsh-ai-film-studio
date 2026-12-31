@@ -61,3 +61,22 @@ test('分批复核不追溯只读前镜自身的引用，仍然校验本镜与�
   await assert.rejects(review({...last,color_temperature:'3200K'}),{code:'STAGE_REVIEW_BLOCKED'})
   await assert.rejects(review({...last,lighting_change:note('CLIP_099')}),{code:'STAGE_REVIEW_BLOCKED'})
 })
+
+test('同一主光引用可带画外声音说明，仍需前镜存在且无实际换光',()=>{
+  const lighting_change='与CLIP_001保持同一舞台主光方向、冷暖和质感；画外掌声延续不触发调光。'
+  const c={...next,lighting_change}
+  const map=row=>firstCameras(shots,[base,row]).get('L1')
+  assert.deepEqual(map(c).continuations,['CLIP_002'])
+  assert.deepEqual(map(c).variants,[])
+  const ref=lighting_change=>map({...c,lighting_change}).continuations
+  assert.deepEqual(ref('承接CLIP_001同一舞台聚光方向与冷暖，不另作调光。'),['CLIP_002'])
+  assert.deepEqual(ref('承接CLIP_003同一舞台聚光方向与冷暖，不另作调光。'),[])
+  for(const row of [{...c,color_temperature:'3200K'},{...c,lighting_change:lighting_change.replace('001','003')}]){
+    assert.equal(lightContinuity(shots,[base,row]).length,1)
+    assert.deepEqual(map(row).variants,[row])
+  }
+  for(const text of [lighting_change.replace('不触发','触发'),lighting_change+'灯光转为蓝色。',
+      lighting_change.replace('；','，但开灯；')]){
+    assert.equal(map({...c,lighting_change:text}).variants.length,1)
+  }
+})

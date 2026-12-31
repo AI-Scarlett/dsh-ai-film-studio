@@ -1,3 +1,4 @@
+import {turnEvidence,missingTurnEvents} from './production/turn-evidence.mjs'
 import {remoteHost} from './journey-cast.mjs'
 import {invisibleClaim} from './heard-intent.mjs'
 import {storyUtterances,anonymousCall,addedCompanion} from './story-utterances.mjs'
@@ -10,6 +11,14 @@ const list=v=>Array.isArray(v)?v:[]
 const record=v=>v && typeof v==='object' && !Array.isArray(v)
 const text=v=>typeof v==='string' && v.trim()
 const round=n=>Math.round(n*1000)/1000
+
+// Point the extractor to possible temporal cuts, without reordering or
+// granting any state transition. The source still has to support each side.
+export function retrospectiveGuide(events){
+  const indices=list(events).flatMap((line,i)=>i && typeof line==='string' &&
+    /^(?:原来|原來|此前|早先|当初|當初|先前|回想起)[^「『“〈。！？\n]{0,24}?(?:平日|平时|平時|往日|从前|曾经|曾經|曾|一向|常常)/u.test(line.trim())?[i]:[])
+  return indices.length?'摘录下标（从0计）'+indices.slice(0,16).join('、')+'可能追述往事。逐条核实实际先后。回叙的 preconditions 取往事发生前，end_state 取该动作完成时。不要继承之后才发生的死亡、获救或知情。若同条又回到当下，明确区分两个时点，保留原有结果。两端无须登记的角色状态不要为配对补写。':''
+}
 
 // Diagnose an exact join across a single paragraph boundary. Both sides
 // must occur together, once, in the remaining order. No evidence is added.
@@ -235,9 +244,16 @@ function missingVisual(value){
   return /^(?:[；;。](?:消息来源亦?未交代|[^。；但却]*(?:无法|不能|没有|缺少)(?:据此)?(?:确认|确定|提取|判断|推断)[^。；但却]*))?[。.]?$/u.test(tail)
 }
 
-// Check all quote offsets before narrowing a missing turn or an extra indirect question.
+// A colon can introduce a description of a sound. It does not by itself
+// prove a verbatim line or license a new speaker.
+export function noticeText(excerpt){
+  if(typeof excerpt!=='string' || /[「」『』“”〈〉《》‘’"]/u.test(excerpt))return
+  return /(?:系统提示音?|语音提示|广播(?:通知)?|提示音|警报声|播报内容)[：:]\s*([^：:。！？；;\r\n]+[。！？]?)$/u.exec(excerpt)?.[1]
+}
+
+// Check all quote offsets before narrowing a missing or extra turn.
 // Do not infer attribution, cross locked turns or trust a partial excerpt.
-function isolatedSpeechMismatch(story,events,parsed,extraQuestion=false){
+function isolatedSpeechMismatch(story,events,parsed,extraTurn=false){
   if(list(story.locked).length || parsed.errors.length || events.length!==story.events.length)return
   let cursor=0,turn=0,missing
   for(const [i,e] of events.entries()){
@@ -252,10 +268,12 @@ function isolatedSpeechMismatch(story,events,parsed,extraQuestion=false){
       const ref=parsed.turns[turn++]
       if(ref?.index!==pos+q.index || ref.text!==q.text)return
     }
-    if(extraQuestion && missing===undefined && !parts.turns.length && e.speech.length===1 &&
+    if(extraTurn && missing===undefined && !parts.turns.length && e.speech.length===1 &&
        !/[「『“〈《：:]/u.test(excerpt) && /询问|问(?:及|起|明)|问[^。]{1,14}(?:缘由|原因)/u.test(excerpt) &&
        text(e.speech[0]?.text) && excerpt.includes(e.speech[0].text))missing=i
-    else if(!extraQuestion && !e.speech.length && parts.turns.length===1 && missing===undefined)missing=i
+    else if(extraTurn && missing===undefined && !parts.turns.length && e.speech.length===1 &&
+       text(e.speech[0]?.text) && noticeText(excerpt)===e.speech[0].text)missing=i
+    else if(!extraTurn && !e.speech.length && parts.turns.length===1 && missing===undefined)missing=i
     else if(e.speech.length!==parts.turns.length || e.speech.some((d,j)=>!text(d?.speaker)||d.text!==parts.turns[j].text))return
   }
   if(turn===parsed.turns.length)return missing
@@ -455,6 +473,7 @@ export function checkExtraction(bible,story){
   const parsed=storyUtterances(story.body)
   if(parsed.errors.length)fail('five_act_narrative','请成对标注每句发言和题字，不能跨段或留空')
   const quotes=parsed.turns.map(m=>m.text)
+  const bindings=turnEvidence(story,world?.characters,events)
   // Only narrow an attribution repair if every spoken line already
   // matches in full, in sequence. Keep pre-existing lock handling intact.
   const exactTurns=!errors.length && !list(story.locked).length && quotes.length===lines.length &&
@@ -487,10 +506,16 @@ export function checkExtraction(bible,story){
     const missing=quotes.length===lines.length+1 ? isolatedSpeechMismatch(story,events,parsed):undefined
     const extra=!errors.length && !unknownSpeakers.length && lines.length===quotes.length+1?
       isolatedSpeechMismatch(story,events,parsed,true):undefined
-    if(extra!==undefined){
+    const omitted=!errors.length && !unknownSpeakers.length && quotes.length>lines.length?
+      missingTurnEvents(bindings,story,events):undefined
+    if(extra!==undefined && noticeText(story.events[extra])){
+      fail('visual_events.'+extra+'.speech','本事件提示内容未标为逐字原话。只核对本事件 speech，保留声源、提示内容及影响。若仅为概述，勿转录成台词。若确为漏标的发声原话，退正文核实，不静默删除。')
+    }else if(extra!==undefined){
       fail('visual_events.'+extra+'.speech','本事件仅有间接询问，未见标记的原话。只复核本事件 speech，不把所问内容编成台词。保留询问动作和其他事件原话，确有漏标须退正文核实。')
     }else if(missing!==undefined){
       fail('visual_events.'+missing+'.speech','仅本事件摘录中有一处外层引号未匹配发言。核实是否确有原话及声源。若只是名称、引文或题字，退回正文核对标记，不补对白、旁白或虚构发言人。保留其他事件。')
+    }else if(omitted){
+      for(const i of omitted)fail('visual_events.'+i+'.speech','本事件有具名原话但未提取。仅核对此处原文、声源和原话，其他事件逐字一致。若是书面引用或人物表有误，退回核实，不能补造发言。')
     }else if(!errors.length && lines.length===quotes.length && differences.length>1 && omittedStops(story,events,parsed)){
       for(const i of differences)fail('visual_events.'+locations[i]+'.speech.'+positions[i]+'.text',
         '正文第'+(i+1)+'条发言仅缺末尾句号。核实该事件的原话和发言人，只修本句 text，保留其他行。身份或位置有疑问时退回核实。')
@@ -503,8 +528,25 @@ export function checkExtraction(bible,story){
     }
   }else{
     if(!parsed.errors.length && !list(story.locked).length){
+      const moved=new Set()
+      if(exactTurns && bindings?.every(r=>r.name)){
+        for(const [i,r] of bindings.entries())if(r.event!==locations[i]){
+          moved.add(r.event)
+          moved.add(locations[i])
+        }
+        for(const event of moved)fail('visual_events.'+event+'.speech',
+          '对白全篇字面和顺序相同，但具名原句与本次事件位置不一致。只核实涉及的事件归属，保持其他原话、声源和顺序。')
+      }
       for(const [i,line] of actual.entries()){
+        if(moved.has(line.event))continue
         if(events.length===story.events.length && speakers.has(line.speaker)){
+          const address=exactTurns && bindings?.[i]
+          const aligned=address && address.event===line.event && address.line===positions[i]
+          if(aligned && address.name && address.name!==line.speaker){
+            fail('visual_events.'+line.event+'.speech.'+positions[i]+'.speaker',
+              '正文第'+(i+1)+'条发言的具名提示为'+address.name+'，与本句 speaker 不符。只核实声源，禁止改原话。若提示属于转述或人物登记有误，退回核实。')
+            continue
+          }
           const conflict=speakerConflict(story,story.events[line.event],line)
           if(conflict)fail('visual_events.'+line.event+'.speech',conflict)
         }

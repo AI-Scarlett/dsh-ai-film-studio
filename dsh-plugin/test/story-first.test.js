@@ -146,6 +146,8 @@ test('real automatic entry delivers reviewed story, bible and script to writer a
  const writer=bridge.calls.find(r=>r.label.startsWith('编剧 · 事件改编'))
  assert.deepEqual(JSON.parse(writer.prompt).character_bios,bios)
  assert.equal(JSON.parse(writer.prompt).story,story.body)
+ assert.ok(JSON.parse(writer.prompt).scene_focus.some(b=>b.event==='V1' && b.bio?.includes('小夏')))
+ assert.match(writer.system,/scene_focus/)
  assert.match(writer.system,/潜台词/)
  assert.doesNotMatch(f.script.body,/character_bios|冒着被拒/)
  assert.deepEqual(JSON.parse(bridge.calls.find(r=>r.label.startsWith('故事策划师 · 圣经')).prompt).cast,[{name:'小夏',tier:'A'}])
@@ -659,14 +661,19 @@ test('independent editor cuts only a redundant unlocked turn, recomputes coverag
   const {run,read}=setup(t,req=>{
     if(req.label==='编剧 · 事件改编 1')return {events:[{event_id:'V0',lines:[story.events[0]+'。','小夏：“我拿起钥匙了。”']},script.events[1]]}
     if(!req.label.startsWith('智能复核 · script_value'))return
+    assert.match(req.system+req.prompt,/不可把唯一动作改为空串/)
+    assert.match(req.system+req.prompt,/前一事件留下的可见结果/)
     const {review_targets,source}=JSON.parse(req.prompt)
     if(++reviews===1){
       assert.equal(review_targets.length,2)
       assert.match(source.body,/我拿起钥匙了/)
+      assert.equal(source.playable[0].check,'对白复述相邻动作')
+      assert.match(source.body.split('\n')[source.playable[0].line-1],/我拿起钥匙了/)
       return {decision:'repair',issues:['这句只复述手上动作'],patches:[{path:['events',0,'lines',1],basis:'creative',value:''}]}
     }
     assert.equal(review_targets.length,1)
     assert.doesNotMatch(source.body,/我拿起钥匙了/)
+    assert.equal(source.playable,undefined)
     return reviewPass(req)
   })
   const result=await run()
@@ -707,6 +714,12 @@ test('GATE0 已完成的坏格式只返修本次责编，必须交 checks 对象
  assert.equal(sent.length,2,result.error)
  assert.equal(z.storyFlow.formatRepairs[0].status,'returned')
  assert.equal(z.storyFlow.formatRepairs[0].stage,'GATE0_REVIEW')
+ for(const r of sent){
+   assert.deepEqual(r.responseFormat,{type:'json_object'})
+   assert.equal(r.maxTokens,8192)
+ }
+ assert.match(sent[1].system,/checks.*数组.*单独.*对象/u)
+ assert.doesNotMatch(sent[1].system,/xxx/u)
  assert.notEqual(sent[0].system,sent[1].system)
  assert.equal(z.storyFlow.development.review.checks.length,9)
  assert(z.storyFlow.development.review.passed)
@@ -2739,4 +2752,35 @@ test('新建无人值守任务在写稿前区分评价与事件，保留省略�
  const first=bridge.calls.find(r=>r.label.startsWith('故事首稿'))
  assert.match(first.prompt,/作者告诫.*不单独列场/u)
  assert.match(first.prompt,/小传.*同步保留歧义/u)
+})
+
+test('要求补登记现场却只退事件编号时追问同一责编，未核实的登记表不得改写',async()=>{
+ const {developStory}=await import('../src/story-development.mjs')
+ for(const mode of ['confirmed','pass','unquoted','existing']){
+  const scene={...checks[6],status:'FAIL',field:'visual_events[1].scene_id',
+    evidence:story.events[1],fix_instruction:mode==='existing'?'改用已有地点':'补登记正文明确的现场并修改编号'}
+  let initial=true,follow=0
+  const bridge=fixture(req=>{
+   if(req.label.includes('Gate0') && initial){
+    initial=false
+    return {checks:checks.map((c,i)=>i===6?scene:c)}
+   }
+   if(req.label.includes('补证')){
+    follow++
+    assert.match(req.system,/保留原退回.*core_scenes/u)
+    return {checks:[mode==='pass'?checks[6]:{...scene,field:'world_and_assets.core_scenes',
+      evidence:mode==='unquoted'?'伪造现场':story.events[1],fix_instruction:'补正文明确的地点'}]}
+   }
+   if(req.label.includes('圣经2')){
+    assert.equal(req.system.includes('仅追加正文能证实的现场'),mode==='confirmed')
+    return {patches:[]}
+   }
+  })
+  const result=await developStory(bridge,{logline_idea:story.body,model:selection},
+    {prose:{...story,bio_version:bioVersion(story.body,bios)},targetSec:16,repairLimit:1,faithfulProse:true,sparseStateReview:true})
+  assert.equal(follow,mode==='existing'?0:1)
+  assert.equal(result.status,'ABORTED')
+  assert.equal(result.failed_items[0].field,scene.field)
+  assert.deepEqual(result.bible.world_and_assets.core_scenes,bible.world_and_assets.core_scenes)
+ }
 })

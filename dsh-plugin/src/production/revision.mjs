@@ -1,3 +1,4 @@
+import {impactIndex} from './lineage.mjs'
 import {repairTargets} from '../crew/first-pass.mjs'
 import {gripConflicts} from '../crew/grip-continuity.mjs'
 import {digest,shotLists,autoDraftReadiness} from '../crew/workflow.mjs'
@@ -56,11 +57,22 @@ function allowed(s,id){
     r.mode==='draft' && !r.scope_partial && !locked(r) && !s.partial[id] && s.progress.some(p=>p.id===id && p.status==='draft') &&
     !s.retainedPrevious && !s.revision?.pending && !s.pendingRepair?.[id]
 }
+function fieldImpact(s,field,uses){
+  if(field.shotId)return [field.shotId]
+  const r=field.row,refs=[r?.scene_id,r?.prop_id,r?.character_id,...list(r?.event_ids)].filter(Boolean)
+  if(!refs.length)return null
+  const selected=new Set(refs.flatMap(id=>uses.get(id)||[]))
+  return list(s.preflight?.shots).filter(c=>selected.has(c.id)).map(c=>c.id)
+}
 export function revisionTargets(s){
   if(s.status==='running' || hasUnsettledRequest(s) || Object.values(s.outputs).some(locked))return []
+  const uses=impactIndex(list(s.preflight?.shots))
   return ROLES.filter(r=>allowed(s,r.id)).map(({id,name})=>({
     id,name,version:s.outputs[id].version,fields:candidates(id,s.outputs[id].data,s.runId)
-      .map(({token,field,label,value,shotId})=>({token,field,label,value,shotId}))
+      .map(item=>{
+        const {token,field,label,value,shotId}=item
+        return {token,field,label,value,shotId,referencedShots:fieldImpact(s,item,uses)}
+      })
   }))
 }
 // When ordinary automatic passes are exhausted the host can offer one
@@ -132,7 +144,7 @@ export function forkRevision(s,req){
   Object.assign(next,{runId,status:'paused',createdAt:at,updatedAt:at,polish:{},issues:[],
     revision:{key:revisionKey(req),projectionId:s.revision?.projectionId || parentRunId,parentRunId,roleId:id,roleVersion,mode,field:field?.field,label:field?.label,shotId:field?.shotId ?? req.shotId,...(selected?{shotIds:[...selected]}:{}),
       ...(id==='04' && field?.field==='sfx'?{priorDirectorHash:digest(row.data),priorCameraHash:digest(artCameraFields(next.outputs['05']?.data))}:{}),
-      previous:field?.value,instruction,invalidated,priorRequests:s.usage.requests,pending:true}})
+      referencedShots:field?fieldImpact(s,field,impactIndex(list(s.preflight?.shots))):selected,previous:field?.value,instruction,invalidated,priorRequests:s.usage.requests,pending:true}})
   // Keep the old rows internally for dependency-aware batch reuse. They
   // cannot be downloaded as current results before their new review.
   for(const r of Object.values(next.outputs))r.project_id=runId

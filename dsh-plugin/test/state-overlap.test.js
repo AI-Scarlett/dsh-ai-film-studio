@@ -23,3 +23,19 @@ test('单键并列、前后状态分开修改和未授权路径不构成整表�
  assert.deepEqual(check([{field:'visual_events[8]',value:{preconditions:table.value}},leaf],[keys('visual_events.8')]),[base])
  assert.deepEqual(check([{field:'visual_events[8]',value:{description:'入场'}},leaf],[keys('visual_events.8')]),[])
 })
+
+test('整表和单键值完全一致时只写整表，顺序不影响结果',()=>{
+ const echo={...leaf,value:table.value.P1}
+ for(const items of [[table,echo],[echo,table]]){
+  const original=structuredClone(items)
+  assert.deepEqual(transitions.collapseStateEchoes(allowed,items,keys),[table])
+  assert.deepEqual(items,original)
+ }
+})
+test('值不同、删除、多写、未授权整表均不消除冲突',()=>{
+ const echo={...leaf,value:table.value.P1}
+ for(const items of [[table,leaf],[table,{...echo,op:'remove'}],[table,echo,echo],[table,table,echo],[table,{...echo,value:echo.value+' '}]]){
+  assert.deepEqual(transitions.collapseStateEchoes(allowed,items,keys),items)
+ }
+ assert.equal(transitions.collapseStateEchoes([keys(leaf.field)],[table,echo],keys).length,2)
+})

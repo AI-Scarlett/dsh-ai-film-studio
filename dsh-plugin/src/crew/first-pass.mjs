@@ -70,7 +70,7 @@ export function addRepair(tasks,id,key,reason){
 }
 // A repeated ticket must not suppress unrelated newly revealed failures.
 export function freshRepairs(tasks,tickets,identities=[]){
-  const fresh=new Map(),skipped=[]
+  const fresh=new Map(),skipped=[],dispatched=[]
   const priorKeys=new Set(tickets.flatMap(t=>list(t.identities).map(r=>r.hash)))
   const signature=([key,msg])=>JSON.stringify([key,String(msg).replace(/\s+/gu,'').replace(/\b(\d\d)-v\d+：/gu,'$1：')])
   for(const [id,items] of tasks){
@@ -83,11 +83,27 @@ export function freshRepairs(tasks,tickets,identities=[]){
       // A new, validated shot ticket does not consume another shot's allowance.
       // Legacy tickets without a verifiable identity keep the per-role cap.
       const count=keys.length?prior.filter(rows=>rows.some(([key])=>key===pair[0] || key==='*')).length:prior.length
+      const pending=keys.filter(r=>!priorKeys.has(r.hash))
+      if(count<2 && repeated && pending.length && pending.length<keys.length &&
+        pair[0]!=='*' && !legacy.has(signature(pair)) && keys.every(r=>r.message && r.hash)){
+        // Only split losslessly. A truncated, legacy or partly unidentified
+        // instruction stays blocked. Never cut on punctuation in user text.
+        const joined=keys.map(r=>r.message).join('；')
+        if(joined===pair[1] && joined.length<=600){
+          for(const item of pending)addRepair(fresh,id,item.key,item.message)
+          dispatched.push(...pending)
+          skipped.push({id,key:pair[0],limit:false,partial:true})
+          continue
+        }
+      }
       if(count>=2 || repeated)skipped.push({id,key:pair[0],limit:count>=2})
-      else addRepair(fresh,id,...pair)
+      else {
+        addRepair(fresh,id,...pair)
+        dispatched.push(...keys)
+      }
     }
   }
-  return {fresh,skipped}
+  return {fresh,skipped,dispatched}
 }
 export function repairTargets(review,preview,identify,resolve=t=>t){
   const tasks=new Map(), rejected=[]
@@ -124,13 +140,65 @@ export function repairTargets(review,preview,identify,resolve=t=>t){
   }
   return {tasks,rejected}
 }
+// Report which gate stopped the run, without converting a technical
+// interruption into a literary verdict or counting every failed key as a job.
+export function intakeBlocker(state){
+  const flow=state.storyFlow
+  const issues=list(state.retainedPrevious && state.candidate?.interrupted?state.candidate.issues:state.issues)
+    .filter(i=>i?.severity==='error')
+  const codes=[...new Set(issues.map(i=>i.code).filter(k=>typeof k==='string' && /^[a-z0-9_]{1,64}$/iu.test(k)))]
+  const phase=flow?.stage??'direct'
+  const matches=re=>codes.some(c=>re.test(c))
+  let reason='other'
+  if(matches(/BUDGET|QUOTA|CAPACITY|COST_LIMIT|TOKEN_USAGE/iu))reason='resource'
+  else if(matches(/^LLM_CONTENT_BLOCKED$/u))reason='content_block'
+  else if(matches(/^LLM_BAD_JSON$|^SCHEMA_UNSUPPORTED$|^LLM_OUTPUT_LIMIT$/u))reason='response_format'
+  else if(matches(/^LLM_|^UNSETTLED_REQUEST$|^CIRCUIT_OPEN$/u))reason='model_call'
+  else if(matches(/^source_timecode$/u))reason='time_window'
+  else if(matches(/^STAGE_NEEDS_CONFIRMATION$/u))reason='clarification'
+  else if(matches(/^STAGE_REVIEW_BLOCKED$/u))reason='stage_review'
+  else if(matches(/^UPSTREAM_BLOCKED$/u))reason='upstream'
+  const result={phase,reason,codes}
+  const development=flow?.development
+  if(reason==='upstream' && development?.status==='ABORTED' &&
+     ['development','EXTRACT_EVENTS','DRAFTING_BIBLE','GATE0_REVIEW','TRANSITIONS','REVISION','STRUCTURING'].includes(phase)){
+    const findings=list(development.failed_items)
+    const tags=findings.map(i=>i?.code||i?.rule_id).filter(k=>typeof k==='string' && /^[A-Z0-9_]{1,64}$/u.test(k))
+    result.rules=[...new Set(tags)]
+    result.findings=findings.length
+    result.event_indices=[...new Set(findings.flatMap(i=>{
+      const m=/^visual_events(?:\.(\d+)|\[(\d+)\])(?:\.|$)/u.exec(String(i?.field||''))
+      const n=m?Number(m[1]??m[2]):-1
+      return n>=0 && n<list(development.bible?.visual_events).length?[n]:[]
+    }))]
+    if(['PRE_CHECK','GATE0','STORY_REVISION'].includes(development.reason))result.gate=development.reason
+  }
+  if(reason==='stage_review' && flow?.reviewError){
+    const review=flow.reviewError
+    result.review=review.stage
+    result.attempts=review.attempts
+    result.last_rejection=list(review.repairRejections).findLast(r=>r.round===review.attempts)?.reason
+  }
+  return result
+}
+
 export function firstPassMetrics(state){
   const rows=state.progress.filter(p=>p.id!=='00').map(({id,name})=>{
     const versions=state.history.filter(r=>r.role_id===id),first=versions[0],batches=list(first?.raw_batches).filter(b=>b.attempt===1)
     const submitted=new Set(batches.flatMap(b=>list(b.shot_ids))),accepted=new Set(batches.flatMap(b=>list(b.accepted_ids)))
     const events=state.trace.filter(e=>e.kind==='request'&&e.role_id===id),errors=list(first?.batch_errors)
-    return {id,name,versions:versions.length,requests:events.length,failed:events.filter(e=>e.status==='failed').length,elapsed_ms:events.reduce((a,e)=>a+(e.elapsed_ms||0),0),
+    const internal=state.trace.filter(e=>e.role_id===id)
+    const resubmitted=new Set()
+    let postRepairAudits=0
+    for(const e of internal){
+      const batch=JSON.stringify([e.run_id,e.batch])
+      if(e.kind==='batch_repair')resubmitted.add(batch)
+      if(e.kind==='audit' && resubmitted.has(batch))postRepairAudits++
+    }
+    return {id,name,internal_resubmissions:internal.filter(e=>e.kind==='batch_repair').length,
+      audit_calls:internal.filter(e=>e.kind==='audit').length,post_repair_audits:postRepairAudits,
+      unchanged_returns:internal.filter(e=>e.kind==='unchanged_return').length,versions:versions.length,requests:events.length,failed:events.filter(e=>e.status==='failed').length,elapsed_ms:events.reduce((a,e)=>a+(e.elapsed_ms||0),0),
       first_returned_shots:clipKeys.includes(id)&&first?submitted.size:null,first_structurally_accepted:clipKeys.includes(id)&&first?accepted.size:null,first_batch_flags:[...new Set(errors.filter(e=>e.attempt===1).map(e=>e.shot_id))],supplemental_requests:events.filter(e=>e.label?.includes('仅补')).length}
   })
-  return {rows,review_exclusions:state.reviewExclusions||[],note:'仅统计实际返回批次；结构首收不等于创作通过，超时、协议错误与角色漏项分开核对。'}
+  return {rows,review_exclusions:state.reviewExclusions||[],note:'结构首收仅统计实际返回的批次。内部重交按 batch_repair 记录，复核按岗位 audit 调用记录，包含失败。调用与请求可能重叠，不能相加。结构首收不等于创作通过。'}
 }

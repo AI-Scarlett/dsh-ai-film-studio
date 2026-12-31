@@ -1,3 +1,4 @@
+import {prematureReceipt} from '../src/crew/semantic-review.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {actionDemand,stagingDefects} from '../src/storyboard/staging.mjs'
@@ -44,4 +45,46 @@ test('交接尚未落稳是收幅状态，接方同手伸出托住和持续接�
  }
  assert.equal(actionDemand(stage,start+receive+'第二次交接尚未落稳。').beats.length,3)
  assert.equal(actionDemand(stage,'交接尚未完成。').beats.length,1)
+})
+
+test('沿前镜交接接触点与递出后的停留状态不重复计时，新增交接仍计',()=>{
+  const take={...stage,limit:1,timeline:[{kind:'exchange',cue:'接稳'}]}
+  const pass={...stage,limit:1,timeline:[{kind:'exchange',cue:'递向'}]}
+  assert.deepEqual(actionDemand(take,'学徒沿前镜交接接触点接稳木盘。').beats.map(b=>b.verb),['接稳'])
+  assert.deepEqual(actionDemand(pass,'师傅把木盘递向学徒，停在双方手部交接位置。').beats.map(b=>b.verb),['递向'])
+  assert.equal(actionDemand(pass,'师傅把木盘递向学徒，又完成交接。').beats.length,2)
+  assert.equal(actionDemand(pass,'师傅把木盘递向学徒，停在第二次交接位置。').beats.length,2)
+})
+
+test('单镜递送、手部接触点和持续递出姿态只计一次，第二次交接、换手及延迟接住不合并',()=>{
+ const single={...stage,windowSec:3.367,limit:1,timeline:[{kind:'exchange',cue:'递给'}]}
+ const joint=actionDemand(single,'店主把花递向顾客，顾客接住。').beats
+ assert.equal(joint.length,1)
+ assert.equal(joint[0].verb,'接住')
+ assert.ok(joint[0].ms>=2600)
+ const demand=s=>actionDemand(single,'店主把花递向顾客，'+s).beats.map(b=>b.verb)
+ assert.deepEqual(demand('双方手部在交接点接触，店主保持递出姿势，顾客尚未接稳。'),['递向'])
+ assert.deepEqual(demand('双方手部交接接触，顾客尚未接稳。'),['递向'])
+ for(const s of ['又完成交接。','双方在第二次交接点停下。','换手后在交接处停下。','顾客随后接住。','顾客递出零钱。','双方交接完成。','再次递出。'])
+   assert.ok(demand(s).length>=2,s)
+ assert.equal(actionDemand(stage,'师傅把木盘递向学徒，双方在交接点接触。').beats.length,2)
+})
+
+test('导演明确未接稳时，提前完成交接与单纯的接触、后镜说明分别审核',()=>{
+ const shot={staging:{timeline:[{kind:'exchange',cue:'递给'}]},prop_handoff:'停在接触处，不表现对方已接稳。'}
+ assert.equal(prematureReceipt(shot,{落点:'对方已经接稳花。'}),'落点')
+ assert.equal(prematureReceipt(shot,{process:'双方接触，顾客接住了花。'}),'process')
+ assert.equal(prematureReceipt(shot,{落点:'仍未接稳，下一镜才接住。'}),undefined)
+ assert.equal(prematureReceipt({...shot,prop_handoff:'本镜接稳。'},{落点:'已经接稳花。'}),undefined)
+})
+
+test('递送时视线落在花与交接处是注视目标，不能遮掉第二次交接',()=>{
+ const scene={...stage,windowSec:3.367,limit:1,timeline:[{kind:'exchange',cue:'递给'}]}
+ const lead='店主将鲜花递向顾客，双方手部在交接点接触，顾客尚未接稳；'
+ for(const tail of ['两人视线落在花与交接处。','目光停在交接点。','焦点对准手部和交接位置。']){
+   assert.deepEqual(actionDemand(scene,lead+tail).beats.map(b=>b.verb),['递向'])
+ }
+ for(const tail of ['视线转向另一交接点。','店主与另一位顾客交接。','目光转向花，随后完成交接。','视线落在花与交接处，随即又交接。']){
+   assert.ok(actionDemand(scene,lead+tail).beats.length>1,tail)
+ }
 })

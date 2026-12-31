@@ -11,6 +11,28 @@ function numberUnits(value) {
   return units
 }
 
+// Match the same numeric spans for splitting and timing. Only normalize
+// the span being measured, never the transcript or the token offsets.
+const number=/[0-9０-９]{4}年|[0-9０-９]+(?:[.．][0-9０-９]+)?[%％]?/u
+const word=/[a-z]+(?:['’][a-z]+)*/iu
+const lexical=number.source+'|'+word.source
+const clockTokens=new RegExp(lexical+'|…+|.','giu')
+const attached=/[\s。！？，；：、…!?.,:;”」）]*/u
+const splitTokens=new RegExp('(?:'+lexical+'|[\\s\\S])'+attached.source,'giu')
+export function speechTokens(text){
+  return text.match(splitTokens) || []
+}
+
+function spokenNumberUnits(raw){
+  const value=raw.normalize('NFKC')
+  // Calendar years use individual digits plus 年. Short spans like
+  // 12年 retain the ordinary cardinal reading 十二年.
+  if(value.endsWith('年'))return value.length
+  const percent=value.endsWith('%')
+  const [whole,fraction]=(percent?value.slice(0,-1):value).split('.')
+  return (percent?3:0)+numberUnits(whole)+(fraction?1+fraction.length:0)
+}
+
 // Source-timed takes already have explicit in/out points. Reserve one shared
 // half-second handle for the voice and motion, not two rounded-up handles.
 export const OII_VOICE_PAD=0.5
@@ -44,8 +66,8 @@ export function voice(line,timed=false) {
   const bufferSec=timed?OII_VOICE_PAD:1.5
   const spokenSeconds=text=>{
     let units=0, pauses=0, english=0
-    for (const token of text.match(/\d+|[a-z]+(?:['’][a-z]+)*|…+|./giu) || []) {
-      if (/^\d/u.test(token)) units+=numberUnits(token)
+    for (const token of text.match(clockTokens) || []) {
+      if (/^[0-9０-９]/u.test(token)) units+=spokenNumberUnits(token)
       else if (/\p{Script=Han}/u.test(token)) units++
       else if (/^[a-z]/iu.test(token)) english++
       else if (token.startsWith('…')) pauses+=0.5

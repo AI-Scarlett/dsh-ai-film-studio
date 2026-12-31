@@ -159,3 +159,92 @@ test('已审正文变化使 07 基准失效，不能注入替代依据或忽略�
   assert.notEqual(sourceKey(project,role('07')),key)
   assert.equal(buildCrewContext(role('07'),project,{outputs}).context.appearance_evidence,undefined)
 })
+
+test('11 复用依据包含已审本镜画外持物，排除跨镜正文、灯位和未审指令',()=>{
+ const {project,outputs}=fixture(),image=outputs['10']
+ const row=image.data.image_tasks[1]
+ Object.assign(row,{task_type:'I2V_KEYFRAME',prompt:'仍持有单枝花，但花在画外；画外西南侧暖色主光。画内有桌子。'})
+ Object.assign(image.data.image_tasks[0],{task_type:'I2V_KEYFRAME',prompt:'另一镜画外的水杯。'})
+ const read=()=>buildCrewPrompt(role('11'),{project,outputs})
+ assert.doesNotMatch(read(),/仍持有单枝花/)
+ image.stage_reviewed=true
+ const before=read()
+ assert.match(before,/仍持有单枝花，但花在画外/)
+ assert.doesNotMatch(before,/另一镜画外的水杯|画外西南侧暖色主光|画内有桌子/)
+ row.prompt=row.prompt.replace('有桌子','有椅子')
+ assert.equal(read(),before)
+ row.prompt=row.prompt.replace('花在画外','花在画内')
+ assert.notEqual(read(),before)
+})
+
+import {contextTrack,reviewedCaptions} from '../src/production/report.mjs'
+test('监制只收到当前镜实际导出的后期字幕，时窗不符、排时失败或正文缺漏不能作为依据',()=>{
+ const {project,outputs}=fixture()
+ const cards=[{at:'opening',text:'前段背景'},{at:'closing',text:'台下近三千人鼓掌。'}]
+ const clips=[{id:'S1',startSec:0,endSec:4},{id:'S2',startSec:4,endSec:8}]
+ const track=contextTrack(cards,clips)
+ const candidate={clips,contextTrack:track,markdown:track.join('\n')}
+ const map=reviewedCaptions(cards,candidate)
+ for(const s of project.final_segments)s.post_captions=map.get(s.shot_id)
+ const context=assertContextReady(buildCrewContext(role('12'),project,{outputs}))
+ const prompt=buildCrewPrompt(role('12'),{project,outputs,context})
+ assert.match(prompt,/台下近三千人鼓掌/)
+ assert.doesNotMatch(prompt,/前段背景/)
+ assert.deepEqual(map.get('S2'),[{from:6,to:8,text:cards[1].text}])
+ for(const bad of [{markdown:track[0]},{issues:[{code:'caption_schedule'}]},{contextTrack:track.slice(1)}])
+   assert.equal(reviewedCaptions(cards,{...candidate,...bad}).size,0)
+})
+
+test('监制按当镜原生轨逐字回读音效和入点，不把未采用音轨或前镜编入摘录',()=>{
+ const {project,outputs}=fixture()
+ const seg=project.final_segments[1]
+ const fx='约1.75秒起，画外掌声'
+ seg.compiled_prompt+='。环境音：'+fx+'。'
+ project.final_segments[0].shot_master={sound:{sfx:'之前的门铃声',sfxRoute:'native'}}
+ const get=(sfx,sfxRoute='native')=>{
+   seg.shot_master={sound:{sfx,sfxRoute,musicRoute:'post',music:'隐藏配乐'}}
+   const prompt=buildCrewPrompt(role('12'),{project,outputs,context:assertContextReady(buildCrewContext(role('12'),project,{outputs}))})
+   assert.doesNotMatch(prompt,/之前的门铃声|隐藏配乐/)
+   return prompt.split(fx).length-1
+ }
+ assert.equal(get(fx),2)
+ assert.equal(get(fx,'post'),1)
+ assert.equal(get(fx,'none'),1)
+ assert.equal(get('退回的脚步声'),1)
+ assert.doesNotMatch(judgementFor('12').reverse,/只听声音核身份/)
+})
+
+test('监制逐镜核对09登记，不从后镜证书持有状态倒推前镜或虚构交接',()=>{
+ const {project,outputs}=fixture()
+ project.crew_batch={role_id:'12',shot_ids:['S1','S2'],attempt:1}
+ project.final_segments[0].compiled_prompt='卷轴证书本镜不入画。'
+ project.final_segments[1].compiled_prompt='卷轴证书已在学生手中。'
+ outputs['09']={stage_reviewed:true,data:{props:[{prop_id:'P2',name:'卷轴证书',
+   state_timeline:[{shot_id:'S2',holder:'C2',condition:'持有',raw:'多余字段'}]}]}}
+ const build=()=>assertContextReady(buildCrewContext(role('12'),project,{outputs}))
+ const ready=build()
+ const prompt=buildCrewPrompt(role('12'),{project,outputs,context:ready})
+ assert.match(prompt,/"sameShot":\s*\[\]/)
+ assert.match(prompt,/"sameShot":\s*\[\s*\{\s*"shot_id":\s*"S2"/)
+ outputs['09'].stage_reviewed=false
+ assert.doesNotMatch(buildCrewPrompt(role('12'),{project,outputs,context:build()}),/sameShot/)
+})
+
+test('一条跨镜字幕只导出一次，复核按编号索引，实际重复不可作为已核验字幕',async()=>{
+ const {captionReadback}=await import('../src/crew/reframe-review.mjs')
+ const cards=[{at:'opening',text:'他只好辍学，到杂货店打工。'}]
+ const clips=[{id:'S1',startSec:0,endSec:2},{id:'S2',startSec:2,endSec:6}]
+ const track=contextTrack(cards,clips)
+ const candidate={clips,contextTrack:track,markdown:track[0]}
+ const map=reviewedCaptions(cards,candidate)
+ const rows=clips.map(c=>({shot_id:c.id,compiled_prompt:'无声',post_captions:map.get(c.id)}))
+ assert.equal(rows[0].post_captions[0].cue_id,rows[1].post_captions[0].cue_id)
+ const summary=captionReadback(rows,rows)
+ assert.match(summary,/跨镜字幕仅导出一次.*SUB_1/)
+ assert.equal(summary.split(cards[0].text).length,2)
+ assert.match(captionReadback(rows.slice(1),rows),/他只好辍学/)
+ rows[1].post_captions[0].to=3
+ assert.equal(captionReadback(rows,rows),'')
+ for(const change of [{markdown:track.concat(track).join('\n')},{contextTrack:track.concat(track)}])
+   assert.equal(reviewedCaptions(cards,{...candidate,...change}).size,0)
+})

@@ -171,6 +171,7 @@ metadata:
 - 从故事到后期整套提交时运行 `node pre-check.bundle.mjs --all --strict film.md`。按 `specChecks.baseAssets` 核基础资产，按 `sceneVariants` 核不同场景与时段组合，按 `referenced` 核独立正文引用。旧字段 `assets` 保留原口径。
 - 时间表中的贴屏镜号须与所属单元和时间窗吻合。归一化区域使用 `[左,上,右,下]`，百分比区域使用 `[x:10%,y:20%,w:50%,h:30%]`。独立信息层标注 HUD。普通对白、锁定台词、后配音均需核对原文及声源。数字按逐位读数保守估算，百分号按“百分之”估算。真实读法和停顿以试读为准。
 
+- 核验渠道长度时执行 `node pre-check.bundle.mjs --full --prompt-limits --strict film.md`。按实际厂商和模态分别重算原生正文 native 与含挂图标记的 copy。渠道未公布上限或无法准确计量时，保留 unverified 并以 2 退出；已确认超限以 1 退出。文字验收不能证明渠道已接受请求。
 - 完整交付文件执行 node pre-check.bundle.mjs --full --strict film.md。可单独复制此文件离线运行。每镜填写景别、焦距（毫米）、光圈（f/数值）、机高、角度、构图、必入画对象、对焦主体、景深、主光、色温或冷暖、主运镜。另填 lighting_contrast、light_quality、shadow_detail，逐项核验起止状态。合并表格须保留每项取值，对焦主体与必入画对象分别标明。场景灯光、双语生图提示词、资产登记与正文引用缺项须复核。警告不改变结构检查 ok，只有 ready 为真才通过本地检查。
 - 逐句给出发声起止点，支持 1s–3s、1秒–3秒、00:01–00:03。用“成片”明确全片时码。没有独立发声窗时，按所在动作段估算并标明待试读。readback.timedSpeech 包含估算，readback.phaseSpeech 单列估算条数。画外音与待后配录音单独核对。
 - 导出后执行 node .dsh/skills/storyboard-and-prompt-engineer/pre-check.mjs --strict 提示词包文件。交付原件须完整读回，按 coverage 和 readback 核实单元、动作窗、绑定、叠字、对白、画外音和锁定数。退出 1 修正硬错误，退出 2 保留待复核状态并逐条提供试读、贴屏、遮挡或时间依据。不得用自述 PASS、删除警告或删减原词替代复核。JSON 交付核验实际引用、绑定顺序和首处内联，Markdown 读回核对别名、投喂原文与时间窗。失败退回对应岗位重编译，不得手动删除检查结果。

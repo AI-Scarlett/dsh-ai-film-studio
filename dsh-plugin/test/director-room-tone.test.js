@@ -143,3 +143,81 @@ test('明确保留安静现场声时不得因无人说话而省略，禁止新�
   assert.equal(hear(design,{mode:'mute'}),'')
   assert.equal(hear(design,{sfx:'脚步声',sfxRoute:'native'}),'')
 })
+
+test('音色与语速字段的纯缺证说明不投喂，保留有实质内容的声线、方案、数字及引文',async()=>{
+ const {voiceValue}=await import('../src/production/voice-cues.mjs')
+ for(const v of ['原文未明。','原作未交代声线',' 原稿中未指定语速。','原文未明确'])assert.equal(voiceValue(v),'')
+ for(const v of ['原文未明，建议轻柔。','原文未明确指出地域，保持低声。','「原文未明。」','慢慢地说','轻柔上扬',3.8])assert.equal(voiceValue(v),v)
+})
+
+test('当前场景明确的底声与动作音分层，画外、远近和对白压低要求不丢失',()=>{
+ const facts={scene:'A',sceneName:'沿江街边书摊',action:'店主抬头。',events:['店主抬头。'],setting:''}
+ const call=(design,track={},ctx=facts)=>roomTone(design,track,{audioMode:'native_sync'},[],undefined,[],ctx)
+ const track={sfx:'无新增动作音。',sfxRoute:'native',dialogue:'你好'}
+ assert.equal(call('画内说话；街边环境底声压低但不断。',track),'街边环境底声压低但不断')
+ assert.equal(call('保留轻微街边环境底声，画外、远。',track),'保留轻微街边环境底声，画外、远')
+ assert.equal(call('街边环境声延续，无新增声源。',{sfx:'轻触声',sfxRoute:'native'}),'街边环境声延续，无新增声源')
+ assert.equal(call('保留现场同步声意图，不新增明确音源或动作声。'),'保留现场同步声，不新增明确音源或动作声')
+ for(const s of ['街边环境声延续；取消环境声。','建议保留轻微街边环境底声。','“街边环境声延续。”','保持静音；街边环境声延续。','教室环境声延续。','无对白。'])assert.equal(call(s,track),'',s)
+ assert.equal(call('街边环境声延续。',track,{...facts,sceneName:'室内看向街边'}),'')
+ assert.equal(call('街边环境声延续。',{...track,sfxRoute:'post'}),'')
+})
+
+test('拟音取舍须有导演指定、音轨与正文三份相同证据，原始设计仍保留',async()=>{
+ const {foleyChoice}=await import('../src/production/report.mjs')
+ const director={shot_id:'S',sfx:'轻微布料摩擦声，与动作同步。',sound_design:'轻微布料与包装摩擦声。'}
+ const c={id:'S',shotIR:{director},audio:{sfxRoute:'native',sfx:'布料摩擦声'},prompt:'环境音：布料摩擦声。'}
+ assert.match(foleyChoice(c),/包装摩擦声不纳入/)
+ for(const change of [{id:'T'},{prompt:'无对白。'},{prompt:'布料摩擦声及包装声。'},{audio:{sfxRoute:'none'}}])
+  assert.equal(foleyChoice({...c,...change}),'')
+ assert.equal(director.sound_design,'轻微布料与包装摩擦声。')
+})
+
+test('明确的场所底声在同场相邻镜延续，不把有条件的动作声当成实声',()=>{
+ const facts={scene:'S',sceneName:'礼堂后台通道',action:'他低头',events:['他低头']}
+ const read=(d,prev,edit={})=>roomTone(d,{}, {audioMode:'native_sync'},[],prev,[],{...facts,...edit})
+ const start='无对白；仅保留与后台通道相符的轻微环境底声，不突出具体声源。'
+ const sfx=read(start),prev={sfx,sfxRoute:'native'}
+ assert.equal(sfx,'后台通道的轻微环境底声')
+ const next='无对白；环境底声延续上一镜，不新增明确声源。'
+ assert.equal(read(next,prev),sfx)
+ assert.equal(read('无对白；收纳动作声若现场自然产生则与动作同步，不额外指定声源；环境底声延续。',prev),sfx)
+ assert.equal(read(next), '')
+ assert.equal(read(next,{...prev,sfxRoute:'post'}),'')
+ assert.equal(read(next,prev,{sceneName:'舞台'}),'')
+ assert.equal(read(start,null,{sceneName:'舞台'}),'')
+ assert.equal(read('取消环境底声；'+start),'')
+})
+
+test('原生声音仅按现场依据延续掌声，纸衣声限真实收纳，不把将来声源提前',()=>{
+ const read=(design,action,previous,track={})=>roomTone(design,track,{audioMode:'native_sync'},[],previous,[],{action,events:[action],sceneName:'中央舞台',scene:'S'})
+ const cue='画外观众掌声从前镜连续延续，远处宽阔、与她覆手动作同步；无对白。'
+ const prev={sfxRoute:'native',sfx:'画外观众起立鼓掌声'}
+ const action='掌声从画外持续传来'
+ const bed=read(cue,action,prev)
+ assert.equal(bed,'画外观众掌声延续；远处宽阔')
+ assert.equal(read('画外观众掌声持续延续，与回握动作同步；无对白，不添加其他声源。','掌声仍从画外传来',{...prev,sfx:bed}),'画外观众掌声延续')
+ for(const p of [undefined,{...prev,sfx:'画外掌声已停止'},{...prev,sfxRoute:'post'}])assert.equal(read(cue,action,p),'')
+ for(const a of ['她走上舞台','没有掌声持续传来','掌声不再持续'])assert.equal(read(cue,a,prev),'')
+ assert.equal(read('无对白；保留现场底噪，不添加无依据的掌声或其他声源。','他站着'),'现场底噪')
+ const paper='无对白；收纳动作只保留实际发生的轻微纸张与衣料声，不额外强化或添加声源。'
+ assert.match(read(paper,'把车票收进衣袋'),/只保留实际发生/)
+ assert.equal(read(paper,'车票已经在衣袋里'),'')
+ assert.doesNotMatch(read('舞台空间声保持克制，CLIP_004的画外掌声此镜不提前进入。','他走上台'),/CLIP|掌声/)
+})
+
+import {directorOnset} from '../src/production/location-sound.mjs'
+test('独立两栏一致的镜内音效入点写入原生单声源，保留约数和声源位置',()=>{
+  const d={sfx:'画外台下观众掌声。',sound_design:'约1.75秒起，台下约8000名观众的掌声从画外传上舞台，与观众鼓掌同步。',
+    info_change:'约0.25秒起，画外观众起立；约1.75秒起，画外掌声传上舞台。观众群保持画外。'}
+  const a=soundForShot({sfx:d.sfx,sfxRoute:'native'})
+  const run=(dir={},track={},sec=4,mode='native_sync',audio=a)=>directorOnset(audio,track,{...d,...dir},sec,mode)
+  assert.equal(run(),'约1.75秒起，画外台下观众掌声')
+  for(const text of ['约1.75秒起，画外没有掌声','约1.75秒起，画内掌声','约1.75秒起，门铃声','约1.75秒起，掌声与脚步声',
+      '约1.75秒起，掌声；约2秒起，掌声','约1.25秒起，掌声','“约1.75秒起，掌声”','约1.75秒起，掌声持续至2秒'])
+    assert.equal(run({info_change:text}),a.sfx,text)
+  for(const fx of [run({},a),run({},{sfxRoute:'post'}),run({},{},1.75),run({},{},4,'post'),run({},{},4,'native_sync',{...a,mode:'mute'})])
+    assert.equal(fx,a.sfx)
+  const bell={sfx:'门铃声',sound_design:'2秒起，门铃声响起',info_change:'2秒起，门铃声响起'}
+  assert.equal(run(bell,{},3,'native_sync',{...a,sfx:bell.sfx}),'2秒起，门铃声')
+})

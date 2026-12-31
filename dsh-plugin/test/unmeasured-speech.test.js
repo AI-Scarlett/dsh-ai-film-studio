@@ -24,3 +24,21 @@ test('spoken length is rounded up to milliseconds and retains a negative margin'
  assert.equal(speechWindowBrief([s],[...rates,['A',4]]),'')
  assert.equal(speechWindowBrief([line('A','今天3点。',2.093)],rates),'')
 })
+
+test('预排估算与实际剪辑限制分开反馈，同时遵守后续动作和短窗口',()=>{
+ const s={shot_id:'A',dialogue:'请等一下。',edit_sec:2.6,staging:{speech:{startSec:0.25,endSec:1.25}}}
+ const brief=()=>speechWindowBrief([s],[['A',4]])
+ assert.match(brief(),/\["A",0.25,1.25,2.6\]/)
+ s.staging.speech.limitSec=1.65
+ assert.match(brief(),/\["A",0.25,1.25,1.65\]/)
+ s.speechWindow={startSec:0.25,endSec:1.2}
+ assert.match(brief(),/\["A",0.25,1.25,1.2\]/)
+})
+
+test('硬窗按真实剪辑点或顺序动作核算，负余量不归零',()=>{
+ const s={shot_id:'A',dialogue:'请等一下。',edit_sec:2.6,staging:{speech:{startSec:0.25,endSec:1.25}}}
+ const brief=()=>speechWindowBrief([s],[['A',4]])
+ assert.ok(brief().includes('["A",2350,1350]'))
+ s.staging.speech.limitSec=1.1
+ assert.ok(brief().includes('["A",850,-150]'))
+})

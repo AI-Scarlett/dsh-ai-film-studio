@@ -19,7 +19,7 @@ const review=(data,completeJson)=>reviewCrewBatch({role:ROLES.find(r=>r.id==='04
 const pass={decision:'pass',issues:[],patches:[]}
 const patch=(tail,value)=>({path:['shots',2,'spatial_lock',...tail],basis:'format',value})
 
-test('04 拒绝整块 view 后仍能在原批次同时重交机位与 match_in，逐项复核才放行',async()=>{
+test('04 拒绝夹带遮挡变更的整块 view 后仍能在原批次同时重交机位与 match_in，逐项复核才放行',async()=>{
   const data=draft(),before=structuredClone(data)
   let attempt=0
   const result=await review(data,({system,prompt})=>{
@@ -42,7 +42,7 @@ test('04 拒绝整块 view 后仍能在原批次同时重交机位与 match_in�
       assert.match(feedback.join(),/仅说明 view 补丁格式.*禁止整体替换 view.*整批均未写入.*另交.*match_in/u)
     }
     return {decision:'repair',issues:['修复第三镜接点和视角'],patches:[patch(['match_in'],joint),
-      attempt===1?patch(['view'],{...view,hfov:50}):patch(['view','hfov'],50)]}
+      attempt===1?patch(['view'],{...view,hfov:50,hidden:{柜面:"遮挡"}}):patch(['view','hfov'],50)]}
   })
   assert.equal(attempt,3)
   assert.equal(result.report.changes.length,1)
@@ -79,4 +79,77 @@ test('04 标明同场换点后的连续站位，单独换点或跨场不提示�
     return pass
   }),{code:'STAGE_REVIEW_BLOCKED'})
   assert.equal(checked,true)
+})
+
+test('安全的机位对象拆成改动叶字段，整稿独立复验后才交付',async()=>{
+  const data=draft(),before=structuredClone(data)
+  let calls=0
+  const {report,draft:out}=await review(data,({prompt})=>{
+    const {draft,errors}=JSON.parse(prompt)
+    if(++calls===1)return {decision:'repair',issues:['C 视角和接点'],patches:[
+      patch(['view'],{...draft.shots[2].spatial_lock.view,hfov:50}),patch(['match_in'],joint)]}
+    assert.deepEqual(errors,[])
+    assert.equal(draft.shots[2].spatial_lock.view.hfov,50)
+    return pass
+  })
+  assert.equal(report.cameraProjections,1)
+  assert.equal(calls,2)
+  assert.deepEqual(report.changes[0].fields.map(f=>f.path.at(-1)),['hfov','match_in'])
+  assert.equal(out.shots[2].spatial_lock.match_in,joint)
+  assert.deepEqual(data,before)
+})
+
+test('机位拆分不能夹带锁、冲突补丁、异常坐标或非法视角',async()=>{
+  for(const extra of [{approved:true},{eye:[1,2,3]},{target:[0,-3]},{hfov:180},null]){
+    const data=draft()
+    let calls=0
+    await assert.rejects(review(data,({prompt})=>{
+      const {draft}=JSON.parse(prompt)
+      calls++
+      assert.equal(draft.shots[2].spatial_lock.view.hfov,45)
+      assert.equal(draft.shots[2].spatial_lock.match_in,'她注视杯口')
+      return {decision:'repair',issues:['C 视角'],patches:[patch(['match_in'],joint),
+        patch(['view'],{...draft.shots[2].spatial_lock.view,hfov:50,...extra}),...(!extra?[patch(['view','hfov'],51)]:[])]}
+    }),{code:'STAGE_REVIEW_BLOCKED'})
+    assert.ok(calls>=2)
+  }
+})
+
+test('导演预审仅对同轴同侧、无硬约束的观察点变化提出 reframe，原动作和起止接点不变',async()=>{
+  const {classifyReframes}=await import('../src/crew/cut-contract.mjs')
+  const data=draft(),old=structuredClone(data)
+  const result=classifyReframes(data,batch,batch)
+  assert.deepEqual(result.map(r=>r.shot),['C'])
+  assert.equal(data.shots[2].spatial_lock.cut_type,'reframe')
+  assert.match(data.shots[2].spatial_lock.transition_reason,/收窄视角/u)
+  assert.equal(data.shots[2].spatial_lock.match_in,old.shots[2].spatial_lock.match_in)
+  assert.deepEqual(classifyReframes(data,batch,batch),[])
+  for(const modify of [(r,s)=>s.camera='同机位匹配切',r=>r.locked=true,r=>r.spatial_lock.camera_side='B',
+    r=>r.spatial_lock.view.hfov=0,r=>r.spatial_lock.axis_id='新轴',(r,s)=>s.spatial_lock={cut_type:'match'}]){
+    const d=draft(),b=structuredClone(batch)
+    modify(d.shots[2],b[2])
+    assert.deepEqual(classifyReframes(d,b,b),[])
+    assert.equal(d.shots[2].spatial_lock.cut_type,'match')
+  }
+  assert.deepEqual(classifyReframes(draft(),batch,batch,null,['B']),[])
+})
+
+test('错误的空 ID 道具站位应当场拦截，不得在后镜成为幽灵人物',async()=>{
+  const {spatialSequence}=await import('../src/production/scene-space.mjs')
+  const {shots}=draft()
+  shots[0].spatial_lock.positions.push({world_mark:'柜面'})
+  const findings=spatialSequence(shots)
+  assert.ok(findings.some(r=>r.id==='A' && /缺少人物 character_id/u.test(r.message)))
+  assert.ok(!findings.some(r=>r.id==='B' && /取景内的柜面/u.test(r.message)))
+})
+test('双人原地递接的机位提案实测投影与名单相合，不覆盖已指定镜头',async()=>{
+  const {standingPairBrief}=await import('../src/crew/spatial.mjs')
+  const rows=batch.map((s,i)=>({...s,action:i?'接稳':'甲递给乙',character_ids:i===0?['甲','乙']:i===1?['甲']:['乙']}))
+  const brief=standingPairBrief(rows,rows)
+  assert.match(brief,/left","right.*left","offscreen.*offscreen","right/u)
+  assert.equal(standingPairBrief(rows.slice(1),rows),'')
+  for(const extra of [{camera:'固定'},{locked:true},{spatial_lock:{}},{action:'他走到门口'},{character_ids:['丙']}]){
+    const changed=[rows[0],{...rows[1],...extra},rows[2]]
+    assert.equal(standingPairBrief(changed,changed),'')
+  }
 })

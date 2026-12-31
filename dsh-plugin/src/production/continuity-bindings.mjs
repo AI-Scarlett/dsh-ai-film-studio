@@ -266,10 +266,174 @@ export function continuityBindings(plan,reading,script,edits={},handoff){
   }
   if(!plan.source.shots.length && !plan.source.episodes?.length){
     bindPropNames(plan,script,edits,props,result)
+    bindPlacedResult(plan,script,edits,props,result)
     bindPlainTransfers(plan,script,edits,cast,props,result)
     bindContinuingCalls(plan,script,edits,cast,props,result)
+    if(handoff){
+      bindEventProps(plan,script,edits,handoff,props,result)
+      bindReviewedCarry(plan,script,edits,handoff,result)
+    }
   }
   return result
+}
+
+// A final offscreen reaction may be split into a cause and a sound tail.
+// There is no following shot to prove continuity. Require the complete
+// audited ending, the writer's offscreen instruction and a named onstage
+// roster in the last visible shot. Never infer a cast from a scene alone.
+function soundEnding(plan,handoff,block,cast,eligible,has){
+  const end=plan.clips.slice(-3)
+  if(end.length!==3 || !cast.length || cast.length!==list(block.visible_ids).length ||
+    !end.every(c=>eligible(c) && c.spatial.sceneId===block.scene_id && c.eventIds?.length===1 &&
+      list(block.event_ids).includes(c.eventIds[0])) || new Set(end.map(c=>c.eventIds[0])).size!==3)return
+  const [base,cause,tail]=end
+  if(![cause,tail].every(c=>c.bindings.every(b=>b.kind==='scene') && !list(c.spatial.people).length &&
+    !list(c.spatial.offscreenIds).length) || !cast.every(a=>has(base,a.id) && base.action.includes(a.name)))return
+  const events=list(handoff.events).slice(-3)
+  if(events.length!==3 || !events[0]?.scene_id || events.slice(1).some(e=>list(e?.required_characters).length || list(e?.required_props).length) ||
+    events.some((e,i)=>e?.scene_id!==events[0].scene_id ||
+    !e.source_quote || !handoff.story?.includes(e.source_quote) ||
+    !list(handoff.links).some(l=>l.event_id===e.event_id && l.source_ids?.length===1 && l.source_ids[0]===end[i].eventIds[0])))return
+  const roster=base.action.split(/[，,；;。]/u).find(t=>/^(?:舞?台上|场内|现场|室内)(?:只有|仅有)/u.test(t))
+  if(!roster || !events[0].source_quote.includes(roster) ||
+    !['和','与','、'].some(sep=>roster.replace(/^(?:舞?台上|场内|现场|室内)(?:只有|仅有)/u,'')===cast.map(a=>a.name).join(sep)))return
+  const rows=list(block.action_and_dialogue).slice(-2)
+  // A dedicated sound cue can carry the final beat when the writer
+  // groups the visible actions and crowd boundary into one action row.
+  const splitCue=rows.length===1 && rows[0]?.type==='action' && typeof rows[0].content==='string' &&
+    rows[0].content.includes(roster) && rows[0].content.indexOf(cause.action)>rows[0].content.indexOf(roster) &&
+    typeof block.sfx_cue==='string' && block.sfx_cue.trim().replace(/。$/u,'')===tail.action
+  if(splitCue)rows.push({type:'action',content:block.sfx_cue})
+  if(!/^台下(?:约?[\d一二三四五六七八九十百千万两]+[名位]?)?(?:观众|听众)(?:起立)?鼓掌$/u.test(cause.action) ||
+    !/^画外(?:观众|听众)的?掌声(?:传上舞台|传来|响起|持续|延续)$/u.test(tail.action) ||
+    events[1].source_quote.replace(/。$/u,'')!==cause.action ||
+    !/^(?:观众|听众)(?:始终)?在画外，掌声(?:传上舞台|传来|响起|持续|延续)。?$/u.test(events[2].source_quote) ||
+    rows.length!==2 || rows.some((r,i)=>r?.type!=='action' || !r.content?.includes(end[i+1].action)) ||
+    !/(?:观众|听众)(?:保持|始终在|在)画外/u.test(rows[0].content) ||
+    /离场|离开|走下|退场|出画|空镜|切走|闪回|不在画外|改为入画|观众入画|转向观众席|切至观众席|切到观众席|退出画面/u.test([base.action,block.sfx_cue,...rows.map(r=>r.content)].join(' ')))return
+  return {base,proof:events[2].source_quote}
+}
+
+// A writer-confirmed worn item follows its wearer. A hand prop additionally
+// needs an adjacent visible origin in the same scene. Never infer a transfer.
+export function bindReviewedCarry(plan,script,edits,handoff,result){
+  const one=xs=>xs.length===1?xs[0]:undefined
+  const actors=plan.assets.filter(a=>a.kind==='character'),props=plan.assets.filter(a=>a.kind==='prop')
+  const eligible=c=>c && !c.dialogue && !edits[c.id] && !c.sourceShotId && !c.spatial?.lock &&
+    !c.discontinuity_reason && !c.approved && !c.locked && !c.refs?.length &&
+    ['ref_video','multi_ref'].includes(c.modality) && c.spatial?.sceneId &&
+    !/空镜|特写|只拍|仅拍|单人|闪回|转场|切走|离场|离开画面|次日/u.test([c.action,c.camera,c.spatial.camera].join(' '))
+  const has=(c,id)=>!list(c.spatial.offscreenIds).includes(id) &&
+    [...c.bindings,...list(result.get(c.id))].some(a=>a.id===id && !a.mentionOnly)
+  // For silent cuts, two reviewed event states can name a grip even when
+  // the event's short source quote describes a simultaneous action.
+  const grip=(text,name,prop)=>typeof text==='string' &&
+    text.split(/[，,。；;]/u).some(s=>['手持','手中拿着','手里拿着','手里已有','手中已有','用一只手握着','一只手握着']
+      .some(v=>s.trim()===name+v+prop))
+  const broken=/放下|交给|取下|递给|松手|松开|换手|离手|扔掉|丢下|掉落|脱落|收进|收起|塞进|藏起|遮住|不可见|不再|离开画面|转交|易手|被夺|画外持有/u
+  const origin=new Map()
+  for(const [i,c] of plan.clips.entries()){
+    const prev=plan.clips[i-1],next=plan.clips[i+1]
+    const block=one(script.scene_blocks.filter(b=>b.scene_id===c.spatial?.sceneId &&
+      list(c.eventIds).some(id=>list(b.event_ids).includes(id))))
+    const link=one(list(handoff.links).filter(l=>list(l.source_ids).some(id=>list(c.eventIds).includes(id))))
+    const event=link && one(list(handoff.events).filter(e=>e.event_id===link.event_id))
+    if(!eligible(c) || !block || !event?.source_quote || !handoff.story?.includes(event.source_quote)){
+      origin.clear();continue
+    }
+    const add=(id,reason,action,extra={})=>{
+      if(has(c,id) || list(c.spatial.offscreenIds).includes(id) || list(result.get(c.id)).some(a=>a.id===id))return
+      result.set(c.id,[...list(result.get(c.id)),{id,reason,action,block:block.scene_block_id,line:c.actionLine,...extra}])
+    }
+    const cast=actors.filter(a=>list(block.visible_ids).includes(a.id) && !list(block.voice_only_ids).includes(a.id))
+    if(i>=plan.clips.length-2 && !result.has(c.id) && !list(event.required_characters).length && !list(event.required_props).length){
+      const ending=soundEnding(plan,handoff,block,cast,eligible,has)
+      if(ending && cast.every(a=>has(prev,a.id)))for(const a of cast)
+        add(a.id,'末段画外声延续，保留已审现场人物及原站位，不拍声源',ending.proof,{previous:prev.id,origin:ending.base.id})
+    }
+    // A sound bridge is not a cut to the offscreen crowd.
+    if(/^画外[，,：:]/u.test(c.action) && /掌声/u.test(c.action) && /画外/u.test(event.source_quote) &&
+      /掌声/u.test(event.source_quote) && !actors.some(a=>has(c,a.id)) &&
+      [prev,next].every(v=>eligible(v) && v.spatial.sceneId===c.spatial.sceneId &&
+        list(v.eventIds).some(id=>block.event_ids.includes(id))) &&
+      list(block.action_and_dialogue).some(a=>a.type==='action' && a.content?.includes(c.action))){
+      for(const a of cast)if(has(prev,a.id) && has(next,a.id) && !c.action.includes(a.name))
+        add(a.id,'画外声桥前后同场同人，保持台上人物，不拍画外声源',c.action)
+    }
+    for(const p of props){
+      const records=list(block.prop_states).filter(t=>typeof t==='string' && t.includes(p.name))
+      const parts=one(records)?.split(/[；;。]/u).map(t=>t.trim()).filter(Boolean)
+      // Isolate only independently named clauses. A bare “随后摘下”
+      // or an ambiguous pronoun must still invalidate the whole record.
+      const row=parts && parts.every(t=>props.filter(a=>t.includes(a.name)).length===1 &&
+        !/两者|一起|一并|同时收|均已|它|前者|后者|另一个|随后摘/u.test(t))?
+        one(parts.filter(t=>t.includes(p.name))):one(records)
+      const prior=origin.get(p.id)
+      const wearer=prior?.worn && cast.find(a=>a.id===prior.actor)
+      // A continuous entrance is not a costume change. Require the same
+      // wearer and an explicit walk in the story, script and writer's block.
+      if(!records.length && wearer && !list(block.prop_ids).includes(p.id) && eligible(prev) &&
+         has(prev,p.id) && has(prev,wearer.id) && has(c,wearer.id) && !has(c,p.id) &&
+         !list(c.visualState).some(v=>v.id===p.id) && !list(c.spatial.offscreenIds).includes(p.id) &&
+         ![c.action,event.source_quote,block.beat_result,...list(block.action_and_dialogue).map(r=>r.content)]
+          .some(t=>t?.includes(p.name)||/换装|换衣|换帽|脱下|摘下|取下|脱落|掉落|遮住|不戴|次日|后来|翌日|多年后|闪回|回忆|转场/u.test(t))){
+        const walk=wearer.name+'走'
+        const entered=t=>typeof t==='string' && ['进','上','入','到'].some(v=>t.includes(walk+v)) && !negated.test(t)
+        const cross=prev.spatial.sceneId!==c.spatial.sceneId
+        if((cross && !prior.entry && entered(c.action) && entered(event.source_quote) &&
+           list(block.action_and_dialogue).some(r=>r.type==='action' && entered(r.content))) ||
+           (!cross && prior.entry && prior.entry===block.scene_block_id)){
+          prior.entry=block.scene_block_id
+          add(p.id,'上场穿戴有据，同人连续步行入场，未登记换装，须经构图复核',prior.row,{previous:prev.id})
+          continue
+        }
+      }
+      if(!row || !list(block.prop_ids).includes(p.id) || /未戴|没戴|并非|不戴|未明|不详|没有|可能|放下|交给|递给|收起|收进|脱下|摘下|藏入|衣袋|口袋|离手|取下|移交|不再/u.test(row) ||
+        /摘下|脱下|放下|交给|取下|松手|脱落|扔掉|夺走|掉落/u.test(c.action) ||
+        list(c.spatial.offscreenIds).includes(p.id)){origin.delete(p.id);continue}
+      const itemId=one(list(handoff.world?.core_props).filter(r=>r.name===p.name))?.prop_id
+      const held=one(cast.filter(a=>grip(row,a.name,p.name) && has(c,a.id)))
+      if(held && itemId && eligible(prev) && prev.spatial.sceneId===c.spatial.sceneId &&
+        !has(c,p.id) && !list(c.visualState).some(v=>v.id===p.id) && !c.action.includes(p.name) &&
+        has(prev,held.id) && has(prev,p.id) && grip(prev.action,held.name,p.name) &&
+        list(prev.visualState).some(v=>v.id===p.id && v.visible===true && v.visibleQuantity!==0 && (!v.holderId||v.holderId===held.id)) &&
+        list(event.required_props).includes(itemId) && grip(event.preconditions?.[itemId],held.name,p.name) &&
+        grip(event.end_state?.[itemId],held.name,p.name) &&
+        !broken.test([row,c.action,prev.action,event.preconditions[itemId],event.end_state[itemId]].join(' '))){
+        const prevLink=one(list(handoff.links).filter(l=>list(l.source_ids).some(id=>list(prev.eventIds).includes(id))))
+        const before=prevLink && one(list(handoff.events).filter(e=>e.event_id===prevLink.event_id))
+        if(before && before!==event && before.source_quote && handoff.story.includes(before.source_quote) &&
+          list(before.required_props).includes(itemId) && grip(before.end_state?.[itemId],held.name,p.name) &&
+          !broken.test(before.end_state[itemId]) && list(prev.eventIds).some(id=>block.event_ids.includes(id))){
+          add(p.id,'前镜可见持物、本场台账及相邻事件起落持有人一致',row,
+            {previous:prev.id,holder:held.id,continuing:true})
+          continue
+        }
+      }
+      const actor=one(cast.filter(a=>row.includes(a.name) && has(c,a.id) &&
+        [p.name+'戴在'+a.name+'头上',a.name+'戴着'+p.name,a.name+'手中已有'+p.name,a.name+'手中拿着'+p.name].some(t=>row.includes(t))))
+      if(!actor){origin.delete(p.id);continue}
+      const worn=row.includes(p.name+'戴在'+actor.name+'头上') || row.includes(actor.name+'戴着'+p.name)
+      const old=origin.get(p.id)
+      if(has(c,p.id)){
+        const item=one(list(handoff.world?.core_props).filter(r=>r.name===p.name))
+        if(item && list(event.required_props).includes(item.prop_id) && event.source_quote.includes(actor.name) &&
+          event.source_quote.includes(p.name) && c.action.includes(actor.name) && c.action.includes(p.name) &&
+          !negated.test(c.action) && (worn?c.action.includes('戴着'+p.name):c.action.includes('手中拿着'+p.name)||grip(c.action,actor.name,p.name)) &&
+          list(c.visualState).some(v=>v.id===p.id && v.visible && (!v.holderId || v.holderId===actor.id)))
+          origin.set(p.id,{actor:actor.id,worn,row})
+        else origin.delete(p.id)
+        continue
+      }
+      if(!old || old.actor!==actor.id || old.worn!==worn || !prev || !has(prev,p.id) ||
+        !worn && prev.spatial.sceneId!==c.spatial.sceneId ||
+        c.action.includes(p.name) || /换装|换衣|换帽|其他人|遮住|藏起/u.test(c.action)){
+        origin.delete(p.id);continue
+      }
+      add(p.id,worn?'已审穿戴动作及本场穿戴台账一致':'前镜手持与本场持物记录一致',row,
+        {previous:prev.id,...(!worn?{holder:actor.id,continuing:true}:{})})
+    }
+  }
 }
 
 // A call may cut from the establishing action to a matching spoken line.
@@ -398,5 +562,163 @@ function bindPropNames(plan,script,edits,props,result){
       }
     }
     if(existing.length)result.set(clip.id,existing)
+  }
+}
+
+// Event props and plan props use different ID spaces. A unique name plus
+// the reviewed action, dialogue and block must all agree. This grants a
+// reference only: no implied hand, position, quantity or transfer.
+function bindEventProps(plan,script,edits,handoff,props,result){
+  const one=xs=>xs.length===1?xs[0]:undefined
+  const links=list(handoff.links)
+  const stop=/放下|放回|收好|收起|搁下|丢弃|递给|交还|移交|交给|脱手|转手|松开|松手|藏起|掉落|离开|出画|画外|仅拍|空镜|特写|之后|随后|次日|转场|闪回|梦中|醒来|此前已|不再/u
+  const known=end=>end.replace(/(?:随后|之后|后续)的?(?:具体)?(?:位置|所在|去向)(?:及持有人)?(?:未载|未明|不详|未知)/gu,'')
+  const active=/(?:照|握|拿|持|捧|拎|扶|举|抱|托|提|戴|背|端|使用|操作)(?:着|住|起)?(?:这|那|一)?(?:把|只|个|张|本|面|部)?$/u
+  for(const [i,c] of plan.clips.entries()){
+    const prev=plan.clips[i-1]
+    if(!prev || !c.sceneLine || prev.sceneLine!==c.sceneLine || !c.spatial?.sceneId ||
+      c.spatial.sceneId!==prev.spatial?.sceneId || c.mode!=='on_screen' || !c.dialogue || !c.speaker ||
+      !['ref_video','multi_ref'].includes(c.modality) || c.modality!==prev.modality ||
+      [prev,c].some(v=>v.sourceShotId||edits[v.id]||v.spatial?.lock||v.discontinuity_reason||
+        stop.test([v.camera,v.action,v.spatial?.camera].join(' '))) ||
+      typeof c.action!=='string' || typeof prev.action!=='string' || negated.test(prev.action))continue
+    // A location prefix before the actor is not a second action. It must
+    // occur verbatim in the reviewed event; never infer an omitted actor.
+    const action=prev.action.startsWith(c.speaker)?prev.action:prev.action.replace(/^(?:在)?[\p{Script=Han}]{1,8}?(?:中|内|里|旁|边|外|前|下|上)[，,]/u,'')
+    if(!action.startsWith(c.speaker))continue
+    const actors=plan.assets.filter(a=>a.kind==='character' && (a.name===c.speaker||list(a.aliases).includes(c.speaker)))
+    const actor=one(actors)
+    if(!actor || [prev,c].some(x=>!x.bindings.some(a=>a.id===actor.id) || list(x.spatial.offscreenIds).includes(actor.id)))continue
+    const linked=v=>one(links.filter(l=>list(l.source_ids).some(id=>list(v.eventIds).includes(id))))
+    const link=linked(c)
+    if(!link?.event_id || linked(prev)!==link)continue
+    const e=one(list(handoff.events).filter(e=>e.event_id===link.event_id))
+    const b=one(script.scene_blocks.filter(b=>b.scene_id===c.spatial.sceneId &&
+      [prev,c].every(v=>list(v.eventIds).some(id=>list(b.event_ids).includes(id)))))
+    if(!e || !b || !list(b.visible_ids).includes(actor.id) || !list(e.required_props).length ||
+      !one(list(e.speech).filter(d=>d.speaker===c.speaker && d.text===c.dialogue)))continue
+    const rows=list(b.action_and_dialogue)
+    const turn=one(rows.filter(d=>d?.type==='dialogue' && [actor.id,c.speaker].includes(d.speaker) && d.line===c.dialogue))
+    if(!turn)continue
+    const at=rows.indexOf(turn)
+    const cue=typeof turn.emotion_cue==='string'?turn.emotion_cue.replace(/[。.]$/u,''):''
+    if(c.action!==c.speaker+'开口说话' &&
+      !(c.action===c.speaker+cue && /^(?:语气|情绪|声调)(?:未明|未载|不详|未说明)$/u.test(cue)))continue
+    if(at<1 || rows[at-1].type!=='action' || !rows[at-1].content?.includes(prev.action))continue
+    const location=/^([\p{Script=Han}]{1,8}?(?:中|内|里|旁|边|外|前|下|上))[，,]/u.exec(e.source_quote||'')
+    const prefix=c.speaker+'在'+(location?.[1]||'')
+    const plain=location && action.startsWith(prefix)?c.speaker+action.slice(prefix.length):action
+    const cited=plain!==action?location[0]+plain:prev.action
+    const inSource=typeof e.source_quote==='string' && typeof handoff.story==='string' &&
+      handoff.story.includes(e.source_quote) && handoff.story.indexOf(e.source_quote)===handoff.story.lastIndexOf(e.source_quote) &&
+      e.source_quote.startsWith(cited)
+    if(action!==prev.action && !inSource || list(e.required_actions).some(a=>typeof a==='string' && stop.test(a)))continue
+    for(const key of e.required_props){
+      const catalog=list(handoff.world?.core_props)
+      const item=one(catalog.filter(p=>p.prop_id===key))
+      if(!item?.name || !one(catalog.filter(p=>p.name===item.name)))continue
+      const asset=one(props.filter(p=>p.name===item.name || list(p.aliases).includes(item.name)))
+      if(!asset || !list(b.prop_ids).includes(asset.id) || !prev.bindings.some(p=>p.id===asset.id) ||
+        [...c.bindings,...result.get(c.id)||[]].some(p=>p.id===asset.id || p.parentId===asset.id) ||
+        [prev,c].some(s=>list(s.spatial.offscreenIds).includes(asset.id)) ||
+        !list(prev.visualState).some(v=>v.id===asset.id && v.visible && v.visibleQuantity!==0 && (!v.holderId || v.holderId===actor.id)))continue
+      const end=e.end_state?.[key],pos=action.lastIndexOf(item.name)
+      const noun=action.slice(pos)
+      const verb=action.slice(c.speaker.length,pos)
+      const exact=e.source_quote?.slice?.(cited.length)
+      const simultaneous=inSource && /着$/u.test(verb) && /^(?:[，,])?(?:对[\p{Script=Han}]{1,6})?(?:说|道|问|答)[：:「“]/u.test(exact) &&
+        exact.includes(c.dialogue) && !stop.test(e.source_quote.split(/[「“]/u)[0])
+      if(action!==prev.action && !simultaneous)continue
+      const short=c.speaker+verb.replace(/着$/u,'')+item.name
+      // Both serialized writer formats use an exact asset ID. Do not
+      // accept a prefix such as P1 for P10 or choose between two states.
+      const state=one(list(b.prop_states).flatMap(p=>{
+        if(typeof p!=='string')return p?.prop_id===asset.id?[p.state]:[]
+        const pair=/^([^：:]+)[：:](.+)$/u.exec(p)
+        return pair?.[1].trim()===asset.id?[pair[2].trim()]:[]
+      }))
+      if(pos<0 || ![item.name,item.name+'子'].includes(noun) ||
+        props.some(p=>p!==asset && (p.name===noun || list(p.aliases).includes(noun))) ||
+        typeof end!=='string' || !end.includes(c.speaker) || !end.includes(noun) ||
+        !active.test(verb) ||
+        stop.test(known(end)) || /未曾|没有|并未|打算|准备|试图|假如|可能|并非|想要|停止/u.test(end) ||
+        !list(e.required_actions).some(t=>typeof t==='string'&& t.startsWith(c.speaker)&&t.includes(item.name)&&!stop.test(t)&&!negated.test(t)) ||
+        typeof state!=='string' || stop.test(known(state)) || /没有|并未|未曾|打算|准备|试图|假如|可能|并非|想要|停止/u.test(state) ||
+        !(state.includes(prev.action) || simultaneous && (state.startsWith(short)||state.startsWith(plain))))continue
+      result.set(c.id,[...result.get(c.id)||[],{id:asset.id,reason:'同一已审事件的动作与发言拆镜，延续道具参考',
+        event:link.event_id,from:prev.id,action:prev.action,block:b.scene_block_id,line:c.actionLine}])
+    }
+  }
+}
+
+// An explicit placement, a pointing line, then a close view of the same
+// object on its support. Require the reviewed script to confirm all three
+// cuts. Never infer a transfer or copy all of the previous shot's props.
+export function bindPlacedResult(plan,script,edits,props,result){
+  for(let i=1;i<plan.clips.length-1;i++){
+    const trio=plan.clips.slice(i-1,i+2),[a,b,c]=trio
+    if(!b.speaker || !['开口说话','说话','开口','说'].some(v=>b.action===b.speaker+v) ||
+       b.mode!=='on_screen' || !/^这(?:个|件|朵|份|只|枚|张|本|枝|支|块|盏)(?:就)?(?:留给|送给|给)你[。！!]?$/u.test(b.dialogue) ||
+       !b.spatial?.sceneId || !b.sceneLine || trio.some(r=>edits[r.id] || r.spatial?.lock ||
+         !['ref_video','multi_ref'].includes(r.modality) || r.sourceShotId || r.sceneLine!==b.sceneLine ||
+         r.spatial?.sceneId!==b.spatial.sceneId || list(r.eventIds).length!==1 || negated.test(r.action) ||
+         /闪回|次日|特写脸|只拍|仅见|跳切|想象|准备|打算|假装/u.test(r.action)))continue
+    const blocks=script.scene_blocks.filter(s=>trio.every(r=>list(s.event_ids).includes(r.eventIds[0])))
+    if(blocks.length!==1 || blocks[0].scene_id!==b.spatial.sceneId)continue
+    const block=blocks[0],rows=list(block.action_and_dialogue)
+    const hits=rows.flatMap((r,j)=>r.type==='dialogue' && r.speaker===b.speaker && r.line===b.dialogue?[j]:[])
+    const anchored=(r,x)=>r?.type==='action' && typeof r.content==='string' && r.content.replace(/[。！!]$/u,'')===x.action
+    if(hits.length!==1 || !anchored(rows[hits[0]-1],a) || !anchored(rows[hits[0]+1],c))continue
+    const origin=a.action.startsWith(b.speaker) && a.action.slice(b.speaker.length).match(/^(?:把|将)(.{2,16}?)(?:留在|挂在|放在|搁在)(.{2,16})$/u)
+    if(!origin)continue
+    const on=c.action.match(/(?:看着|望着|看向|盯着|注视)(.{2,12}?)(?:上|旁|边沿|里面)的([\p{Script=Han}]{2,12})$/u)
+    if(!on || !origin[2].startsWith(on[1]))continue
+    const items=props.filter(p=>p.name?.includes(on[2]))
+    const anchors=props.filter(p=>p.name && p.name.length>=2 && on[1].endsWith(p.name))
+    if(items.length!==1 || anchors.length!==1 || items[0].name!==origin[1] || items[0]===anchors[0])continue
+    const pair=[items[0],anchors[0]]
+    if(pair.some(p=>!list(block.prop_ids).includes(p.id) || !a.bindings.some(r=>r.id===p.id) ||
+      trio.some(s=>list(s.spatial.offscreenIds).includes(p.id))) || !c.bindings.some(r=>r.id===anchors[0].id))continue
+    // A later confirmation can prove a previous placement across one
+    // reaction cut. End custody at that placement, never on a dialogue cue.
+    const item=items[0],actor=b.speaker,place=origin[2]
+    const holder=list(plan.assets).filter(v=>v.kind==='character' && names(v).includes(actor))
+    const eligible=r=>r && !edits[r.id] && !r.sourceShotId && r.sceneLine===b.sceneLine &&
+      r.spatial?.sceneId===b.spatial.sceneId && !r.spatial.lock && !r.locked && !r.approved && !r.human_decision &&
+      !r.propStates?.length && !r.prop_states?.length && !list(r.spatial.offscreenIds).includes(item.id) &&
+      !list(result.get(r.id)).some(v=>v.id===item.id && (v.holder || v.release))
+    const matches=r=>{
+      const state=list(r?.visualState).filter(v=>v.id===item.id)
+      return state.length===1 && state[0].holderId===holder[0]?.id && state[0].holder===actor &&
+        state[0].visible && state[0].visibleQuantity!==0 && !(state[0].quantity>1)
+    }
+    const register=(shot,why)=>{
+      const existing=result.get(shot.id)||[]
+      if(existing.some(v=>v.id===item.id))return
+      result.set(shot.id,[...existing,{id:item.id,holder:holder[0].id,release:true,block:block.scene_block_id,
+        action:shot.action,confirmation:a.action,reason:why}])
+    }
+    if(!item.locked && !item.approved && holder.length===1 && trio.every(eligible) && matches(a) &&
+      ['把','将'].some(pre=>a.action===actor+pre+item.name+'留在'+place) && !/手|怀里|身上|口袋|衣袋|掌心/u.test(place) &&
+      !list(block.prop_states).some(v=>typeof v==='string' && v.includes(item.name) && /拿回|重新|仍持|不松|未松|握住|接过/u.test(v))){
+      const first=plan.clips[i-3],reaction=plan.clips[i-2]
+      const placement=first?.action?.slice(actor.length).replace(/^(?:轻轻|缓缓|小心地)/u,'')
+      if(eligible(first) && eligible(reaction) && matches(first) && first.action.startsWith(actor) &&
+         ['把','将'].some(pre=>['挂在','放在','搁在'].some(verb=>placement===pre+item.name+verb+place)) &&
+         anchored(rows[hits[0]-3],first) && anchored(rows[hits[0]-2],reaction) &&
+         [first,reaction].every(r=>list(r.eventIds).length===1 && block.event_ids.includes(r.eventIds[0])) &&
+         /看着|望着|看向|注视|盯着/u.test(reaction.action) && !negated.test(reaction.action) &&
+         !/拿|取|接过|接住|捏|触|握|抓|提起|收回|松开|松手|伸手|递|扶|托|闪回|次日|跳切/u.test(reaction.action) &&
+         !reaction.action.includes(item.name) && !/交给|还给|塞给|推走|放下|带走|捧|抱|抢|夺|还在|依旧|仍然/u.test(reaction.action) && !list(reaction.visualState).some(v=>v.id===item.id)){
+        register(first,'已审放置动作、相邻观察镜、同物原位确认及后镜回看一致，收幅结束持有，不重复演松手')
+      }
+    }
+    for(const shot of [b,c]){
+      const existing=result.get(shot.id)||[]
+      const additions=pair.filter(p=>![...shot.bindings,...existing].some(r=>r.id===p.id ||
+        r.parentId===p.id || list(r.componentIds).includes(p.id))).map(p=>({id:p.id,from:a.id,block:block.scene_block_id,
+          action:a.action,reason:'同场放置、指示性对白和后镜原位物件由连续三行已审剧本印证'}))
+      if(additions.length)result.set(shot.id,[...existing,...additions])
+    }
   }
 }

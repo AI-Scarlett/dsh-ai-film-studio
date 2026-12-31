@@ -57,3 +57,10 @@ export async function resumeDraft(runId, host) {
 默认视频为 `seedance25@vercel-gateway`，`ref_video`，`16:9`，`native_sync` 原声，`post` 后期音乐；`faithful` 忠实原稿、`automatic` 自动草稿、`manual` 手动挂图、`auto` 节奏。`approvalMode: 'checkpoints'` 可选择检查点；专业逐岗人工审批仍使用工作室原入口。`durationBudget` 是软偏好；显式 `maxSec` 才是单片上限。
 
 显式指定未知视频档案或不兼容的模态会被拒绝，不替换模型。仅指定视频模型时，按该档案选合法模态，参考生视频优先；无原生人声能力且未指定音频时，保留原句并编排后配。用户明确指定原声时，即便档案不支持也不降级为后配，交由共享引擎在有对白时报告阻断。英文渠道不把未翻译草稿冒充正式英文稿。
+
+
+## 无对白字幕片与渠道回读
+
+显式指定 `targetSec` 和 `contextCards` 的新自动任务使用第六版排时。无对白、无固定时码且没有绑定原镜或分场时长时，在排演前尝试均衡各镜。为避免无依据地拖长画面，目标分配给每镜额外的时间最多两秒，且不超过该镜原时长的一半。目标不可达时回到原字幕阅读预算，保留时长差异，不篡改已登记的镜头。旧任务继续使用原排时版本。
+
+制作包执行 `node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --full --prompt-limits --strict film.md` 可额外核对渠道提示词长度。Vercel 的 [Seedance 参考生视频说明](https://vercel.com/docs/ai-gateway/modalities/video-generation/reference-to-video) 使用 [Image 1]、[Video 1] 指定素材。2026-12-31 查阅时该节未注明提示词字符上限，不套用其他模型的限制。仅按文本复核时可使用 `--full --strict`，不代表已出图、已生成视频或渠道已验收。

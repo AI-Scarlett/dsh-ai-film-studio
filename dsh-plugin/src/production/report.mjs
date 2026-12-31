@@ -1,3 +1,5 @@
+import {captionMs} from './planner.mjs'
+import {referenceLabel} from '../reference-manifest.mjs'
 import {renderPromptPackMarkdown} from '../exporters/prompt-pack-markdown.mjs'
 import {maskSchedule} from './mask-schedule.mjs'
 import {prepareCopies} from '../exporters/copy-prompt.mjs'
@@ -26,7 +28,7 @@ function manifest(c) {
   return rows.map((ref,i)=>{
     const label=frames ? (c.dialect?.lang==='en' ? (i===0?'@（start frame still）':'@（end frame still）') : (i===0?'@（首帧静帧）':'@（尾帧静帧）')) :
       [ref.subject && c.dialect?.multiline ? `<Subject ${ref.subject}>` : '',ref.slot].filter(Boolean).join(' / ')
-    return {id:ref.id,label:`\`${inline(ref.id)}\` ${inline(ref.name)} → ${label}`}
+    return {id:ref.id,label:referenceLabel({...ref,slot:label})}
   })
 }
 
@@ -89,6 +91,107 @@ function archiveRow(c) {
   return `- ${join([c.id,c.draftState,c.sourceKind==='plan_fallback'?'计划备稿':c.sourceKind==='crew'?'岗位编译':'',c.finalApplied && '成文已采用',...intent,[...new Set(evidence)].join('/'),review,tickets,stamp && `正文核对码 ${stamp}`])}`
 }
 
+// Record a narrower synced effect without dropping the director's
+// proposal from the independent reader's evidence.
+export function foleyChoice(c){
+  const d=c.shotIR?.director,a=c.audio
+  if(d?.shot_id!==c.id || !d?.shot_id || a?.sfxRoute!=='native' || typeof d.sfx!=='string' ||
+    typeof d.sound_design!=='string' || /禁止|不保留|无需|必须|不得|仅限|取消|假如|“|”/u.test(d.sound_design))return ''
+  const effect=d.sfx.match(/^(?:轻微|细微)?([\p{Script=Han}]{2,6})摩擦声(?=[，。]|$)/u)?.[1]
+  if(!effect || !a.sfx?.includes(effect+'摩擦声') || !c.prompt?.includes(effect+'摩擦声'))return ''
+  const other=d.sound_design.match(new RegExp(effect+'(?:与|和)([\\p{Script=Han}]{2,6})摩擦声','u'))?.[1]
+  if(!other || a.sfx.includes(other) || c.prompt.includes(other))return ''
+  return '- 拟音取舍｜'+inline(c.id)+' 按导演逐镜 sfx 和实际投喂正文采用'+effect+'摩擦声。声音设计中另提的'+other+'摩擦声不纳入本镜，不据此增设物件。'
+}
+
+// Explicit source quotes live on the edit timeline, never in a voice
+// track or an image prompt. Use integer milliseconds to avoid overlaps.
+// A director may follow a crowd cue with a separate sentence about
+// on-stage continuity. Only a single uncontradicted audience cue counts.
+function crowdDirection(action){
+  const [lead,...rest]=String(action??'').trim().split(/[。；;]/u)
+  if(rest.some(part=>/起立|鼓掌|掌声|站起|坐下|拍手|喝彩/u.test(part) ||
+      /观众|听众/u.test(part) && !/^(?:观众|听众)(?:始终|仍)?(?:在|位于)?画外$/u.test(part)))return ''
+  return lead
+}
+// A single closing card quoting the penultimate action belongs to
+// its timed beat when the final shot only carries that sound forward.
+function closingBeat(clips,text,length,cursor){
+  const a=clips.at(-2),b=clips.at(-1)
+  const raw=c=>crowdDirection(c?.shotIR?.director?.action??c?.action)
+  const actual=raw(a),match=/^台下(?:约?[\d一二三四五六七八九十百千万两]+[名位]?)?(观众|听众)起立鼓掌$/u.exec(actual)
+  if(!match || text.replace(/。$/u,'')!==actual || !/^画外(?:观众|听众)的?掌声(?:传上舞台|传来|延续|持续)$/u.test(raw(b)) ||
+    !raw(b).includes(match[1]) || b.staging?.timeline?.length || a.endSec!==b.startSec || !a.staging || a.staging.timeline?.length!==1)return
+  const [beat]=a.staging.timeline
+  if(beat?.kind!=='posture' || beat.cue!=='起立' || !(beat.startSec>=0 && beat.endSec>beat.startSec))return
+  const t=Math.round((a.startSec+beat.startSec)*1000)
+  if(t>=cursor && t+length<=Math.round(a.endSec*1000))return t
+}
+
+function captionWindows(cards,clips){
+  if(!cards?.length)return []
+  const end=Math.round(clips.at(-1)?.endSec*1000)
+  const lengths=cards.map(captionMs)
+  const sum=xs=>xs.reduce((a,b)=>a+b,0)
+  if(!Number.isSafeInteger(end) || end<sum(lengths) || clips[0]?.startSec!==0)return null
+  let cursor=0,closing=false
+  return cards.map(({at,text},i)=>{
+    if(at==='closing' && !closing){
+      closing=true
+      const timed=i===cards.length-1?closingBeat(clips,text,lengths[i],cursor):undefined
+      cursor=timed??end-sum(lengths.slice(i))
+    }
+    const from=cursor
+    cursor+=lengths[i]
+    const ids=clips.filter(c=>Math.round(c.endSec*1000)>from && Math.round(c.startSec*1000)<cursor).map(c=>c.id)
+    return {ids,from:from/1000,to:cursor/1000,text}
+  })
+}
+
+const captionLine=({ids,from,to,text})=>'- 原文字幕｜'+ids.join('/')+' ｜ '+from+'–'+to+' 秒 ｜ 仅后期叠字，禁止朗读，避让动作与人物 ｜ '+text
+export function contextTrack(cards,clips){
+  return captionWindows(cards,clips)?.map(captionLine)??null
+}
+
+// A planned post track is visible to the crew but is never evidence of
+// export. The final review still requires exact lines in the candidate.
+export function plannedCaptions(cards,clips,role){
+  if(!Array.isArray(cards) || !cards.length || !Array.isArray(clips) || !clips.length ||
+    cards.some(c=>typeof c?.text!=='string' || !c.text.trim() || !['opening','closing'].includes(c.at)))return ''
+  const plan=captionWindows(cards,clips)
+  if(!plan || plan.some(c=>!c.ids.length || !c.ids.every(Boolean)))return ''
+  // Schedule the complete track first. A background card occupies time,
+  // but it is not an instruction to stage a past event or re-show a prop.
+  const visual=role==='10' || role==='11'
+  const visible=visual?plan.filter((_,i)=>cards[i].background!==true):plan
+  const guide=visual?'【后期轨与画面分开】人物履历等背景字卡不参与镜内动作设计。保留其排时，字幕不写入画面，不作对白。物件以逐镜动作与道具状态为准，不从字幕有无推断取出、复现或持有。':''
+  if(!visible.length)return guide
+  return guide+'【后期字幕预排，尚未导出】[覆盖镜号,全片起秒,止秒,原文] '+
+    JSON.stringify(visible.map(c=>[c.ids,c.from,c.to,c.text]))+
+    '。逐条核对画外事实与传达时点，事件可先发生、后由片尾字幕交代。人数及画外动作不能仅靠声音确认。原文计划有据时不必为此新增观众入镜、口播或片内文字。字幕不替代应拍动作，若预排确有缺漏仍须退回。终审只认实际导出。'
+}
+
+// The final reviewer sees only the captions actually exported on this
+// shot. Never use a request or an unscheduled card as delivery evidence.
+export function reviewedCaptions(cards,candidate){
+  const windows=captionWindows(cards,candidate.clips)
+  const byShot=new Map()
+  if(!windows?.length || candidate.issues?.some(i=>i.code==='caption_schedule'))return byShot
+  // Verify cardinality as well as text. A Set would hide duplicate exports.
+  const lines=candidate.markdown?.split('\n').filter(l=>l.startsWith('- 原文字幕｜'))
+  if(lines?.length!==windows.length || candidate.contextTrack?.length!==windows.length ||
+    !windows.every((w,i)=>w.ids.length && new Set(w.ids).size===w.ids.length &&
+      captionLine(w)===candidate.contextTrack[i] && lines[i]===candidate.contextTrack[i]))return byShot
+  for(const [i,{ids,from,to,text}] of windows.entries()){
+    const shared=ids.length>1?{cue_id:'SUB_'+(i+1),covers:ids}:{}
+    for(const id of ids){
+      if(!byShot.has(id))byShot.set(id,[])
+      byShot.get(id).push({from,to,text,...shared})
+    }
+  }
+  return byShot
+}
+
 function evidence(result,visual,errors) {
   const {source,master,coverage,issues,clips,originalAudit}=result
   const polished=clips.filter(c=>c.polished && c.reviewHash).length
@@ -98,6 +201,8 @@ function evidence(result,visual,errors) {
     `- 生产统筹：${inline(result.status)} ｜ 阻断 ${errors.length} ｜ 提醒 ${issues.length-errors.length} ｜ 修订指纹 ${inline(result.revision)}`,
     ...(result.mode==='auto' ? [
       '- 创作边界｜原稿未指定的站姿或坐姿、衣着细节、布景、光线、环境声、机位与表演细节均为可调整的制作提案。原稿中的人物关系、身份、数量、动作先后、声源和对白须保留。已登记参考槽不表示已生成或验收媒体。',
+      ...clips.map(foleyChoice).filter(Boolean),
+      ...(result.contextTrack||[]),
       '- 发声时长按实际发音字数与预排字速估算，标点不另计字。呼吸、停顿和尾音须试读。条件性剪辑建议未经批准不进入当前投喂方案。',
       `- 模型成文采用 ${clips.filter(c=>c.finalApplied).length}/${clips.length}；12号提交与本次正文匹配的通过意见 ${clips.filter(c=>c.reviewState==='model_reviewed').length}/${clips.length}。仅草稿核验，不替代人工审批。`,
       `- 片段待审 ${clips.filter(c=>c.draftState==='pending').length}；片段阻断 ${clips.filter(c=>c.draftState==='blocked').length}；借用导演或计划动作备稿 ${clips.filter(c=>c.sourceKind==='plan_fallback').length}。总片长包含待修复片段。`,
@@ -134,6 +239,34 @@ function evidence(result,visual,errors) {
   ].join('\n')
 }
 
+// Do not assign an off-camera movement to the cast in frame. Keep the
+// verbatim direction separate from the camera's framing instruction.
+export function offCameraBeat(c){
+  const seq=c.shotIR?.video?.action_sequence
+  const action=c.shotIR?.director?.action,process=seq?.物理过程||seq?.process
+  const beats=list(c.staging?.timeline)
+  if(typeof process!=='string' || typeof action!=='string')return ''
+  const clausesOutside=process.split(/[，。；,;！\n]/u).filter(q=>/^(?:(?:舞台下方|台下)?画外的?|画外(?:舞台下方|台下)的?)(?:观众|听众)(?:(?:在舞台下方|在台下)?起立鼓掌|继续鼓掌|的?掌声从前镜连续传来)$/u.test(q))
+  if(clausesOutside.length===1 && c.copy_prompt?.includes(clausesOutside[0])){
+    const q=clausesOutside[0],group=q.includes('观众')?'观众':'听众'
+    const directed=crowdDirection(action)
+    const starting=beats.length===1 && beats[0]?.cue==='起立' && /^台下(?:约?[\d一二三四五六七八九十百千万两]+[名位]?)?(?:观众|听众)起立鼓掌$/u.test(directed) && q.endsWith('起立鼓掌')
+    const continuing=!beats.length && /^画外(?:观众|听众)的?掌声(?:传上舞台|传来|延续|持续)$/u.test(directed) &&
+      /^画外(?:观众|听众)?的?掌声(?:延续|持续)[。.]?$/u.test(c.shotIR.director.sfx) && /继续鼓掌$|掌声从前镜连续传来$/u.test(q)
+    if(directed.includes(group) && (starting || continuing))return q
+  }
+  if(!beats.length)return ''
+  const cues=beats.map(b=>b.cue)
+  if(cues.some(cue=>typeof cue!=='string' || !/^[\p{Script=Han}]{2,8}$/u.test(cue)))return ''
+  const clauses=process.split(/[，。；,;！\n]/u).filter(q=>q.includes('在画外'+cues.join('')))
+  if(clauses.length!==1)return ''
+  const q=clauses[0]
+  if(!/^[\p{Script=Han}\d]{1,18}在画外[\p{Script=Han}]{2,24}$/u.test(q) ||
+     /未|不|没有|并非|禁止|取消|如果|假设|可能|或|不要|不能|无须/u.test(q) ||
+     !q.endsWith('在画外'+cues.join('')) || !action.includes(q) || !c.copy_prompt?.includes(q))return ''
+  return q
+}
+
 export function planMarkdown(result) {
   return compileReport({...result,issues:[...result.issues],clips:result.clips.map(c=>({...c}))})
 }
@@ -147,7 +280,7 @@ export function compileReport(result) {
   }
   const errors=issues.filter(i=>i.severity==='error')
   const globalBlock=errors.some(i=>!i.clipId) || (result.status==='blocked' && !errors.length)
-  const used=new Map(), constraints=new Map(), editing=[]
+  const used=new Map(), constraints=new Map(), editing=[], stageRows=new Map()
   const sceneNames=new Map(result.assets.filter(a=>a.kind==='scene').map(a=>[a.id,a.name]))
   const aspect=inline(options.aspect_ratio || '16:9')
   const sourceCuts=new Map(list(source.shots).filter(s=>s.editNotes?.length).map(s=>[s.id,s.editNotes]))
@@ -163,6 +296,7 @@ export function compileReport(result) {
     const post=audio.speechRoute==='post' && audio.dialogue
     const story=c.shotIR?.director || {}
     const sourceIds=join([c.masterId,c.sourceShotId,list(c.eventIds).join('/'),list(c.dialogueIds).join('/')])
+    if(i<2 && c.openingCaption)editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,prompt:inline(c.openingCaption)})
     for(const task of list(source.postTasks)){
       const anchor=clips.findLast(row=>list(row.eventIds).includes(task.eventIds[0]))
       if(anchor===c)editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,prompt:'仅后期制作，禁止朗读。'+inline(task.label)+'：'+inline(task.text)})
@@ -171,9 +305,10 @@ export function compileReport(result) {
       prompt:inline(`${c.sourceShotId||c.masterId} 第${c.cutPlan.part}/${c.cutPlan.total}片（${c.cutPlan.reason}） ${c.camera||''} ${c.dialogueIds.join('/')||'无对白'}${c.cutPlan.voiceSlice?(c.cutPlan.voiceSlice[0]?' 续接倒数':' 引导口令'):''}`)})
     if(c.staging){
       const {timeline,camera,speech,settleSec}=c.staging
+      stageRows.set(c,editing.length)
       const beats=timeline.map(b=>b.startSec+'–'+b.endSec+'秒 '+b.cue).join(' → ')
       editing.push({shot_id:c.id,start_sec:c.startSec,end_sec:c.endSec,
-        prompt:inline(join(['调度预排',beats || '保持当前表演与环境动态',camera.label+' '+camera.startSec+'–'+camera.endSec+'秒',camera.reason,camera.frame,speech && '发声估时 '+speech.startSec+'–'+speech.endSec+'秒','落幅余量 '+settleSec+' 秒']))})
+        prompt:inline(join(['调度预排',beats || '保持当前表演与环境动态',camera.label+' '+camera.startSec+'–'+camera.endSec+'秒',camera.reason,camera.frame,speech && '发声估时 '+speech.startSec+'–'+speech.endSec+'秒',speech && speechWindow(c) && '最晚收声 '+speechWindow(c).endSec+'秒（仍须试读）','落幅余量 '+settleSec+' 秒']))})
     }
     const cut=story.edit_cue || spatial.transition
     if(sourceCuts.has(c.sourceShotId) && clips[i-1]?.sourceShotId!==c.sourceShotId){
@@ -223,6 +358,14 @@ export function compileReport(result) {
     const seg=g.segments[0]
     clips[i].copy_prompt=seg.format_check.ok?seg.copy_prompt:''
     clips[i].copy_bindings=seg.copy_bindings
+    const outside=offCameraBeat(clips[i])
+    if(outside){
+      const row=editing[stageRows.get(clips[i])]
+      const actor=outside.match(/(?:观众|听众)/u)?.[0]
+      const roster=actor?'画外主体登记：'+actor+'（群体，仅画外调度，不挂图） ｜ ':''
+      row.prompt=row.prompt.replace('调度预排 ｜ ','调度预排 ｜ '+roster+'画外动作原句：'+outside+' ｜ ')
+        .replace(' ｜ 起态与落点都在画内',' ｜ 仅对画内主体：起态与落点都在画内')
+    }
     for(const message of list(seg.format_check.errors)){
       if(!issues.some(e=>e.clipId===seg.shot_id && e.message===message))issues.push({clipId:seg.shot_id,message,severity:'error',code:'copy_binding'})
       result.status='blocked'

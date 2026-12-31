@@ -49,3 +49,22 @@ test('换人、审稿还有其他缺陷或未裁定通过时不能申请局部�
    assert.equal(castRetry(units,a),undefined)
  }
 })
+
+import {profileOptions,selectCastQuotes} from '../src/literary-review.mjs'
+test('人物引文可以选当版本人字段编号，换人或换稿无效，独立评论保持原样',async()=>{
+ const options=profileOptions(units,{characters})
+ const q=options.find(x=>x.id==='C1' && x.field==='behavior')
+ const a=pass()
+ a.checks[0][1]=q.ref
+ const {report}=await reviewStage({stage:'crew_character_architect',role_id:'03',draft:{characters},source:{},
+  selection:{model:'offline'},reviewTargets:()=>units,bridge:{stageReview:true,completeJson:r=>{
+    assert.ok(JSON.parse(r.prompt).evidence_options.some(o=>o[1]===q.ref))
+    return a
+  }}})
+ assert.equal(report.checks[0].quote,q.quote)
+ assert.equal(report.quoteSelections[0].field,'behavior')
+ assert.equal(report.checks[0].change,a.checks[0][3])
+ assert.equal(selectCastQuotes(a.checks,profileOptions(units,{characters,version:2})).table[0][1],'')
+ a.checks[1][1]=q.ref
+ assert.equal(selectCastQuotes(a.checks,options).table[1][1],'')
+})

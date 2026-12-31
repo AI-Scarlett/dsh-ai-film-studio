@@ -1,3 +1,5 @@
+import {purposeFor} from './prompt-facts.mjs'
+import {stalePortrait} from '../crew/art-evidence.mjs'
 import {mapShot,spaceErrors,spatialSequence,spatialBodyErrors} from '../production/scene-space.mjs'
 /**
  * Deterministic vendor compiler.
@@ -128,7 +130,7 @@ export function compileShotPrompt(shot, {
   const scene=assets.scenes?.find?.(r=>String(r.id||r.scene_id).replace(/^@/,'')===String(shot.scene_id||'').replace(/^@/,''))
   errors.push(...spaceErrors(shot,scene,resolver(shot,assets,capability?.lang)))
   if(prevShot?.scene_id && prevShot.scene_id===shot.scene_id){
-    errors.push(...spatialSequence([shot],{history:[prevShot]}).map(f=>f.message))
+    errors.push(...spatialSequence([shot],{history:[prevShot],cast:assets.characters}).map(f=>f.message))
   }
   if(shot.spatial_lock?.cuts?.length && !(capability?.timeline==='required' && deliveryKind==='prompt_text'))
     errors.push('该交付方式不能在同一条正文内分段换机位，须按切点拆镜')
@@ -251,6 +253,7 @@ export function compileShotPrompt(shot, {
     const found = ["characters", "scenes", "props"].flatMap((key) => assets?.[key] || []).find((item) => String(item.id || item.asset_id) === String(assetId))
     return found ? { ...found, asset_id: assetId } : { asset_id: assetId }
   })
+  for(const ref of referenceAssets)errors.push(...stalePortrait(ref,assets.characters))
   const promptFrameAssets = promptTextOnly && ["i2v", "start_end"].includes(mode)
     ? (mode === "start_end" ? ["start", "end"] : ["start"]).map(boundary => {
       const side = boundary === "start" ? "first" : "last"
@@ -314,7 +317,7 @@ export function compileShotPrompt(shot, {
     file: item.file || item.path || "", width:item.width, height:item.height,
     url: item.url || "",
     url_verified: item.url_verified === true,
-    role: deriveReferenceRole(item), character_id:item.character_id, version:item.version, status:item.status,approved_at:item.approved_at,
+    purpose:purposeFor(item),role: deriveReferenceRole(item), character_id:item.character_id, version:item.version, status:item.status,approved_at:item.approved_at,
     view:item.view,face_count:item.face_count,clean_background:item.clean_background,single_subject:item.single_subject,
     sha256: item.sha256 || item.hash || "",
     format: item.format || "",
@@ -322,6 +325,15 @@ export function compileShotPrompt(shot, {
     duration_sec: item.duration_sec,
     asset_type: item.asset_type || "",
   }))
+  for(const item of referenceRecords){
+    if(item.purpose==='voice')errors.push('声音不可占用图像槽位，请改用支持声音参考的模式')
+    // A supplied predecessor may guide continuity with other references,
+    // but it does not become a second first-frame control.
+    if(!frameOnly && ['start_frame','end_frame'].includes(item.purpose)){
+      item.purpose='continuity'
+      item.role='composition'
+    }
+  }
   if (promptTextOnly) for (const item of referenceRecords) {
     if (!String(item.asset_id || "").trim()) errors.push("提示词文本参考资产缺少 asset_id")
     if (!String(item.name || item.description || "").trim()) errors.push("提示词文本参考资产缺少语义描述")
@@ -524,10 +536,10 @@ export function compileShotPrompt(shot, {
       ...(frameOnly && !promptTextOnly && mode!=='t2v' ? requestedMedia.map(r=>({...typeof r==='string'?{file:r}:r,archive_only:true})) : []),
       ...(frameOnly ? [] : referenceRecords).map(item => ({ ...item,file:item.file || item.url })),
       ...["videos","audios"].flatMap(kind => requestValues["reference_"+kind].map((item,i) => ({
-        label:kind+" "+(i+1),file:item.file || item.path || item.url,asset_id:item.asset_id,role:item.role || kind,sha256:item.sha256
+        label:kind+" "+(i+1),file:item.file || item.path || item.url,asset_id:item.asset_id,role:item.role || kind,purpose:purposeFor(item)||(kind==='audios'?'voice':'action'),sha256:item.sha256
       }))),
-      ...(requestValues.first_frame_image ? [{ label: "First frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.first_frame_image === "string" ? shot.first_frame_image : shot.first_frame_image.file, role: "start_frame", source_shot_id:inherited ? decision.prev_shot_id : shot.shot_id, sha256: shot.first_frame_sha256 || frameFor("start")?.sha256 || shot.first_frame_image?.sha256 || "" }] : []),
-      ...(requestValues.last_frame_image ? [{ label: "Last frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.last_frame_image === "string" ? shot.last_frame_image : shot.last_frame_image.file, role: "end_frame", sha256: shot.last_frame_sha256 || frameFor("end")?.sha256 || shot.last_frame_image?.sha256 || "" }] : []),
+      ...(requestValues.first_frame_image ? [{ label: "First frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.first_frame_image === "string" ? shot.first_frame_image : shot.first_frame_image.file, role: "start_frame", purpose:"start_frame", source_shot_id:inherited ? decision.prev_shot_id : shot.shot_id, sha256: shot.first_frame_sha256 || frameFor("start")?.sha256 || shot.first_frame_image?.sha256 || "" }] : []),
+      ...(requestValues.last_frame_image ? [{ label: "Last frame", asset_id: shot.shot_id || shot.id || "", file: typeof shot.last_frame_image === "string" ? shot.last_frame_image : shot.last_frame_image.file, role: "end_frame", purpose:"end_frame", sha256: shot.last_frame_sha256 || frameFor("end")?.sha256 || shot.last_frame_image?.sha256 || "" }] : []),
     ],
     preflight: { ...preflightResult, ok: promptTextOnly ? finalStatus === "success" : errors.length === 0, status: promptTextOnly ? preflightResult.status : errors.length ? "failed" : "success", errors: [...new Set(promptTextOnly ? errors : [...(preflightResult.errors || []), ...errors])] },
     shot_contract: shotContract,
@@ -632,7 +644,7 @@ export function compileProjectPrompts(project, vendor = "", options = {}) {
       duration_sec: source?.duration_sec ?? source?.duration_seconds ?? nested.duration_sec,
     }
   })
-  const placements=spatialSequence(normalizedList,{assets:project.assets?.scenes})
+  const placements=spatialSequence(normalizedList,{assets:project.assets?.scenes,cast:project.assets?.characters??project.characters})
   for(const f of placements){
     const row=normalizedList.find(s=>s.shot_id===f.id)
     if(row)row.spatial_errors=[...new Set([...(row.spatial_errors||[]),f.message])]

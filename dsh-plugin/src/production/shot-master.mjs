@@ -1,3 +1,4 @@
+import {sourceProjection} from '../crew/facing-light.mjs'
 import {locationSound} from './location-sound.mjs'
 // Canonical, vendor-neutral projection. Build once from trusted role outputs,
 // never from an LLM's proposed master, a rendered caption, or an audit opinion.
@@ -403,7 +404,23 @@ export function actionFromCrew(dir,v,performances,plan,resolve,cast=[],neighbors
   // both sources separately. Keep the legacy supplementation for fragments.
   if(neighbors.reviewedVideo && plan?.staging && beats.length>=3 &&
     [seq.起势||seq.start,seq.物理过程||seq.process,seq.落点||seq.end].every(v=>text(v))){
-    return {action:body.replace(/@?[CLP]\d{3}(?!\d)/gu,id=>resolve(id)),beats}
+    let staged=body
+    const timing=list(plan.staging.timeline),beat=timing[0]
+    const frames=list(neighbors.images).filter(t=>t.shot_id===plan.id && t.task_type==='I2V_KEYFRAME')
+    // A later touch in the process beat is not the pose at time zero.
+    // Mark the transition only if the frame and both actors agree.
+    if(beats.length===3 && timing.length===1 && beat.kind==='exchange' &&
+      beat.startSec>0 && beat.endSec>beat.startSec && beat.endSec<=plan.staging.windowSec &&
+      frames.length===1 && /双方手部(?:还|尚)?未(?:形成交接)?接触/u.test(frames[0].prompt) &&
+      !/接触|接过|接稳/u.test(beats[0]) && /双方手部(?:在交接点)?接触/u.test(beats[1]) &&
+      performances.length===2 && performances.every(p=>{
+        const [a,b]=list(p.micro_timeline)
+        const span=t=>String(t?.time).split('-').map(Number)
+        const [zero,start]=span(a),[from,to]=span(b)
+        return p.shot_id===plan.id && zero===0 && start===beat.startSec && from===start && to===beat.endSec &&
+          /保持/u.test(a?.action) && /接触/u.test(b?.action)
+      }))staged='起幅时，'+beats[0]+'，双方手部尚未接触。第'+beat.startSec+'秒至第'+beat.endSec+'秒，'+beats[1]+'。收幅时，'+beats[2]
+    return {action:staged.replace(/@?[CLP]\d{3}(?!\d)/gu,id=>resolve(id)),beats}
   }
   const cues=[body]
   const detailed=beats.length>=3 && beats.some(s=>/[，；。]/u.test(s))
@@ -594,8 +611,23 @@ export function masterBlocking(master,clip){
   // A match-in describes the first frame. Attaching it unqualified to
   // the whole shot can freeze a hand after the action has already moved it.
   const first=clip.startSec===0 && /^首镜(?:建立)?[：:]/u.test(contact[0]||'')
+  // Strip the previous shot's structural label only in the compiled
+  // opening. Preserve match_in/out verbatim in the director's record.
+  if(!first && contact.length)contact[0]=contact[0].replace(/^\s*(?:前镜)?收幅[：:]\s*(?=\S)/u,'')
   const carry=contact.length?(first?'':'起幅承接前镜：')+distinct(contact).join('，'):''
   return distinct([positions,carry]).join('；')
+}
+
+// Preserve the approved quote verbatim. A bare projection in a key-light
+// field is ambiguous after flattening it beside the cast-shadow field.
+export function lightPositionLabel(optics,lock){
+  const key=optics.lighting?.key_light
+  if(typeof key!=='string' || !/主光/u.test(key) || /补光|阴影|反光|影子|投向画|照向画|影像/u.test(key) ||
+    /旋转|镜像|翻转|环绕/u.test([optics.camera_angle,optics.camera_motion?.primary].join(' ')))return ''
+  const p=sourceProjection(lock,key)
+  const side=key.match(/机位[中下]投影位于画面([左右])侧/u)?.[1]
+  if(!p || p.side!==side || !new RegExp('阴影(?:投向|落向|投往)画面'+(side==='左'?'右':'左')+'侧','u').test(optics.shadow_detail))return ''
+  return '主光来向（此处投影指灯位在画面中的位置）：'
 }
 
 export function masterCameraText(master,clip,lang){
@@ -604,6 +636,6 @@ export function masterCameraText(master,clip,lang){
   const positions=safeLock(lock)?masterBlocking(master,clip):!lens && clip.spatial?.camera
   // English instructions already include composition and the key light.
   const extra=lang==='en'?[flat(optics.lighting?.fill_light)]:[flat(optics.composition),
-    flat(typeof optics.lighting==='object'?{...optics.lighting,color_temperature:undefined}:optics.lighting)]
+    lightPositionLabel(optics,lock)+flat(typeof optics.lighting==='object'?{...optics.lighting,color_temperature:undefined}:optics.lighting)]
   return distinct([lens,positions,...extra]).join(lang==='en'?'; ':'；')
 }

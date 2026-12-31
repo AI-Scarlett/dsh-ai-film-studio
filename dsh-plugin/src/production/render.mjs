@@ -1,7 +1,9 @@
-import {spatialBodyErrors,spaceErrors,screenText,views,phaseStart} from './scene-space.mjs'
+import {purposeCue,purposeFor} from '../storyboard/prompt-facts.mjs'
+import {spatialBodyErrors,spaceErrors,screenText,views} from './scene-space.mjs'
 import { capabilityFor, normalizeModality } from '../storyboard/vendor-capabilities.mjs'
 import {movementOf,takeInstruction} from '../storyboard/staging.mjs'
-import {fitsEdit} from './speech-clock.mjs'
+import {fitsEdit,speechWindow} from './speech-clock.mjs'
+import {partitionAction} from '../storyboard/phase-text.mjs'
 import {cameraInstructions,photographyOmissions} from './optics.mjs'
 import {buildShotMaster,masterCameraText,scheduledTone} from './shot-master.mjs'
 import { promptDialectFor, checkPromptLimit } from '../storyboard/prompt-dialect.mjs'
@@ -114,7 +116,9 @@ function prepareRefs(bindings,profile,mode,dialect,issue) {
     const slot=dialect.named_references ? `@image${n}` : dialect.numbered_references ? template.replaceAll('{n}',String(n)) : character ? slots.character : slots.asset
     const prompt_name=en && han.test(name) ? `Reference ${n}` : name
     const kind=character?'characters':b.kind==='scene'?'scenes':b.kind==='layout'?'layout':'props'
-    return {id:b.id,name,kind,slot,label:slot,prompt_name,subject,picture:n}
+    const purpose=purposeFor(b)
+    if(purpose==='voice')issue('invalid_binding','声音参考不得挂在图片槽位')
+    return {id:b.id,name,kind,slot,label:slot,prompt_name,subject,picture:n,...(purpose?{purpose}:{})}
   })
 }
 
@@ -147,7 +151,7 @@ function splitDelivery(action,track) {
   return {action:visible===track.speaker && track.dialogue && track.sourceMode==='on_screen'?visible+'开口说话':visible,tone:tones.join('，')}
 }
 
-function audioFor(track,profile,en,issue) {
+function audioFor(track,profile,en,issue,clip) {
   const muted=track.mode==='mute' || !supportsNativeAudio(profile,false)
   const native=!muted && track.speechRoute==='native' && !['post','ambience'].includes(track.mode) && supportsNativeAudio(profile,true)
   const line=String(track.dialogue || '').trim(), speaker=clean(track.speaker)
@@ -155,9 +159,20 @@ function audioFor(track,profile,en,issue) {
   if (native && (!line || !speaker)) issue('speech_missing','原生对白需明确说话人及逐字台词')
   const vo=track.mode==='voice_over'
   const rate=Number(track.rate)>0 ? (en?`${track.rate} characters per second`:`每秒约${track.rate}字`) : localizeSpeakingRate(track.rate,en?'en':'zh')
-  const direction=unique([track.timbre,track.accent,scheduledTone(track.tone,track.rate),rate].map(v=>nonSpeech(v,line))).join(en?', ':'，')
+  const voice=unique([track.timbre,track.accent,scheduledTone(track.tone,track.rate),rate].map(v=>nonSpeech(v,line))).join(en?', ':'，')
+  // Keep speech independent of camera/action ranges. Estimated speech
+  // duration is not a deadline. Only emit bounds that constrain this take.
+  const span=native && line && speechWindow(clip)
+  const bounds=span && [
+    span.startSec>0 && (en?'begin at '+span.startSec+'s':'第'+span.startSec+'秒起声'),
+    span.endSec<(clip.editSec??clip.durationSec) && (en?'finish by '+span.endSec+'s':'第'+span.endSec+'秒前收声')
+  ].filter(Boolean).join(en?', ':'，')
+  // The route, speaker, optional timbre, rate and quote form a single
+  // protected translation unit. A time cue may not split that unit.
+  const lead=en && bounds?'Speech timing: '+bounds+'. ':''
+  const direction=en?voice:[bounds,voice].filter(Boolean).join('，')
   const speech=native && line ? (en
-    ? `${vo?'Off-screen voice of ':'On-screen dialogue with synchronized lips by '}${speaker}${direction?`, ${direction}`:''}: "${line}"`
+    ? `${lead}${vo?'Off-screen voice of ':'On-screen dialogue with synchronized lips by '}${speaker}${direction?`, ${direction}`:''}: "${line}"`
     : `${speaker}${vo?'画外音，画内人物不驱动对白口型':'画内发声，口型与对白同步'}${direction?'，'+direction:''}：“${line}”`) : ''
   const sfx=!muted && track.sfxRoute==='native' ? prose(track.sfx).replace(/^(?:环境音|音效|Ambient sound)[:：]\s*/iu,'') : ''
   const music=!muted && track.musicRoute==='native' ? prose(track.music).replace(/^(?:配乐|Music)[:：]\s*/iu,'') : ''
@@ -228,9 +243,9 @@ export function renderClip(source={},clip={},options={}) {
     if(!lockedLens || !lockedIris)return raw
     if(+lockedLens!==+lens || +lockedIris!==+iris)issue('camera_conflict','动作描述与摄影岗焦距或光圈不同，保留05号决定并退回11核对')
     return ''
-  }).replace(/(?:承接|延续)前镜[，,]/gu,''):delivery.action
+  }).replace(/(^|[，,。；;])(?:承接|延续)前镜[，,]/gu,'$1'):delivery.action
   shotMaster.action=action
-  const {sound,music,person}=audioFor({...track,tone},profile,en,issue)
+  const {sound,music,person}=audioFor({...track,tone},profile,en,issue,clip)
   if (!action) issue('action_missing','本片段缺少可见动作，不能仅用对白代替画面')
   const spatial=clip.spatial
   const lock=spatial?.lock, optics=lock?.optics || clip.shotIR?.camera
@@ -243,9 +258,10 @@ export function renderClip(source={},clip={},options={}) {
   const actors=actorsFor(source,bindings,action,person,clip.family?.id)
   const refs=referenceList.map(r=>{
     const actor=list(source.characters).find(a=>a.id===r.id)
-    const anchor=actor && identity(actor,true)
+    const anchor=actor && (!r.purpose || r.purpose==='identity') && identity(actor,true)
     const label=[r.slot,dialect.multiline && r.subject ? `<Subject ${r.subject}>`:'',r.prompt_name].filter(Boolean).join(dialect.multiline || dialect.numbered_references || dialect.named_references?' ':'')
-    return anchor && !action.includes(anchor) ? label+(en?': ':'：')+anchor : label
+    const use=label+purposeCue(r,en)
+    return anchor && !action.includes(anchor) ? use+(en?': ':'：')+anchor : use
   }).join(en?'; ':'；')
   const cast=modality==='t2v' ? actors.map(a=>[a.name,identity(a,false)].filter(Boolean).join(en?': ':'：')).join(en?'; ':'；') : ''
   const subjects=referenceList.filter(r=>r.subject).map(r=>r.name)
@@ -256,29 +272,47 @@ export function renderClip(source={},clip={},options={}) {
   const window=clip.editSec!=null && clip.editSec<clip.durationSec && fitsEdit(clip)
     ? takeInstruction(clip.editSec,track.dialogue,en):''
   const resolve=id=>bindings.find(b=>b.id===id)?.name||shotMaster.actors.find(a=>a.character_id===id)?.name||id
-  let visual=unique([camera,action,window].filter(Boolean).map(v=>nonSpeech(v,track.dialogue))).join(stop)
+  // Motion-first image-to-video inherits the opening appearance. Do
+  // not reorder camera or clip-boundary cues on an authored timeline.
+  const motionFirst=(modality==='i2v'||modality==='start_end') &&
+    !lock?.cuts?.length && !dialect.timeline_required && !dialect.multiline
+  let visual=unique((motionFirst?[action,camera,window]:[camera,action,window]).filter(Boolean).map(v=>nonSpeech(v,track.dialogue))).join(stop)
   let timed=''
+  const director=clip.shotIR?.director||clip
+  const phases=list(director.action_phases)
+  const range=(from,to)=>dialect.timeline_style==='bracket'?'['+from+'s-'+to+'s]':from+'-'+to+'s'
+  // An existing timed camera plan has its own clock. Do not overlay a
+  // second set of ranges or stretch a short edit to fill generated media.
+  const usable=clip.editSec??clip.durationSec
+  const parts=dialect.timeline_required && (usable===clip.durationSec || !!window) && !/\d\s*(?:s|秒)?\s*[-–—~至]\s*[\d.]+\s*(?:s|秒)/iu.test(camera) &&
+    partitionAction(nonSpeech(action,track.dialogue),phases,usable,resolve)
   if(lock?.cuts?.length){
-    const director=clip.shotIR?.director||clip
-    const phases=list(director.action_phases)
     const problems=spaceErrors({...director,spatial_lock:lock,duration_sec:clip.durationSec,scene_id:director.scene_id||spatial.sceneId},undefined,resolve)
     if(!dialect.timeline_required || dialect.multiline || dialect.template==='directing')problems.push('当前投喂格式不能分段换机位，须按切点拆镜')
     if(problems.length){
       for(const message of problems)issues.push({code:'scene_geometry',severity:'error',clipId:clip.id,responsible_agent:'04',message})
     }else{
-      // The approved action remains intact. The timeline adds only the
-      // framing and the matching phase cue at each real camera cut.
       const sequence=views(lock)
-      timed=sequence.map((view,i)=>{
-        const from=i?view.at:0,to=sequence[i+1]?.at??clip.durationSec
-        const range=dialect.timeline_style==='bracket'?'['+from+'s-'+to+'s]':from+'-'+to+'s'
-        const cue=phases.filter(p=>phaseStart(p?.t)>=from && phaseStart(p.t)<to).map(p=>nonSpeech(p.motion||'',track.dialogue)).filter(v=>v && !action.includes(v))
-        return range+' '+[screenText(lock,resolve,view),...cue].join('，')
-      }).join(stop)
+      if(!parts || !sequence.every((view,i)=>parts.some(p=>p.from===(i?view.at:0)))){
+        // Never paste a conflicting director cue after the reviewed action.
+        issue('action_timing','切点与动作正文无法逐段对应，须对齐动作阶段及机位后再交付')
+        timed=sequence.map((view,i)=>range(i?view.at:0,sequence[i+1]?.at??clip.durationSec)+' '+screenText(lock,resolve,view)).join(stop)
+      }
     }
   }
+  if(parts && !issues.some(i=>i.code==='action_timing' || i.code==='scene_geometry')){
+    visual=[nonSpeech(camera,track.dialogue),window].filter(Boolean).join(stop)
+    // Keep the approved beat inside the edit. Any generated tail is a
+    // hold only, never a license to stretch motion or dialogue past the cut.
+    if(window)parts.push({from:usable,to:clip.durationSec,body:en?'Hold the final pose':'保持落幅'})
+    timed=parts.map(({from,to,body})=>{
+      const view=lock?.cuts?.length && (from===0?lock.view:lock.cuts.find(v=>v.at===from))
+      return range(from,to)+' '+[view && screenText(lock,resolve,view),body].filter(Boolean).join('，')
+    }).join(stop)
+  }
   const silence=!track.dialogue && track.mode!=='mute' && supportsNativeAudio(profile,false) && (en?'No dialogue':'无对白')
-  const audio=unique([sound,silence,music && (en?'Music: ':'配乐：')+music]).join(stop)
+  // Never collapse whitespace within the locked spoken line.
+  const audio=[sound,silence,music && (en?'Music: ':'配乐：')+music].filter(Boolean).join(stop)
   const slots=en?PROMPT_PACK_SLOT_EN:PROMPT_PACK_SLOT
   const frameCue=modality==='i2v'?slots.start_frame:modality==='start_end'?
     (en?'From '+slots.start_frame+' move to '+slots.end_frame+'. ':'从'+slots.start_frame+'按动作过程到达'+slots.end_frame+'。'):''
@@ -287,7 +321,7 @@ export function renderClip(source={},clip={},options={}) {
   if (dialect.multiline) {
     const focus=person || (subjects.length===1 ? subjects[0] : '')
     const overview=unique([location,!person && focus ? `聚焦${focus}` : '',camera]).join('，')
-    prompt=[`subject_definitions: ${refs || cast || (modality==='i2v'?'沿用首帧中的主体':focus || action.split(/[，。]/u)[0])}`,
+    prompt=[`subject_definitions: ${refs || cast || (modality==='i2v'?'沿用首帧中的主体':modality==='start_end'?'沿用首尾帧中的主体':focus || '以本镜动作中的主体为准')}`,
       `summary: ${overview}。影调风格：${toneStyle}。`,
       `retention_analysis: ${continuity}，单一连续镜头，无字幕、水印和新增画面文字。`,
       `detailed_description: ${frameCue}${[action,window].filter(Boolean).join('。')}。`,
@@ -298,13 +332,13 @@ export function renderClip(source={},clip={},options={}) {
   } else {
     const style=(en?'Tone & Style: ':'影调风格：')+toneStyle
     const start=modality==='i2v'?(en?'Continue from the supplied first frame':'承接首帧构图'):''
-    prompt=frameCue+unique([refs,cast,start,timed?visual:time+visual,timed,audio,display,style]).join(stop)+(en?'.':'。')
+    prompt=frameCue+[...unique([refs,cast,start,timed?visual:time+visual,timed]),audio,display,style].filter(Boolean).join(stop)+(en?'.':'。')
   }
   if(clip.shotIR && !en)for(const problem of photographyOmissions(prompt,shotMaster.camera,{resolve:v=>nonSpeech(v,clip.dialogue)}))issue('camera_conflict',problem)
   if(!lock?.cuts?.length || timed)for(const msg of spatialBodyErrors(prompt,lock,resolve,dialect.lang))issue('scene_geometry',msg)
   const translate=en && han.test(prompt.replace(quote,''))
   if (translate) issue('translation_required','英文档案的中文画面或声音指令需翻译并复审，原声台词保持原文')
-  const check=lintPromptPackSegment({mode:modality,duration_sec:clip.durationSec,compiled_prompt:prompt,reference_list:referenceList,prompt_dialect:dialect,prompt_measure:checkPromptLimit(prompt,profile,modality),tone_style:toneStyle})
+  const check=lintPromptPackSegment({mode:modality,duration_sec:clip.durationSec,compiled_prompt:prompt,reference_list:referenceList,prompt_dialect:dialect,prompt_measure:checkPromptLimit(prompt,profile,modality),tone_style:toneStyle},track)
   for (const message of check.errors) if (!(translate && /英文厂商指令中仍有中文/u.test(message))) issue('format',message)
   for (const message of check.warnings) issue('format',message,'warning')
   return {prompt,modality,dialect,referenceList,issues,toneStyle,shotMaster}

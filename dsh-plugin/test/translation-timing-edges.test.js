@@ -102,3 +102,10 @@ test('入画要求不能给听者增加说话指令，区分实际发言人及�
   assert.deepEqual(translationReviewErrors(c,render("Older Person's face and speaking mouth")),[])
   assert.deepEqual(translationReviewErrors(c,render('Xiaoyan’s face and lips')),[])
 })
+
+test('前镜收幅标签不应再次出现在本镜起幅，保留导演原始接点',()=>{
+ const lock={positions:[],reference_ids:[],axis_id:'A',camera_anchor:'前',camera_facing:'正南',match_in:'收幅：小陈手持车票',match_out:'车票收进衣袋'}
+ const master={cut:{type:'match',in:lock.match_in},actors:[],action:'小陈将票收进衣袋'}
+ assert.equal(masterBlocking(master,{spatial:{lock}}),'起幅承接前镜：小陈手持车票')
+ assert.equal(master.cut.in,'收幅：小陈手持车票')
+})

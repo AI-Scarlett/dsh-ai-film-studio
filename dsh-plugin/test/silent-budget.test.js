@@ -111,3 +111,20 @@ test('无发言按总字数折算发声秒数，未写每秒速率也要核对�
   assert.equal(out.reason,'STORY_REVISION')
  }
 })
+
+test('只引用正文总字数和目标秒数要求压缩，补查可见动作，真实异议仍拒绝',async()=>{
+ const noBasis={...wrong,evidence:String(body.replace(/\s/gu,'').length),
+  fix_instruction:'压缩正文，使单片内容适配25秒时长上限；保留原文事件顺序、明示因果与引语原词。'}
+ const {calls,out}=await run([valid],[noBasis])
+ assert.equal(calls.length,2)
+ assert.match(calls[1].system,/动作.*下限/u)
+ assert.equal(out.failed_items[0].fix_instruction,valid.fix_instruction)
+ const repeat=await run([noBasis],[noBasis])
+ assert.equal(repeat.out.reason,'GATE0')
+ assert.equal(repeat.out.review.passed,false)
+ for(const [note,requirement] of [['另有字幕阅读时间不足。'],['走位超时。'],['需30秒。'],['','全文口播'],['','上限20字']]){
+  const actual=await run([],[{...noBasis,fix_instruction:noBasis.fix_instruction+note}],requirement)
+  assert.equal(actual.calls.length,1)
+  assert.equal(actual.out.reason,'STORY_REVISION')
+ }
+})

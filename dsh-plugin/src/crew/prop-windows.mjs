@@ -54,6 +54,81 @@ export function validPropCheckpoint(c,ids,fingerprint){
     isDeepStrictEqual(ids.slice(0,c.completed_ids.length),c.completed_ids)
 }
 
+// A window may end mid-action. The next shot is evidence for review,
+// never a writable timeline entry. Bound the excerpt without truncating
+// a handoff in the middle of a sentence.
+export function propWindowBoundary(shots,batch,directors){
+  if(!batch?.length || !Array.isArray(shots))return ''
+  const last=batch.at(-1),i=shots.findIndex(s=>shotId(s)===shotId(last))
+  if(i<0 || i===shots.length-1)return ''
+  const next=shots[i+1],id=shotId(next)
+  const rows=Array.isArray(directors)?directors.filter(r=>r && shotId(r)===id):[]
+  const director=rows.length===1 && rows[0].scene_id===next.scene_id?rows[0]:null
+  const fact=v=>typeof v==='string' && v.length<=360?v:undefined
+  const edge={shot_id:id,scene_id:next.scene_id,action:fact(next.action),prop_handoff:fact(director?.prop_handoff)}
+  return '\n【后批首镜，只读】本批止于 '+shotId(last)+'，不是全片结尾。全场最终状态不能倒推为本批末态。生成和复核只处理本批，禁止提前演出、登记下镜，禁止仅因后续动作尚未发生而退回导演。确有冲突须指出本批与后镜的原句。后镜资料：'+JSON.stringify(edge)
+}
+
+// References include offscreen guides. Use explicit director mentions
+// as a checklist, never as proof of visibility or a change of ownership.
+export function propChecklist(batch,directors,assets){
+  if(!Array.isArray(directors)||!Array.isArray(assets))return ''
+  const rows=[]
+  for(const shot of batch){
+    const sid=shotId(shot),matches=directors.filter(r=>r && shotId(r)===sid && r.scene_id===shot.scene_id)
+    if(matches.length!==1)continue
+    const text=String(matches[0].prop_handoff||'')
+    const tokens=new Set(text.match(/[A-Za-z0-9_-]+/gu))
+    const slots=matches[0].spatial_lock?.layout?.slots
+    const ids=assets.flatMap(a=>{
+      const id=a?.prop_id||a?.id,name=a?.name
+      if(!id || typeof id!=='string' || id.length>64)return []
+      const named=typeof name==='string' && name.length>=2 && text.includes(name) &&
+        !assets.some(b=>b!==a && b?.name?.includes?.(name) && text.includes(b.name))
+      const fixed=name && Array.isArray(slots) && slots.some(s=>s?.item===name && s.place) &&
+        !assets.some(b=>b!==a && b?.name===name)
+      return tokens.has(id) || named || fixed?[id]:[]
+    })
+    if(ids.length)rows.push([sid,[...new Set(ids)]])
+  }
+  return rows.length?'\n【逐镜道具核对】按导演交接和固定格逐项核对以下镜号和道具编号，前后均在原位的固定物在两镜之间也逐镜登记，也检查未点名的延续持物。仅作线索，否定、尚未发生、画外与实际入画须按原句区分，不能据此添加挂图或持有人。'+JSON.stringify(rows):''
+}
+
+// Only flag an internal gap bracketed by stationary states and a unique
+// fixed slot in every shot. Do not construct state or visibility from layout.
+export function propWindowIssues(batch,directors,props){
+  const problems=[]
+  if(!Array.isArray(props))return problems
+  const rows=batch.map(s=>{
+    const d=Array.isArray(directors)?directors.filter(r=>r && shotId(r)===shotId(s) && r.scene_id===s.scene_id):[]
+    return d.length===1?d[0]:null
+  })
+  for(const p of props){
+    if(!p?.prop_id || !Array.isArray(p.state_timeline))continue
+    const states=new Map(p.state_timeline.map(t=>[t?.shot_id,t]))
+    if(!p.name || props.some(q=>q!==p && q?.name===p.name))continue
+    let start=-1,anchor=''
+    for(const [i,d] of rows.entries()){
+      const slots=d?.spatial_lock?.layout?.slots
+      const matches=Array.isArray(slots)?slots.filter(s=>s?.item===p.name):[]
+      const place=matches.length===1 && matches[0].place
+      const key=JSON.stringify([d?.scene_id,place])
+      if(!place || !d.scene_id || key!==anchor)start=-1
+      anchor=key
+      if(!place || !d.scene_id)continue
+      const t=states.get(shotId(d))
+      if(!t)continue
+      if(t.holder!=null || !/原位|固定/u.test(t.position)){start=-1;continue}
+      if(start>=0 && i>start+1){
+        const gap=batch.slice(start+1,i).map(shotId)
+        problems.push(p.prop_id+' '+p.name+' 在同场固定格 '+place+' 前后均在原位，state_timeline 缺 '+gap.join('、')+'，逐镜核实实际位置与可见性。画外用 offscreen=true，不新增挂图。')
+      }
+      start=i
+    }
+  }
+  return problems
+}
+
 export function propHandoff(data){
   return JSON.stringify({
     props:(data?.props||[]).map(p=>({prop_id:p.prop_id,name:p.name,quantity:p.quantity,visual_details:p.visual_details,last:p.state_timeline?.at(-1)})),

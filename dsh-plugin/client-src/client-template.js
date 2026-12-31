@@ -2896,6 +2896,7 @@ window.__ModuleLoader__.load({
         const opts=fromProject && !linked ? {} : projectId ? {...projectOpts.send} : planningPayload(state).options
         opts.approvalMode=mode
         if(projectId)delete opts.storyMode
+        if(opts.storyMode!=='direct' || mode==='checkpoints')delete opts.eventTiming
         if(opts.storyMode==='faithful' && state.adaptationBrief?.trim())opts.adaptationBrief=state.adaptationBrief.trim()
         else delete opts.adaptationBrief
         Object.assign(opts,limits)
@@ -2951,6 +2952,7 @@ window.__ModuleLoader__.load({
       const capped=resume && cap>0 && job?.usage?.requests>=cap && !audit?.localFinalize
       const increase=draftLimits(raise)?.maxRequests
       const canResume=!error && !audit?.uncertain && (!capped || increase>job.usage.requests)
+      const lineage=list(job?.artifacts).find(a=>a.id==='lineage')?.data
       const revision=list(job?.artifacts).find(a=>a.id==='revision')?.data
       const revisedField=revision?.result
       const localPending=job?.revision?.mode==='local' && job.revision.pending
@@ -2976,6 +2978,7 @@ window.__ModuleLoader__.load({
             row(field('reviseRole',role.id,id=>change({id,mode:'local'}),choices.map(r=>[r.id,r.id+' · '+r.name+' · v'+r.version])),
               field('reviseMode',method,mode=>change({mode,token:pick?.token}),[...(fields.length?[['local',tr('reviseLocal')]]:[]),['model',tr('reviseModel')]])),
             field('reviseField',shotId?current.token:pick?.token,token=>change({token}),[...(local?[]:[['',tr('reviseAll')]]),...shots.map(id=>['shot/'+id,id+' · '+tr('reviseShot')]),...fields.map(x=>[x.token,[x.label,x.field,x.value.slice(0,28)].join(' · ')])]),
+            list(pick?.referencedShots).length>0 && note(tr('reviseReferences')+' · '+pick.referencedShots.join('、')),
             pick && h('div',null,note(tr('revisePrior')),h(Pre,{value:pick.value})),
             h(Field,{label:tr(label)},h('textarea',{'aria-label':tr(label),className:'fs-input',rows:5,maxLength:local?4000:1000,
               value,disabled:!!pending,onChange:e=>change({token:shotId?current.token:pick?.token,text:e.target.value})})),
@@ -3013,6 +3016,8 @@ window.__ModuleLoader__.load({
           unattended && note(tr('unattendedScope')),
           !linked && field('storyMode',options.storyMode||'auto',v=>patch({options:{...options,storyMode:v}}),
             ['auto','original','faithful','direct'].map(v=>[v,tr('storyMode.'+v)])),
+          !linked && mode!=='checkpoints' && options.storyMode==='direct' && field('eventTiming',options.eventTiming||'fixed',v=>patch({options:{...options,eventTiming:v}}),
+            [['fixed',tr('fixedEvents')],['flexible',tr('flexibleEvents')]]),
           !linked && options.storyMode==='faithful' && field('adaptationBrief',state.adaptationBrief||'',v=>patch({adaptationBrief:v})),
           !linked && note(tr(options.storyMode==='direct'?'directHint':options.storyMode==='original'?'originalHint':options.storyMode==='faithful'?'faithfulHint':'autoStoryHint')),
           !linked && field('targetSec',options.targetSec,v=>patch({options:{...options,targetSec:v}})),
@@ -3089,6 +3094,8 @@ window.__ModuleLoader__.load({
               h('strong',null,[id,list(job.progress).find(p=>p.id===id)?.name].filter(Boolean).join(' · ')),
               ...['generation','review'].map(phase=>h('p',{key:phase},`${tr('autoPhase.'+phase)} · ${usageLine(u?.[phase])}`)))),
             h('details',null,h('summary',null,tr('autoRaw')),h(Pre,{value:job.usage}))),
+          list(lineage?.failures).length>0 && h('details',null,h('summary',null,tr('traceProblems')+' · '+lineage.failures.length),
+            lineage.failures.map((f,i)=>h('p',{key:i},[f.owner,f.id,f.field,f.code,f.evidence].filter(Boolean).map(summary).join(' · ')))),
           list(job.issues).length>0 && h('details',null,h('summary',null,`${tr('autoIssues')} · ${job.issueCount??job.issues.length}${job.issueCount>job.issues.length?' · '+tr('autoPartial')+' '+job.issues.length:''}`),job.issues.map((item,i)=>h('p',{key:i},summary(item)))),
           job.detailsLoaded && h('div',{className:'fs-col'},
             revisions(),

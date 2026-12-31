@@ -98,10 +98,10 @@ test('quantified requests to listen to the end of a line are advisory until clip
 })
 
 test('a negated trial or measurement is not an observed failure, including joined evidence phrases',async()=>{
- for(const message of ['对白估时偏紧，尚无同期试演或实测截词证据','对白需试读，没有实测截词证据','台词需试读，未见试读及实测截词']){
+ for(const message of ['对白预排语速为3.8字/秒，现有发声窗为1.316秒，估算余量偏紧；草稿未记录实测截词，不据此改动原句或时码。','对白估时偏紧，尚无同期试演或实测截词证据','对白需试读，没有实测截词证据','台词需试读，未见试读及实测截词']){
    assert.equal((await review(reply(message))).report.status,'warning')
  }
- for(const message of ['对白已实测截词，仍需试读','未试演，但实测截词，建议试读','对白尚无同期试演或实测截词证据，复测确认漏词','台词已实测出现丢字，应试读'])
+ for(const message of ['对白偏紧，草稿未记录实测截词，但复测确认漏词。','对白偏紧，草稿未记录实测截词吗？','对白已实测截词，仍需试读','未试演，但实测截词，建议试读','对白尚无同期试演或实测截词证据，复测确认漏词','台词已实测出现丢字，应试读'])
    await assert.rejects(review(reply(message)),e=>e.code==='STAGE_REVIEW_BLOCKED')
 })
 

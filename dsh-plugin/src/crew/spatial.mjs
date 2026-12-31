@@ -1,9 +1,10 @@
+import {safeLock} from '../production/spatial-fields.mjs'
 import {framingWindow} from './three-person-framing.mjs'
 import {withoutDoorDeparture} from '../storyboard/doorway.mjs'
 import {frontAnchorConflict} from '../production/camera-risks.mjs'
 import {overShoulder} from '../production/assets.mjs'
 import {maskBrief} from '../production/mask-schedule.mjs'
-import {projectPoint,validView,geometryBrief,inheritedGeometry,cutBrief,mapShot,screenMap,views,spatialSequence,viewChanged,sceneSpaceErrors} from '../production/scene-space.mjs'
+import {projectPoint,validView,geometryBrief,inheritedGeometry,cutBrief,mapShot,screenMap,speechViews,views,spatialSequence,viewChanged,sceneSpaceErrors} from '../production/scene-space.mjs'
 import { isDeepStrictEqual as equal } from 'node:util'
 import { opticsErrors,photographyBrief } from '../production/optics.mjs'
 
@@ -169,6 +170,32 @@ export function shoulderActor(shot){
 // Retain the axis side, and never move the actors or modify the lock.
 // A reference arrangement, never a change to the actual floor plan.
 // The camera is north of north-facing actors. Body right projects left.
+// Give an unlocked stationary two-person exchange a tested starting
+// composition, never a mandate to replace an established set or axis.
+export function standingPairBrief(batch,order){
+  const first=batch[0],ids=first?.character_ids
+  if(!first?.scene_id || !Array.isArray(ids) || ids.length!==2 || !ids.every(Boolean) || ids[0]===ids[1] ||
+     !/递给|递向|交给|递出/u.test(first.action) || order.find(s=>s.scene_id===first.scene_id)?.shot_id!==first.shot_id)return ''
+  const scene=order.filter(s=>s.scene_id===first.scene_id)
+  if(!scene.some(s=>s.character_ids?.length===1) || scene.some(s=>s.spatial_lock || s.source_camera_note ||
+    s.camera || s.locked || s.approved || s.human_decision || !Array.isArray(s.character_ids) ||
+    s.character_ids.some(id=>!ids.includes(id)) || /入场|离场|走到|走向|转场|离开|换位|坐下|起身|坐在|并排|过肩|闪回|次日|轴线|东侧|西侧/u.test(s.action)))return ''
+  const marks=[[-.75,0],[.75,0]],mid=[0,0]
+  const rows=[]
+  for(const s of batch){
+    if(s.scene_id!==first.scene_id || !s.character_ids.length)return ''
+    const single=s.character_ids.length===1,side=s.character_ids[0]===ids[0]?-1:1
+    const view={eye:[0,-3],target:single?[side*.45,0]:mid,hfov:single?28:48}
+    const projection=marks.map(pt=>projectPoint(pt,view)?.side)
+    if(!projectPoint(mid,view) || projectPoint(mid,view).side==='offscreen' ||
+      ids.some((id,i)=>s.character_ids.includes(id)!==(projection[i]!=='offscreen')))return ''
+    rows.push([s.shot_id,view.target,view.hfov,projection])
+  }
+  return '\n【双人定点交接取景提案】仅在原文和已有布局未锁定且适合原动作时采用。依次为人物和候选点 '+
+    JSON.stringify(ids.map((id,i)=>[id,marks[i]]))+'，接触点可在两人之间[0,0]。机位在正南 eye=[0,-3]，同轴同侧。逐镜 [镜号,target,hfov,两人投影] '+
+    JSON.stringify(rows)+'。只核过点位。按实际手部、表情与口型检查构图。全场保持原轴名和固定点名，人物未移动则保留站位，名单外者须全程画外且不挂图。改变视角用 reframe 并交代理由。'
+}
+
 export function seatedPairBrief(setting){
   if(!/坐在.{0,20}(?:旁边|身边|一旁|[左右]边|[左右]侧)|并排坐/u.test(setting) ||
     /对坐|面对面|背对背|分坐两侧|隔桌/u.test(setting))return ''
@@ -184,6 +211,38 @@ export function seatedPairBrief(setting){
     (/凑近|倾身|探身|前倾/u.test(setting)?'若仍坐在原座，仅上身前倾或凑近，动作须按预排时刻演出，保留原座 world_mark。只有实际走位换座才变更点位，须在该人物 positions 项的 move_evidence 逐字引用真实走位动作，不能放在 spatial_lock 根部。':'')+
     (ear?'同场全镜写清该佩戴者的 spatial_lock.asymmetry，owner、part、side、feature、absent 核对同一人和同一物件，勿补造其他穿戴。参考机位在北侧朝南，演员面向北，若采用此机位则 camera_anchor、camera_facing 和坐标必须一致。为看清本人'+ear+'耳，机位在该耳一侧斜前方。若原文未指定座次，可安排佩戴者坐在'+(dir===1?'东':'西')+'座。转向时据实际角度说明可见范围，不可把佩戴换边或强求被遮挡的耳朵仍可见。':'')
 }
+// Recover the previous framing only as a candidate, never by moving the
+// speaker or declaring an off-screen line. Reproject every required person.
+export function speakerFraming(lock,previous,actor,roster){
+  if(!validView(lock?.view) || !Array.isArray(roster) || !roster.includes(actor) ||
+     list(lock.cuts).length || !Array.isArray(lock.positions) || !lock.layout?.points)return ''
+  const positions=lock.positions
+  const point=id=>{
+    const hits=positions.filter(p=>p?.character_id===id)
+    if(hits.length!==1 || !Object.hasOwn(lock.layout.points,hits[0].world_mark))return
+    return lock.layout.points[hits[0].world_mark]
+  }
+  if(projectPoint(point(actor),lock.view)?.side!=='offscreen')return ''
+  const prior=views(previous).at(-1)
+  const options=[]
+  if(lock.cut_type==='match' && previous?.axis_id===lock.axis_id && previous?.camera_side===lock.camera_side &&
+      previous?.axis_id && previous?.camera_side && validView(prior) && equal(prior.eye,lock.view.eye))
+    options.push({target:prior.target,hfov:prior.hfov})
+  options.push({target:point(actor),hfov:lock.view.hfov})
+  for(const fields of options){
+    const view={...lock.view,...fields}
+    if(!validView(view) || !roster.every(id=>{
+      const q=projectPoint(point(id),view)
+      return q && Number.isFinite(q.u) && Math.abs(q.u)<=.9
+    }))continue
+    if(positions.some(p=>!p || view.hidden?.[p.world_mark] || !roster.includes(p.character_id) &&
+      projectPoint(point(p.character_id),view)?.side!=='offscreen'))continue
+    const cut=previous && viewChanged(previous,{view})?'视角改变时改用 reframe 并给 transition_reason。':'匹配切须逐字保留前镜接点。'
+    return ' 固定 eye 和原站位的投影候选 '+JSON.stringify(fields)+'。只供复核，核实遮挡、视线、口型和接点。'+cut
+  }
+  return ''
+}
+
 export function framingHint(lock,near,far,over=false){
   const view=lock?.view
   const pointFor=id=>lock?.layout?.points?.[list(lock.positions).find(p=>clean(p?.character_id)===id)?.world_mark]
@@ -215,7 +274,7 @@ export function framingHint(lock,near,far,over=false){
   return ' 仅供复核的双点投影候选 '+JSON.stringify(fields)+'。若符合原稿和轴线，逐项修改 spatial_lock.view 下对应字段，不能替换整个 view。不得用 hidden 隐藏局部入画的人物站位，核对遮挡和相邻机位。'
 }
 
-export function spatialFindings(roleId,data,shots=[],outputs={}) {
+export function spatialFindings(roleId,data,shots=[],outputs={},cast=outputs?.['03']?.data?.characters,{draftInheritance=false}={}) {
   if(roleId==='09')return propFindings(data,shots)
   if(!table[roleId]) return []
   const findings=[]
@@ -228,7 +287,7 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
     const director=directors.get(sid(shot))
     return mapShot({...shot,...director,spatial_lock:director?.spatial_lock || shot.spatial_lock})
   })
-  if(roleId==='04')for(const f of spatialSequence(timeline))findings.push({shot_id:f.id,code:'scene_geometry',field:'spatial_lock',responsible_agent:'04',message:f.id+' '+f.message})
+  if(roleId==='04')for(const f of spatialSequence(timeline,{cast}))findings.push({shot_id:f.id,code:'scene_geometry',field:'spatial_lock',responsible_agent:'04',message:f.id+' '+f.message})
   const lastDoor=new Map()
   for(const [i,s] of timeline.entries()) {
     const id=sid(s),prev=timeline[i-1],lock=s.spatial_lock
@@ -266,6 +325,14 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       if(!Array.isArray(lock.reference_ids) || refs.some(x=>!x) || refs.length!==new Set(refs).size) report('invalid_refs','参考资产ID为空、重复或缺少清单','spatial_lock.reference_ids')
       const speaker=clean(original.dialogue_character_id || original.dialogue?.character_id)
       if(speaker && original.dialogue_mode==='on_screen' && present(original.dialogue?.line ?? original.dialogue?.text ?? original.dialogue)){
+        const spans=speechViews(lock,speaker,original.staging?.speech)
+        const outside=spans?!spans.some(p=>p.visible):list(lock.positions).some(p=>clean(p?.character_id)===speaker && p.screen_side==='offscreen')
+        if(outside){
+          const timing=spans && list(lock.cuts).length
+          const reason=timing?'在预排发声段 '+original.staging.speech.startSec+'–'+original.staging.speech.endSec+' 秒内各机位均为 offscreen':'站位却是 offscreen'
+          const hint=timing?'核对发声时段对应的机位、切点和遮挡，不要只改首帧。':speakerFraming(lock,continuous(prev,s)?prev?.spatial_lock:null,speaker,original.character_ids)
+          report('speaker_visibility',speaker+' 的原句为 on_screen，'+reason+'；复核画面和口型，不能将原句改作画外音。'+hint,timing?'spatial_lock.cuts':'spatial_lock.positions')
+        }
         const conflict=frontAnchorConflict(s,speaker,continuous(prev,s)?prev:null)
         if(conflict)report('speaker_visibility',conflict,'spatial_lock.view')
       }
@@ -283,9 +350,6 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
       const offered=new Set(list(original.refs).map(v=>clean(v?.asset_id || v?.id || v)))
       for(const p of list(lock.positions))if(p?.screen_side==='offscreen'){
         const actor=clean(p.character_id)
-        if(actor && actor===speaker && original.dialogue_mode==='on_screen' && present(original.dialogue?.line ?? original.dialogue?.text ?? original.dialogue)){
-          report('speaker_visibility',`${actor} 的原句为 on_screen，站位却是 offscreen；复核画面和口型，不能将原句改作画外音。`,'spatial_lock.positions')
-        }
         if(actor && Array.isArray(original.refs) && refs.includes(actor) && !offered.has(actor)){
           report('offscreen_reference',`${actor} 仅在画外且不在本镜 refs，不能从全场名单补挂；按本镜参考与原变体ID复核。`,'spatial_lock.reference_ids')
         }
@@ -336,8 +400,20 @@ export function spatialFindings(roleId,data,shots=[],outputs={}) {
     } else {
       const candidates=rows.filter(row=>sid(row)===id)
       if(!candidates.length) report('missing_delivery','缺少该镜空间交付')
+      // Auto previews bind the reviewed director's lock by shot ID. The
+      // diagnostic must compare that same resolved lock, without rewriting
+      // the downstream record or permitting an explicit null/override.
+      const source=directors.get(id)
+      const inherited=draftInheritance && ['05','06','10','11'].includes(roleId) &&
+        outputs['04']?.stage_reviewed===true && outputs['04']?.generation_status==='completed' &&
+        id && upstream('04').filter(d=>sid(d)===id).length===1 &&
+        safeLock(source?.spatial_lock) && equal(lock,mapShot(source).spatial_lock) &&
+        (!original.spatial_lock || equal(lock,mapShot(original).spatial_lock)) &&
+        source.scene_id && original.scene_id===source.scene_id
       for(const row of candidates) {
-        if(!equal(lock,mapShot(row)?.spatial_lock)) report('lock_changed','空间锁与04不一致或丢失')
+        const effective=inherited && !Object.hasOwn(row,'spatial_lock') && (!row.scene_id || row.scene_id===source.scene_id)
+          ?mapShot(source).spatial_lock:mapShot(row)?.spatial_lock
+        if(!equal(lock,effective)) report('lock_changed','空间锁与04不一致或丢失')
         if(['10','11'].includes(roleId)) {
           const field=roleId==='10'?'reference_slots':'asset_refs'
           const refs=list(row[field]).map(v=>clean(v?.asset_id || v?.id || v))

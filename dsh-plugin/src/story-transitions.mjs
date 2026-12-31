@@ -1,3 +1,4 @@
+import {storyLedger,disputedFacts} from './production/story-ledger.mjs'
 import {opensObservedProp,seesProp,dreamGap,dreamObservation,observedBoundary} from './story-utterances.mjs'
 // Only the server computes which two occurrences are in conflict. A proposed
 // explanation never edits a state, a line, the narrative order or an approval.
@@ -47,6 +48,10 @@ const missingDetail=s=>typeof s==='string' && (missingRecord.test(s) ||
   /(?:位置|所在|去向|持有人|持有者|控制者|地点)(?:均|皆|都)未(?:载|述|写明|提及)(?=[，。；、]|$)|未(?:明确|说明|交代|给出|记载|详述|知|详)|不明|不详|无从确定/u.test(s))
 const partialState=({asset,previous,current})=>!!asset && [previous.after,current.before].some(missingDetail)
 const pairedGap=({asset,previous,current})=>!!asset && [previous.after,current.before].every(missingDetail)
+// Flag uncertainty for review only. A different part of the same
+// description can still assert a location, a transfer or a loss.
+const locationGap=s=>/(?:位置|所在|地点|是否在场)[^。；\n]{0,22}(?:未(?:载|交代|说明|明确|提及|给出)|不明|不详)/u.test(s)
+const locationGapRule='对 locationGapIds 逐项审查 previous.after 与 current.before。位置未载、是否在场未明都没有肯定在场或离场。若判冲突，在 reason 中指出哪一端的哪句肯定陈述缺证，或指出缺失的必要交接及原文依据。仍要核实同句其余断言、动作前提及真实时间间隔，证据不足退回。'
 const pairedGapRule='若同一项两端都缺位置或持有记录，先列出哪两条已知事实互斥，或哪条原文要求控制权发生变化。再次使用证明使用时在场，不能倒填此前的位置，也不单独证明发生了交接。若原文有时间省略、两次使用均有据且没有必需的交接或事实冲突，可判 elapsed，说明两端依据和仍未知的部分。明确易主、遗失、损毁、数量变化或其他必须衔接的事实无据仍判 conflict。'
 export const partialStateRule='partialIds 仅标出有信息缺口的道具。先核对本次动作是否需要实物在场或转手。只讨论内容不证明载体参与。对比两个时点的已知状态，不比较前后动作名称。没有声称的细节不要求提供具体值，已有事实和必要交接仍须逐项有据。逐项区分已知事实、未记载细节和相互矛盾的陈述。分别列出最后有据的属性、位置、控制者及原文实际写出的变化。位置未详本身不能证明已经移动，也不能证明位置未变。前后均未给出具体地点时，不要求补造地名或路径。区分上次可见、再次观察与实际变化时点，只有确属同义才用 equivalent。先后顺序不能证明交接。不得用缺失细节掩盖控制权、身份、数量或因果矛盾，必要衔接无证仍判 conflict。'
 export const propSighting=row=>partialState(row) && !row.between && seesProp(row.asset,row.previous.quote,row.current.quote)
@@ -62,12 +67,14 @@ function sightingPrompt(prompt,ids){
 }
 // An actor and a prop can share a boundary. Compare only the states on
 // either side of that instant. Keep the original records for audit.
-function actorBoundaries(body,rows,pending){
+function actorBoundaries(body,rows,pending,ledger){
   const pairs=new Set()
   for(const {change,error} of pending){
     if(!change.character)continue
     const {from,to}=error.transition
-    if(to===from+1 && betweenActions(body,rows,from,to)==='')pairs.add(from)
+    const a=ledger.rows.find(r=>r.index===from),b=ledger.rows.find(r=>r.index===to)
+    if(to===from+1 && a?.source && b?.source && a.cache===b.cache && !b.edge &&
+       betweenActions(body,rows,from,to)==='')pairs.add(from)
   }
   return new Set(pending.filter(({error:{transition:t}})=>t.to===t.from+1 && pairs.has(t.from)).map(({change})=>change.id))
 }
@@ -257,6 +264,7 @@ function evidenceIssue(body,change,row,category,observation){
 }
 function reviewForm(example,items){
   return example.replace('"id":"T1"','"id":"'+items[0].id+'"')+
+    'PASS、FAIL 和 conflict 均须交连续正文引文与理由。quote 从 body 逐字选取本条前次或本次原句，含至少两个连续文字，不复制状态标签、不拼句。未重复叙述不等于变化，未载也不能证明延续。区分上次已知事实、当下断言、指令和动作结果。'+
     '本次编号为 '+items.map(item=>item.id).join('、')+'。原序各一项，沿用原编号。'
 }
 function missingEvidence(items,problems){
@@ -280,12 +288,17 @@ export async function resolveTransitions({bridge,request,prose,bible,errors,roun
   if(!pending.length || pending.length!==errors.length)return []
   report('TRANSITIONS',{round})
   const accepted=[],unseen=[]
-  const basis=row=>JSON.stringify([row.key,row.asset,row.character,row.between,row.previous,row.current,...(row.wardrobeContext?[row.wardrobeContext]:[]),...(row.earlierExcerpt?[{earlierExcerpt:row.earlierExcerpt}]:[])])
   // Determine adjacent pairs before looking up approvals. Even when the
   // actor was already verified, its prop must keep the same review scope.
   const entries=pending.map((error,index)=>({error,change:{id:'T'+(index+1),
     ...context(bible,error.transition,prose.body)}}))
-  const boundaries=actorBoundaries(prose.body,bible.visual_events,entries)
+  const ledger=storyLedger(prose,bible)
+  // Bind receipts to the same time context actually shown to each reader.
+  // T numbers can change on retry and are not evidence.
+  const factById=new Map(disputedFacts(ledger,entries).map(({id,...fact})=>[id,fact]))
+  const basis=row=>JSON.stringify([row.key,row.asset,row.character,row.between,row.previous,row.current,factById.get(row.id)??null,
+    ...(row.wardrobeContext?[row.wardrobeContext]:[]),...(row.earlierExcerpt?[{earlierExcerpt:row.earlierExcerpt}]:[])])
+  const boundaries=actorBoundaries(prose.body,bible.visual_events,entries,ledger)
   // Cache only a double approval of the same text and reviewed endpoints.
   // A rejection is never a reusable approval. Keep the full conflict key.
   const receiptKey=row=>{
@@ -306,14 +319,18 @@ export async function resolveTransitions({bridge,request,prose,bible,errors,roun
     const errorFor=id=>batch.find(item=>item.change.id===id).error
     const call=async(system,prompt,label,repair)=>{
       const items=prompt.changes||prompt.proposed
+      const facts=items.flatMap(({id})=>factById.has(id)?[{id,...factById.get(id)}]:[])
       const ids=items.filter(r=>boundaries.has(r.id)).map(r=>r.id)
       const paragraphIds=items.filter(r=>{
-        if(round<2 || !r.character || !boundaries.has(r.id))return false
+        // Paragraph integrity also applies to repeated text. It does
+        // not imply uniqueness or authorize same-instant state reuse.
+        if(round<2 || !r.character)return false
         const {from,to}=errorFor(r.id).transition
-        return /^(?:\r?\n){2}$/u.test(betweenActions(prose.body,bible.visual_events,from,to,true))
+        return to===from+1 && /^(?:\r?\n){2}$/u.test(betweenActions(prose.body,bible.visual_events,from,to,true))
       }).map(r=>r.id)
       const habitIds=items.filter(r=>r.asset && /^(?:每逢|每当|每闻|每次|每听)/u.test(r.previous.quote) &&
         /^(?:一日|有一天|有一日|某日|这一天)[，,]/u.test(r.current.quote)).map(r=>r.id)
+      const locationGapIds=items.filter(r=>pairedGap(r) && locationGap(r.previous.after) && locationGap(r.current.before)).map(r=>r.id)
       const partialIds=items.filter(partialState).map(r=>r.id)
       const partIds=items.filter(r=>pairedGap(r) && !r.between && /部分|一截|一段|半截/u.test(r.asset) &&
         /部分|一截|一段|半截/u.test(r.current.quote)).map(r=>r.id)
@@ -324,7 +341,7 @@ export async function resolveTransitions({bridge,request,prose,bible,errors,roun
       const gap=prompt.changes || label.includes('未载')?gapInstructions(items):''
       if(gap)system=system.replace('kind 只可选','kind 通常可选')+gap
       return bridge.completeJson({selection:request.model,signal:request.signal,repair,
-      system:policy+stateEvidenceRules+relocationGuide(items)+((prompt.changes||prompt.proposed).some(r=>r.character)?characterPolicy:'')+
+      system:policy+stateEvidenceRules+(facts.length?'facts 按时间层列出两端原词。gap 标记摘录之间的时间提示位置。sameTimeContext 只表示同一候选时段，不能据此证明持续持有。lastInLayer 是该层前次出现，跨层不能直接沿用。observed 记录获知，instruction 记录要求，unknown 记录证据空缺。若两端只回顾同一次发现，核实同一事实，不要求证明物理状态一直未变。若另有当前断言、控制权或时点改变，必须另核证据。':'')+(locationGapIds.length?locationGapRule:'')+relocationGuide(items)+((prompt.changes||prompt.proposed).some(r=>r.character)?characterPolicy:'')+
         (paragraphIds.length?'条目 '+paragraphIds.join('、')+' 的两段引文中间有空行。quote 只选一段中的连续原句，其余依据写进 reason。不得去掉空行拼接成伪引文。仍须核对两端，保留真实冲突。':'')+
         (items.some(r=>r.earlierExcerpt)?'有 earlierExcerpt 的条目另附前一事件之前的原文。逐字核对历史位置与迁移起点，回顾此前事实不代表当时仍在那里。比较两端在同一时刻的实际断言，分别指出已知与未载，不把旧位置或终点当作出发点。若回顾无据、两端事实冲突或必要交接缺证仍判 conflict。':'')+
         (items.some(r=>r.wardrobeContext)?'wardrobeContext 为前后摘录之间的正文。按叙述顺序核实穿戴描述和本次动作前的状态。中间已有穿戴依据时不能要求虚构交接，也不倒填前次落点。位置、身份和控制若有矛盾，仍须退回。':'')+
@@ -332,7 +349,7 @@ export async function resolveTransitions({bridge,request,prose,bible,errors,roun
         (priorOnlyIds.length?'仅对 priorOnlyIds：current.before 在回顾上次记录并说明其间未载。上次记录不代表本次状态，也未断言期间始终不变。核对上次记录是否准确、原文有无时间省略及本次动作是否必须有未说明的交接。区分场记理由中的推测与两端实际陈述。不得拿查看结果倒填起点，有矛盾或缺必要交接仍须退回。':'')+
         (openingIds.length?'仅对 openingIds：上次查看与本次打开之间，核实原文是否明示必须换地点或持有人。打开本身不证明已取出或转移，也不证明原地操作。只比较两端已断言的事实，不假设必须到手边。核实必要交接，若有实质矛盾或必要转移无据仍判 conflict。':'')+
         (partIds.length?'仅对 partIds 分开核实整体与部分在两个时点的控制者。使用整体不能推定独占每一部分，后句留下部分也不能推定此前已经分离或转手。只判断前个动作后到本动作前，明确的易主或必要交接证据不足仍判 conflict。':'')+
-        (sightingIds.length?'仅对 sightingIds：'+sightingRule+locationEvidence:'')+(partialIds.length?partialStateRule:'')+(items.some(pairedGap)?pairedGapRule:'')+(items.some(r=>r.asset && r.between)?dreamPolicy:'')+(observationIds.length?observationRule:'')+(ids.length?boundaryRule:'')+actorGapRule(items,boundaries)+system,prompt:JSON.stringify({body:prose.body,...boundaryView(sightingPrompt(prompt,sightingIds),ids),...(habitIds.length?{habitIds}:{}),...(priorOnlyIds.length?{priorOnlyIds}:{}),...(openingIds.length?{openingIds}:{}),...(partIds.length?{partIds}:{}),...(sightingIds.length?{sightingIds}:{}),...(observationIds.length?{observationIds}:{}),...(partialIds.length?{partialIds}:{})}),label,temperature:0,maxTokens:3200,
+        (sightingIds.length?'仅对 sightingIds：'+sightingRule+locationEvidence:'')+(partialIds.length?partialStateRule:'')+(items.some(pairedGap)?pairedGapRule:'')+(items.some(r=>r.asset && r.between)?dreamPolicy:'')+(observationIds.length?observationRule:'')+(ids.length?boundaryRule:'')+actorGapRule(items,boundaries)+system,prompt:JSON.stringify({body:prose.body,...(facts.length?{facts}:{}),...boundaryView(sightingPrompt(prompt,sightingIds),ids),...(habitIds.length?{habitIds}:{}),...(priorOnlyIds.length?{priorOnlyIds}:{}),...(openingIds.length?{openingIds}:{}),...(partIds.length?{partIds}:{}),...(sightingIds.length?{sightingIds}:{}),...(observationIds.length?{observationIds}:{}),...(partialIds.length?{partialIds}:{}),...(locationGapIds.length?{locationGapIds}:{})}),label,temperature:0,maxTokens:3200,
       responseFormat:{type:'json_object'},retryOnBadJson:false})
     }
     const tag=' '+round+'.'+(1+i/10)
@@ -457,6 +474,52 @@ export async function resolveTransitions({bridge,request,prose,bible,errors,roun
 export const stateLabel=key=>typeof key==='string' && /^[\w\p{Script=Han}]+$/u.test(key) &&
   !['constructor','prototype','__proto__','is_locked','version'].includes(key)
 
+// A merge is opt-in. Never interpret an incomplete replacement, a
+// deletion, or a repair to a single leaf as permission to edit its parent.
+export function stateMergeOptions(paths,bible){
+  const options=new Map()
+  for(const path of paths){
+    const [root,index,side]=path
+    if(path.length!==3 || root!=='visual_events' || !/^(?:0|[1-9]\d*)$/u.test(index) ||
+        !['preconditions','end_state'].includes(side))continue
+    const event=bible?.visual_events?.[index],map=event?.[side]
+    if(!map || typeof map!=='object' || Array.isArray(map))continue
+    const keys=Object.keys(map)
+    if(keys.length<2 || !keys.every(k=>stateLabel(k) && typeof map[k]==='string' && map[k].trim()))continue
+    options.set(path.join('.'),map)
+  }
+  return options
+}
+
+export function expandStateMerges(answer,options,fieldKeys){
+  const patches=answer?.patches
+  if(!Array.isArray(patches) || !patches.some(p=>p?.op==='merge'))return answer
+  if(!options?.size || Object.keys(answer).length!==1)return
+  const expanded=[]
+  for(const patch of patches){
+    if(!patch || typeof patch.field!=='string' || !Object.hasOwn(patch,'value'))return
+    if(patch.op!=='merge'){
+      if(Object.hasOwn(patch,'op'))return
+      expanded.push(patch)
+      continue
+    }
+    const path=fieldKeys(patch.field),key=path.join('.'),map=options.get(key)
+    const value=patch.value
+    if(!map || path.length!==3 || !/^visual_events(?:\[\d+\]|\.\d+)\.(?:preconditions|end_state)$/u.test(patch.field) || !value || typeof value!=='object' || Array.isArray(value) ||
+       !Object.keys(value).length || Object.keys(patch).length!==3 ||
+       !Object.keys(value).every(k=>stateLabel(k) && Object.hasOwn(map,k) &&
+         typeof value[k]==='string' && value[k].trim()))return
+    // Do not mix membership changes or a second write to the same map.
+    if(patches.some(other=>{
+      if(other===patch)return false
+      const [root,i,side]=fieldKeys(other?.field)
+      return root===path[0] && (!i || i===path[1] && (!side || side===path[2] || side==='required_props'))
+    }))return
+    expanded.push({field:key,value:{...map,...value}})
+  }
+  return {patches:expanded}
+}
+
 // Only offer the previous exit for this key, even across intervening events.
 // Review of the assembled bible still runs after every accepted change.
 export function coupledStateFields(bible,fixes,fieldKeys){
@@ -515,7 +578,7 @@ export function rejectedStateBrief(defects,prior,candidate){
 // State maps replace their entire previous value. An edit to a single
 // registered key and the introduction of a new Chinese key have different
 // write rules. Describe only events with all three paths already granted.
-export function statePairGuide(paths){
+function statePairIndexes(paths){
   const allowed=new Map()
   for(const [root,index,part,...rest] of paths){
     if(root!=='visual_events'||!/^\d+$/u.test(index)||rest.length||
@@ -523,9 +586,43 @@ export function statePairGuide(paths){
     if(!allowed.has(index))allowed.set(index,new Set())
     allowed.get(index).add(part)
   }
-  const ids=[...allowed].filter(([,keys])=>keys.size===3).map(([index])=>index)
+  return [...allowed].filter(([,keys])=>keys.size===3).map(([index])=>index)
+}
+export function statePairGuide(paths){
+  const ids=statePairIndexes(paths)
   if(!ids.length)return ''
   return '\n动作前后核对（visual_events 下标 '+ids.join('、')+'，从 0 起）：只改原有一项时优先用状态键点路径，不清空整表。新增实物须同时核对 required_props、preconditions、end_state，起点和落点都用同一道具编号。新增中文知情键不能用新点路径，须在获准的两张完整状态表中同名列出，并保留各自其他键。知情不是道具。只按原文写有依据的变化，不能为配对补造事实，未变字段免交。'
+}
+
+// An unknown attribute does not revoke an existing registration. During
+// a linked state repair, keep the original index if the only index edit
+// lost one item whose two states still explicitly describe that same gap.
+// Never derive a new participant from a state key, or invent a state.
+export function retainLinkedPropIndex(prior,next,links,paths,patches,fieldKeys){
+  const writable=new Set(statePairIndexes(paths))
+  const props=list(prior.world_and_assets?.core_props)
+  const unknown=/^(?:具体)?位置(?:与|及|和|、|未(?:说明|交代|记载)[；;])(?:屏幕|开关|使用|具体)?状态(?:原文)?未(?:说明|交代|记载)[。.]?$/u
+  for(const {key,asset,current} of links){
+    if(!asset || !stateLabel(key) || !writable.has(String(current?.index)))continue
+    const matches=props.filter(p=>(p?.prop_id||p?.asset_id||p?.id)===key)
+    if(matches.length!==1 || matches[0].name!==asset)continue
+    const {index,event}=current
+    const before=prior.visual_events[index],after=next.visual_events[index]
+    if(!before || !after || !event || before.event_id!==event || after.event_id!==event)continue
+    const old=before.required_props,ids=after.required_props
+    if(!Array.isArray(old) || !Array.isArray(ids) || old.length!==ids.length+1 ||
+       !old.includes(key) || new Set(old).size!==old.length || old.filter(k=>k!==key).some((k,i)=>ids[i]!==k))continue
+    const writes=patches.filter(p=>{
+      const [root,i,part]=fieldKeys(p?.field)
+      return root==='visual_events' && i===String(index) && (!part || part==='required_props')
+    })
+    if(writes.length!==1 || Object.hasOwn(writes[0],'op') || fieldKeys(writes[0].field).length!==3)continue
+    const gap=after.preconditions?.[key]
+    if(typeof gap!=='string' || gap!==after.end_state?.[key] || !unknown.test(gap.trim()))continue
+    if(![before.preconditions?.[key],before.end_state?.[key]].every(s=>typeof s==='string' && s.trim()) ||
+       before.preconditions[key]===gap && before.end_state[key]===gap)continue
+    after.required_props=old.slice()
+  }
 }
 
 // Only direct, cited editor findings qualify. Paths added for adjacent
@@ -561,6 +658,35 @@ export function removeStatePairs(next,pairs,patches,fieldKeys){
       !Object.hasOwn(p,'value') && (p.field===f || p.field===f.replace('visual_events.'+index+'.','visual_events['+index+'].')))))continue
     for(const side of ['preconditions','end_state'])delete next.visual_events[index][side][key]
   }
+}
+
+// A model may echo one field verbatim after a complete replacement.
+// Drop only a single redundant plain write, never a delete, merge or dispute.
+export function collapseStateEchoes(paths,patches,fieldKeys){
+  const tables=new Map(),leaves=new Map()
+  for(const patch of patches){
+    const keys=fieldKeys(patch?.field)
+    const [root,index,side,key]=keys
+    if(root!=='visual_events' || !/^\d+$/u.test(index) || !['preconditions','end_state'].includes(side))continue
+    const parent=keys.slice(0,3).join('.')
+    if(keys.length===3){
+      if(!paths.some(p=>p.length>=2 && p.length<=3 && p.every((part,i)=>keys[i]===part)))continue
+      tables.set(parent,tables.has(parent)?null:patch)
+    }else if(keys.length===4 && stateLabel(key)){
+      const path=keys.join('.')
+      leaves.set(path,leaves.has(path)?null:{patch,parent,key})
+    }
+  }
+  const omit=new Set()
+  for(const item of leaves.values()){
+    if(!item)continue
+    const {patch,parent,key}=item,table=tables.get(parent)
+    if(!table || Object.hasOwn(table,'op') || Object.hasOwn(patch,'op'))continue
+    const map=table.value
+    if(map && typeof map==='object' && !Array.isArray(map) && Object.hasOwn(map,key) &&
+       typeof patch.value==='string' && patch.value.trim() && map[key]===patch.value)omit.add(patch)
+  }
+  return omit.size?patches.filter(p=>!omit.has(p)):patches
 }
 
 // A state map is a replacement. A second writer for the same path can

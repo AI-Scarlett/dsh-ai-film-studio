@@ -147,12 +147,19 @@ export function checkPromptLimit(text, capability = {}, modality = "") {
 
 // Use the final text after editing or polishing, not the compiler's draft.
 // Known overruns remain hard per-clip errors in lintPromptPackSegment.
-export function promptLimitIssues(clips,profile){
-  const groups=new Map()
+export function promptLimitIssues(clips,profile,manualText){
+  const groups=new Map(),overruns=[]
   for(const clip of clips){
     if(!clip.prompt?.trim())continue
-    const measure=checkPromptLimit(clip.prompt,profile,clip.modality)
-    clip.promptMeasure=measure
+    const native=checkPromptLimit(clip.prompt,profile,clip.modality)
+    clip.promptMeasure=native
+    const copy=manualText?.(clip)
+    const measure=copy?checkPromptLimit(copy,profile,clip.modality):native
+    if(copy){
+      clip.copyMeasure=measure
+      if(measure.ok===false && native.ok!==false)overruns.push({severity:'error',clipId:clip.id,code:'copy_prompt_over_limit',
+        message:'手动投喂正文含挂图标记后超限 '+measure.value+'/'+measure.limit+'，请精简后复核，不截断。'})
+    }
     if(measure.status!=='unverified')continue
     const mode=clip.modality
     if(!groups.has(mode))groups.set(mode,{modality:mode,count:0,maxValue:null,longestClipId:null,counting:measure.counting,limit:measure.limit})
@@ -163,11 +170,12 @@ export function promptLimitIssues(clips,profile){
     }
   }
   const vendor=profile.vendor_id || profile.profile_id || profile.id
-  return [...groups.values()].map(group=>{
+  const notes=[...groups.values()].map(group=>{
     const unit=({characters:'字符',words:'词',tokens:'tokens'})[group.counting] || group.counting
-    const length=group.maxValue===null?`缺少 ${unit} 计数器`:`最长 ${group.longestClipId} 为 ${group.maxValue} ${unit}`
+    const length=(manualText?'手动投喂稿，':'')+(group.maxValue===null?`缺少 ${unit} 计数器`:`最长 ${group.longestClipId} 为 ${group.maxValue} ${unit}`)
     const limit=group.limit===null?'渠道上限未核实':`档案上限 ${group.limit} ${unit}`
     return {severity:'warning',code:'prompt_limit_unverified',vendor,...group,
       message:`${vendor} / ${group.modality}：${group.count} 段，${length}，${limit}。请在对应渠道核对该模态的计量规则和上限后再提交；尚未判定是否超限。`}
   })
+  return overruns.concat(notes)
 }

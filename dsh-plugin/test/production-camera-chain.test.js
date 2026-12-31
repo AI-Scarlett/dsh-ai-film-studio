@@ -121,3 +121,20 @@ test('style, audio, substrings and template placeholders do not complete missing
  }
  assert.deepEqual(photographyOmissions('35mm，f/4，门口清晰。',lens),[])
 })
+
+import {cameraProjection} from '../src/production/crew-preview.mjs'
+test('同场固定匹配可展开明确所指的前镜机位，不删除未证实标号、不改导演记录',()=>{
+ const a={camera_anchor:'后台通道内，靠近南墙',camera_facing:'朝北看向入口',axis_id:'X',camera_side:'A',
+   layout:{points:{入口:[0,0]}},view:{eye:[0,-2],target:[0,0],hfov:52}}
+ const b={...a,cut_type:'match',camera_anchor:'沿用CLIP_001后台通道内的机位锚点',camera_facing:'沿用CLIP_001朝北看向入口'}
+ const cam={camera_motion:{primary:'固定'}}
+ const prev={id:'CLIP_001',shotIR:{director:{scene_id:'L',shot_id:'CLIP_001',spatial_lock:a},camera:cam}}
+ const read=(lock={},scene_id='L',camera=cam)=>cameraProjection({scene_id,shot_id:'CLIP_002',spatial_lock:{...b,...lock}},camera,prev)
+ assert.equal(read().camera_anchor,a.camera_anchor)
+ assert.equal(read().camera_facing,a.camera_facing)
+ assert.match(b.camera_anchor,/CLIP_001/)
+ for(const item of [read({view:{...a.view,hfov:50}}),read({cut_type:'reframe'}),read({},'K'),
+   read({camera_anchor:'沿用CLIP_009'}),read({camera_anchor:'沿用CLIP_001门外的机位锚点'}),read({},'L',{camera_motion:{primary:'跟拍'}})])
+   assert.match(item.camera_anchor,/CLIP_/)
+ assert.match(read({camera_facing:'沿用CLIP_001朝南看向入口'}).camera_facing,/CLIP_/)
+})

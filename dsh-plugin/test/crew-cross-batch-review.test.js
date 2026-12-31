@@ -124,7 +124,13 @@ test('05 sees measured crop conflicts before delivery, including across a batch 
  const shot={shot_id:row.shot_id,spatial_lock:{camera_anchor:'门口，沿CLIP_007光轴'}}
  const bridge={stageReview:true,completeJson:async req=>{
    const p=JSON.parse(req.prompt)
-   if(!p.errors.length)return pass
+   if(!p.errors.length){
+    const [comparison]=p.source.camera_alternatives
+    assert.equal(comparison.shot_id,row.shot_id)
+    assert.deepEqual(comparison.fields.camera_angle,[row.camera_angle,prev.camera_angle])
+    assert.deepEqual(Object.keys(comparison.fields).sort(),['camera_angle','camera_height'])
+    return pass
+   }
    assert.equal(p.errors.length,2)
    return {decision:'repair',issues:p.errors,patches:['camera_height','camera_angle'].map(k=>({basis:'source',path:['shot_camera_specs',0,k],value:prev[k]}))}
  }}

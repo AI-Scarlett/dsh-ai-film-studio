@@ -85,6 +85,9 @@ window.__ModuleLoader__.load({
       'storyMode.faithful':['原稿 → 忠实故事','Faithful story from source'],
       'storyMode.direct':['定稿剧本或分镜 → 直接制作','Use finished screenplay or storyboard'],
       autoStoryHint:['纯拉片分析按原作核心改写，保留钩子、递进与结尾。故事和带剧本的拉片保留可识别的原话。定稿剧本、分镜及已编辑镜头直接制作。','Adapt analyses around the original hook, progression and payoff. Stories and analyses with scripts preserve identified lines. Finished scripts, storyboards and edited shots go straight to production.'],
+      eventTiming:['编号时窗','Numbered event timing'],
+      fixedEvents:['保留原时码','Keep source timecodes'],
+      flexibleEvents:['允许同场调节切点，保持总时长','Allow cuts to move within a scene at fixed total length'],
       directHint:['沿用剧本或分镜直接预排，跳过故事重建与故事圣经提取。','Plan directly from the script or shots, skipping story development and bible extraction.'],
       originalHint:['保留原作人物关系、困境、开场钩子、叙事节奏和结尾回收。可按片长精简对白和次要桥段，逐项对照原稿复核。','Keep the original relationships, conflict, hook, pacing and payoff. Dialogue and minor scenes may be shortened. The draft is checked against the source.'],
       faithfulHint:['按原稿重建故事，锁定原话。片长无法容纳时会给出差额。','Reconstruct the story and preserve the original speech. Timing conflicts show the shortfall.'],
@@ -139,6 +142,7 @@ window.__ModuleLoader__.load({
       autoProvider:['提供方 ID','Provider ID'],autoModelId:['模型 ID','Model ID'],autoSource:['使用上方原稿启动','Start from source above'],autoProject:['直接使用当前项目启动','Start from current project'],
       autoRun:['运行编号','Run ID'],autoActive:['当前任务基于启动时的原稿与设置，编辑页面不会改动这个任务。','This run uses the original input and settings captured at start. Edits on this page do not change it.'],
       reviseStage:['按阶段修改草稿','Revise a draft stage'],reviseRole:['选择阶段','Stage'],reviseMode:['修改方式','Method'],
+      reviseReferences:['当前引用镜头','Current shot references'],traceProblems:['退回字段与依据','Fields and review evidence'],
       reviseField:['定位内容','Field'],reviseAll:['整个岗位','Whole stage'],revisePrior:['原文','Current value'],
       reviseLocal:['直接改文字','Edit text locally'],reviseModel:['向模型下达指令','Give the model instructions'],
       reviseText:['修改后的完整文字','Full replacement text'],reviseInstruction:['修改指令','Revision instructions'],
@@ -5855,6 +5859,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         const opts=fromProject && !linked ? {} : projectId ? {...projectOpts.send} : planningPayload(state).options
         opts.approvalMode=mode
         if(projectId)delete opts.storyMode
+        if(opts.storyMode!=='direct' || mode==='checkpoints')delete opts.eventTiming
         if(opts.storyMode==='faithful' && state.adaptationBrief?.trim())opts.adaptationBrief=state.adaptationBrief.trim()
         else delete opts.adaptationBrief
         Object.assign(opts,limits)
@@ -5910,6 +5915,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const capped=resume && cap>0 && job?.usage?.requests>=cap && !audit?.localFinalize
       const increase=draftLimits(raise)?.maxRequests
       const canResume=!error && !audit?.uncertain && (!capped || increase>job.usage.requests)
+      const lineage=list(job?.artifacts).find(a=>a.id==='lineage')?.data
       const revision=list(job?.artifacts).find(a=>a.id==='revision')?.data
       const revisedField=revision?.result
       const localPending=job?.revision?.mode==='local' && job.revision.pending
@@ -5935,6 +5941,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             row(field('reviseRole',role.id,id=>change({id,mode:'local'}),choices.map(r=>[r.id,r.id+' · '+r.name+' · v'+r.version])),
               field('reviseMode',method,mode=>change({mode,token:pick?.token}),[...(fields.length?[['local',tr('reviseLocal')]]:[]),['model',tr('reviseModel')]])),
             field('reviseField',shotId?current.token:pick?.token,token=>change({token}),[...(local?[]:[['',tr('reviseAll')]]),...shots.map(id=>['shot/'+id,id+' · '+tr('reviseShot')]),...fields.map(x=>[x.token,[x.label,x.field,x.value.slice(0,28)].join(' · ')])]),
+            list(pick?.referencedShots).length>0 && note(tr('reviseReferences')+' · '+pick.referencedShots.join('、')),
             pick && h('div',null,note(tr('revisePrior')),h(Pre,{value:pick.value})),
             h(Field,{label:tr(label)},h('textarea',{'aria-label':tr(label),className:'fs-input',rows:5,maxLength:local?4000:1000,
               value,disabled:!!pending,onChange:e=>change({token:shotId?current.token:pick?.token,text:e.target.value})})),
@@ -5972,6 +5979,8 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           unattended && note(tr('unattendedScope')),
           !linked && field('storyMode',options.storyMode||'auto',v=>patch({options:{...options,storyMode:v}}),
             ['auto','original','faithful','direct'].map(v=>[v,tr('storyMode.'+v)])),
+          !linked && mode!=='checkpoints' && options.storyMode==='direct' && field('eventTiming',options.eventTiming||'fixed',v=>patch({options:{...options,eventTiming:v}}),
+            [['fixed',tr('fixedEvents')],['flexible',tr('flexibleEvents')]]),
           !linked && options.storyMode==='faithful' && field('adaptationBrief',state.adaptationBrief||'',v=>patch({adaptationBrief:v})),
           !linked && note(tr(options.storyMode==='direct'?'directHint':options.storyMode==='original'?'originalHint':options.storyMode==='faithful'?'faithfulHint':'autoStoryHint')),
           !linked && field('targetSec',options.targetSec,v=>patch({options:{...options,targetSec:v}})),
@@ -6048,6 +6057,8 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
               h('strong',null,[id,list(job.progress).find(p=>p.id===id)?.name].filter(Boolean).join(' · ')),
               ...['generation','review'].map(phase=>h('p',{key:phase},`${tr('autoPhase.'+phase)} · ${usageLine(u?.[phase])}`)))),
             h('details',null,h('summary',null,tr('autoRaw')),h(Pre,{value:job.usage}))),
+          list(lineage?.failures).length>0 && h('details',null,h('summary',null,tr('traceProblems')+' · '+lineage.failures.length),
+            lineage.failures.map((f,i)=>h('p',{key:i},[f.owner,f.id,f.field,f.code,f.evidence].filter(Boolean).map(summary).join(' · ')))),
           list(job.issues).length>0 && h('details',null,h('summary',null,`${tr('autoIssues')} · ${job.issueCount??job.issues.length}${job.issueCount>job.issues.length?' · '+tr('autoPartial')+' '+job.issues.length:''}`),job.issues.map((item,i)=>h('p',{key:i},summary(item)))),
           job.detailsLoaded && h('div',{className:'fs-col'},
             revisions(),

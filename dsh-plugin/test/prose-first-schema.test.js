@@ -30,7 +30,22 @@ test('无人值守原文首稿使用五字段合约，提供方违约时本地�
  assert.deepEqual(Object.keys(template),order)
  assert.ok(template.body.includes(template.character_bios[0].evidence))
  assert.match(calls[0].system,/先输出.*body.*最后.*character_bios/u)
- assert.deepEqual(schema.properties.character_bios.items,bioSchema.items)
+ const rows=schema.properties.character_bios.items.anyOf
+ for(const row of rows){
+  assert.deepEqual(row.required,bioSchema.items.required)
+  assert.equal(row.additionalProperties,false)
+  assert.deepEqual(Object.keys(row.properties),Object.keys(bioSchema.items.properties))
+  assert.equal(row.properties.behavior.minLength,1)
+  assert.equal(row.properties.evidence.minLength,2)
+  assert.equal(row.properties.evidence.maxLength,120)
+ }
+ const requirements=rows.map(({properties:p})=>[p.tier.enum[0],!!p.inner.minLength,!!p.choice.minLength])
+ assert.deepEqual(requirements,[['A',true,true],['B',true,false],['B',false,true],['C',false,false]])
+ const five=new RegExp(schema.properties.body.pattern,'u')
+ assert.ok(five.test(template.body))
+ for(const bad of [template.body+'\n重复。',template.body.split('\n').slice(1).join('\n'),template.body.replace('转折动作。','   ')])
+  assert.equal(five.test(bad),false)
+ assert.deepEqual(bioSchema.items.properties.behavior,{type:'string'})
  assert.equal(schema.properties.events.minItems,1)
  assert.equal(schema.properties.ending.minLength,1)
  assert.equal(calls.length,2)

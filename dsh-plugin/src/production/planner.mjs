@@ -1,11 +1,12 @@
-import {fitSpokenPair} from './timed-boundary.mjs'
-import {voice,OII_VOICE_PAD,oiiSpeechSeconds} from './speech-clock.mjs'
+import {fitSpokenGroups} from './timed-boundary.mjs'
+import {eventWindows} from './event-windows.mjs'
+import {voice,speechTokens,OII_VOICE_PAD,oiiSpeechSeconds} from './speech-clock.mjs'
 export {OII_VOICE_PAD,oiiSpeechSeconds}
 import {stageDialogue,speechAction} from './dialogue-staging.mjs'
 import {motionEvidence,timingKey} from './motion-review.mjs'
 import {simultaneousAction,stagePerformance,cameraOption,planGroups,movementOf,moveIndex,detailOnly} from '../storyboard/staging.mjs'
 import {complexCuts,hold,matchReaction} from './complex-cuts.mjs'
-import {adaptEdit,canAdapt,insertCut,trimSpeechGaps} from './auto-edit.mjs'
+import {fitSilentTakes,adaptEdit,canAdapt,insertCut,trimSpeechGaps} from './auto-edit.mjs'
 import { capabilityFor } from '../storyboard/vendor-capabilities.mjs'
 import { vendorAllowedDurations } from '../storyboard/engine.mjs'
 import { supportsNativeAudio } from '../storyboard/audio-policy.mjs'
@@ -227,18 +228,19 @@ function stageShot(source,shot,spoken) {
 }
 
 function splitSpeech(text,clock,max,preferSentences=false) {
-  const tokens=text.match(/(?:\d+(?:\.\d+)?|[a-z]+(?:['’][a-z]+)*|\S|\s)[\s。！？，；：、…!?.,:;”」）]*/giu) || []
+  const tokens=speechTokens(text)
   const parts=[]
   let pending=''
   for (const token of tokens) {
     if (pending && clock.measure(pending+token)+clock.bufferSec>max) {
-      const boundaries=[...pending.matchAll(/[。！？，；、…!?.,;\s]+/gu)]
+      let offset=0
+      const ends=new Set(speechTokens(pending).map(t=>(offset+=t.length)))
+      const boundaries=[...pending.matchAll(/[。！？，；、…!?.,;\s]+/gu)].filter(m=>ends.has(m.index+m[0].length))
       // A sentence end is usually a better handoff than the last comma
       // of the next phrase. Avoid cutting on the decimal point in a number.
       const strong=preferSentences && boundaries.findLast(b=>/[。！？；…!?;]/u.test(b[0]) &&
         clock.measure(pending.slice(0,b.index+b[0].length))>=(max-clock.bufferSec)*0.6)
-      const boundary=strong || (preferSentences?boundaries.findLast(b=>!(/^\.$/u.test(b[0]) &&
-        /\d/u.test(pending[b.index-1]||'') && /\d/u.test(pending[b.index+1]||''))):boundaries.at(-1))
+      const boundary=strong || boundaries.at(-1)
       const at = boundary ? boundary.index+boundary[0].length : 0
       const split = at>pending.length/4 && clock.measure(pending.slice(at)+token)+clock.bufferSec<=max ? at : pending.length
       parts.push(pending.slice(0,split))
@@ -319,6 +321,7 @@ function cutLengths(rows,span,allowed,ledger=false){
 // Allocate in integer milliseconds and commit only after validating every cut.
 function conformCuts(source,clips,allowed,issues,ledger=false){
   const cuts=[]
+  let infeasible=false
   let index=0,cursor=0
   for(const shot of ledger?source.events:source.shots){
     const start=Math.round(shot.startSec*1000),end=Math.round(shot.endSec*1000)
@@ -334,15 +337,23 @@ function conformCuts(source,clips,allowed,issues,ledger=false){
     if(ledger){
       const need=rows.reduce((sum,c)=>sum+Math.round(c.minSec*1000),0)
       const capacity=rows.length*allowed.at(-1)*1000
-      if(need>end-start || capacity<end-start){
+      const over=rows.filter(c=>Math.round(c.minSec*1000)>allowed.at(-1)*1000)
+      if(need>end-start || capacity<end-start || over.length){
         const timing={eventId:shot.id,line:shot.line,startSec:start/1000,endSec:end/1000,
           minimumSec:need/1000,capacitySec:capacity/1000,shortfallSec:Math.max(0,need-end+start)/1000,
-          clips:rows.map(c=>({id:c.id,minimumSec:c.minSec}))}
-        const cause=timing.shortfallSec>0?'动作与发声至少需 '+timing.minimumSec+' 秒，缺 '+timing.shortfallSec+' 秒':
+          clips:rows.map(c=>({id:c.id,minimumSec:c.minSec,spokenSec:c.clocks.spokenSec??c.clocks.speechSec,
+            stagingSec:c.clocks.actionSec,bufferSec:c.clocks.bufferSec})),
+          ...(over.length?{overLimit:over.map(c=>c.id)}:{})}
+        const cause=over.length?over.map(c=>c.id).join('、')+' 单片超出渠道上限 '+allowed.at(-1)+' 秒':
+          timing.shortfallSec>0?'动作与发声至少需 '+timing.minimumSec+' 秒，缺 '+timing.shortfallSec+' 秒':
           '当前 '+rows.length+' 段最多可取用 '+timing.capacitySec+' 秒，须调整分段'
         issues.push({code:'source_timecode',severity:'error',timing,
           message:shot.id+' 第'+shot.line+'行的时窗无法容纳该组动作、发声或渠道时长限制。原定 '+(end-start)/1000+' 秒，'+cause+'，未改动原时码'})
-        return null
+        // Report every infeasible fixed interval in one pass. The cursor
+        // here belongs to the source, never to a proposed longer timeline.
+        infeasible=true
+        cursor=end
+        continue
       }
     }
     const lengths=cutLengths(rows,end-start,allowed,ledger)
@@ -358,6 +369,7 @@ function conformCuts(source,clips,allowed,issues,ledger=false){
     }
   }
   if(index!==clips.length){issues.push({code:'source_timecode',severity:'error',message:'存在无原镜时码的片段，未套用原片时间轴'});return null}
+  if(infeasible)return null
   for(const [clip,timing] of cuts)Object.assign(clip,timing)
   return cursor/1000
 }
@@ -444,16 +456,33 @@ function stationaryView(camera,movement){
 // Splitting "A runs out, hands the bag to B" can leave only B named on
 // the handover. Carry the explicit subject within this one source action.
 // Stop at a new actor, a voice-only cue or an ambiguous opening.
-function splitActor(beats,characters){
+function splitActor(beats,characters,action,evidence){
   const names=list(characters).flatMap(c=>[c.name,...list(c.aliases)]
     .filter(n=>typeof n==='string' && n.length>=2).map(name=>({name,id:c.id})))
   const actors=text=>new Set(names.filter(a=>text.includes(a.name)).map(a=>a.id))
   const ids=actors(beats[0])
   if(ids.size!==1 || !names.some(a=>beats[0].startsWith(a.name)))return []
   const [id]=ids,result=[]
+  // A pronoun is not itself an actor reference. Allow a checked posture
+  // after the named actor's own hand movements in this one sentence.
+  // Require the entire lead-in: an unregistered recipient can also be
+  // an antecedent even if the cast table has just one entry.
+  const solo=list(characters).length===1 && characters[0].name
+  const ownHands=solo && beats[0].startsWith(solo) && !/[。！？\n]/u.test(action) &&
+    beats[0].slice(solo.length).split(/[，,；;]/u).every(part=>
+      /^(?:收回|放下|抬起|伸出)[左右双]手$/u.test(part) ||
+      /^(?:[左右]手)?(?:把|将)(?:手机|书本?|杯子|水杯|茶杯|碗|筷子)(?:翻扣|扣|放|放回)(?:在|到)?(?:桌上|桌面上?|桌边|桌角|一旁)$/u.test(part))
   for(const [i,b] of beats.entries()){
     if(/画外|出画|离场|画中|照片|只闻|背后传来|不入镜|镜头切|想象|回忆中|没有|尚未|准备|打算/u.test(b))break
+    // An unchecked clause may already be folded into a preceding shot.
+    // The next bare verb cannot then resolve back to its first name.
+    if(/[，,；;。][他她]们?(?:落座|坐下|起身|站起身?)/u.test(b))break
     if(!i)continue
+    if(i===1 && ownHands && /^[他她](?:落座|坐下|起身|站起身?)$/u.test(b) &&
+       evidence.some(e=>e.kind==='posture' && e.cue===b)){
+      result[i]=id
+      continue
+    }
     if(!/^(?:随后|然后|接着|再|并|随即)?(?:把|将|走[向进出到]|跑[向进出到]|冲[向进出到]|递[给到出向]|交[给到]|伸手|拿起|捡起|转身|弯腰|蹲下)/u.test(b))break
     result[i]=id
     if([...actors(b)].some(actor=>actor!==id))break
@@ -490,9 +519,31 @@ function timedTurnCue(event,shot,beats,line){
   }
 }
 
+// Use the same reading clock as the exported caption track. Allocate only
+// vendor-supported takes, before staging. Fixed edits remain read-only.
+export const captionMs=card=>Math.max(2000,[...card.text].length*200)
+export function fitCaptionTakes(cards,clips,allowed,limit){
+  const required=cards.reduce((n,c)=>n+captionMs(c),0)
+  const lengths=clips.map(c=>c.durationSec)
+  let total=lengths.reduce((a,b)=>a+b,0)
+  if(!lengths.length || total*1000>=required)return
+  while(total*1000<required){
+    let best=-1,step=Infinity
+    for(const [i,n] of lengths.entries()){
+      const next=allowed.find(t=>t>n)
+      if(next && !(limit>0 && total+next-n>limit) &&
+        (next-n<step || (next-n===step && n<lengths[best]))){best=i;step=next-n}
+    }
+    if(best<0)return
+    total+=step
+    lengths[best]+=step
+  }
+  return lengths
+}
+
 export function planClips(source,master,options={},adaptive=false,cutVersion=5,motion) {
   const profile=capabilityFor(options.vendor || 'minimax-h3@api')
-  const issues=[], clips=[]
+  const issues=list(source.issues).filter(i=>i.code==='source_timecode'), clips=[]
   const issue=(severity,message)=>issues.push({severity,message})
   const allowed=profile ? (vendorAllowedDurations(profile) || []).filter(n=>options.maxSec==null || options.maxSec==='' || n<=Number(options.maxSec)) : []
   const max=allowed.at(-1)
@@ -521,7 +572,9 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
     const clock=voice(line)
     return clock.measure(line.text)+clock.bufferSec>max
   })
-  const precise=source.oii || (adapt && cutVersion>=4 && (wouldSplit || Number(options.targetSec??source.targetSec)>0) &&
+  const ledger=!source.oii && !source.shots?.length && !!source.events?.length &&
+    source.events.every(e=>Number.isFinite(e.startSec) && Number.isFinite(e.endSec))
+  const precise=source.oii || (ledger && cutVersion>=5 && adaptive) || (adapt && cutVersion>=4 && (wouldSplit || Number(options.targetSec??source.targetSec)>0) &&
     ![options.locks,source.intent?.locks].some(l=>l?.camera || l?.shotCount))
   const enabled=adapt && cutVersion>=1 && ![options.locks,source.intent?.locks].some(l=>l?.camera || l?.shotCount)
   const originals=new Map(list(source.shots).map(r=>[r.id,r]))
@@ -579,13 +632,13 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
     const framing=fields?.size || shot.camera || ''
     const movement=shot.stationary?'固定机位':fields?.movement || (!shot.cutPlan && original?.oii?.movement) || shot.camera || ''
     const rawMove=/连续推近|镜头推近/u.test(framing+shot.action)?'推近':movement
-    const evidence=refine && cutVersion>=4?motionEvidence(motion,shot,framing,rawMove):[]
+    const evidence=refine && cutVersion>=4?motionEvidence(motion,shot,framing,rawMove,cast):[]
     let beats=staging ? planGroups(shot.action,{evidence,maxSec:max,maxActions:limit,sourceSec,continuous:!refine,expression,framing,sourceMove:rawMove})
       :visualBeats(shot.action,max,limit,pattern,refine)
     if(staging && refine && cutVersion>=5 && !source.oii && !shot.cutPlan && !shot.sourceShotId &&
-      !rawMove && !expression && !framing && !shot.environment && speeches.length===1 && beats.length===2){
+      !rawMove && !expression && !framing && !shot.environment && speeches.length===1 && beats.length>=2){
       const speech=speeches[0],event=events.get(speech.line.eventId)
-      beats=fitSpokenPair(beats,{event,action:shot.action,speech,evidence,limit,max,cast,
+      beats=fitSpokenGroups(beats,{event,action:shot.action,speech,evidence,limit,max,cast,
         locate:pair=>timedTurnCue(event,shot,pair,speech.line)})
     }
     // A numbered hands-only insert followed by a separate line has no
@@ -608,7 +661,7 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
     const offset=before?speeches.length:0
     const anchored=!separate && beats.length>1?timed:undefined
     const subjects=refine && staging && shot.sceneLine && !shot.sourceShotId && !shot.refs?.length &&
-      !speeches.length && beats.length>1?splitActor(beats,source.characters):[]
+      !speeches.length && beats.length>1?splitActor(beats,source.characters,shot.action,evidence):[]
     const movingPart=staging?offset+moveIndex(beats,rawMove,evidence):0
     // Budget splitting can create silent setup beats before a late utterance.
     // Keep the complete voice sequence contiguous and in source order.
@@ -756,20 +809,62 @@ export function planClips(source,master,options={},adaptive=false,cutVersion=5,m
     clip.minSec=Math.max(clip.minSec,seconds)
     clip.durationSec=Math.max(clip.durationSec,duration)
   }
-  if(reading.size){
+  const cards=list(options.contextCards)
+  const flexibleCards=cards.length && cards.every(c=>typeof c?.text==='string') &&
+    !byId.size && !ledger && !source.oii && !source.shots?.length && !source.scheduleBrief &&
+    !source.scriptScenes?.some(s=>s.durationSec>0) && !source.durationRangeSec && canAdapt(source,options)
+  const captionTakes=flexibleCards && (
+    (cutVersion>=6 && enabled && !reading.size && !source.postTasks?.length &&
+      !source.events.some(e=>e.startSec!=null || e.endSec!=null) &&
+      fitSilentTakes(clips,allowed,options.targetSec,cards.reduce((n,c)=>n+captionMs(c),0))) ||
+    fitCaptionTakes(cards,clips,allowed,Number(options.targetSec??source.targetSec)))
+  if(captionTakes)clips.forEach((c,i)=>{c.durationSec=captionTakes[i]})
+  if(reading.size || captionTakes){
     totalSec=0
     for(const c of clips){c.startSec=totalSec;totalSec+=c.durationSec;c.endSec=totalSec}
   }
   if(source.oii && clips.length)totalSec=conformCuts(source,clips,allowed,issues) ?? totalSec
   totalSec=episodicTiming(source,clips,allowed,issues,options)??totalSec
   const budgets=screenplayBudget(source,clips,options,issues,staging && adapt)
-  if(adapt)totalSec=adaptEdit(source,clips,options,issues)??totalSec
+  if(adapt && !ledger)totalSec=adaptEdit(source,clips,options,issues)??totalSec
   if(budgets.sceneBudgets && clips.at(-1)?.editSec!=null)totalSec=clips.at(-1).endSec
-  if(cutVersion>=5 && enabled && !source.oii){
-    totalSec=trimSpeechGaps(clips,schedules,budgets,issues)??totalSec
+  // A fixed ledger owns the edit. Never recut globally before applying it.
+  if(ledger && clips.length){
+    const budget=eventWindows(source.events,clips,max)
+    const canMove=budget && enabled && staging && cutVersion>=5 && source.intent?.mode!=='strict_time' &&
+      options.eventTiming==='flexible' && options.storyMode==='direct' &&
+      !source.scheduleBrief && !source.postTasks?.length && !source.scriptScenes?.length &&
+      !source.issues?.some(i=>i.severity==='error') && !issues.some(i=>i.severity==='error') &&
+      !source.events.some(e=>hold.test(e.action||'')) &&
+      !(source.durationRangeSec && (budget.durationSec<source.durationRangeSec[0] || budget.durationSec>source.durationRangeSec[1])) &&
+      (!(options.targetSec>0) || Math.round(options.targetSec*1000)===Math.round(budget.durationSec*1000))
+    const flexible=canMove && budget.cuts
+    if(canMove && budget.reason==='scene_boundary' && !source.scenes?.length &&
+       source.events.every(e=>!e.locationId))budget.needsSceneEvidence=true
+    const timeline=flexible?{...source,events:source.events.map((e,i)=>({...e,
+      startSec:budget.cuts[i].startSec,endSec:budget.cuts[i].endSec}))}:source
+    const conformed=conformCuts(timeline,clips,allowed,issues,true)
+    if(conformed!=null){
+      totalSec=conformed
+      if(flexible){
+        const changes=budget.cuts.filter(r=>r.startSec!==r.originalStartSec || r.endSec!==r.originalEndSec)
+        const moved=new Map(changes.map(r=>[r.eventId,r]))
+        for(const c of clips)if(moved.has(c.eventIds[0]))c.eventWindow=moved.get(c.eventIds[0])
+        issues.push({severity:'warning',code:'event_retime',changes,
+          message:'按同场景弹性分段调整 '+changes.length+' 个事件的取用时窗，保留原文、事件顺序和总时长 '+totalSec+' 秒，须试读核验。'})
+      }
+    }else if(budget){
+      const fault=issues.find(i=>i.code==='source_timecode' && i.timing)
+      if(fault){
+        fault.timing.budget=budget
+        fault.message+='。'+({total_shortfall:'全片最低时长仍缺 '+budget.shortfallSec+' 秒，移动切点无法解决',
+          take_capacity:'当前素材总容量不足，须重新分镜',scene_boundary:'无可确认的同场景余量，禁止跨场借时',
+          local_shortfall:'同场景有可用余量，本次保留原时码，候选切点见 timing.budget.cuts'})[budget.reason]
+      }
+    }
   }
-  if(!source.oii && !source.shots?.length && source.events?.length>0 && source.events.every(e=>e.startSec!=null && e.endSec!=null) && clips.length){
-    totalSec=conformCuts(source,clips,allowed,issues,true)??totalSec
+  if(cutVersion>=5 && enabled && !source.oii){
+    totalSec=trimSpeechGaps(clips,schedules,budgets,issues,ledger)??totalSec
   }
   if(staging)for(const c of clips){
     const setup=schedules.get(c.id)

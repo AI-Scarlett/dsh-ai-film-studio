@@ -81,6 +81,10 @@ test('斜向观察按投影横坐标复算，世界西侧的人可以位于画�
     view:{eye:[-1,3],target:[0,0],hfov:60},positions:[
       {character_id:'west',world_mark:'a'},{character_id:'east',world_mark:'b'}]}}
   assert.match(obliqueProjection([s]),/east","left".*west","right"/)
+  assert.match(obliqueProjection([s]),/无量纲.*左缘 -1.*右缘 \+1.*除以 2.*不能当成米数/)
+  const close={action:'他用空着的手覆上她的手背',shot_id:'B',spatial_lock:{...s.spatial_lock,
+    layout:{points:{a:[0,0],b:[1,0]}},view:{eye:[1.5,-2.5],target:[.5,0],hfov:24}}}
+  assert.match(obliqueProjection([close]),/站位投影占全宽比例.*0[.]81.*手部三维坐标/)
   s.spatial_lock.view.eye=[0,3]
   assert.equal(obliqueProjection([s]),'')
   s.spatial_lock.view={}

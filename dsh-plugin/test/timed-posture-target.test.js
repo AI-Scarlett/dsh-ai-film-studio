@@ -22,6 +22,21 @@ function session(...actions){
   return {state,run,read}
 }
 
+test('同行的搀扶与已计时行走共享时窗，先扶后走、否定、维持姿势不套用',async()=>{
+  const actions=['小安搀扶着爷爷走上台阶','小安搀扶着爷爷松开后独自走上台阶','小安没有搀扶着爷爷走上台阶','小安仍搀扶着爷爷']
+  const {run,read}=session(...actions)
+  const verify=(t,system)=>{
+    assert.match(system,/concurrentContact.*exchange/u)
+    assert.deepEqual(t.knownHere,[{kind:'travel',cue:'走上',concurrentContact:'搀扶着'}])
+  }
+  await run((t,system)=>{
+    if(!t.index){verify(t,system);return {kind:'exchange',cue:'搀扶着'}}
+    assert.ok(!t.knownHere?.some(k=>k.concurrentContact))
+    return none
+  },({source},system)=>{verify(source[0],system);return pass})
+  assert.deepEqual(read()[0],[{kind:'exchange',cue:'搀扶着'}])
+})
+
 test('the timed seated landing and its target are visible to both readers even on a shared shot',async()=>{
   const {read,run,state}=session('舟舟双脚站在静止的滑板上，紧紧抓着志成的胳膊。舟舟说',source)
   const verify=(t,system)=>{

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {firstCameras,lightContinuity,sceneDraft,sceneLightErrors} from '../src/production/lighting.mjs'
+import {shotTimes,nightLightConflicts,firstCameras,lightContinuity,sceneDraft,sceneLightErrors} from '../src/production/lighting.mjs'
 
 const same=['同场连续，主光仍由南向北，不因靠近而改向','同场连续，只改取景到东南，主光方向与冷暖不变',
   '同场连续，推近不改变主光方向','同场连续，主光不因出句而改变','同场连续，拉宽后主光方向与冷暖不变']
@@ -64,4 +64,32 @@ test('镜头内新灯位或更换光源不可被取景声明消除。场景主�
  const scene={...light,light_source:camera.lighting.key_light,lighting_purpose:'显示桌面轮廓',
    image_prompts:{prompt:[camera.lighting.key_light,...Object.values(light)].join('，'),prompt_en:'Empty room, warm 5600K mixed light, medium contrast.'}}
  assert.deepEqual(sceneLightErrors(scene,camera),[])
+})
+
+test('反打和同机位延续不新增换光变体，但真实变温、二次调光仍需独立依据',()=>{
+ for(const lighting_change of ['同场切至林秋不构成光源反转，沿用固定日光方向与色温。',
+   '同场反打不翻转光源；沿用既定日光方向与色温。','与前镜同机位连续承接，沿用同场既定日光方向与色温。']){
+   const variant=patch=>firstCameras(shots.slice(0,2),[specs[0],{...specs[1],lighting_change,...patch}]).get('L')
+   assert.deepEqual(variant({}).continuations,['C1'])
+   assert.equal(variant({color_temperature:'3200K'}).variants.length,1)
+   assert.equal(variant({lighting_change:lighting_change+'点亮灯光。'}).variants.length,1)
+ }
+})
+test('同一场地日夜复用按事件精确匹配，不取相邻场次，不猜跨时段',()=>{
+ const rows=[['N'],['D'],['N','D'],[],['X']].map((event_ids,id)=>({scene_id:'L',shot_id:'S'+id,event_ids}))
+ const script={scene_blocks:[{scene_id:'L',event_ids:['D'],time_weather:'白天'},{scene_id:'L',event_ids:['N'],time_weather:'冬夜'}]}
+ assert.deepEqual([...shotTimes(rows,script)],[['S0','冬夜'],['S1','白天']])
+ const c=rows.map(({shot_id})=>({shot_id,lighting:{key_light:'柔和日光从画面左前方照向人物'}}))
+ assert.deepEqual(nightLightConflicts(rows,c,script).map(i=>i.id),['S0'])
+ assert.deepEqual(nightLightConflicts(rows,c,{scene_blocks:[...script.scene_blocks,script.scene_blocks[1]]}),[])
+})
+test('夜景主辅光均审核，色温、否定句与人工光不等于白昼',()=>{
+ const script={scene_blocks:[{scene_id:'L',time_weather:'2026年12月，冬夜'}]}
+ const check=patch=>nightLightConflicts(shots,[{...specs[0],...patch}],script).length
+ for(const key_light of ['日光灯','日光色温','日光平衡','模拟日光','人造阳光','无自然日光','夜间暖灯','artificial daylight','daylight-balanced LED'])
+   assert.equal(check({lighting:{key_light}}),0,key_light)
+ for(const key_light of ['柔和日光','阳光照向人物','无日光灯，窗外阳光直射','soft daylight','日间天光'])
+   assert.equal(check({lighting:{key_light},light_source:'暖灯'}),1,key_light)
+ assert.equal(check({lighting:{key_light:'灯',fill_light:'窗外阳光'}}),1)
+ assert.equal(check({lighting:'柔和日光'}),1)
 })

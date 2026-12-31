@@ -1,12 +1,26 @@
 // Shared dependency graph; launch a successor immediately when its own inputs
 // settle. Waiting on all running work before returning keeps the lease valid.
-export async function scheduleRoles(roles,execute,{limit=2,signal,onFatal}={}){
+export async function scheduleRoles(roles,execute,{limit=2,signal,onFatal,priority=()=>0}={}){
+  // Validate the entire graph before spending a single request. A ready
+  // unrelated job must not hide a missing dependency or a cycle.
+  const table=new Map(roles.map(r=>[r.id,r])),checked=new Set(),visiting=new Set()
+  function visit(id){
+    if(checked.has(id))return
+    const node=table.get(id)
+    if(!id || !node || !Array.isArray(node.upstream) || visiting.has(id) || table.size!==roles.length)
+      throw new Error('岗位依赖无法排序，禁止启动重复任务 '+String(id))
+    visiting.add(id)
+    for(const key of node.upstream)visit(key)
+    visiting.delete(id)
+    checked.add(id)
+  }
+  for(const role of roles)visit(role.id)
   const waiting=new Set(roles),done=new Set(),active=new Map()
   const bound=Math.max(1,Math.min(3,Math.floor(Number(limit)||2)))
   let fatal=null,paused=false
   while(waiting.size || active.size){
     if(signal?.aborted)fatal ||= signal.reason || new Error('任务已取消')
-    if(!fatal && !paused)for(const role of waiting){
+    if(!fatal && !paused)for(const role of [...waiting].sort((a,b)=>priority(b)-priority(a))){
       if(active.size>=bound)break
       if(!role.upstream.every(key=>done.has(key)))continue
       waiting.delete(role)

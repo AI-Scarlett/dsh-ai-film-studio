@@ -1,3 +1,4 @@
+import {referenceLabel} from '../reference-manifest.mjs'
 import {precheckDelivery} from '../production/delivery-precheck.mjs'
 import {opticsErrors,shotOptics} from '../production/optics.mjs'
 import { assetSheet } from '../storyboard/asset-sheet.mjs'
@@ -316,7 +317,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       prompt_dialect: dialect,
       prompt_measure: final.prompt_measure,
       production_note: {
-        reference_list: referenceList.map((ref) => `\`${ref.id}\` ${ref.name}${ref.slot ? ` → ${ref.slot}` : ""}`.trim()),
+        reference_list: referenceList.map(referenceLabel),
         source_ids: [shot.source_shot_id,shot.beat_id,...(Array.isArray(shot.event_ids)?shot.event_ids:[])].filter(v=>v && v!==shotId).join(' / '),
         edit_cue: [shot.editing_transition?.in_cut,shot.editing_transition?.out_cut || shot.transition].map(cleanStr).filter(Boolean).join(' → '),
         start_mode: startMode,

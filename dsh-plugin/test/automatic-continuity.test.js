@@ -228,6 +228,10 @@ test('the complete source camera sequence is director evidence only, preserving 
 
 test('audio cue quotes do not become dialogue while extra spoken lines are still counted',()=>{
   const parse=text=>parsePack('### 镜头 x\n```text\noverall_soundscape: '+text+'\n```')[0].dialogue
+  assert.equal(parse('顾青说：“原来是送早饭的。”。环境音：门边一声“笃”；落入铁盆。'),'原来是送早饭的。')
+  assert.equal(parse('环境音：门边一声“开门”。'),'开门')
+  assert.equal(parse('环境音：有人模仿一声“笃”。'),'笃')
+  assert.equal(parse('环境音：门边一声“笃”；甲说“等下”。'),'等下')
   assert.equal(parse('小夏画内发声：“回家了。”。环境音：落桶声避开“回家”字头。'),'回家了。')
   assert.equal(parse('小夏画内发声：“回家了。”。环境音：另一个人大喊“走吧！”'),'回家了。走吧！')
   assert.equal(parse('小夏画内发声：“环境音：别走。”'),'环境音：别走。')
@@ -421,4 +425,150 @@ test('称谓逐句核对，客房、否定、想象、同场另一个动作和�
  assert.equal(a.run().size,1)
  const other={...a.block,event_ids:['E005'],scene_block_id:'S2'}
  assert.equal(continuityBindings(a.plan,a.reading,{scene_blocks:[a.block,other]},{},a.handoff).size,0)
+})
+
+test('同场放置、指示性发言、原位回看由已审剧本三行共同印证，补挂不推断持有人',async()=>{
+  const {bindPlacedResult}=await import('../src/production/continuity-bindings.mjs')
+  const props=[{id:'P1',name:'星星贴纸'},{id:'P2',name:'书包'},{id:'P3',name:'水杯'}]
+  const shots=['小安把星星贴纸留在书包侧面','小安开口说话','小林看着书包上的星星'].map((action,i)=>({
+    action,id:'S'+i,modality:'ref_video',sceneLine:1,spatial:{sceneId:'L'},eventIds:['E'+i],
+    bindings:i===0?props:i===1?[]:[props[1]]}))
+  Object.assign(shots[1],{mode:'on_screen',speaker:'小安',dialogue:'这个留给你。'})
+  const block={scene_id:'L',scene_block_id:'B',event_ids:['E0','E1','E2'],prop_ids:['P1','P2','P3'],
+    action_and_dialogue:shots.map(r=>r.dialogue?{type:'dialogue',speaker:r.speaker,line:r.dialogue}:{type:'action',content:r.action+'。'})}
+  const run=(edit=()=>{})=>{
+    const [clips,b,assets]=structuredClone([shots,block,props]),r=new Map(),edits={}
+    edit(clips,b,assets,edits)
+    bindPlacedResult({clips},{scene_blocks:[b]},edits,assets,r)
+    return [...r].map(([k,v])=>[k,v.map(x=>[x.id,x.holder])])
+  }
+  assert.deepEqual(run(),[['S1',[['P1',undefined],['P2',undefined]]],['S2',[['P1',undefined]]]])
+  for(const edit of [s=>s[1].spatial.offscreenIds=['P1'],s=>s[1].spatial.lock={},s=>s[2].sceneLine=2,
+    s=>s[1].mode='voice_over',s=>s[1].action='小安打开书包',(_,b)=>b.action_and_dialogue.reverse(),
+    (_,b)=>b.prop_ids.pop()&&b.prop_ids.pop(),(_,b,p)=>p.push({id:'P4',name:'星星卡片'}),
+    (_,b,p,e)=>e.S0={edited:true}])assert.deepEqual(run(edit),[])
+})
+
+test('新生成的关键帧进独审前校验逐槽用途，保留旧稿回读兼容',()=>{
+ const shot={shot_id:'X',ai_mode:'ref_video',refs:['L','P'],visual_specs:[{id:'L',kind:'scene'},{id:'P',kind:'prop'}]}
+ const slots=[{asset_id:'L',purpose:'scene'},{asset_id:'P',purpose:'prop'}]
+ const data={image_tasks:[{shot_id:'X',task_type:'I2V_KEYFRAME',reference_slots:slots}]}
+ const check=requirePurpose=>referenceErrors('10',[shot],data,{},{requirePurpose})
+ assert.deepEqual(check(true),[])
+ for(const v of ['voice','unknown',undefined]){
+   slots[1].purpose=v
+   assert.match(check(true).join(''),/X reference_slots 第 2 项.*purpose/)
+   assert.deepEqual(check(false),[])
+ }
+})
+
+test('已审的原位确认跨观察镜结束提物，重新拿起、别处放置、手动状态和锁定不得推定',async()=>{
+ const {bindPlacedResult}=await import('../src/production/continuity-bindings.mjs')
+ const props=[{id:'P',name:'星星贴纸'},{id:'B',name:'书包'}]
+ const run=(edit=()=>{})=>{
+   const clips=['小安轻轻把星星贴纸放在书包侧面','小林看向小安的手','小安把星星贴纸留在书包侧面','小安开口说话','小林看着书包上的星星'].map((action,i)=>({
+     action,id:'s'+i,modality:'ref_video',sceneLine:1,spatial:{sceneId:'L'},eventIds:['E'+i],
+     visualState:i===0||i===2?[{id:'P',visible:true,holderId:'A',holder:'小安'}]:[],bindings:i===0||i===2?props:i===4?[props[1]]:[]}))
+   Object.assign(clips[3],{mode:'on_screen',speaker:'小安',dialogue:'这个留给你。'})
+   const assets=[{kind:'character',id:'A',name:'小安'}],edits={},r=new Map()
+   edit(clips,assets,edits)
+   const block={scene_id:'L',scene_block_id:'B',event_ids:clips.flatMap(c=>c.eventIds),prop_ids:['P','B'],
+     action_and_dialogue:clips.map(c=>c.dialogue?{type:'dialogue',speaker:c.speaker,line:c.dialogue}:{type:'action',content:c.action+'。'})}
+   bindPlacedResult({clips,assets},{scene_blocks:[block]},edits,props,r)
+   return r.get('s0')?.[0]
+ }
+ assert.equal(run().release,true)
+ assert.equal(run().holder,'A')
+ for(const edit of [s=>s[1].action='小林看向小安，小安重新拿起贴纸',s=>s[0].action='小安把星星贴纸放在书包内',
+   s=>s[1].spatial.lock={},s=>s[0].propStates=[{id:'P',holder:'A'}],s=>s[0].visualState[0].holderId='B',
+   s=>s[0].visualState[0].quantity=2,(_,a)=>a.push({kind:'character',id:'B',name:'小安'}),(_,a,e)=>e.s0={edited:true}])
+    assert.equal(run(edit),undefined)
+})
+
+test('持有人变化须有原稿与交付记录，不能用于改机位、改锁稿或覆盖返工任务',async()=>{
+ const {holderBase,reviewPlacedResult}=await import('../src/production/input-reuse.mjs')
+ const {sourceKey}=await import('../src/crew/workflow.mjs')
+ const role={id:'04',upstream:[]}
+ const shot={shot_id:'X',visual_state:[{id:'P',name:'钥匙',holder:'小安',holderId:'C'}]}
+ const previous=[{id:'X',visualState:shot.visual_state}]
+ const project={shots:[{...shot,visual_state:[{...shot.visual_state[0],holder:null,holderId:null}]}]}
+ const prior={project_id:'t',model:'pool/selected',source_key:sourceKey({shots:[shot]},role),auto_draft:true,mode:'draft',
+   stage_reviewed:true,status:'DRAFT',generation_status:'completed',audit_status:'passed',review_policy:'v'}
+ const s={outputs:{'04':prior},runId:'t',engine:'v',selection:{provider:'pool',model:'selected'},approvalMode:'automatic',partial:{},checkpoints:{},trace:[]}
+ const get=()=>holderBase(s,project,role,previous)
+ const proof=get()
+ assert.deepEqual(proof.changed,['X'])
+ const bridge={stageReview:true,completeJson:()=>assert.fail('缺少已审交付记录，不得发送')}
+ assert.equal(await reviewPlacedResult(s,project,role,proof,bridge),undefined)
+ project.shots[0].camera='换机位'
+ assert.equal(get(),undefined)
+ delete project.shots[0].camera
+ prior.human_decision={action:'lock'}
+ assert.equal(get(),undefined)
+})
+
+test('挂图校验限缩到真实报错行，缺镜、锁稿或跨岗问题不拼接候选',async()=>{
+ const {referenceRedo}=await import('../src/crew/reference-coverage.mjs')
+ const ids=['CLIP_005','CLIP_006','CLIP_007']
+ const data={status:'REVIEW',image_tasks:ids.map(shot_id=>({shot_id,task_type:'I2V_KEYFRAME',
+    reference_slots:[{asset_id:'P',purpose:shot_id===ids[2]?'prop；状态未出现':'prop'}]}))}
+ const batch=ids.map(shot_id=>({shot_id,ai_mode:'ref_video',refs:['P']}))
+ const issues=referenceErrors('10',batch,data,{},{requirePurpose:true})
+ const picked=referenceRedo('10',ids,data,issues)
+ assert.deepEqual(picked.ids,[ids[2]])
+ assert.equal(picked.previous,data)
+ assert.equal(referenceRedo('10',ids,data,[...issues,'CLIP_006 缺少时窗']),undefined)
+ assert.equal(referenceRedo('10',ids,data,[...issues,'CLIP_008 reference_slots 未授权']),undefined)
+ assert.equal(referenceRedo('10',ids,{...data,locked:true},issues),undefined)
+ assert.equal(referenceRedo('10',ids,{...data,image_tasks:data.image_tasks.slice(1)},issues),undefined)
+ const all=ids.map(id=>id+' asset_refs 顺序错误')
+ assert.equal(referenceRedo('11',ids,{shots:data.image_tasks},all),undefined)
+ assert.deepEqual(referenceRedo('11',ids,{shots:data.image_tasks},all.slice(1)).ids,ids.slice(1))
+})
+
+test('构图道具已进入10清单，11只去除逐字重复的末尾；错序、越权、锁定和缺项仍拦截',async()=>{
+ const {collapseFramingEcho,videoSlotBrief,referenceErrors}=await import('../src/crew/reference-coverage.mjs')
+ const shot_id='CLIP_002',refs=['L001','P002','P003'],framing_refs=refs.slice(1)
+ const shot={shot_id,ai_mode:'ref_video',refs,framing_refs}
+ const image={stage_reviewed:true,data:{image_tasks:[{shot_id,task_type:'I2V_KEYFRAME',reference_slots:refs.map(asset_id=>({asset_id,purpose:'prop'}))}]}}
+ const echo=[...refs,...framing_refs]
+ const data={shots:[{shot_id,asset_refs:echo,action_sequence:{落点:'原文'}}]}
+ const original=structuredClone(data)
+ assert.ok(videoSlotBrief([shot],image).includes(JSON.stringify(refs)))
+ const repair=(d,img=image,ids=[shot_id])=>collapseFramingEcho(d,[shot],img,ids)
+ assert.equal(repair(data).length,1)
+ assert.deepEqual(data.shots[0],{...original.shots[0],asset_refs:refs})
+ assert.deepEqual(referenceErrors('11',[shot],data,{'10':image}),[])
+ assert.equal(repair(data).length,0)
+ for(const asset_refs of [refs.slice(1),[...echo,'P005'],[...refs,'P003','P002'],[...refs,'P002']]){
+   const bad={shots:[{shot_id,asset_refs}]}
+   assert.equal(repair(bad).length,0)
+   assert.equal(referenceErrors('11',[shot],bad,{'10':image}).length,1)
+ }
+ assert.equal(repair({...original,locked:true}).length,0)
+ assert.equal(repair({shots:[{...original.shots[0],approved:true}]}).length,0)
+ assert.equal(repair(original,{...image,stage_reviewed:false}).length,0)
+ assert.equal(repair(original,image,[]).length,0)
+ assert.deepEqual(original.shots[0].asset_refs,echo)
+})
+
+test('明确光向的正文保留摄影引文，退修按两个实际引用核查，场景异议不跨岗',async()=>{
+ const {lightPositionLabel}=await import('../src/production/shot-master.mjs')
+ const {resolveReviewOwner}=await import('../src/production/dispatch.mjs')
+ const key_light='画外西南侧主光，朝北机位中投影位于画面左侧',shadow_detail='阴影投向画面右侧'
+ const shot_id='CLIP_001',c={shot_id,lighting:{key_light},shadow_detail}
+ const lock={view:{eye:[0,-3],target:[0,0]}}
+ assert.match(lightPositionLabel(c,lock),/灯位/)
+ assert.equal(lightPositionLabel(c,{...lock,mirrored:true}),'')
+ assert.equal(lightPositionLabel({...c,shadow_detail:'阴影投向画面左侧'},lock),'')
+ assert.equal(lightPositionLabel({...c,lighting:{key_light:key_light.replace('左','右')}},lock),'')
+ const t={owner:'08',shot_ids:[shot_id],code:'camera',message:'compiled_prompt “阴影投向画面右侧”与“朝北机位中投影位于画面左侧”矛盾'}
+ const out={'05':{stage_reviewed:true,generation_status:'completed',data:{shot_camera_specs:[c]}},'11':{data:{shots:[{shot_id}]}}}
+ const route=(msg=t.message,final=key_light+'；'+shadow_detail)=>resolveReviewOwner({...t,message:msg},{final_segments:[{shot_id,compiled_prompt:final}]},out).owner
+ assert.equal(route(),'05')
+ assert.equal(route(t.message,key_light),'08')
+ assert.equal(route(t.message+'，场景主档有误'),'08')
+ assert.equal(route(t.message.replace('左','右')),'08')
+ out['08']={data:{light_source:key_light}}
+ assert.equal(route(),'08')
 })

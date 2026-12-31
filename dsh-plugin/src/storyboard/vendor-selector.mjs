@@ -15,6 +15,7 @@ export function recommendVendorProfiles(shot, {
   audioMode,
   previousProfile = "",
   outcomes = {},
+  maxCostUsd=shot?.max_cost_usd,
   assets = shot?.assets || {},
   catalog,
   deliveryKind = "api_request_package",
@@ -22,6 +23,8 @@ export function recommendVendorProfiles(shot, {
   const mode = normalizeModality(modality)
   if (!modality) throw Object.assign(new Error("请选择生成模式 modality 后再推荐模型"), { code: "MODALITY_REQUIRED", status: 400 })
   if (!mode) throw Object.assign(new Error(`未知生成模式：${String(modality)}`), { code: "UNKNOWN_MODALITY", status: 400 })
+  if(maxCostUsd!==undefined && (!Number.isFinite(maxCostUsd) || maxCostUsd<0))
+    throw Object.assign(new Error('单次生成预算 max_cost_usd 须为非负数'),{code:'INVALID_BUDGET',status:400})
   const profiles = vendorCapabilities(catalog)
   const prompt_text_available = profiles.filter(profile => profile.capability?.deliverables?.includes("prompt_text"))
     .map(profile => ({ profile: profile.profile_id || profile.id, level: profile.capability.level,
@@ -65,12 +68,14 @@ export function recommendVendorProfiles(shot, {
     }
     let weighted = 0
     let weights = 0
-    if (rate && Number(rate.total) >= 3 && Number.isFinite(Number(rate.success_rate))) {
+    if (rate && Number.isInteger(Number(rate.total)) && Number(rate.total)>=3 &&
+        ['number','string'].includes(typeof rate.success_rate) && String(rate.success_rate).trim() &&
+        Number(rate.success_rate)>=0 && Number(rate.success_rate)<=1) {
       weighted += 0.4 * clamp01(rate.success_rate)
       weights += 0.4
       evidence.push(`本项目同模态成功率 ${Math.round(Number(rate.success_rate) * 100)}%（${rate.total} 次）`)
     } else {
-      evidence.push("本项目同类成片样本不足 3 次，成功率未知")
+      evidence.push("本项目同类成片样本不足 3 次或记录无效，成功率未知")
     }
     const refCount = Array.isArray(shot?.reference_images) ? shot.reference_images.length : Array.isArray(shot?.refs) ? shot.refs.length : 0
     if (refCount > 0) {
@@ -78,7 +83,18 @@ export function recommendVendorProfiles(shot, {
       weights += 0.2
       evidence.push(`支持本镜 ${refCount} 张参考图`)
     }
-    const cost = Number(profile.cost_per_second_usd)
+    // Price the generated take for each candidate, never the shorter
+    // editorial selection. A missing price cannot satisfy a hard ceiling.
+    const rawCost=profile.cost_per_second_usd
+    const cost=typeof rawCost==='number' || typeof rawCost==='string' && /^\d+(?:\.\d+)?$/u.test(rawCost.trim())?Number(rawCost):NaN
+    const seconds=Number(compiled.duration_sec)
+    const total=Number.isFinite(cost) && cost>=0 && Number.isFinite(seconds) && seconds>0 && Number.isFinite(cost*seconds)?
+      cost*seconds:null
+    if(maxCostUsd!==undefined && (total===null || total>maxCostUsd+Number.EPSILON*Math.max(total,maxCostUsd))){
+      rejected.push({profile:profile.profile_id,estimated_cost_usd:total,reasons:[total===null?
+        '单次费用未知，无法核对预算':('按生成时长 '+seconds+' 秒估算 '+total+' USD，超出单次预算 '+maxCostUsd+' USD')]})
+      continue
+    }
     if (Number.isFinite(cost) && cost >= 0) {
       weighted += 0.2 * (1 / (1 + cost))
       weights += 0.2
@@ -106,6 +122,7 @@ export function recommendVendorProfiles(shot, {
       delivery_kind: deliveryKind,
       model_id: profile.model_id,
       channel: profile.channel,
+      estimated_cost_usd:total,
       score: taskUnknown ? null : weights ? Number((weighted / weights).toFixed(3)) : null,
       score_basis: taskUnknown ? "task_capability_unknown" : weights ? "available_evidence_only" : "compatibility_only",
       task_match: taskMatch,

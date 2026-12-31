@@ -1,6 +1,7 @@
 // Floor coordinates belong to the set. Screen coordinates belong to one view.
 // Points are ground-plane anchors, not silhouettes or inferred visibility masks.
 import {isDeepStrictEqual as equal} from 'node:util'
+import {actionClauses,exitSupported,movementSupported} from './blocking-evidence.mjs'
 const escape=v=>String(v).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
 const list=v=>Array.isArray(v)?v:[]
 const label=v=>typeof v==='string' && !!v.trim() && v.length<=100 && !/[\r\n`]/u.test(v) && !/^(?:无|待定|同上|未知|待确认|未指定|auto|null|undefined)$/iu.test(v.trim())
@@ -15,7 +16,7 @@ const sceneKey=plan=>{
   const sorted=rows=>list(rows).slice().sort((a,b)=>String(a?.name||a?.place||a).localeCompare(String(b?.name||b?.place||b)))
   return plan && {points:plan.points,furniture:sorted(plan.furniture).map(f=>({...f,places:sorted(f?.places)})),slots:sorted(plan.slots),landmarks:sorted(plan.landmarks),openings:sorted(plan.openings)}
 }
-const samePlan=(a,b)=>equal(a,b)||equal(sceneKey(a),sceneKey(b))
+export const samePlan=(a,b)=>equal(a,b)||equal(sceneKey(a),sceneKey(b))
 const textOf=s=>[s?.action,s?.camera,s?.angle,s?.image_description,s?.blocking_summary,s?.script_anchor,s?.composition,s?.source_camera_note].filter(v=>typeof v==='string').join('。')
 const seatRisk=/分坐|对坐|并排坐|围坐|落座|坐在.{0,8}(?:椅|凳|桌旁)|座次|座位|主位|客位|桌面.{0,16}(?:摆|放|格)|[\d一二两三四五六七八九十]+\s*(?:把|张|条)\s*(?:\S{0,3}椅|桌|凳)|seated (?:opposite|beside)|chairs? around/iu
 const asymmetricRisk=/[左右](?:侧|边)?(?:镜框|镜腿|镜片|耳侧|外角).{0,12}(?:红点|单颗|亮灯|LED|红灯|指示灯)|(?:仅|只在|只有|唯有)(?:在|有)?(?:其|他|她|自身|佩戴者)?[左右](?:侧|边|手|眼|镜框)|[左右](?:侧|边)?镜框.{0,8}(?:红灯|指示灯)|(?:仅用|只用)[左右]手|only (?:on |in )?(?:the )?(?:left|right) (?:hand|side|rim)/iu
@@ -25,8 +26,8 @@ export const layoutSchema=layoutFields+'slots 仅登记全场始终占位的固�
 export const inheritedLayout=layoutFields+
   '只核对本场实际使用的布景。原稿、导演、已有参考和镜内动作均未涉及门窗或隔断时，openings=[] 表示本场未登记，不推断实景绝无门窗，不补造或只因此要求确认。'+
   '若已指定门窗、通行、开合或依赖具体窗户采光，仍须核对登记与原文，缺失或冲突须指出。'+
-  '逐镜机位 view.eye 可变，不要求逐个写入固定地标。图上参考机位点不锁定后镜机位。若明确约定了同一机位、改动固定物或越轴，仍须核实。'
-const geometryFor=schema=>'多人同框、正反打、围桌座次或有固定道具格时，在 spatial_lock 交同场固定平面图和本镜观察点。'+schema+'世界坐标东为+x北为+y，禁止用画左画右命名固定点。view={eye:[x,y],target:[x,y],hfov:水平视角度数}，斜拍仍按光轴投影。positions 每人加 world_mark 对应点名，screen_side 填 auto 由程序推算，画外须有取景依据，完全遮挡时 view.hidden 按点名写原因，格式为 {"已有地标名":"遮挡依据"}，不能用数组。未遮挡时省略该字段。所有同场后镜沿用同一张图，按每镜 view 重算人物、固定道具和背景的左右、近远及出画关系。斜拍、反打不统一翻转。朝向和视线以场内地标为准。换机位只改 view 和对应摄影说明，真实换位在 move_evidence 逐字引用发生动作。仍在取景内的前镜人物不能遗漏，确实离开场地时在离场镜该人的 exit_evidence 引用离场动作。起止接点只继承物理事实。单侧状态另列 spatial_lock.asymmetry:[{owner:自身参照主体,part:部位,side:left或right,feature:数量和特征,absent:对侧没有的物件}]，不能用屏幕方向代替身体侧。'
+  '逐镜机位 view.eye 可变，不要求逐个写入固定地标。图上参考机位点不锁定后镜机位。camera_anchor 明确沿用具名固定机位点时，view.eye 必须与该点坐标一致。若明确约定了同一机位、改动固定物或越轴，仍须核实。'
+const geometryFor=schema=>'多人同框、正反打、围桌座次或有固定道具格时，在 spatial_lock 交同场固定平面图和本镜观察点。'+schema+'世界坐标东为+x北为+y，禁止用画左画右命名固定点。view={eye:[x,y],target:[x,y],hfov:水平视角度数}，斜拍仍按光轴投影。positions 每人加 world_mark 对应点名，screen_side 填 auto 由程序推算，画外须有取景依据，完全遮挡时 view.hidden 按点名写原因，格式为 {"已有地标名":"遮挡依据"}，不能用数组。未遮挡时省略该字段。所有同场后镜沿用同一张图，按每镜 view 重算人物、固定道具和背景的左右、近远及出画关系。斜拍、反打不统一翻转。朝向和视线以场内地标为准。换机位只改 view 和对应摄影说明，真实换位在 move_evidence 逐字引用本人实际动作，单个分句写清姓名和走位，不可借用他人、命令、台词、视线或运镜。仍在取景内的前镜人物不能遗漏，确实离开场地时在离场镜该人的 exit_evidence 引用离场动作。起止接点只继承物理事实。单侧状态另列 spatial_lock.asymmetry:[{owner:自身参照主体,part:部位,side:left或right,feature:数量和特征,absent:对侧没有的物件}]，不能用屏幕方向代替身体侧。'
 export const geometryBrief=geometryFor(layoutSchema)
 export const inheritedGeometry=geometryFor(inheritedLayout)
 export const cutBrief='时间轴文本有内切时用 spatial_lock.cuts:[{at:对应动作阶段起秒,eye,target,hfov,anchor:新机位描述,facing:新朝向}]，首段使用 view。每次换机重算全图，切点必须对应 action_phases[].t。禁止把不同景别当作一个固定镜头，单镜模型或无分段能力时拆镜。'
@@ -105,13 +106,36 @@ export function screenMap(lock,v=lock?.view){
   const rows=[]
   const add=(kind,key,name)=>{
     const p=projectPoint(mark(plan,key),v)
-    if(p)rows.push({kind,key,name,...p,...(label(v.hidden?.[key])?{side:'offscreen'}:{})})
+    if(!p)return
+    const visibilityReason=p.u===null?'behind_camera':p.side==='offscreen'?'outside_frame':
+      label(v.hidden?.[key])?'occluded':'visible'
+    const visible=visibilityReason==='visible'
+    rows.push({kind,key,name,...p,projectedSide:p.side,side:visible?p.side:'offscreen',visible,visibilityReason})
   }
   for(const p of list(lock?.positions))add('person',p?.world_mark,p?.character_id)
   for(const f of list(plan.furniture))for(const k of list(f?.places))add('furniture',k,f?.name)
   for(const s of list(plan.slots))add('prop',s?.place,s?.item)
   for(const k of list(plan.landmarks))add('background',k,k)
   return rows.sort((a,b)=>a.u-b.u || a.depth-b.depth)
+}
+// Screen presence is a property of a view interval. A cut exactly at
+// the onset belongs to the new view, never the previous one. Missing
+// geometry is not evidence that a performer has left the scene.
+export function speechViews(lock,actor,speech,projections){
+  if(!actor || !Number.isFinite(speech?.startSec) || !Number.isFinite(speech.endSec) ||
+    speech.startSec<0 || speech.endSec<=speech.startSec)return
+  const cameras=views(lock),spans=[]
+  for(const [i,view] of cameras.entries()){
+    if(!validView(view))return
+    const from=i?view.at:0,to=i+1<cameras.length?cameras[i+1]?.at:Infinity
+    if(!Number.isFinite(from) || i+1<cameras.length && (!Number.isFinite(to)||to<=from))return
+    const start=Math.max(speech.startSec,from),end=Math.min(speech.endSec,to)
+    if(start>=end)continue
+    const found=(projections?.[i]??screenMap(lock,view)).filter(p=>p.kind==='person' && clean(p.name)===clean(actor))
+    if(found.length!==1)return
+    spans.push({viewIndex:i,startSec:start,endSec:end,visible:found[0].visible,reason:found[0].visibilityReason})
+  }
+  return spans
 }
 // Screen ordering is a horizontal projection, not a seating plan. Show
 // depths when a fixed object and a person project onto the same side.
@@ -123,7 +147,7 @@ export function furnitureDepth(batch){
       const points=screenMap(lock,v).filter(p=>p.side!=='offscreen')
       for(const f of points.filter(p=>p.kind==='furniture')){
         const people=points.filter(p=>p.kind==='person' && p.side===f.side && Math.abs(p.depth-f.depth)>.05)
-        if(people.length)rows.push([shot.shot_id,v.start_sec??0,[f,...people].map(p=>[p.name,p.side,+p.u.toFixed(4),+p.depth.toFixed(4)])])
+        if(people.length)rows.push([shot.shot_id,v.at??v.start_sec??0,[f,...people].map(p=>[p.name,p.side,+p.u.toFixed(4),+p.depth.toFixed(4)])])
       }
     }
   }
@@ -273,7 +297,7 @@ export function screenText(lock,resolve=x=>x,v=lock?.view){
     return (p.kind==='background'?'背景':'')+resolve(p.name)+(p.kind==='background'||p.kind==='furniture'&&p.key===p.name?'':'（'+p.key+'）')+'在'+where
   })
   const off=map.filter(p=>p.side==='offscreen' && p.kind!=='background').map(p=>
-    resolve(p.name)+(p.kind==='person'?'':'（'+p.key+'）')+(label(v.hidden?.[p.key])?'被遮挡不入画':'画外'))
+    resolve(p.name)+(p.kind==='person'?'':'（'+p.key+'）')+(p.visibilityReason==='occluded'?'被遮挡不入画':'画外'))
   return [v?.anchor && '机位'+v.anchor+'朝'+v.facing,parts.length>1 && '入画从左至右',...parts,...off].filter(Boolean).join('，')
 }
 export function spaceText(lock,resolve=x=>x,{view=lock?.view,includeMap=true}={}){
@@ -475,7 +499,8 @@ export function spaceErrors(shot={},scene,resolve=x=>x){
   if(seatRisk.test(evidence) && !list(plan?.furniture).length && /椅|凳|桌|主位|客位/u.test(furnitureText))errors.push('需登记座椅、桌子等家具总数和摆法')
   if(!shot.scene_id)errors.push('平面图须绑定 scene_id')
   const ids=people.map(p=>clean(p?.character_id))
-  if(ids.some(k=>!k)||!distinct(ids)||!distinct(people.map(p=>p?.world_mark)))errors.push('人物 ID 或物理站位重复')
+  if(ids.some(k=>!k))errors.push('positions 缺少人物 character_id。只登记人物，不把道具、家具、空点或背景写成人物。固定物件用 layout.slots，活动道具用 prop_handoff')
+  if(!distinct(ids.filter(Boolean))||!distinct(people.map(p=>p?.world_mark)))errors.push('人物 ID 或物理站位重复')
   if(!distinct(people.map(p=>JSON.stringify(mark(plan,p?.world_mark)))))errors.push('人物地标重合，须核对实际位置')
   for(const id of idsInShot)if(!ids.includes(id))errors.push('缺人物世界站位 '+id)
   for(const p of people)if(!point(mark(plan,p?.world_mark)))errors.push('缺人物 world_mark 地标 '+p?.character_id)
@@ -493,6 +518,19 @@ export function spaceErrors(shot={},scene,resolve=x=>x){
     }
     if(i && (!(v.at>prior && v.at<shot.duration_sec) || !times.includes(v.at) || !label(v.anchor)||!label(v.facing)))errors.push('内切缺机位、朝向或未对齐动作时间戳，无法承载时拆镜')
     if(i)prior=v.at
+    // Only an explicit named fixed station binds eye. Relative offsets,
+    // moving shots and generic reference points do not pin a camera.
+    const anchor=i?v.anchor:lock.camera_anchor
+    if(typeof anchor==='string' && !/跟拍|推近|拉远|移向|移动|偏移|平移|前移|后移|参考|附近|起点|终点/u.test(anchor)){
+      const named=anchor.trim().match(/^([^，,。；;\n]*固定机位点)(?:\s*\[\s*([+-]?\d+(?:\.\d+)?)\s*[,，]\s*([+-]?\d+(?:\.\d+)?)\s*\])?(?:[，,]\s*(?:朝|面向|对准)[^，,。；;\n]+)?。?$/u)
+      const name=named?.[1],xy=name && mark(plan,name)
+      const stated=named?.[2] && [+named[2],+named[3]]
+      if(point(xy) && xy.some((n,k)=>n!==v.eye[k] || stated && n!==stated[k])){
+        const field=i?'cuts['+(i-1)+']':'view'
+        errors.push('固定机位点“'+name+'”在 layout.points 登记为 '+JSON.stringify(xy)+
+          (stated?'，锚点文字标注 '+JSON.stringify(stated):'')+'，spatial_lock.'+field+'.eye 为 '+JSON.stringify(v.eye)+'。按实际机位核对锚点、坐标和取景，不改同场平面图。')
+      }
+    }
     const orientation=i?v.facing:lock.camera_facing||shot.camera_facing
     const cardinal=String(orientation||'').match(/^(?:正对|朝向?|面向|向)?正?([东西南北])(?:方|墙|侧墙|面)?$/u)?.[1]
     const direction={东:v.target[0]-v.eye[0],西:v.eye[0]-v.target[0],北:v.target[1]-v.eye[1],南:v.eye[1]-v.target[1]}
@@ -554,6 +592,26 @@ function sameSide(before,after){
   const held=/^([左右]手)(持|拿着|握着|握住)(?:刚刚|刚)?(?:摘下|取下|脱下)的([\p{Script=Han}A-Za-z0-9]{2,24})$/u.exec(before.feature)
   return !!held && held[1]===hand && held[1]+held[2]+held[3]===after.feature
 }
+// Stop carrying a hand lock only at a completed, attributable placement.
+// Never infer a release from an empty registration or an off-screen insert.
+function placedItem(grip,shot,cast){
+  const item=heldItem(grip)
+  if(!item || !/^[\p{Script=Han}A-Za-z0-9]{1,20}$/u.test(item))return false
+  const owner=clean(grip.owner),people=list(shot.spatial_lock?.positions)
+  if(people.length!==1 || clean(people[0]?.character_id)!==owner ||
+     list(shot.character_ids).some(id=>clean(id)!==owner))return false
+  const names=list(cast).filter(c=>idOf(c)===owner || clean(c?.character_id)===owner)
+  const actor=names.length===1?names[0].name:owner
+  if(!label(actor) || names.length>1 || list(cast).filter(c=>c?.name===actor).length>1)return false
+  const hand=handOf(grip.side)
+  // A bare second clause is safe only after the same subject withdrew
+  // the opposite hand. Avoid extracting an imperative from quoted text.
+  const lead=escape(actor)+'(?:收回'+otherHand(grip.side)+'[，,]\\s*)?'
+  const object=escape(item),surface='(?:桌面上?|桌上|台面上?|床上|架子上|地上|椅子上|柜台上)'
+  const done='(?:(?:把|将)'+object+'(?:轻轻)?(?:翻扣|倒扣|扣|放|搁)(?:到|在)'+surface+'|(?:轻轻)?放下'+object+')'
+  return new RegExp('^'+lead+'(?:用)?'+hand+done+'[。.]?$','u').test(String(shot.action||'').trim())
+}
+
 function acquiredOnFreeHand(a,action){
   if(a.part!=='手' || !label(a.owner) || !label(a.feature) || !['left','right'].includes(a.side))return false
   const hand=(a.side==='left'?'左':'右')+'手'
@@ -572,9 +630,15 @@ function seatArrival(shot,prior,p){
   const from=mark(layout,prior.mark),to=mark(layout,p.world_mark)
   if(!actor || !point(from) || !point(to) || equal(from,to))return
   for(const row of [shot,prior.row]){
-    for(const clause of String(row.action||'').split(/[。；，,;！？]/u)){
+    for(const clause of actionClauses(row.action)){
       const phrase=clause.trim()
       if(!phrase.startsWith(actor))continue
+      if(row===shot && [actor+'落座',actor+'坐下',actor+'坐下了'].includes(phrase)){
+        const seats=list(layout.furniture).filter(f=>/椅|凳|座位|沙发/u.test(f?.name))
+        if(seats.length===1 && seats[0].count===1 && list(seats[0].places).length===1 &&
+           seats[0].places[0]===p.world_mark && list(shot.spatial_lock.positions).length===1 &&
+           list(prior.row.spatial_lock?.positions).length===1)return phrase
+      }
       const seat=/^在(?:已(?:挪开|移开|拉开)的)?((?:木|长|折叠|靠背)?椅子?|座位|长凳|板凳|凳子|沙发)上坐稳(?:了)?$/u.exec(phrase.slice(actor.length))?.[1]
       if(!seat)continue
       const chairs=list(layout.furniture).filter(f=>f?.name===seat)
@@ -613,7 +677,7 @@ export function carriedReturn(row,cue){
   return typeof cue==='string' &&
     /^[\p{Script=Han}]{2,5}?(?:提|拎|拿|捧|抱|端|背)着[\p{Script=Han}]{1,10}回来(?:了)?$/u.test(cue) &&
     !/不|未|没|打算|要|计划|准备|希望|以为|仿佛|如果|假如|想象|镜头|视线|摄像|看到|看见|喊|说|等着|叫/u.test(cue) &&
-    String(row?.action||'').split(/[，,。！？；;\n]/u).some(part=>part.trim()===cue)
+    actionClauses(row?.action).includes(cue)
 }
 
 // A short cue needs a complete, affirmative, single-actor action in
@@ -622,6 +686,8 @@ export function travelActor(row,cue){
   if(typeof cue!=='string' || !cue || typeof row?.action!=='string')return
   const a=row.action.trim().replace(/[。.]$/u,'')
   if(!a.endsWith(cue) || /[不没未无莫若假欲拟将想要待梦说问闻让令曾敢或]|画中|画面|镜头|摄影|准备|打算|计划|试图|希望|回忆|记得|似乎|仿佛|是否|以为|盼着|看见|看到|听到|提到|想到|吩咐|告诉|看着|望着|目送|注视|听说/u.test(a))return
+  const ride=/^([\p{Script=Han}]{2,4}?)((?:坐着|乘着|驾驶|操控|推着自己的)(?:电动|手动)?轮椅(?:缓缓|继续)?(?:向前|向后|向左|向右|往前|往后)?(?:行进|前行|前进|驶出|驶向门口|移动|后退))$/u.exec(a)
+  if(ride && !/视线|目光|机位|扭头|代替|替|他人|请|劝|叫|命|让|和|与/u.test(ride[1]) && [a,ride[2]].includes(cue))return ride[1]
   const m=/^([\p{Script=Han}]{2,4}?)(?:(?:为|因)([\p{Script=Han}]{1,4}?))?((?:暂|偷|悄悄|独自)?(?:登楼|登塔|登山|出城|出郭|进城|上楼|下楼)|骑(?:竹马|马|车)绕(?:城|县|村|镇)(?:游|行))$/u.exec(a)
   if(!m || /[为因他她正仍暂偷与和请劝叫命]/u.test(m[1]) || ![a,a.slice(m[1].length),m[3]].includes(cue))return
   return m[1]
@@ -634,7 +700,7 @@ function soloTravel(shot,p){
 
 // Scene memory is keyed by location, not by adjacent shot. A reaction insert,
 // disappearing subject or re-establishing cut never resets a physical seat.
-export function spatialSequence(shots,{assets=[],history=[]}={}){
+export function spatialSequence(shots,{assets=[],history=[],cast=[]}={}){
   const plans=new Map(),last=new Map(),sides=new Map(),out=[]
   const scenes=new Map(list(assets).map(s=>[idOf(s),s]))
   for(const [i,s] of [...history,...shots].entries()){
@@ -657,20 +723,20 @@ export function spatialSequence(shots,{assets=[],history=[]}={}){
     for(const p of list(lock.positions)){
       if(!p?.world_mark)continue
       const key=clean(p.character_id)
+      if(!key)continue // Report the malformed row once, not as a missing actor in later shots.
       const prior=occupants.get(key)
       if(prior && prior.mark!==p.world_mark){
         const cue=p.move_evidence
         const seated=seatArrival(s,prior,p)
-        if(!label(cue)||cue.length<2||/镜头|镜位|运镜|机位|摄影机|视线|目光|没有|未曾|并未|不曾|并不|未换|未动|不动|不换/u.test(cue)||![s,prior.row].some(row=>String(row.action||'').split(/[。；，,]/u).some(part=>part.includes(cue)&&!/摄影机|机位|视线|目光|没有|并未|未换|不换|不曾/u.test(part))) ||
-            cue!==seated && !soloTravel(s,p) && ![s,prior.row].some(row=>carriedReturn(row,cue)) && !/换位|换座|挪步|挪到|挪向|移步|移到|移向|离开|走|退|上前|跨|奔|换到|坐到|行至|跑|踏|move|walk|step|swap/iu.test(cue))
-          report(p.character_id+' 物理站位由'+prior.mark+'变成'+p.world_mark+'，须引用实际走位 move_evidence；反打、插镜和过渡说明不能换座。若仅倾身、凑近或转头，保留原座 world_mark。真实换座请在 spatial_lock.positions['+lock.positions.indexOf(p)+'].move_evidence 逐字引用本镜或前镜的走位动词短语，不含句末标点'+(seated?'。本次落座可引用「'+seated+'」':''))
+        if(!label(cue)||cue.length<2||![s,prior.row].some(row=>movementSupported(row,p,cast,
+            cue===seated || row===s && soloTravel(s,p) || carriedReturn(row,cue))))
+          report(p.character_id+' 物理站位由'+prior.mark+'变成'+p.world_mark+'，须引用实际走位 move_evidence；反打、插镜和过渡说明不能换座。若仅倾身、凑近或转头，保留原座 world_mark。真实换座请在 spatial_lock.positions['+lock.positions.indexOf(p)+'].move_evidence 逐字引用本镜或前镜本人实际走位的单个分句，不含句末标点，不能借用他人、命令、否定或运镜'+(seated?'。本次落座可引用「'+seated+'」':''),
+            ['spatial_lock','positions',lock.positions.indexOf(p),'move_evidence'])
       }
       if(p.exit_evidence){
-        const exit=p.exit_evidence
-        const leaves=label(exit) && /离场|退场|出门|走出|离开|跑出|冲出|离去|走远|exit|leaves? the/iu.test(exit) &&
-          String(s.action||'').split(/[。；，,]/u).some(part=>part.includes(exit) && !/没有|并未|尚未|未曾|不曾|并不|不离|未离|视线|目光|机位|摄影机/u.test(part))
-        if(leaves){occupants.delete(key);continue}
-        report(key+' 的 exit_evidence 须逐字对应本镜离场动作')
+        if(exitSupported(s,p,cast)){occupants.delete(key);continue}
+        report(key+' 的 exit_evidence 须逐字对应本镜本人实际离场的单个分句，不能借用他人、命令、否定或镜头动作',
+          ['spatial_lock','positions',lock.positions.indexOf(p),'exit_evidence'])
       }
       occupants.set(key,{mark:p.world_mark,row:s})
     }
@@ -694,7 +760,12 @@ export function spatialSequence(shots,{assets=[],history=[]}={}){
       if(group.some(a=>invalid.includes(a)))continue
       const visible=list(lock.positions).some(p=>p?.character_id===first.owner && p.screen_side!=='offscreen')
       if(!group.length && !visible)continue
-      const lost=prev.filter(a=>!group.some(b=>sameSide(a,b)))
+      const placed=prev.filter(a=>placedItem(a,s,cast))
+      for(const grip of placed){
+        if(group.some(b=>heldItem(b)===heldItem(grip)))report(first.owner+' 已把'+heldItem(grip)+'放下，收幅仍登记持有，请核对动作落点。')
+      }
+      const lost=prev.filter(a=>!placed.includes(a) && !group.some(b=>sameSide(a,b)))
+      if(placed.length && !group.length && !lost.length)sides.delete(key)
       const added=group.filter(a=>!prev.some(b=>sameSide(b,a)))
       const action=String(s.action||'')
       for(const a of added){

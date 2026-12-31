@@ -17,3 +17,13 @@ test('已通过、真重复、引文缺失或非阻断项都不应提示重复�
   for(const change of [{verdict:'APPROVED'},{issues:[{...row.issues[0],severity:'C'}]},{shot_id:'missing'}])
     assert.equal(quoteCountBrief([{...row,...change}],texts()),'')
 })
+
+import {misquotedChecks} from '../src/crew/quote-count.mjs'
+test('调度评语误作最终正文引文只给出分析字段路径，不把来源或证据交给补丁',()=>{
+ const text=new Map([['A','演员看向身旁']])
+ const rows=[{shot_id:'A',combined_check:'“看向身旁”',visual_check:'“错误引文”',issues:[{evidence:'“不能改”'}]}]
+ const hint=misquotedChecks(rows,text)
+ assert.match(hint,/reviews",0,"visual_check".*只读记录/)
+ assert.doesNotMatch(hint,/错误引文|不能改|combined_check/)
+ assert.equal(misquotedChecks(rows,new Map([['A','错误引文，看向身旁']])),'')
+})

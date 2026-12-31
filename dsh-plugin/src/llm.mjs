@@ -56,6 +56,11 @@ function classifyProviderFailure(failure) {
   if (/response[_ -]?format|json[_ -]?schema|schema.{0,20}(unsupported|not supported|invalid)|unsupported.{0,20}schema/i.test(raw)) {
     return { code: "SCHEMA_UNSUPPORTED", message:"当前模型不支持指定 JSON Schema response_format" }
   }
+  // A gateway deadline is different from our own stream timer. Only
+  // classify structured statuses, never numbers embedded in model text.
+  const http=recoveryEvidence(failure)?.status
+  if(http===408 || http===504)
+    return {code:'LLM_UPSTREAM_TIMEOUT',message:'上游模型请求超时（HTTP '+http+'），请核对该次请求回执与计费状态'}
   return { code: "LLM_CALL_FAILED", message: "模型调用失败，请核对所选模型的可用性和请求状态" }
 }
 
@@ -94,7 +99,7 @@ function recoveryEvidence(failure) {
   const result={}
   const rows=[failure,failure?.details,failure?.cause,failure?.response,failure?.cause?.response].filter(Boolean)
   for(const row of rows){
-    const status=Number(row.status ?? row.statusCode ?? row.status_code)
+    const status=Number(row.status ?? row.statusCode ?? row.status_code ?? row.http_status)
     if(Number.isInteger(status) && status>=400 && status<=599){
       if(result.status && result.status!==status)result.retryable=false
       result.status??=status

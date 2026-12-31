@@ -14,7 +14,7 @@ function negatedEstimate(prefix){
   // “这” may refer to the immediately preceding estimate or zero margin.
   // Never skip an intervening clause or accept a bare denial without a subject.
   if(/(?:估算|预估|估时)(?:差额|结果)?(?:提示|显示)?(?:语速|时间)?(?:余量|窗口)(?:偏紧|不足|为零)[，,](?:但)?并非\s*$/u.test(prefix) ||
-    /(?:(?:草稿|预排|估算)(?:中)?|现有(?:证据|依据))未显示\s*$/u.test(prefix))return true
+    /(?:(?:草稿|预排|估算)(?:中)?|现有(?:证据|依据))未(?:显示|记录)\s*$/u.test(prefix))return true
   const denial=prefix.match(/(?:不是|并非|尚非|并不是|不等于|不代表|不能视为)\s*$/u)
   if(!denial)return false
   const subject=prefix.slice(0,denial.index).trimEnd().replace(/[、，。；,;]\s*(?:这|此)?$/u,'').trimEnd()

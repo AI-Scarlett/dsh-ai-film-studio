@@ -89,3 +89,21 @@ test('正文限时可读不能等同影片时长，显式朗读及限字仍受�
   }
  }
 })
+
+test('仅一条无引号的提示被录成台词时保留错误并定位，不授权改写其他六场',()=>{
+  const chunks=['风起。','小秋说：「走吧。」','灯亮了。','小秋说：「等等。」','她驻足。','大厅响起广播：请走东门。','小秋说：「听见了。」']
+  const verify=(changed={},locked=[],events=chunks)=>{
+    const words=['','走吧。','','等等。','','请走东门。','听见了。']
+    const visual_events=events.map((source_quote,i)=>({source_quote,required_actions:['动作'],
+      speech:words[i]?[{speaker:i===5?'广播':'小秋',text:changed[i]??words[i]}]:[]}))
+    return checkExtraction({world_and_assets:{characters:[...cast,{name:'广播',motivation:'告知出口'}],core_scenes:[{}]},visual_events},
+      {events,body:events.join(''),locked})
+  }
+  const err=verify()
+  assert.deepEqual(err.map(e=>e.field),['visual_events.5.speech'])
+  assert.match(err[0].message,/声源/u)
+  assert.equal(verify({5:'请走西门。'}).length,7)
+  assert.equal(verify({1:'错误'}).length,7)
+  assert.equal(verify({},[{}]).length,7)
+  assert.deepEqual(verify({},[],chunks.map((c,i)=>i===5?'广播：「请走东门。」':c)),[])
+})

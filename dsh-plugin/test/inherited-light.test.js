@@ -6,7 +6,8 @@ const shots=['A','B'].map(shot_id=>({shot_id,scene_id:'L'}))
 const a={shot_id:'A',lighting:{key_light:'南窗环境光'},color_temperature:'约4300K，中性略暖',
   light_quality:'柔光',lighting_contrast:'中反差',shadow_detail:'椅下有浅影，墙面补光'}
 const plans=(lighting_change,changes={})=>[a,{...a,shot_id:'B',lighting_change,...changes}]
-const notes=['无；同场同机位，光线方向、色温和质感承接前镜。','同场同侧连续镜头，维持上一镜日落主光方向、冷暖关系与柔和质感。']
+const notes=['延续前镜同一舞台主光；掌声持续传上舞台但不触发调光。','无；同场同机位，光线方向、色温和质感承接前镜。','同场同侧连续镜头，维持上一镜日落主光方向、冷暖关系与柔和质感。',
+ '无；同场同机位，延续前镜舞台光线，画外掌声不触发调光','无；同场同机位，延续前镜舞台光线，掌声持续不触发调光']
 
 test('a camera preface and subject-first light inheritance do not require a new lighting plate',()=>{
   for(const note of [...notes,'同场同侧，主光方向沿用上一镜。','反差与光质延续前镜。']){
@@ -23,7 +24,7 @@ test('an inheritance statement cannot mask a real change in light or a missing r
     assert.equal(firstCameras(shots,cameras).get('L').variants.length,1)
     assert.equal(lightContinuity(shots,cameras).length,1)
   }
-  for(const note of ['同场同侧连续镜头，维持上一镜表演节奏。','同场同机位，光线转为暖色后承接前镜。','同场同侧，维持上一镜主光方向但按亮灯具。','同场同机位，光源待确认。']){
+  for(const note of ['延续前镜主光，但开灯；掌声持续传上舞台但不触发调光。','延续前镜主光；掌声传来但触发调光，灯光调暗','延续前镜主光；掌声持续触发调光','同场同侧连续镜头，维持上一镜表演节奏。','同场同机位，光线转为暖色后承接前镜。','同场同侧，维持上一镜主光方向但按亮灯具。','同场同机位，光源待确认。']){
     assert.deepEqual(firstCameras(shots,plans(note)).get('L').continuations,[],note)
   }
 })
@@ -82,6 +83,7 @@ test('when a variant really is required, report the exact missing text and affec
   assert.doesNotMatch(check(edited).join(),/prompt_en/)
   const corrected={...edited,prompt:c.color_temperature+'，中反差，柔光'}
   assert.deepEqual(check(corrected),[])
+  assert.match(check({...corrected,prompt:corrected.prompt+'，补光约4300K'}).join(),/中文提示词新增.*4300K/)
   assert.match(check({...corrected,prompt_en:'warm 3500K'}).join(),/缺 B 英文 prompt_en/)
 })
 test('a qualitative sunset does not authorize a new numeric temperature in translated prompts',()=>{
@@ -116,4 +118,14 @@ test('the translated relight may not borrow a number from the opening camera or 
   assert.match(check(en+' at 3200 K').join(),/lighting_variants B.*3200K/)
   variant.lighting={...variant.lighting,fill_light:'暖色反射3200K'}
   assert.deepEqual(check(en+' at 3200 K'),[])
+})
+
+test('按分句识别机位、稳定主光和画外声，不忽略补光或真实变化',()=>{
+ const text='同机位、同取景范围承接前镜，舞台主光方向与色温不变；画外掌声持续。'
+ const map=(s,change)=>firstCameras(shots,plans(s,change)).get('L')
+ assert.deepEqual(map(text).continuations,['B'])
+ assert.deepEqual(map('').variants,[])
+ assert.deepEqual(map(text,{lighting:{...a.lighting,fill_light:'开启补光'}}).variants.map(v=>v.shot_id),['B'])
+ for(const note of [text+'亮度降低。',text.replace('持续','触发调光'),text.replace('不变','变化'),text.replace('色温','亮度')])
+   assert.equal(map(note).variants.length,1,note)
 })

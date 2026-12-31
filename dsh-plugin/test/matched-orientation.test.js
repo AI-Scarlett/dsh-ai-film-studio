@@ -76,3 +76,9 @@ test('译稿与独立复核只在明确标记起幅姿态时提示不要复演',
     for(const system of systems)assert.equal(system.includes('is already angled toward'),held)
   }
 })
+
+test('仅删除独立的接镜前缀，不吞掉主语后的谓语和分隔符',()=>{
+ const c=fixture()
+ c.action='画外脚步声承接前镜，门口的女孩继续走。'
+ assert.match(renderClip({},c).shotMaster.action,/脚步声承接前镜，门口/)
+})

@@ -326,7 +326,7 @@ test('a creation role must resubmit an unresolved revision, a forbidden patch or
      assert.equal(generations,2)
      const created=store.read(req.runId).trace.filter(e=>e.kind==='request' && e.role_id==='05' && e.phase==='generation')
      assert.deepEqual(created.map(e=>e.repair),[false,true])
-     assert.equal(reviews,4)
+     assert.equal(reviews,mode==='status'?4:3,mode)
      assert.equal(store.read(req.runId).outputs['05'].data.shot_camera_specs[0].composition,'人物居左，柜台在画外')
    }finally{store.close()}
  }
@@ -823,12 +823,13 @@ test('automatic service corrects missing scene, lighting and three-pass review e
    assert.ok(r.artifacts.find(a=>a.id==='storyboard-md').data.includes('声画关系'))
  }finally{store.close()}
 })
-test('an unattended throttled lane drains its in-flight sibling without charging further work',async()=>{
+for(const hold of [false,true])test('unattended lane drains in-flight sibling on '+(hold?'local supervisory hold':'throttling'),async()=>{
  const store=createRunStore(':memory:'),bridge=fixture(),answer=bridge.completeJson
  let siblingFinished=false,late=false
  bridge.completeJson=async args=>{
    if(args.role_id==='04'){
      await new Promise(resolve=>setImmediate(resolve))
+     if(hold)throw Object.assign(new Error('BUDGET_HOLD'),{code:'BUDGET_HOLD',not_dispatched:true,recoveryStop:true})
      throw Object.assign(new Error('限流'),{code:'LLM_RATE_LIMITED',status:429,retryAfterMs:300000})
    }
    if(args.role_id==='07'){

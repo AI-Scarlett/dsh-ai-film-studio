@@ -1,3 +1,4 @@
+import {bilingualImageErrors,imageRequestFields} from './prompt-facts.mjs'
 import {spaceText,views,spaceErrors,cameraConflicts} from '../production/scene-space.mjs'
 import {shotOptics} from '../production/optics.mjs'
 import { assetSheet } from './asset-sheet.mjs'
@@ -153,7 +154,7 @@ export function compileImagePrompt(input = {}, options = {}) {
   const zhDetails = mode === 'keyframe' || anchors.length || usable(input.description)
   const zhParts = zhBody ? [zhBody, ...anchors.filter(a=>!zhBody.includes(a)), usable(input.style)] : hasChinese && zhDetails ? source : []
   const enParts = enBody ? [enBody, ...anchors.filter(a=>!han.test(a)&&!enBody.includes(a)), !han.test(input.style) && usable(input.style)] : !hasChinese ? source : []
-  missing.push(...visualIssues(lock,...source,base,en))
+  missing.push(...visualIssues(lock,...source,base,en),...bilingualImageErrors({prompt_zh:zhBody,prompt_en:en}))
   for(const [parts,isEnglish] of [[zhParts,false],[enParts,true]]) {
     if(!parts.length) continue
     for(const term of shotTerms(input,isEnglish)) if(!parts.join(' ').includes(term)) parts.push(term)
@@ -164,12 +165,14 @@ export function compileImagePrompt(input = {}, options = {}) {
   const english = !missing.length && enParts.length ? renderImage(enParts,model,kind,aspect,true,refs.length) : ''
   if (!missing.length && (!zh || !english)) warnings.push(zh ? '缺少独立英文稿，未伪造翻译' : '缺少独立中文稿，未伪造翻译')
   const prompt = language === 'en' ? english : language === 'zh' ? zh : zh || english
+  const directions=mode === 'asset' ? assetSheet(kind,{...input,world_defaults:lock}).fields : {negative_prompt: unique(['text, subtitles, watermark, logo, split screen, collage',lock.forbidden_items, ...strings(input.negative_constraints || input.negative_prompt).map(usable)]).join(', ')}
   if (!prompt && !missing.length) missing.push(`prompt_${language}`)
   return {
     prompt_id: String(input.prompt_id || input.asset_id || input.shot_id || ''), mode, kind, target_model:model,
     status: missing.length ? 'blocked' : 'draft', source_asset_ids: refs, inherited_locks: strings(input.locked_fields || input.visual_locks),
     aspect_ratio: aspect, prompt, prompt_zh:zh, prompt_en:english,
-    ...(mode === 'asset' ? assetSheet(kind,{...input,world_defaults:lock}).fields : {negative_prompt: unique(['text, subtitles, watermark, logo, split screen, collage',lock.forbidden_items, ...strings(input.negative_constraints || input.negative_prompt).map(usable)]).join(', ')}),
+    ...directions,
+    request_fields:imageRequestFields(prompt,prompt===english?directions.negative_prompt_en||directions.negative_prompt:directions.negative_prompt,options.imageCapability?.negative_field),
     missing, warnings,
   }
 }

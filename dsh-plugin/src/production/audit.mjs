@@ -1,3 +1,4 @@
+import {manifestRows} from '../reference-manifest.mjs'
 import {unitHeader} from './import-units.mjs'
 import {speechQuotes,withoutSpeech} from './speech-quotes.mjs'
 import {readCopy} from '../exporters/copy-prompt.mjs'
@@ -18,6 +19,11 @@ const words = s => clean(s).replace(/\s+/gu,'')
 // quote a cue word. Do not swallow quoted speech or unlabelled extra lines.
 const spoken = s => [...speechQuotes(s)].flatMap(({text,index,end})=>{
   const before=s.slice(0,index),after=s.slice(end)
+  // Only an explicitly labelled physical noise with an inanimate source,
+  // a sound count and a closed phrase. Never discard quoted vocal effects.
+  if(/^(?:笃|咚|砰|咔哒|叮当|哐当|滴答|啪){1,3}$/u.test(text) &&
+    /(?:^|[。.]\s*)(?:环境音|音效|Ambient sound)[：:]\s*(?:门边|门外|门口|门板|窗外|窗边|铁盆|钟表|桌面|地板)(?:传来|响起|发出)?[一二两三四五六七八九十几数]声\s*$/iu.test(before) &&
+    /^(?:[，,；;。.]|$)/u.test(after))return []
   if(/(?:^|[。.]\s*)(?:环境音|Ambient sound)[:：][^“”「」『』"\n]*?(?:避开|避让|错开|压低至|对齐)\s*$/iu.test(before) &&
     /^(?:的)?(?:字头|字尾|起音|尾音|重音)/u.test(after))return []
   return [text]
@@ -62,13 +68,7 @@ function taggedSpeech(prompt,edit){
 
 function refs(header) {
   const manifest = header.match(/挂图清单[：:](.*)/u)?.[1]
-  if (manifest) return manifest.split('；').flatMap(row=>{
-    const m=row.match(/`([^`]+)`\s*([^→]+)→/u)
-    if (!m) return []
-    const subject=Number(row.match(/<Subject (\d+)>/u)?.[1]) || undefined
-    const picture=Number(row.match(/<Picture (\d+)>/u)?.[1]) || undefined
-    return [{id:m[1],name:m[2].trim(),subject,picture,kind:subject?'character':'asset'}]
-  })
+  if (manifest) return manifestRows(manifest).filter(Boolean)
   return [...header.matchAll(/`<Picture (\d+)>`\s*([^\s。；`]+)/gu)].map(([,n,id])=>({id,picture:Number(n),name:id,kind:/^CHAR_/iu.test(id)?'character':'asset'}))
 }
 
@@ -87,6 +87,9 @@ export function parsePack(markdown) {
     const header=part.split('```')[0]
     const pasted=clean(part.match(/^```(?:text|txt)?[ \t]*\n([\s\S]*?)^```/mu)?.[1])
     const restored=readCopy(header,pasted)
+    const manifests=[...header.matchAll(/挂图清单[：:](.*)/gu)]
+    if(manifests.length>1 || (manifests[0]?.[1].trim().startsWith('`') && manifestRows(manifests[0][1]).includes(null)))
+      restored.unitIssues=[...(restored.unitIssues||[]),{code:'copy_binding',severity:'blocker',message:'重复或损坏的挂图清单，须核对原始行'}]
     if(!blocks && !restored.copy_prompt && !restored.unitIssues && (refs(header).length || /- 模态：(?:i2v|start_end)|模态：(?:i2v|start_end)/u.test(header)))restored.unitIssues=[{code:'copy_binding',severity:'blocker',message:'有附件但缺少投喂正文绑定头与内联标记'}]
     const {prompt}=restored
     const id=blocks?'B'+header.match(/^\d+/u)[0]:header.match(/镜号[：:]\s*([^\s｜]+)/u)?.[1] || header.match(/^([A-Za-z][\w.-]*)/u)?.[1] || `S${String(i+1).padStart(2,'0')}`

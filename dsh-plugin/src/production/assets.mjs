@@ -153,6 +153,13 @@ export function planAssets(source={},clips=[],options={},continuity=new Map()) {
   const issue=(severity,message,clipId=null)=>issues.push({severity,message,clipId})
   const assets=inventory(source,issue), base=[...assets.values()]
   const actors=base.filter(a=>a.kind==='character'), props=base.filter(a=>a.kind==='prop')
+  // Strip a single explicit classifier, never arbitrary suffixes or
+  // descriptive adjectives. A competing registered name wins over inference.
+  for(const prop of props){
+    const noun=prop.name.match(/^(?:最后|第|这|那)?(?:一|两|[二三四五六七八九十]|[1-9]\d?)[枝支只件枚个张把本朵条辆双盏块幅封]([\p{Script=Han}]{2,12})$/u)?.[1]
+    if(!noun || /[与和及的]|内含|装有/u.test(noun) || prop.aliases.includes(noun))continue
+    if(!base.some(other=>other!==prop && other.aliases.some(name=>name.includes(noun))))prop.aliases.push(noun)
+  }
   const cash=props.filter(a=>a.cash)
   const places=base.filter(a=>a.kind==='scene')
   const gateLayouts=new Map()

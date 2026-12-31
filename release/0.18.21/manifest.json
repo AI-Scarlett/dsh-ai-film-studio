@@ -1,9 +1,9 @@
 {
   "artifact": {
     "file": "dsh-ai-film-studio-0.18.21.zip",
-    "bytes": 3454609,
-    "regularFileCount": 722,
-    "sha256": "e6ec739ae4cde94905086b86fa0b1cc5a8b94287afbfb6db47e5ba948b59669d",
+    "bytes": 3794730,
+    "regularFileCount": 774,
+    "sha256": "ea50d0a3c7430e8973baa4f653536fb11272b5f08858b1dab6987004239a7c1d",
     "sha256File": "dsh-ai-film-studio-0.18.21.zip.sha256",
     "downloadUrl": "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.21/dsh-ai-film-studio-0.18.21.zip",
     "sha256Url": "https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v0.18.21/dsh-ai-film-studio-0.18.21.zip.sha256"

@@ -15,7 +15,7 @@ const entries = {
   '09':['道具与服装设计','把每件物品当作叙事证据：谁拥有、谁接触、观众何时能看见内部，服饰如何承接身体动作。','从收幅倒推可行的操作顺序。区分自己双手交握和两人握手、递出和接稳、数量和可见数。单手被占用时还能完成另一动作吗？','同一状态复用资产；只在外形或交互确实变化时新增变体。交接不成立退04、06。'],
   '10':['图像提示词工程','区分制作首帧用图与视频实际输入，后期叠字另列。按这张图要消除的不确定性选最少参考；身份图、空间图和动作接触图不能互相替代。','只看拟生成的单帧，是否能区分人物、机位侧、物品归属与动作起点？不要把结果态、台词或两个时间点画进起幅。','能复用不新增，缺参考明确报缺；未见真实图只能审文字，不能认定图像一致。'],
   '11':['视频提示词工程','按当前入口和模式单独投递，避免未到出场时刻的主体提前入画。检查主体、槽位、动作发起者、受力对象、接触过程、收势、镜头和发声归属。','假设模型只看到这一镜，会不会误解谁推谁拉、谁在说谁在听、谁最终微笑？核对镜头能否同时容纳动作与表情，禁止用同义改写掩盖身份互换。','只转换表达，不代导演补造站位、不改参考顺序；缺摄影证据退05，素材错绑退10。'],
-  '12':['连续性监制与观众代理','先不看创作说明，从成文和挂图反推观众实际看到、听到的故事，再对照原文、上游决定和相邻镜头。','做三遍检查：静音看动作与空间；只听声音核身份、语气和因果；合看查潜台词与运镜是否相互支持。不能只因字段齐全就判通过。','结论定位镜号、来源、唯一主责、最小修复与复验条件。无法核验标缺证，未审镜头不可计入通过。']
+  '12':['连续性监制与观众代理','先不看创作说明，从成文和挂图反推观众实际看到、听到的故事，再对照原文、上游决定和相邻镜头。','做三遍检查：静音看动作与空间；只听核实声源、入点、可辨信息与局限，有明确人声再查说话人和语气；合看查潜台词与运镜是否相互支持。不能只因字段齐全就判通过。','结论定位镜号、来源、唯一主责、最小修复与复验条件。无法核验标缺证，未审镜头不可计入通过。']
 }
 export const judgementFor = id => {
   const row=entries[id]
@@ -45,8 +45,8 @@ const delivery = {
   '06':{shot_performances:[{shot_id:'',character_id:'',start_pose:'',end_pose:'',micro_timeline:[{time:'',action:''}],listening_response:'',vocal_direction:''}]},
   '07':{character_visual_assets:[{character_id:'',visual_dna_locked:{age_appearance:'',hair:'',skin_and_marks:'',body_proportion:''},base_reference_sheet_spec:{views:['front','side','back'],background_mode:'white',base_attire:'',consistency_anchor_prompt:'',prompt_zh:'',prompt_en:''}}]},
   '08':{scenes:[{scene_id:'',scene_name:'',spatial_topology_locked:{landmark:'',doors:[]},light_source:'',color_temperature:'',lighting_contrast:'',light_quality:'',shadow_detail:'',lighting_purpose:'',lighting_variants:[],image_prompts:{prompt:'',prompt_en:''}}]},
-  '09':{costumes:[{costume_id:'',character_id:'',description:'',condition:''}],props:[{prop_id:'',name:'',quantity:null,visual_details:'',reference_sheet_spec:{prompt_zh:'',prompt_en:''},state_timeline:[{shot_id:'',holder:null,position:'',condition:''}]}]},
-  '10':{image_tasks:[{shot_id:'',task_type:'ASSET|VARIANT|I2V_KEYFRAME',target_model:'',aspect_ratio:'',reference_slots:[{asset_id:''}],prompt:'',negative_prompt:''}]},
+  '09':{costumes:[{costume_id:'',character_id:'',description:'',condition:'',field_evidence:[],applicable_blocks:[]}],props:[{prop_id:'',name:'',quantity:null,visual_details:'',reference_sheet_spec:{prompt_zh:'',prompt_en:''},state_timeline:[{shot_id:'',holder:null,position:'',condition:''}]}]},
+  '10':{image_tasks:[{shot_id:'',task_type:'ASSET|VARIANT|I2V_KEYFRAME',target_model:'',aspect_ratio:'',reference_slots:[{asset_id:'',purpose:''}],prompt:'',negative_prompt:''}]},
   '11':{shots:[{shot_id:'',scene_id:'',beat_id:'',duration_sec:0,asset_refs:[],action_sequence:{起势:'',物理过程:'',落点:''},camera_intent:'',performance_intent:'',dialogue:''}]},
   '12':{reviews:[{shot_id:'',context_compared:[],prompt_quote:'',visual_check:'',audio_check:'',combined_check:'',verdict:'APPROVED|REVISION_REQUIRED',issues:[],rework_tasks:[]}]},
 }
@@ -65,8 +65,8 @@ const guidance={
   '06':'每位画内人物各一行，逐镜覆盖character_ids，画外者明确标画外，不补其可见动作。禁止用斜杠、顿号或合并ID。无对白人物不跟读；按台词触发与局部时间写听者从何处看向何处、接触点及停止姿态。vocal_direction只写本镜情绪、语调、轻重和节奏，不引述原话、不写镜号、不重复03常态音色；时间轴和动作不再复述台词。空镜只记录必要可见动作，不新增人物。',
   '07':'每位角色一份中英白底三视图，正、侧、背等比例；只填已有生物事实，文化服饰与族裔分离。无人物时 character_visual_assets 交空数组。',
   '08':'每场一份中英无人场景三视图（正、左、右），明确地标、方向和光源。平开门逐扇继承04的 id、active_leaf、hinge_side、swing。',
-  '09':'服装必须有非空且唯一的 costume_id，道具必须有非空且唯一的 prop_id。逐件给出中英白底道具三视图（正、侧、背）。时间线只写初态和发生变化的真实 shot_id，交接先接稳再松，未见数量不臆造，无对应项用空数组。',
-  '10':'同一个 shot_id 只交一个 image_tasks 对象，一套 reference_slots。参考视频或多图参考只设计一张起幅关键帧 I2V_KEYFRAME，落幅仅供连续性检查，禁止另列尾帧任务或把两个时刻画在一起。保留摄影表焦距、机位和清晰范围。逐字保留色温、反差、光质和阴影。每镜一行，reference_slots 按本镜 refs 与 visual_specs 原序继承变体图 ID 与序号。parentId、componentIds 不是替代ID。复用只写本镜用法，不复抄资产主档、对白和动作时间轴。reference_slots 每项只填 asset_id。变体注明state_source；无参考填[]。',
+  '09':'服装必须有非空且唯一的 costume_id。同一角色多套时 applicable_blocks 必须按 01 的 scene_block_id 逐套互斥列明，不能用 scene_id 或镜号。单套全程沿用填空数组。道具必须有非空且唯一的 prop_id。逐件给出中英白底道具三视图（正、侧、背）。时间线只写初态和发生变化的真实 shot_id，交接先接稳再松，未见数量不臆造，无对应项用空数组。',
+  '10':'同一个 shot_id 只交一个 image_tasks 对象，一套 reference_slots。参考视频或多图参考只设计一张起幅关键帧 I2V_KEYFRAME，落幅仅供连续性检查，禁止另列尾帧任务或把两个时刻画在一起。保留摄影表焦距、机位和清晰范围。逐字保留色温、反差、光质和阴影。每镜一行，reference_slots 按本镜 refs 与 visual_specs 原序继承变体图 ID 与序号。parentId、componentIds 不是替代ID。复用只写本镜用法，不复抄资产主档、对白和动作时间轴。reference_slots 每项必填 asset_id 和 purpose。人物身份用 identity，场景布局用 scene，道具形态用 prop。仅画风 style、仅构图 composition、仅动作 action、仅机位 camera、前后衔接 continuity。按本镜真实用途选一项，不新增槽位。变体注明state_source；无参考填[]。',
   '11':'摄影设计由05在分镜阶段锁定，按其焦点和起落幅写表演，缺项退05，禁止临时选择焦距或改变运镜。每镜一行，asset_refs 原序照抄10号 reference_slots 的 asset_id；dialogue 仅填本片逐字原话，无则空串。动作三段各一句：起势→一个主变化与可见听者反应→落点。用目光、手位和节奏承接情绪，不切镜、不写心理解释、不重复演同一动作。',
   '12':'确认摄影表与正文逐镜一致，包括机位朝向、景别、焦距光圈、构图、焦点景深、光源色温、运镜速度路径和起落幅。逐镜比对 final_segments 的实际 compiled_prompt、reference_list 与原文和接点。每镜 prompt_quote 从本镜正文逐字引用至少8字，或原样复制 prompt_fingerprint；context_compared 含本镜及存在的实际前镜ID。无冲突时两数组为空。区分硬冲突和试读估算。若唯一疑点是自然语速估时偏紧，且无实测截词或必然冲突依据，只在 issues 记录 C 级试读建议，不能据此判定必须返工。已确认超窗、动作与口型不可兼容、对白缺失仍须退回并引用证据。APPROVED仅代表语义认可，非人工审批。退回时 issues 含 severity(A/B/C/D)、location、problem、evidence、suggestion、responsible_agent；一处缺陷只写一次，不在rework_tasks复述。',
 }

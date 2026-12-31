@@ -1,4 +1,5 @@
 import {leavingDoorway,maskDoorContact,deniedDoorRelease} from './doorway.mjs'
+import {performanceRange} from '../production/performance-time.mjs'
 
 // Editorial priors in milliseconds, not vendor guarantees. The motion of the
 // performer, the camera and the voice have separate clocks. A new object
@@ -9,12 +10,21 @@ const costs = [
   ['exchange',2400,/递进(?=(?:一|两|这|那)?(?:张|封|枚|个)?(?:钞票|纸币|钱|车票|船票|信封|证件|卡片|硬币))|递给|递出|递到|递向|递过|交给|交到|接过|接住|交接|塞给|抱起|扶起|相拥|拥抱|揽住|搂进/],
   ['precision',2700,/解开|套进|系好|系上|拧开|穿上|穿衣|扒[开出]|拉开拉链|拉上拉链|翻找|拆开|扣上|画出|写下/],
   ['mouth',1600,/呕吐(?!物)|吐在(?=[^，。；]{0,10}(?:地|门|路|脚|鞋|身|盆|桶|袋))|咀嚼|吞咽|咽下(?!委屈|苦涩|怒火)|咬下(?!唇)|喝下|喝了?一(?:大|小)?口/],
-  ['prop',1500,/推过(?=桌面|桌沿|台面|柜台)|取出|掏出|抽出|拿出|拿起|抄起|去捡|捡起|拾起|捡拾|捧起|提起|举起(?![双左右]?手(?:臂|掌)?(?:[，。、；,;]|$))|举机|举至|举到|端起|放下|放回|放进|放在|放到|收起|(?<!舒)展开|甩出|甩在|甩到|抛出|扔下|摔下|推开|拉开|打开|关上|掀开(?=门房)|关门(?!房)|开门(?!房)|牵住|拦住|夹起|拔出|拍下|按住|扶住|轻磕|碾过|拉过|一插|一扛/],
-  ['gesture',1000,/擦去|擦掉|轻擦|擦干|抹去|拭去|擦泪|抹泪|扭过头|抹了?下(?=眼角|眼泪)|按下快门|揉了揉|递近|推了推|转头|回头|挥手|伸手|伸出|指向|张开双臂|举起[双左右]?手(?:臂|掌)?(?=[，。、；,;]|$)|抬起[左右双]?手|一拍/],
+  // A literal cause and its door-opening result have one destination.
+  // Match the entire phrase so a second operation remains independent.
+  ['prop',1500,/(?:推开?|拉开?|打开)门(?:扇)?[，,]?(?:使|让)门(?:扇)?(?:缓缓|慢慢)?(?:开启|打开)(?=[，,。；;！？、\s]|并|后|再|随后|然后|$)|推过(?=桌面|桌沿|台面|柜台)|取出|掏出|抽出|拿出|拿起|抄起|去捡|捡起|拾起|捡拾|捧起|提起|举起(?![双左右]?手(?:臂|掌)?(?:[，。、；,;]|$))|举机|举至|举到|端起|放下|放回|放进|放在|放到|收起|(?<!舒)展开|甩出|甩在|甩到|抛出|扔下|摔下|推开|拉开|打开|关上|掀开(?=门房)|关门(?!房)|开门(?!房)|牵住|拦住|夹起|拔出|拍下|按住|扶住|轻磕|碾过|拉过|一插|一扛/],
+  ['gesture',1000,/擦去|擦掉|轻擦|擦干|抹去|拭去|擦泪|抹泪|扭过头|抹了?下(?=眼角|眼泪)|按下(?:快门(?:键|按钮)?|自拍键|拍照键|自拍按钮)(?!键|按钮|不放|并保持|并按住)|揉了揉|递近|推了推|转头|回头|挥手|伸手|伸出|指向|张开双臂|举起[双左右]?手(?:臂|掌)?(?=[，。、；,;]|$)|抬起[左右双]?手|一拍/],
 ]
 const verbs=new RegExp(costs.map(([kind,,p])=>
   '('+(kind==='travel'?leavingDoorway.source+'|':'')+p.source+')').join('|'),'gu')
-const masked=s=>s.replace(/“[^”]*”|「[^」]*」|‘[^’]*’|"[^"]*"/gu,t=>' '.repeat(t.length))
+// Written inserts are still present in the shot and its reading window.
+// Preserve UTF-16 offsets for the verbs before and after each insert.
+export function motionText(s){
+  if(!s.includes('〈'))return s
+  const visible=s.replace(/〈[^〈〉\r\n]+〉/gu,m=>'。'.repeat(m.length))
+  return /[〈〉]/u.test(visible)?s:visible
+}
+const masked=s=>motionText(s).replace(/“[^”]*”|「[^」]*」|『[^』]*』|‘[^’]*’|"[^"]*"/gu,t=>' '.repeat(t.length))
 const repeated=/一([个件根枚张只颗])一?\1|逐[个件根枚张只颗]|一遍遍|反复/u
 const reaction=/泪|笑|震惊|惊讶|愣住|僵住|怔住|错愕|凝视|眼神|瞳孔|哽咽|迟疑|犹豫/u
 const detail=/手部|手指|脚部|贴地|微距|道具特写/u
@@ -31,13 +41,33 @@ const quotaMs=count=>count>=3?6000:count===2?4000:0
 function handoffDetail(prev,before,next){
   if(!prev || !/^(?:递给|递出|递到|递向|递过|交给|交到|接过|接住|交接|塞给)$/u.test(prev.verb))return false
   if(/另|再|又|重新|第|下一|新一|换手/u.test(before))return false
+  if(/^(?:点|处|位置|接触点)(?=[，,。；;、！？\s]|$)/u.test(next) &&
+    /(?:目光|视线|焦点|注意力)(?:一同|同时|均|都|始终|共同)?(?:落到|落在|停在|移到|转向|看向|对准)(?:[\p{Script=Han}]{1,8}(?:与|和|及))?$/u.test(before))return true
   if(/^接触点/u.test(next) && /(?:目光|视线|焦点|注意力).{0,8}(?:落到|落在|移到|转向|看向|对准)$/u.test(before))return true
   return !before && /^(?:保持连续|不中断|落在(?:双方|两人|二人)共同托(?:住|稳))(?=[，,。；;、！？\s]|$)/u.test(next)
 }
 
 // Keep source offsets, including when a sentence has no punctuation. A
 // preparatory reach and its grasp, or both sides of a handover, share a goal.
+// Receipt validation needs every observed cue. Only the scheduler
+// combines simultaneous cues into one time and cut window.
 export function physicalBeats(value,expression='',evidence=[]){
+  return collectBeats(value,expression,evidence,false)
+}
+function scheduledBeats(value,expression='',evidence=[]){
+  return collectBeats(value,expression,evidence,true)
+}
+// A shared walk has two observable cues but one time window. Use the same
+// boundary for evidence review, scheduling and the minimum duration.
+export function supportedWalk(text,beat){
+  if(beat?.kind!=='travel' || !/^走[上进出向到]$/u.test(beat.verb))return
+  const prefix=text.slice(0,beat.end-beat.verb.length).split(/[，。；！？,;\n]/u).at(-1)
+  const match=/搀扶着([\p{Script=Han}·]{1,12})$/u.exec(prefix)
+  if(!match || /然后|随后|松开|放开|接着|转身|独自|才|再|离开|搀扶/u.test(match[1]) ||
+    /未|没有|拒绝|禁止|打算|准备|假如|如果|想要|试图|不曾|不再|别|不要|[「“]/u.test(prefix))return
+  return beat.end-beat.verb.length-match[0].length
+}
+function collectBeats(value,expression,evidence,schedule){
   const text=masked(String(value||'')),out=[]
   // Scope “不抢先转开视线或蹲下” and “不再改变姿势或重复蹲下”
   // to a short alternative in the same clause, never a subsequent action.
@@ -87,6 +117,13 @@ export function physicalBeats(value,expression='',evidence=[]){
       /^(?:[\p{Script=Han}]{1,6}的)?(?:赞许|赞赏|称赞|夸奖)(?=[，,。；;！？]|$|后|时)/u.test(next))continue
     if((verb==='接过' || verb==='接住') &&
       /^(?:其|他|她|[\p{Script=Han}]{1,6}的)?(?:话头|话茬|话锋|话题|问话|促请|话)(?=[，,。；;！？]|$|后|时|(?:随即|开始|继续|接着|立刻|便|就|又)?(?:回应|回答|应答|答道|开口|说|问道|反问))/u.test(next))continue
+    // Existing contact is a location, not a new transfer. Preserve any
+    // explicit second delivery and the source's own exchange cue.
+    if(verb==='交接' && !evidence.some(t=>t.cue==='交接') &&
+       !/另|再|又|第二|重新|下一|新一|换手|完成|开始/u.test(before) &&
+       /^(?:接触点|接点|接触状态|状态|位置|区域)/u.test(next) &&
+       (/(?:沿用?|承接|接续|延续|从)(?:上|前)(?:一)?镜.{0,9}$/u.test(before) ||
+        out.at(-1)?.kind==='exchange' && /(?:停在|保持在|停于|止于|落在)(?:双方|两人|双手|手部|尚未接稳|未完成|的){0,3}$/u.test(before)))continue
     if(verb==='交接' && handoffDetail(out.at(-1),before,next))continue
     if(verb==='交接' && out.some(b=>b.kind==='exchange') &&
       /^(?:动作|过程|接点|状态)(?:已|逐渐)?(?:落稳|收势|保持|停稳)/u.test(next) && !/另|再|又|下一/u.test(before))continue
@@ -216,6 +253,12 @@ export function physicalBeats(value,expression='',evidence=[]){
       }
       if(at<0 || notYet(at) || deniedDoorRelease(text,at,cue.length))continue
       const start=boundary(at)
+      // Model evidence can name the support within an already timed
+      // shared walk. Do not split a transitive verb from its passenger.
+      if(schedule && kind==='exchange' && /^(?:搀扶着|搀扶)$/u.test(cue)){
+        const walk=out.find(b=>supportedWalk(text,b)===at)
+        if(walk){walk.ms=Math.max(4800,walk.ms);continue}
+      }
       // A second destination in the same clause is independent. Reject
       // overlapping evidence, including a paraphrase of a merged reach.
       if(!cue || out.some(b=>at<b.end && at+cue.length>b.end-b.verb.length) ||
@@ -225,7 +268,17 @@ export function physicalBeats(value,expression='',evidence=[]){
     out.sort((a,b)=>a.end-b.end)
     for(const [i,b] of out.entries()){
       if(!i)b.start=0
-      else if(b.start<out[i-1].end)b.start=Math.max(out[i-1].end,boundary(b.end-b.verb.length))
+      else if(b.start<out[i-1].end){
+        const prior=out[i-1],at=b.end-b.verb.length
+        // A reader-supplied eating cue can follow a recognized pickup in
+        // the same clause. The utensil belongs to the pickup. Keep the
+        // verb's original offsets for timing and evidence verification.
+        const object=text.slice(prior.end,at)
+        const meal=b.kind==='mouth' && prior.kind==='prop' &&
+          /^(?:拿起|端起|捧起|举起|取出|拿出|夹起)$/u.test(prior.verb) &&
+          /^(?:一[双只把个杯碗])?(?:筷子|筷|汤匙|勺子|汤勺|叉子|刀叉|碗|饭碗|面碗|汤碗|杯子|茶杯|水杯|玻璃杯|水瓶|面包|馒头)$/u.test(object)
+        b.start=meal?at:Math.max(prior.end,boundary(at))
+      }
     }
   }
   for(const [i,b] of out.entries()){
@@ -298,7 +351,7 @@ const sum=items=>items.reduce((n,b)=>n+b.ms,0)
 // Score only contiguous groups. Prefer a cut on arrival before a change
 // of attention, never inside a reach, contact, or transfer of ownership.
 export function planGroups(action,{maxSec,maxActions,sourceSec,continuous,expression,framing,sourceMove,evidence}){
-  const beats=physicalBeats(action,expression,evidence)
+  const beats=scheduledBeats(action,expression,evidence)
   if(continuous || beats.length<2)return [action]
   const horizon=Math.min(maxSec,sourceSec>0?sourceSec:maxSec)
   const limit=Math.min(actionLimit(horizon),maxActions)
@@ -317,7 +370,12 @@ export function planGroups(action,{maxSec,maxActions,sourceSec,continuous,expres
       }
       const travel=group.some(b=>b.kind==='travel')
       const shift=travel && group.some(b=>b.kind==='exchange' || b.kind==='precision' && !/穿上|穿衣/u.test(b.verb))
-      const cutPenalty=group.length===3?0.6:0
+      // Prefer a clause break over splitting a pickup from its use
+      // when both arrangements satisfy the same shot/time budget.
+      const inlineUse=start>0 && group[0].kind==='mouth' && beats[start-1].kind==='prop' &&
+        group[0].start===group[0].end-group[0].verb.length && group[0].start>beats[start-1].end &&
+        !/[，。；！？,;\n]/u.test(action.slice(beats[start-1].end,group[0].start))
+      const cutPenalty=(group.length===3?0.6:0)+(inlineUse?0.2:0)
       const score=best[start].score+1+cutPenalty+(shift?1.4:0)+
         (travel && group.some(b=>b.kind==='prop')?0.4:0)
       if(!best[end] || best[end].score>score)best[end]={start,score}
@@ -413,7 +471,12 @@ function completedBeforeSpeech(script,beats,boundary,speaker,cast){
 // A single shared lead and landing handle. Motion that follows a performer
 // can overlap; a reaction push starts after the cue. The edit pays for both.
 export function stagePerformance({action,evidence,beforeQuote,afterQuote,framing='',sourceMove='',expression='',sequential=false,speaking=false,speaker='',cast=[],locked=false,windowSec,maxActions=3,speechSec=0,countdown=false,voiceCue=false}){
-  const beats=physicalBeats(action,expression,evidence)
+  const beats=scheduledBeats(action,expression,evidence)
+  // The assisting and supported performer move at the same time. Reserve
+  // one longer walking window for their coordinated start and landing.
+  const script=masked(String(action||''))
+  if(beats.length===1 && supportedWalk(script,beats[0])!==undefined)
+    beats[0].ms=Math.max(beats[0].ms,4800)
   const windowMs=Math.round(windowSec*1000)
   const camera=cameraChoice({beats,action,framing,sourceMove,speaking,windowMs,locked})
   const {primary,reason,frame}=camera
@@ -422,7 +485,6 @@ export function stagePerformance({action,evidence,beforeQuote,afterQuote,framing
   const motion=cameraTime(primary)
   const delay=primary==='push' && reaction.test(action)?500:0
   const spoken=Math.max(Math.round(speechSec*1000),countdown?2500:0)
-  const script=masked(String(action||''))
   const speechFirst=spoken>0 && /(?:说完|话音落下|说罢|喊完|听完)(?:后|才|这才|以后|，)/u.test(script)
   const suffix=script.slice(beats.at(-1)?.end??0)
   const speaksAfter=/(?:后|才|随即|再|然后|接着)(?:才|又)?(?:开口|说道|问道|喊道|说话|发问|回答|哭喊|大喊)/u.test(suffix)
@@ -536,17 +598,31 @@ export function bindCamera(stage,motion){
 // A hold can extend past the move. Distances and actor cues are not clocks.
 function cameraPathDefect(stage,primary,path){
   const chosen=bindCamera(stage,{primary}).camera
-  const range=/(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[-–—~至到]\s*(\d+(?:\.\d+)?)\s*(?:秒|s)/iu
+  const range=/(?<![\d.])-?(?:\d+[:：]){0,2}\d+(?:\.\d+)?\s*(?:秒|s)?\s*[-–—~～至到]\s*-?(?:\d+[:：]){0,2}\d+(?:\.\d+)?(?:\s*(?:秒|s))?/giu
+  const declared=movementOf(primary)
+  let cursor=0
   for(const section of positiveMotionText([primary,path].join('；')).split(/[；;。,\n，]|随后|接着|然后|再(?=缓|慢|推|拉|横移|环绕|跟拍)/u)){
-    const move=movementOf(section)
-    if(!move || move==='static')continue
-    const time=section.match(range)
-    if(!time && !movementOf(primary))continue
-    if(move!==chosen.primary)return '运镜路径含'+moveNames[move]+'，仅使用'+chosen.label+'，'+chosen.reason
-    if(!time)continue
-    const start=Number(time[1]),end=Number(time[2])
-    if(end<=start || start<chosen.startSec || end>chosen.endSec){
-      return '运镜路径 '+time[0]+' 与预排冲突，'+chosen.label+'限于镜内 '+chosen.startSec+'–'+chosen.endSec+' 秒，'+chosen.reason
+    const times=[...section.matchAll(range)].filter(t=>/[:：秒s]/iu.test(t[0]))
+    // “推近 1–4 秒 停稳 4–8 秒” and “1–4 秒推近 4–8 秒停稳”
+    // use opposite orders. Never carry a preceding move into a hold.
+    const parts=times.map((t,i)=>section.slice(i?times[i-1].index+times[i-1][0].length:0,t.index))
+    const last=times.at(-1)
+    parts.push(last?section.slice(last.index+last[0].length):section)
+    const first=movementOf(parts[0])
+    const before=first && first!=='static'
+    for(const [i,part] of parts.entries()){
+      const move=movementOf(part)
+      if(!move || move==='static')continue
+      const time=times[before?i:i-1]
+      if(!time && !declared)continue
+      if(move!==chosen.primary)return '运镜路径含'+moveNames[move]+'，仅使用'+chosen.label+'，'+chosen.reason
+      if(!time)continue
+      const span=performanceRange(time[0])
+      if(!span || span.start<cursor || span.end<=span.start ||
+        span.start<Math.round(chosen.startSec*1000) || span.end>Math.round(chosen.endSec*1000)){
+        return '运镜路径 '+time[0]+' 与预排冲突，'+chosen.label+'限于镜内 '+chosen.startSec+'–'+chosen.endSec+' 秒，'+chosen.reason
+      }
+      cursor=span.end
     }
   }
 }
@@ -579,8 +655,26 @@ function sameDeparture(timeline,action,prev,b,description){
       /^(?:画外|画面|镜头|取景)(?=[，,。；;！？]|$)/u.test(rest)
 }
 
+// Count contact at the end of one planned offer only once. Preserve
+// another transfer, a completed reception or a separately timed source cue.
+function offerDetail(timeline,text,first,beat){
+  if(!/^递[向出给到过]$/u.test(first?.verb) || timeline.length!==1 ||
+    timeline[0].kind!=='exchange' || !/^递[向出给到过]$/u.test(timeline[0].cue))return false
+  const before=text.slice(first.end,beat.end-beat.verb.length),after=text.slice(beat.end)
+  if(before.length>100 || /再次|又|再递|再交|另一|另一次|第二|下一|新一|换手|重新|随即|转而|完成|结束|接稳后|松手后|放手后|已接稳|接走/u.test(before))return false
+  if(beat.verb==='交接'){
+    if(/^(?:完成|结束|完毕|成功|给|到|后|了|另一)/u.test(after))return false
+    return /^(?:点|处|位置|接触点|接触处|接触状态|接点|区域)(?![，,、]?(?:再|又|完成交接))/u.test(after) &&
+      /(?:手|双方|两人|抵达|触及|接触|停在|停于|落在|在|到|至|靠近|于|的)$/u.test(before) ||
+      /^(?:接触|处接触)(?:时|状态|后)?[，,。；;\s]/u.test(after) && /手部|双方|两人/u.test(before) &&
+      /(?:尚未|仍未|还未|没有)接稳/u.test(after.slice(0,38))
+  }
+  return beat.verb==='递出' && /(?:保持|维持|停在|仍是|处于|停留在)(?:原来|原有|先前|刚才|原)?的?$/u.test(before) &&
+    /^(?:的)?(?:姿态|姿势|状态|手势|动作末端|位置)(?=[，,。；;\s]|$)/u.test(after)
+}
 export function actionDemand(staging,action){
-  const beats=physicalBeats(action,'',staging.timeline.filter(b=>b.cue && b.kind!=='reaction'))
+  const beats=scheduledBeats(action,'',staging.timeline.filter(b=>b.cue && b.kind!=='reaction'))
+  while(beats.length>1 && offerDetail(staging.timeline,action,beats[0],beats[1]))beats.splice(1,1)
   // A landing can repeat an already budgeted handoff in the full-shot
   // description. Never remove a source beat or merge different hands.
   for(let i=beats.length-1;i>0;i--){
@@ -659,15 +753,15 @@ export function stagingDefects(staging,{action,primary,secondary,path,microTimel
   }
   if(Array.isArray(microTimeline)){
     for(const row of microTimeline){
-      const range=String(row?.time||'').match(/^\s*(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[-–—~至]\s*(\d+(?:\.\d+)?)/u)
-      if(range && Number(range[2])<Number(range[1])){
-        problems.push('表演时间段 '+range[0]+' 倒置，请核实本人的动作与发声起止')
+      const range=performanceRange(row?.time)
+      if(range && range.end<range.start){
+        problems.push('表演时间段 '+row.time+' 倒置，请核实本人的动作与发声起止')
         continue
       }
-      if(!range || Number(range[1])<windowSec)continue
+      if(!range || range.start<Math.round(windowSec*1000))continue
       const text=row.action||row.motion||''
       if(physicalBeats(text).length && !/延续|维持|保持|收势|不再|余量|静止/u.test(text)){
-        problems.push('取用 '+windowSec+' 秒，'+range[1]+' 秒后只留收势，须把新动作放回本片取用段')
+        problems.push('取用 '+windowSec+' 秒，'+range.start/1000+' 秒后只留收势，须把新动作放回本片取用段')
         break
       }
     }

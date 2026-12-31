@@ -52,3 +52,15 @@ test('下一次混交仍引用被移除的旧编号时，复核保留对应关�
     }}}),/^Error: stop$/u)
  }
 })
+test('独立榜文不当对白，保留引文编号，读榜和人名不强制静音',()=>{
+ const q='每日只取三人。'
+ for(const notice of ['榜云','榜文曰','告示上写道','榜上書曰']){
+  const cues=inscriptionCues('众人问：「几人？」'+notice+'：「'+q+'」')
+  assert.deepEqual(cues,[{turn:2,text:q}])
+  assert.equal(writtenVerseErrors(cues,'榜云：「'+q+'」','题字').length,1)
+  assert.deepEqual(writtenVerseErrors(cues,'榜文写着：〈'+q+'〉','题字'),[])
+ }
+ for(const name of ['李榜云','宣读榜文曰','未出榜云','张榜者曰','读榜云','拟榜云'])
+  assert.deepEqual(inscriptionCues(name+'：「'+q+'」'),[])
+ assert.deepEqual(inscriptionCues('榜云：「'+q+'」吏朗读之。'),[])
+})

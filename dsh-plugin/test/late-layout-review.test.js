@@ -143,3 +143,21 @@ test('整表变更旧点、锁定、缺镜、坐标不一、未用点、非法�
   await assert.rejects(planAddition(undefined,path=>path.at(-1)!=='站位'),{code:'STAGE_REVIEW_BLOCKED'})
   await assert.rejects(planAddition(undefined,undefined,d=>d.shots[0].spatial_lock.layout.points.站位?['引文不符']:[]),{code:'STAGE_REVIEW_BLOCKED'})
 })
+
+test('同场连续位移可一次补齐沿途各点，必须有同人原动作、完整引用和一致坐标',async()=>{
+  const route=(patches,draft)=>{
+    for(const s of draft.shots)s.spatial_lock.positions[0].character_id='C1'
+    draft.shots[1].action='她移到门口'
+    for(const p of patches.slice(0,2))p.value.门口=[2,1]
+    patches.at(-1).value='移到门口'
+    patches.push({path:['shots',1,'spatial_lock','positions',0,'world_mark'],value:'门口',basis:'creative'})
+  }
+  const {draft,report}=await planAddition(route)
+  assert.equal(report.attempts,2)
+  assert.deepEqual(draft.shots.map(s=>s.spatial_lock.positions[0].world_mark),['站位','门口'])
+  for(const change of [p=>p.pop(),p=>p[0].value.门口=[2,2],p=>p[3].value='挪到门口',
+    p=>p[3].basis='creative',(_,d)=>d.shots[1].spatial_lock.positions[0].character_id='C2',
+    p=>p[0].value.门口=p[1].value.门口=[1,1]]){
+    await assert.rejects(planAddition((p,d)=>{route(p,d);change(p,d)}),{code:'STAGE_REVIEW_BLOCKED'})
+  }
+})

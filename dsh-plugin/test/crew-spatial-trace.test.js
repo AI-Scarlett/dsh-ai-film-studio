@@ -123,3 +123,14 @@ test('camera delivery cannot self-approve missing aperture; corrected shot still
   assert.equal(crewProgress(store,project)[4].current,true)
   assert.deepEqual(store.listCrewEvents('p','05').map(e=>e.status),['approve','REVIEW','returned','rework','REVISION_REQUIRED','returned'])
 })
+
+test('只有自动草稿可引用同场同镜已审空间锁；显式空值、改动和正式交付仍须拦截',()=>{
+ const reviewed={stage_reviewed:true,generation_status:'completed',data:{shots:[shot]}}
+ const run=(fields={},director=reviewed,draftInheritance=true)=>spatialFindings('06',
+  {shot_performances:[{shot_id:'s',...fields}]},[shot],{'04':director},[],{draftInheritance}).some(f=>f.code==='lock_changed')
+ assert.equal(run(),false)
+ for(const change of [{spatial_lock:null},{scene_id:'Outside'},{spatial_lock:{...lock,camera_side:'B'}}])assert.equal(run(change),true)
+ assert.equal(run({},{...reviewed,stage_reviewed:false}),true)
+ assert.equal(run({},{...reviewed,data:{shots:[shot,shot]}}),true)
+ assert.equal(run({},reviewed,false),true)
+})

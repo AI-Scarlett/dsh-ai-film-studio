@@ -160,3 +160,12 @@ test('an abbreviated approximation inside a Kelvin field does not end that field
  assert.ok(audit('approx. 5000 K').length)
  assert.ok(audit('unknown. Unrelated lamp 4000K').length)
 })
+
+test('确认同光且有独立变体描述时，交原岗重建，不发起不可执行的删行补丁',async()=>{
+  const row={...scene,lighting_variants:[{shot_id:'B',prompt:'独有空景',prompt_en:'Unique plate'}]}
+  let calls=0
+  await assert.rejects(review(row,()=>{calls++;return pass}),e=>e.code==='STAGE_REVIEW_BLOCKED' &&
+    e.report.repairable && !e.report.checked && e.report.remaining[0].includes('L1 B'))
+  assert.equal(calls,0)
+  assert.equal(row.lighting_variants.length,1)
+})

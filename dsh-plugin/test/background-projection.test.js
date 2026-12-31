@@ -30,3 +30,15 @@ test('only a substantive framing recheck receives projections. It can still reje
  assert.equal(seen[0],'原始')
  assert.match(seen[1],/站台雨棚","画左/)
 })
+
+test('终审从已审导演表一起投影正轴机位的人物与地标，重复或异场不借用',async()=>{
+ const {cutProjections}=await import('../src/crew/semantic-review.mjs')
+ const b={shot_id:'S',scene_id:'L'},s={...b,spatial_lock:{
+   layout:{points:{左:[0,2],右:[1,2],出口:[0,0],中心:[0,3]},landmarks:['出口','中心']},
+   view:{eye:[0.5,-4],target:[0.5,2],hfov:50},positions:[{character_id:'A',world_mark:'左'},{character_id:'B',world_mark:'右'}]}}
+ const note=cutProjections([b],[s])
+ for(const name of ['A','中心','出口'])assert.ok(note.includes('"'+name+'","left"'))
+ assert.match(note,/"B","right"/)
+ assert.equal(cutProjections([b],[s,s]),'')
+ assert.equal(cutProjections([b],[{...s,scene_id:'K'}]),'')
+})

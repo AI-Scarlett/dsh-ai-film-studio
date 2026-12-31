@@ -55,3 +55,51 @@ test('a compound clause may add a new destination but cannot bill an existing gr
     }
   }
 })
+
+test('榜文内的多句动作不计现场，保留书写和前后实物动作及偏移',()=>{
+ const notice='〈来人抬起手，随后走出大门。〉'
+ const action='他拿起笔写下'+notice+'然后走出院子。'
+ const state=session()
+ motionEvidence(state,{id:'M1',action})
+ assert.ok(clauses(state).includes('他拿起笔写下'))
+ assert.ok(clauses(state).includes('然后走出院子'))
+ for(const task of state.tasks.values()){
+  assert.equal(task.action,action)
+  assert.equal(action.slice(task.at,task.at+task.clause.length),task.clause)
+  assert.doesNotMatch(task.clause,/来人|随后走出|〈|〉/u)
+ }
+ const beats=physicalBeats(action)
+ assert.ok(beats.some(b=>b.verb==='走出' && b.end===action.lastIndexOf('走出')+2))
+ assert.equal(beats.filter(b=>b.verb==='走出').length,1)
+ const only=session()
+ motionEvidence(only,{id:'M2',action:'榜上可见〈限带三件，来客交了四件。〉'})
+ assert.deepEqual(clauses(only),[])
+ assert.deepEqual(physicalBeats('榜上可见'+notice),[])
+})
+test('未闭合或嵌套的书面符号不遮掉动作',()=>{
+ for(const line of ['写着〈开门，然后走出院子。','写着〈旧〈新〉随后走出。〉','〈〈随后走出大门。〉〉']){
+  assert.ok(physicalBeats(line).some(b=>b.verb==='走出'))
+ }
+})
+
+test('准备姿势紧接精细操作计一次，不因模型漏登或重复登记改变估时',()=>{
+  for(const clause of ['她俯身对焦','师傅探身拧紧螺丝','阿梅低头穿针引线','俯首仔细校准仪表']){
+    const state=session(),action='门开了，'+clause+'。他转身。'
+    const evidence=motionEvidence(state,{id:'M1',action},'','',['师傅','阿梅'])
+    const beats=physicalBeats(action,'',evidence)
+    assert.equal(clauses(state).includes(clause),false)
+    assert.deepEqual(beats.map(b=>b.kind),['precision','posture'])
+    assert.equal(beats[0].ms,2700)
+    assert.equal(beats[0].end,action.indexOf('。'))
+    assert.ok(clauses(state).includes('门开了'))
+  }
+})
+
+test('含否定、指令、意图、复现、额外支撑动作或引文的精细操作不启用直接判定',()=>{
+  for(const action of ['灯光师俯身对焦','她并未俯身对焦','让她俯身对焦','她准备俯身对焦','她俯身对焦，另一人俯身对焦',
+    '她蹲下俯身对焦','他俯身对焦后抬头','他说“俯身对焦”。','告示上写着〈低头穿针〉']){
+    const state=session()
+    assert.deepEqual(motionEvidence(state,{id:'M1',action}),[],action)
+    if(!/[“〈]/u.test(action))assert.ok(state.tasks.size,action)
+  }
+})

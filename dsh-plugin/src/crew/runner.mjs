@@ -1,5 +1,10 @@
+import {sourceBoundary} from './quote-count.mjs'
+import {supportBrief,handContactBrief,freeHandBrief} from '../production/blocking-evidence.mjs'
+import {checkpointSeal,verifiedCheckpoint,reviewedScene} from './scene-receipts.mjs'
+import {repairTracker} from '../production/repair-scope.mjs'
+import {onsetBrief,inheritEdges,cutBrief,classifyReframes} from './cut-contract.mjs'
 import {writerCastIds} from './writer-cast-ids.mjs'
-import {retainRedesignLine} from './reframe-review.mjs'
+import {captionReadback,matchOptics,cutReadback,retainRedesignLine} from './reframe-review.mjs'
 import {speechLeadGuide} from './silent-lead.mjs'
 import {directorHeardGuide} from '../heard-intent.mjs'
 import {withoutDoorDeparture} from '../storyboard/doorway.mjs'
@@ -8,7 +13,7 @@ import {framePurposeRetry} from './frame-purpose-retry.mjs'
 import {speechWindowBrief} from './speech-window.mjs'
 import {layoutText,furnitureDepth} from '../production/scene-space.mjs'
 import {craftErrors} from '../craft.mjs'
-import {firstCameras,missingScenes} from '../production/lighting.mjs'
+import {retainedLight,shotTimes,firstCameras,missingScenes,bindFrameLighting} from '../production/lighting.mjs'
 /**
  * Run one virtual-crew role against the current project snapshot.
  *
@@ -17,20 +22,28 @@ import {firstCameras,missingScenes} from '../production/lighting.mjs'
  * status PARSE_ERROR so the UI can show what the model actually said instead of
  * losing the work.
  */
-import { sourceKey, dependencies, currentRoles, autoDraftReadiness, scopedProject, batchScope, coverageIssues, shotLists, shotId, reviewFields, digest, performanceTargets, visualRoster, missingVisuals, characterRosterIssues } from "./workflow.mjs"
+import {momentBrief} from '../production/script-craft.mjs'
+import {shotIntentBrief} from './shot-intent.mjs'
+import {actingBrief} from './acting-evidence.mjs'
+import {lampBrief,lightSideBrief} from './facing-light.mjs'
+import {editBrief,continuityBrief,continuityIndex} from './edit-continuity.mjs'
+import { changedInputs,dependencyData,sourceKey, dependencies, currentRoles, autoDraftReadiness, scopedProject, batchScope, coverageIssues, shotLists, shotId, reviewFields, digest, performanceTargets, visualRoster, missingVisuals, characterRosterIssues } from "./workflow.mjs"
 import { createHash, randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import {opticsErrors,cameraAnchorError,cameraFacingError} from '../production/optics.mjs'
-import { spatialFindings,shoulderActor,seatedPairBrief,directorPositionError } from './spatial.mjs'
-import {referenceErrors,layoutSlotBrief} from './reference-coverage.mjs'
-import {propScope,propWindows,propHandoff,joinProps,validPropCheckpoint} from './prop-windows.mjs'
+import { spatialFindings,shoulderActor,seatedPairBrief,standingPairBrief,directorPositionError } from './spatial.mjs'
+import {priorPropBrief,framingRoster,videoSlotBrief,collapseFramingEcho,cameraReferencePlan,referenceErrors,referenceRedo,layoutSlotBrief} from './reference-coverage.mjs'
+import {literaryBrief} from './literary-continuity.mjs'
+import {contactBrief,artBrief,wardrobeOverflow,propFramingBrief,storageWindow,stowedLedger} from './art-evidence.mjs'
+import {wardrobeMap,scopedWardrobe} from '../production/costume-scope.mjs'
+import {propScope,propWindows,propChecklist,propWindowIssues,propWindowBoundary,propHandoff,joinProps,validPropCheckpoint} from './prop-windows.mjs'
 import {runSceneBatches,runFinalReviewBatches} from '../production/schedule.mjs'
 import {contextRejected} from '../production/recovery.mjs'
 import { unwrapDelivery,mergeSceneDraft,sceneRepairBrief } from './judgement.mjs'
 import {voiceCarryovers} from '../production/oii-evidence.mjs'
 import {writerBrief,writerIssues,bindWriterFacts,writerHandoff,writerSpans,writerRoster,rosterRepair} from './writer-contract.mjs'
 import {matchesReview} from './review-evidence.mjs'
-import {reviewCrewBatch,reviewWriterAssembly,obliqueProjection} from './semantic-review.mjs'
+import {reviewCrewBatch,reviewWriterAssembly,obliqueProjection,cutProjections} from './semantic-review.mjs'
 import {resolvePropConflicts} from './prop-conflict.mjs'
 import { LlmBridgeError, parseJsonLoose } from "../llm.mjs"
 import { normalizeSelection } from "../ai.mjs"
@@ -191,6 +204,67 @@ export function directorCastPlan(shot,shots){
     ' 是本场后续镜头预排名单中新增的编号。若本场需要平面图，在首份 layout.points 为后续站位预留不同地标，保留原稿指定方位，后批不得增改固定图。点位只供构图规划，不代表人物已到场。不得据此将角色提前加入 positions、reference_ids 或动作。逐镜只按本镜人物与已有现场证据取景，换构图时复算画外站位，不能用多挂参考图代替调整机位。'
 }
 
+// Only unambiguous leading shot IDs identify the owner. A later ID
+// may be read-only evidence about the preceding or following cut.
+export function directorIssueScope(issues,ids,base){
+  const rows=base?.shots
+  if(!issues?.length || !Array.isArray(rows) || rows.length!==ids.length ||
+    new Set(ids).size!==ids.length || rows.some((r,i)=>!r?.shot_id || r.shot_id!==ids[i]) ||
+    [base,...rows,...rows.map(r=>r.spatial_lock)].some(r=>r && (r.locked || r.approved ||
+      r.field_decisions || r.human_decision || r.status && !['REVIEW','DRAFT'].includes(r.status))))return
+  const targets=new Set()
+  for(const msg of issues){
+    if(typeof msg!=='string' || /全批|整批|共享|全场|整场|平面图|layout|联动|一起修|同时修改|其余镜头/u.test(msg))return
+    const owner=msg.trim().match(/^([A-Za-z0-9_-]+)(?:[：:]|\s+)(?![、和与])/u)?.[1]
+    if(!ids.includes(owner))return
+    const rest=msg.trim().slice(owner.length)
+    if(/^\s*(?:和|与|及|、|,|，|至|到|\/)/u.test(rest) ||
+      ids.some(id=>id!==owner && (rest.includes(id+'：') || rest.includes(id+':') ||
+        rest.split(/[；;。\n]/u).slice(1).some(s=>s.trim().startsWith(id+' ')))))return
+    targets.add(owner)
+  }
+  if(targets.size<ids.length)return {ids:ids.filter(id=>targets.has(id)),reason:'scoped_review'}
+}
+
+// Resolve shared spatial requirements before the first layout is locked.
+// Only structural hints cross batch boundaries, never future plot text.
+export function spatialBrief(batch,shots){
+  const first=new Set(batch.filter(s=>{
+    const opening=s.scene_id && shots.find(t=>t.scene_id===s.scene_id)
+    return opening && shotId(opening)===shotId(s)
+  }).map(s=>s.scene_id))
+  const cues=[]
+  for(const id of first){
+    const scene=shots.filter(s=>s.scene_id===id)
+    const map=[]
+    if(scene.some(s=>/(?:两|双|一对)[^，。！？]{0,9}(?:之间|中间|间|平行线)/u.test(s.action)))
+      map.push('成对边界用两个不同的 points，发生在两者间的动作须有可核验的中间点。按动作部位核对落点，不推断整个人必须站在中间。')
+    if(scene.some(s=>/(?:推开|拉开|打开|扶|关上|敞开|开)(?:了|着|住)?(?:房门|门扇|门)/u.test(s.action)))
+      map.push('门扇交互须让 door.id 与 openings.place、points 键名一致。首版拟定铰链侧、开向、开度和操作侧，用同一平面图核实视线未被门扇遮住。未载设计注明为提案。若门边发生取放，先布置在有据且伸手可及处。物件落点与人物站位分开标记，倾身取物不换脚下点，禁止为迁就布局添加过门、走近等原稿没有的动作。')
+    if(scene.some(s=>/轮椅|轮圈|车辙|推车|滑行/u.test(s.action)))
+      map.push('有轮行位移时，首镜一次登记全程起点和各段收幅点。起幅以已有实物与行进方向建轴，不用移动后才出现的痕迹。positions.world_mark 用人物本段收幅点，静止反应沿用。收幅点表示该帧位置，不等于人物停下。确有位移才写明谁移到何处，positions.move_evidence 逐字引用该行动。仅转轮、扭头或移动镜头不换站位，不凭空补移动。')
+    if(map.length)cues.push([id,...map])
+  }
+  const jumps=batch.filter(r=>/(?:过了|相隔|过了约)?(?:些|一段)时日|数日后|多年后|次日|翌日|几天后/u.test(r.action)).map(shotId)
+  return (cues.length?'\n首镜 transition_reason 明确起幅可见参照和轴线依据。同场结构核对（只读，非动作）：'+JSON.stringify(cues):'')+
+    (jumps.length?'\n时间省略镜号 '+jumps.join('、')+'。每个 CLIP 只用一个连续机位和景别。用同一固定参照的光影连续变化表现经过，明确起幅和收幅的可见差异。固定参照须登记到 layout.points 与 landmarks，拍摄机位仅在 view 和 camera_anchor 登记。时段两端站位可相同，不推断人物连续站立数日。提案中的站位、静止及光影明确属于导演调度，静默时 sound_design 交代保留静默的目的。剪辑仅在两片交界。若称沿用前镜机位和方向，沿用 view.eye 与 view.target，不用改变目标点表示收窄取景。保持已锁定状态，不凭空增加字幕、道具、行为或具体日期。':'')
+}
+
+// Even shots without source_shot_id can share a timed event. Tell the
+// director where this cut ends without exposing the next shot's action.
+export function splitActionScope(batch,shots){
+  const neighbors=new Map()
+  for(let i=0;i<shots.length;i++){
+    const row=shots[i],ids=row?.event_ids
+    if(!Array.isArray(ids) || !ids.length)continue
+    const adjacent=[shots[i-1],shots[i+1]].map(s=>Array.isArray(s?.event_ids) &&
+      ids.some(id=>typeof id==='string' && id && s.event_ids.includes(id))?shotId(s):null)
+    if(adjacent.some(Boolean))neighbors.set(shotId(row),adjacent)
+  }
+  const cuts=batch.flatMap(r=>neighbors.has(shotId(r))?[[shotId(r),...neighbors.get(shotId(r))]]:[])
+  return cuts.length?'\n【事件分片】[本镜,同事件前镜,同事件后镜]，null 表示无此接点。事件原文只作依据。action、reaction、match_out 与 edit_cue 均以本镜预排动作为界，不能把后镜动作写成已开始，也不重复前镜落点。只修改本批。'+JSON.stringify(cuts):''
+}
+
 export function directorBoundary(shot,prev){
   const cast=shot.character_ids, before=prev?.character_ids
   const moved=prev?.scene_id && shot.scene_id && prev.scene_id!==shot.scene_id
@@ -212,9 +286,11 @@ export function directorBoundary(shot,prev){
 
 // Keep this computation identical to the single-shot projection in roles.mjs.
 // In particular a final prompt is an input only to 12, never to 05/06/10/11.
-export function projectedInputs(scoped,permitted,role,system,selection,inputBase){
+export function projectedInputs(scoped,permitted,role,system,selection,inputBase,blocks){
   const hashes=Object.create(null), sizes=new Map()
-  const global=digest([system,ordered(selection),inputBase])
+  const global=digest([system,ordered(selection),inputBase,...(['10','11','12'].includes(role.id)?[wardrobeMap(blocks)]:[])])
+  const comparisons=new Map(role.id==='12'?continuityIndex(scoped.shots,permitted['04']?.data?.shots,
+    permitted['06']?.data?.shot_performances,permitted['05']?.data?.shot_camera_specs).map(r=>[r.id,r]):[])
   const finalText=new Map((role.id==='12'?scoped.final_segments||[]:[]).map(s=>[shotId(s)||s.clip_id,s.compiled_prompt]))
   for(const shot of scoped.shots){
     const id=shotId(shot)
@@ -231,7 +307,9 @@ export function projectedInputs(scoped,permitted,role,system,selection,inputBase
     const evidence=assetStamps(local.assets,context.context)
     // 12 explicitly compares this clip to its predecessor. A change of
     // predecessor text invalidates that comparison only, not the whole film.
-    hashes[id]=digest([global,projected,evidence,ordered(shot.performance_targets),finalText.get(shotId(local.previous_shot))])
+    const extra=role.id==='12'?comparisons.get(id):role.id==='10'?artBrief(role.id,{project:local,outputs:permitted,batch:[shot]}):
+      role.id==='05'?lampBrief(slice.outputs['04']?.data?.shots||[]):undefined
+    hashes[id]=digest([global,projected,evidence,extra,...(['04','06'].includes(role.id)?[shot.script_moments]:[]),ordered(shot.performance_targets),finalText.get(shotId(local.previous_shot))])
   }
   return {hashes,sizes}
 }
@@ -309,7 +387,12 @@ function targetTokens(row,roleId,characters){
 export function crewBatches(shots, roleId, project={}) {
   const segments=new Map((Array.isArray(project.final_segments)?project.final_segments:[]).map(s=>[shotId(s)||s.clip_id,s]))
   const auto=project.auto_draft===true
-  const cap=auto ? ({'04':7,'05':10,'06':9,'10':10,'11':9,'12':10})[roleId] || 8 : 8
+  // Multi-person frame tasks carry a per-actor pose plus independent
+  // object and contact constraints. Bound the work before dispatch, not
+  // as an automatic retry of a possibly billed timeout.
+  const denseFrames=auto && roleId==='10' && shots.some(s=>
+    s.character_ids?.length>=2 && (s.prop_ids?.length>=2 || hasInteraction(s)))
+  const cap=auto ? ({'04':7,'05':10,'06':9,'10':denseFrames?2:10,'11':9,'12':10})[roleId] || 8 : 8
   const budget=limits(project), order=new Map((project.shot_order || []).map((id,i)=>[id,i]))
   const result=[]
   let batch=[],weight=0,totalBytes=0,output=640
@@ -328,7 +411,8 @@ export function crewBatches(shots, roleId, project={}) {
   // The director's independent review also reads the returned layouts.
   // Subdivide only within an existing budget, adjacency and scene boundary.
   // Balance each larger group to avoid paying for a trailing singleton.
-  if(auto && roleId==='04' && project.director_review_limit===4){
+  if(auto && (roleId==='04' && project.director_review_limit===4 ||
+     roleId==='10' && shots.some(s=>s.framing_refs?.length))){
     return result.flatMap(rows=>{
       if(rows.length<=4)return [rows]
       const mid=Math.ceil(rows.length/2)
@@ -578,6 +662,8 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   if (prior?.status === "LOCKED" && ready.has(role.id)) throw new LlmBridgeError("岗位已锁定，须先退回并说明原因","ROLE_LOCKED")
   const key = sourceKey(project,role)
   const upstream = dependencies(role,outputs)
+  const upstreamData=dependencyData(role,outputs)
+  const sameInputs=!changedInputs(role,prior,outputs)
   const runId=randomUUID()
   const observation={run_id:runId,model:`${selection.provider}/${selection.model}`,source_key:key,
     dependencies:upstream,mode:formal?'formal':'draft',from_version:prior?.version || 0}
@@ -609,16 +695,21 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   const permitted = Object.fromEntries(role.upstream.filter(id => outputs[id]).map(id => [id,outputs[id]]))
   const scoped = scopedProject(project,permitted)
   if(autoDraft){
+    if(['10','11','12'].includes(role.id) && !project.writer_source?.oii){
+      scoped.shots=scoped.shots.map(s=>cameraReferencePlan(s,permitted,project.writer_source?.props,project.writer_source?.characters))
+      const added=scoped.shots.filter(s=>s.framing_refs).map(s=>[shotId(s),s.framing_refs])
+      if(added.length)trace({kind:'framing_refs',added})
+    }
     scoped.shot_order=scoped.shots.map(shotId)
     if(role.id!=='12')delete scoped.final_segments
   }
   if(formal) for(const id of role.upstream) {
-    const invalid=spatialFindings(id,outputs[id].data,scoped.shots,outputs)
+    const invalid=spatialFindings(id,outputs[id].data,scoped.shots,outputs,project.characters)
     if(invalid.length) throw new LlmBridgeError(`上游 ${id} 需补齐空间交付：${invalid.slice(0,5).map(f=>f.message).join('；')}`,'UPSTREAM_BLOCKED')
   }
   const request = prior?.human_decision
   const target = formal && prior?.status === "REVISION_REQUIRED" && request?.action === "rework" &&
-    request.field !== "*" && prior.source_key === key && JSON.stringify(prior.dependencies) === JSON.stringify(upstream)
+    request.field !== "*" && sameInputs && prior.source_key === key && JSON.stringify(prior.dependencies) === JSON.stringify(upstream)
       ? request.field : null
   const locked = Object.entries(prior?.field_decisions || {}).filter(([,decision]) => decision.action === "lock").map(([name]) => name)
   if (!target && locked.length && prior.source_key === key) throw new LlmBridgeError("有锁定字段，请先退回指定字段或解除锁定","FIELD_LOCKED")
@@ -671,7 +762,9 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
     sourceNumbers:project.writer_source?.shots?.map(s=>[s.number,s.id]),
     clips:(project.shots||[]).map(s=>({shot_id:shotId(s),source_shot_id:s.source_shot_id,event_ids:s.event_ids,dialogue_ids:s.dialogue_ids,dialogue_mode:s.dialogue_mode})),
     ids:[...new Set([...(project.shots||[]).map(shotId),...(outputs['01']?.data?.scene_blocks||[]).map(b=>b.scene_block_id)].filter(Boolean))]}:undefined
+  const wardrobeBlocks=outputs['01']?.data?.scene_blocks
   const propRun=autoDraft && role.id==='09' && !target
+  const stowed=propRun && permitted['04']?.stage_reviewed?stowedLedger(project.shots,permitted['04'].data.shots):[]
   let windows=propRun?propWindows(role,scoped,permitted):null
   const promptFor = (batch,attempt,compare=false,review=false,comparisonId=projectId) => {
     const scope = windows?propScope(scoped,permitted,batch):batchScope(scoped,permitted,batch)
@@ -728,16 +821,57 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
     const roster=castRun?`\n【逐镜交付名单】只给 deliver 中每个 ID 各写一条 shot_performances，不合并、不漏人。名单以此为准，挂图和空间参照不代表入画；未定位置禁止猜成画外。画外声源只写声音与时间，不设计可见口型或动作。画内声源与画外位置冲突请记录，不得删除发言人。空镜 deliver 为空交一条 character_id 为空的场面记录。每条完整给出起止姿态和微时间轴。\n${JSON.stringify(manifest)}`:''
     const contract=sceneRepair?sceneRepairBrief(prior.data,lockSceneEvents,writableScenes):
       visualRun?`\n英文 prompt_en 不夹汉字，姓名用拼音，身份未明时保留中性描述，中文称谓只写入 prompt_zh。登记角色名单（每次均须完整交付，每个 ID 一份 character_visual_assets）：${JSON.stringify(visualRoster(project))}`:''
-    const batchBrief=writerTargets?`\n【本批编剧交付范围】本批只交 ${writerTargets.join('、')}，按原序；勿复写其他块。${writingEvents?"本批可合并同场连续事件，每块 event_ids 必须按原序覆盖，scene_block_id 取本块首个事件编号。":""}上批末尾及道具状态：${JSON.stringify(writerHandoff(writerParts,project.writer_source.props))}\nedge为已交付动作，registered只是最近登记状态；以时间较晚的动作交接为准，空表不代表复位。已收纳的物件再出现要有取出依据，不能默认仍在手中。收纳和取用均按“人物将物件放入容器内”“人物从容器内取出物件”写明，物件用全名，容器沿用原文，同一物件的落点与下次 prop_states.from 使用同一位置短语，不加括注。原文未交代的交接可作为衔接提案说明，不得据此更改原镜或新增道具。`:''
+    const batchBrief=writerTargets?`\n【本批编剧交付范围】本批只交 ${writerTargets.join('、')}，按原序；勿复写其他块。${writingEvents?"本批可合并同场连续事件，每块 event_ids 必须按原序覆盖，scene_block_id 取本块首个事件编号。":""}上批末尾及道具状态：${JSON.stringify(writerHandoff(writerParts,project.writer_source.props,project.writer_source.characters))}\nedge为已交付动作，registered只是最近登记状态；以时间较晚的动作交接为准，空表不代表复位。已收纳的物件再出现要有取出依据，不能默认仍在手中。收纳和取用均按“人物将物件放入容器内”“人物从容器内取出物件”写明，物件用全名，容器沿用原文，同一物件的落点与下次 prop_states.from 使用同一位置短语，不加括注。原文未交代的交接可作为衔接提案说明，不得据此更改原镜或新增道具。`:''
     const links=carryovers.filter(c=>!writerTargets || writerTargets.includes(c.fromShot) || writerTargets.includes(c.shot))
     const facts=(writerTargets?'\n'+writerBrief(project,writerTargets):writerInput)+
       (writerRun && project.writer_source?.oii?'\ncharacters 只填 visible 和 voiceOnly 的去重角色编号，局部入画保留本人编号。background 群演、subtitles 字幕和 voiceDirections 发声提示只在动作中呈现，不另加角色或台词。':'')+
       (links.length?'\n原文重复登记的画外承接，前镜保留整句，后镜也逐字保留对应尾句，同一次发声只可列为试读提案，不能认定原稿要求合并。不可截短前镜台词。只交当前批次。'+JSON.stringify(links):'')
-    let carry=windows?'\n【道具分批】仅处理本批镜号，跨批只继承已核实末态。已交服装不再交，已交道具仅返回 prop_id 与本批变化的 state_timeline，不重写基础档案。新道具交完整档案。无变化用空数组。前批只读：'+propHandoff(mergedData):''
+    let carry=windows?'\n【道具分批】仅处理本批镜号，跨批只继承已核实末态。已交服装不再交，已交道具仅返回 prop_id 与本批逐镜 state_timeline，不重写基础档案。新道具交完整档案。持续持有、原位不动也逐镜登记，不能只写变化镜。整镜画外仍持有时在该条对象上写布尔字段 offscreen=true，不写进 position。全程收纳且不可见时写 visible=false，镜内取出或入画须写变化时点。画外记录不要求入画。本批确无出场或持有依据才可省略。前批只读：'+propHandoff(mergedData):''
+    if((autoDraft || formal) && ['05','08'].includes(role.id)){
+      if(role.id==='05')carry+='\n【换光登记】无换光时 lighting_change 固定填空字符串 ""。同场延续的光源方向、冷暖和质感在 lighting、color_temperature 和 light_quality 登记，取景变化写入 composition，声音不要写进换光栏。实际换光才写明触发原因及改变的光照，不能清空真实变化。'
+      const times=shotTimes(batch?.length?batch:scoped.shots,outputs['01']?.data)
+      if(times.size)carry+='\n【剧本时段与天气，只读】逐镜遵守，夜景禁止自然日光。view.eye、target 和画面右轴均不是光源坐标。未指定灯位时可提出画外布光方案，若沿用前镜的同场固定光向，不能凭取景参数虚构相反的光源坐标，不虚构画内设施。同场按固定世界方位描述主光，反打不得翻转真实光源。lighting.key_light 明说主光来自画面哪侧，禁止用无主语的“投影位于”代指灯位。shadow_detail 另述投在何处。没有换光时 lighting_change 留空，换光须说明触发。'+JSON.stringify([...times])
+    }
+    if(autoDraft && ['05','08','10','11','12'].includes(role.id) && permitted['04']?.stage_reviewed)
+      carry+=lightSideBrief(batch?.length?batch:scoped.shots,permitted['04'].data.shots,
+        permitted['05']?.data?.shot_camera_specs,permitted['08']?.data?.scenes)
+    if(autoDraft && ['02','03'].includes(role.id))carry+=literaryBrief(role.id,outputs['01']?.data,project.characters)
+    if(autoDraft && role.id==='05' && permitted['04']?.stage_reviewed)
+      carry+=matchOptics(batch,scoped.shots,permitted['04'].data.shots)+propFramingBrief(batch,permitted['04'].data.shots)+obliqueProjection(batch)
+    if(autoDraft && !target)carry+=handContactBrief(role.id,batch)
+    if(autoDraft && !target && role.id==='06' && permitted['04']?.stage_reviewed)
+      carry+=cutReadback(batch,scoped.shots,permitted['04'].data.shots,undefined,role.id)
+    if(autoDraft && !target && ['04','05','06','09','10','11','12'].includes(role.id))carry+=storageWindow(batch)
+    if(autoDraft && ['06','10','11','12'].includes(role.id))carry+=supportBrief(batch,scoped.shots)+onsetBrief(batch,scoped.shots)
+    if(autoDraft && role.id==='06' && batch.some(s=>/掌声|鼓掌|声响/u.test(s.action) && !s.dialogue))
+      carry+='无台词的听声镜每人只选一个有据反应，按起姿、单一变化、稳定收势写清时序。若前镜人物已经停步，保持原位不重演；若前镜只是抵达或机位停稳，本镜听声后人才停步，上一镜 end_pose 须保留行进，不能提前停或用其他反应代替。勿叠加多次移目、屏息或回头。原文和导演已锁定的动作及其顺序仍须完整保留。'
+    if(autoDraft && ['07','08','09','10'].includes(role.id))
+      carry+=artBrief(role.id,{project:scope.project,outputs,batch,prior:prior?.data})
+    if(autoDraft && ['10','11','12'].includes(role.id)){
+      if(permitted['04']?.stage_reviewed)carry+=cutReadback(batch,scoped.shots,permitted['04'].data.shots,role.id==='12'?project.final_segments:undefined)
+      carry+=contactBrief(batch,scoped.shots,permitted)
+      carry+=framingRoster(batch)
+    }
+    if(autoDraft && role.id==='11' && batch.some(s=>/起立鼓掌|画外.*掌声/u.test(s.action)))
+      carry+='\n若原文和导演明确画外群体起立鼓掌，物理过程须在同一短句写明主体在画外起立鼓掌，指明起立的镜内时间，后镜仅承接画外群体继续鼓掌。不能仅用声响代替动作、不能移给画内人物。只有声音证据时不可补动作。'
+    if(autoDraft && role.id==='10')carry+='\n画外声与后期字幕仅供理解，静态起幅 prompt 不写声音开始或延续，不凭声响添加人物或可见反应。reference_slots 每项在原 asset_id 旁用 purpose 标明本镜用途，按实际选择 identity、scene、prop、style、composition、action、camera 或 continuity。场景母图承担空间或布景依据时用 scene，不能仅取画风。purpose 仅填一个英文枚举值，不加标点、说明或状态。起幅不可见但后续需用的物件仍按形态填 prop，把出现时间写进 prompt。未挂图的持物只按本镜摄影范围和持有依据交代，不强制画入操作手部近景。禁止擅自改持有人或松手，确须入画却缺参考则明确退回。按04 match_in 与06 start_pose 逐人画起幅。若起姿已明确目光原先落点，起幅按原目标，动作中的转向与后续注视对象不得提前。只核对预排 visual_state 的有效依据，03无权修改预排。持物、递出、双方接触、接稳逐时刻核对。持物不等于双方已接触，05要求交接点在构图内，不代表必须在起幅完成接触。既有接触不得拆开。图像槽不承载声线，声音仅用独立音频参考。身份、样式和构图不可混用，不得为用途创造槽位。'
+    if(propRun){
+      carry+=propChecklist(windows?batch:scoped.shots,permitted['04']?.data?.shots,scoped.assets?.props)
+      if(windows)carry+=propWindowBoundary(scoped.shots,batch,permitted['04']?.data?.shots)
+      const map=wardrobeMap(wardrobeBlocks)
+      if(map.length)carry+='\n【服装适用场次，只读】每项为 01 场次编号和事件编号列表。每人仅一套且全程沿用时 applicable_blocks 填 [] 即覆盖本人全部出现场次。只有同一人多套或部分场次适用才逐套列明对应场次。'+JSON.stringify(map)
+    }
+    if(autoDraft && ['10','11','12'].includes(role.id)){
+      const {selected,errors}=scopedWardrobe(batch,outputs['09']?.data?.costumes,wardrobeBlocks)
+      if(selected.length)carry+='\n【逐镜换装】按镜号、人物、服装编号核对，服装不另占挂图槽。'+JSON.stringify(selected)
+      if(errors.length)carry+='\n【换装待核】'+JSON.stringify(errors)
+    }
     if(propRun && !windows && scoped.shots.length>1){
-      carry+='\n【全场道具范围】本次包含全部镜号 '+JSON.stringify(scoped.shots.map(shotId))+'。逐镜排查每件已出场或经手物件，state_timeline 从首次出现开始逐一登记实际出现的镜号、持有人、位置和状态。不能只写发生变化的最后几镜。共同持有时列全涉及人员，区分穿戴和拿在手里。不得添加原稿没有的交接或把画外物件移入镜头。'
+      if(stowed.length)carry+='\n【整镜隐藏仍须逐镜登记】核对导演交接，每项在 props 对应道具的 state_timeline 写一行，shot_id 用 shot，holder 用人物编号，position 写明袋内位置，condition 写状态，visible 为布尔 false，不加图片槽。收纳动作当镜仍可见。矛盾请派单。'+JSON.stringify(stowed)
+      carry+='\n【全场道具范围】本次包含全部镜号 '+JSON.stringify(scoped.shots.map(shotId))+'。逐镜排查每件已出场或经手物件，state_timeline 从首次出现开始逐一登记实际出现以及明确收纳延续的镜号、持有人、位置和状态。不能只写发生变化的最后几镜。共同持有时列全涉及人员，区分穿戴和拿在手里。不得添加原稿没有的交接或把画外物件移入镜头。'
     }
     if(autoDraft && role.id==='08' && !target){
+      carry+='场景母图与各镜 lighting_variants 分开取证。母图按05首镜保留色温精度，变体中英文只用对应 shot_id 的05原值，只有冷暖描述时不推算开尔文数值，不复制母图的色温数字。'
       const ids=new Set((batch?.length?batch:scoped.shots).map(s=>s.scene_id))
       const fixed=[...scenePlans].filter(([id,p])=>ids.has(id) && (p.furniture?.length || p.slots?.length))
         .map(([id,p])=>[id,layoutText(p)])
@@ -755,6 +889,17 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
     }
     if(autoDraft && !target)carry+=layoutSlotBrief(role.id,batch)
     if(autoDraft && role.id==='04' && batch.length){
+      const held=batch.filter(s=>s.character_ids?.length && /(?:观众|听众)(?:起立)?鼓掌|画外(?:观众|听众)的?掌声/u.test(s.action))
+      if(held.length)carry+='\n声源与画内名单分开核实。'+JSON.stringify(held.map(s=>[shotId(s),s.character_ids,s.prop_ids]))+'。原文明确观众在画外时，保留已登记的现场人物、持物和穿戴，按前镜站位延续画内状态，不切观众席、不改空场、不增人物反应。若有起立与人数的后期字幕则由该轨交代，不凭掌声证明人数或起立；掌声开始后相邻延续镜不再起第二次。'
+      if(batch.some(s=>s.character_ids?.length>1))carry+='身体朝向 facing 用场内已登记地标说明，不能只填东南西北。视线 gaze_target 可看向已登记在场人物，明确指向其站位。'
+      if(batch.some(s=>/戴着|戴在|佩戴/u.test(s.action)))carry+='prop_handoff 逐件写明佩戴和手持。穿戴物保留原文穿戴方式，不笼统合写成手持或持有。'
+      if(batch.some((s,i)=>i>0 && s.scene_id && s.scene_id===batch[i-1]?.scene_id))
+        carry+='camera_anchor 与 camera_facing 写完整机位和朝向，沿用前镜时复写具体值，不在这两个字段放镜号。同场相邻镜的 edit_cue 先写切点可见的人物、持物和动作状态，再写取景是否改变及目的。分开动作连续和构图连续；若视角变化用 reframe 并在 transition_reason 说明，不写成同构图匹配。match 时 match_in 须逐字复制前镜 match_out。平面图只写在 spatial_lock 内，生成时后镜复用同场图可简写 spatial_lock.layout_ref，禁止放到镜头根层。复核稿会自动展开为完整图。'
+      carry+=priorPropBrief(batch,scoped.shots)+freeHandBrief(batch)+splitActionScope(batch,scoped.shots)
+      if(project.storyboard_settings?.audioMode==='native_sync' || project.storyboard_settings?.audio_mode==='native_sync')
+        carry+='\n每镜 sound_design 必填非空字符串，静默也要写明具体声画目的，禁止清空。sfx 另写实际可听的环境声、拟音或延续声源，只写本镜有据的声音，不复制台词、音乐、内部镜号或以后才出现的声音。仅有地点或轻微动作不证明有可听声源，勿自行添加环境声或拟音。无可听声源时只将 sfx 留空，保留 sound_design。'
+      carry+='\n逐镜自检 view.eye、view.target 必须是且仅是 [x,y]，机高及对焦高度只能另用文字表达，禁止第三项 z。match 时逐字复用上一镜末视角的二维 eye、target、hfov，若变化则按实际切法说明。positions 每行只填一名实际人物，character_id 必填。固定道具只在 layout.slots 登记，活动道具用 prop_handoff，不把物件或机位写入人物站位。以东为+x，北为+y，按实际坐标描述机位。'
+      if(attempt===1)carry+=standingPairBrief(batch,scoped.shots)
       for(const row of batch){
         const index=shotOrder.get(shotId(row))
         if(index!=null)carry+=directorBoundary(scoped.shots[index],scoped.shots[index-1])+directorCastPlan(scoped.shots[index],scoped.shots)
@@ -762,6 +907,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
       const voiceOnly=batch.filter(s=>s.dialogue_mode==='voice_over' && s.dialogue_character_id && !s.character_ids?.includes(s.dialogue_character_id))
       if(voiceOnly.length)carry+='\n【画外声源】下列镜号和声源只在声音轨保留，不是画外站位，不得为其编造地标、positions、人体或参考图。positions 按本镜 character_ids 登记现场演员。'+JSON.stringify(voiceOnly.map(s=>[shotId(s),s.dialogue_character_id]))
       const setting=batch.map(s=>[s.action,s.tone_style].join('。')).join('。')
+      if(/拿起|拾起|端起|提起|翻扣|放下|落座/u.test(setting))carry+='\n按收幅登记持物。拿走的物件用 points 登记起点，不能作为 slots 或 adjacent。孤立格省略 adjacent，保留 place 与 item。手的 feature 写自身手别及实物，absent 只写该物名。确实放下时在 action 写明本人、手别、物件和落点，收幅不继续登记已放下的手持物。仅手指悬停不新建持物。单人从具名站位落座到唯一固定座椅时，move_evidence 逐字引用本人落座分句。'
       if(/[左右]手(?:轻|微|有些|略微)?(?:颤|抖)/u.test(setting))carry+='\n单手轻颤属于动作，保留原文侧别和持续状态。仅有动作时写在 action、positions 等表演说明，不作单侧佩戴物登记，不能推断另一侧有无动作。asymmetry 留给有明确对侧排除依据的单侧特征，absent 必须为非空字符串。'
       if(/玻璃门|门窗|房门|店门|玻璃窗/u.test(setting))carry+='\n门窗只有静态描述且不发生开关或通行时，不得从门名推断具体开合方向。按原文登记性质，开法未定写清布景提案，保持同场一致。真实开关动作、通行矛盾仍须核实。'
       if(batch.some(s=>s.character_ids?.length>=2 && s.dialogue_mode==='on_screen') && /坐在.{0,20}(?:旁边|身边|一旁|[左右]边|[左右]侧)|并排坐|对坐/u.test(setting)){
@@ -785,10 +931,29 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
       const edge=current.length || !mergePrior || selectedIds.has(shotId(prev)) ?
         current : previousRows.filter(atEdge)
       const rows=edge.map(r=>Object.fromEntries(fields.map(k=>[k,k==='action_sequence'?r[k]?.落点:r[k]])))
-      if(rows.length)carry=`\n【同场已交前镜末态，只读】${shotId(prev)} ${JSON.stringify(rows)}`
+      if(rows.length)carry+=`\n【同场已交前镜末态，只读】${shotId(prev)} ${JSON.stringify(rows)}`
     }
+    if(autoDraft && role.id==='11')carry+=videoSlotBrief(batch,permitted['10'])+'\n同一递交只把递送动作写在物理过程，起势写当前持物，落点写双方手部实际接触或接稳的状态。预排接稳另在后镜时，不提前松手接稳。按 10 岗 reference_slots 的 purpose 逐项核实身份、画风、构图、动作、声音、机位或接点，仅沿用实际参考及顺序，不把画风或声音当人物身份，不增加槽位。'
     if(autoDraft && ['10','11'].includes(role.id) && batch.some(s=>/拄(?:着|起|好)?(?:拐|手杖)|借助助行器/u.test([s.action,s.tone_style].join('。')))){
       carry+='\n核对辅助器具与人的实际接触。原文明确拄用时，保持该人手扶器具、器具支地的状态直至有原文依据的变化。不能把使用中改成放在身旁。若只写在旁或交代放下，则不可补造拄用。未指定握持手时不推断左右。'
+    }
+    if(autoDraft && ['04','06'].includes(role.id))carry+=momentBrief(batch)
+    if(autoDraft && role.id==='04' && batch.length)carry+=spatialBrief(batch,scoped.shots)+onsetBrief(batch,scoped.shots)+cutBrief(batch)+editBrief(batch,scoped.shots)+
+      shotIntentBrief(batch,scoped.shots,directorHistory(shotId(batch[0])).slice(-2))
+    if(autoDraft && role.id==='04' && batch.some(s=>/递给|接稳|挂在|放在|留在|搁在/u.test(s.action))){
+      carry+='\n【动作落点】同一交接按预排逐镜推进。后镜另有接稳时，递出镜的动作、声音、交接、收幅都不能提前接稳。只写接稳的镜从接触点开始，不再另演接过。单一落点的 action 直接用本镜预排原句，不复述前后动作；交接状态与不做事项只写在 prop_handoff 和起落幅。挂放镜必须让操作人与落点同框，按 points 和 view 试算，避开画外人物；场景首镜列全固定点，后镜可用 layout_ref 指向本批已有图的前镜或紧邻上批末镜。已经松手后，留在原位只拍持续结果，action 与 prop_handoff 均不得再次松手，除非原稿明确重新拿起。'
+    }
+    if(autoDraft && role.id==='05' && batch.length){
+      const ids=new Set(batch.map(shotId))
+      const next=mergePrior && retainedLight(batch,scoped.shots,selectedIds,previousRows)
+      if(next)carry+='\n【同场保留后镜灯光，只读】'+JSON.stringify(next)+'。后镜未换光，按前后两端复核同场主光、色温与质感。只借用灯光依据，阴影按实际机位与遮挡还原。若有明确换光依据或两端矛盾，说明真实冲突，不得虚构调光。'
+      carry+=lampBrief((outputs['04']?.data?.shots||[]).filter(s=>ids.has(shotId(s))))
+    }
+    if(castRun && batch.length){
+      const start=shotOrder.get(shotId(batch[0]))
+      const history=[...(mergePrior?previousRows.filter(r=>!selectedIds.has(shotId(r))):[]),...(mergedData?.shot_performances||[])]
+        .filter(r=>shotOrder.get(shotId(r))<start).sort((a,b)=>shotOrder.get(shotId(a))-shotOrder.get(shotId(b)))
+      carry+=actingBrief(batch,history,project.characters)
     }
     if(autoDraft && role.id==='04' && batch.some(s=>/多日|几日后|几天后|数日|多年|此后|次日|翌日|第二天|个月后|年后/u.test(s.action))){
       carry+='\n原文发生跨日或更长的跳时，须将时间变化与人物动机落实到可见动作、环境、光线或既定剪辑接点，不能只写在叙事目的中。保留原信息，禁止补写情节、台词、字幕或提前揭示。'
@@ -832,16 +997,17 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
       if(rates.length && role.id!=='12')carry+='\n【预排整句语速，字/秒】'+JSON.stringify(rates)+'。程序统一写入，表演只补语气及局部节奏，不另定整句语速。'
     }
     if(role.id==='12' && autoDraft && !target && batch.length){
+      carry+=sourceBoundary+continuityBrief(batch,scoped.shots,outputs)+captionReadback(batch,project.final_segments)
       const evidence=batch.map(s=>{
         const id=shotId(s),prev=scoped.shots[shotOrder.get(id)-1]
         return {shot_id:id,compare:[id,...(prev?[shotId(prev)]:[])],prompt_fingerprint:segments.get(id)?.prompt_fingerprint}
       })
-      const projection=obliqueProjection(batch)
+      const projection=obliqueProjection(batch)+(permitted['04']?.stage_reviewed?cutProjections(batch,permitted['04'].data.shots):'')
       if(projection)carry+='\n'+projection
       carry+=furnitureDepth(batch)
       if(batch.some(s=>/\bafter (?:turning|looking|shifting)\b|转向后/iu.test(segments.get(shotId(s))?.compiled_prompt)))
         carry+='\n【视线时序】按时间限定词将视线分成起始、转向和落点。after turning 限定的是转向后，句子在段落中的先后不代表发生顺序。逐项查证同一时刻是否矛盾，缺少必要过渡或存在冲突时仍须退回。'
-      carry+='\n【终审依据】只审核 final_segments.compiled_prompt 实际投喂原文。逐项完成画面、声音、声画联合检查，核对本镜与实际前镜。对照本镜 staging 和06的 acting_evidence 起势、逐段动作、落点，核实身体朝向、视线接点、持物和对白前后反应是否与投喂正文一致。不能仅凭原文未写细节而将已有表演依据的动作当成新增剧情。真实冲突须退回。context_compared 记录实际对照的镜号，单镜也须核对自身。核对后将对应的完整 prompt_fingerprint 原样抄入 prompt_quote，或逐字摘录本镜 compiled_prompt 的连续原文至少8字，英文保持英文。不得拿剧本、动作、译前中文或概括语代替。分析中的引号只用于正文原话。未能完成核对须如实报告，不能靠指纹代替判断。'+JSON.stringify(evidence)
+      carry+='\n【终审依据】投喂文字以 final_segments.compiled_prompt 为准，另核对本镜实际后期叠字 post_captions 传达的内容。灯位在画面中的位置与投到物体上的阴影分开核实。逐镜摄影字段的错误退05，场景主档错误退08。逐项完成画面、声音、声画联合检查，核对本镜与实际前镜。对照本镜 staging 和06的 acting_evidence 起势、逐段动作、落点，核实身体朝向、视线接点、持物和对白前后反应是否与投喂正文一致。不能仅凭原文未写细节而将已有表演依据的动作当成新增剧情。真实冲突须退回。context_compared 记录实际对照的镜号，单镜也须核对自身。逐镜核对后，prompt_quote 优先逐字摘录本镜 compiled_prompt 中本镜特有的连续动作或声音原文12至24字，不选参考槽、标签或通用格式，不加引号与省略号。没有合适的连续原文才原样复制同一 shot_id 的完整64位 prompt_fingerprint，禁止拼接、截短或串镜。不得拿剧本、动作、译前中文或概括语代替。分析中的引号只用于正文原话。未能完成核对须如实报告，不能靠指纹代替判断。'+JSON.stringify(evidence)
     }
     if(role.id==='05' && autoDraft && mergePrior && hasEntityScope(context_scope)){
       const keys=new Set(batch.map(shotId))
@@ -859,7 +1025,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   const allInputItems = Array.isArray(batchInfo?.entries) ? batchInfo.entries : []
   // Compare the actual projected inputs (including neighbours), not just the
   // upstream version counter. Only automatic drafts may inherit unchanged rows.
-  const {hashes:inputHashes,sizes}=autoDraft && batchInfo?projectedInputs(scoped,permitted,role,system,selection,inputBase):{hashes:{}}
+  const {hashes:inputHashes,sizes}=autoDraft && batchInfo?projectedInputs(scoped,permitted,role,system,selection,inputBase,wardrobeBlocks):{hashes:{}}
   const rowKey=shotLists[role.id]
   const finalDigest=role.id==='12'?digest(project.final_segments):null
   const completeRows=new Set(Array.isArray(prior?.data?.[rowKey])?prior.data[rowKey].map(shotId):[])
@@ -868,7 +1034,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   const retimed=clockBase && clockBase.key===prior?.source_key && clockBase.key!==key
   const rebound=(retimed || role.id==='04' && bindingBaseKey && prior?.source_key===bindingBaseKey && key!==bindingBaseKey) &&
     prior.status==='DRAFT' && prior.generation_status==='completed' && !locked.length &&
-    (role.id!=='04' || digest(prior.dependencies)===digest(upstream)) && bridge.stageReview===true
+    (role.id!=='04' || sameInputs && digest(prior.dependencies)===digest(upstream)) && bridge.stageReview===true
   const canCompare=!forceRegenerate && autoDraft && batchInfo && (role.id!=='04' || rebound) && prior?.auto_draft && prior.mode==='draft' && !prior.scope_partial && (rebound || prior.source_key===key) && prior.generation_status==='completed' &&
     (bridge.stageReview!==true || prior.stage_reviewed===true) &&
     (!prior.project_id || prior.project_id===projectId) && !prior.human_decision && !prior.parse_error && !prior.data?.partial_delivery &&
@@ -887,7 +1053,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
         review.context_compared.some(id=>stale.has(id) && id!==shotId(allInputItems[i-1])))changed.add(shotId(s))
     }
   }
-  const depsChanged=digest(prior?.dependencies)!==digest(upstream)
+  const depsChanged=!sameInputs || digest(prior?.dependencies)!==digest(upstream)
   const incremental=canCompare && (rebound || depsChanged || hasEntityScope(context_scope) || role.id==='12')
   const requestedScope=incremental && changed.size ? {...context_scope,shot_ids:[...new Set([context_scope.shot_ids || [],...changed].flat())]}:context_scope
   const focused = contextScopedShots(allInputItems, requestedScope)
@@ -909,6 +1075,16 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   const previousRows=partialScope && prior?.data ? unwrapDelivery(role,prior.data)?.[rowKey] : null
   const mergePrior=partialScope && Array.isArray(previousRows) && prior?.mode==='draft' && (prior.source_key===key || rebound && canCompare) &&
     prior.generation_status==='completed' && (!depsChanged || canCompare) && previousRows.every(row=>shotOrder.has(shotId(row)))
+  // A cutaway does not release a standing mark. Review the approved
+  // prefix in film order, letting a new submission supersede prior rows.
+  // Keep missing rows as gaps for the separate short-term grip check.
+  const directorHistory=first=>{
+    const byId=new Map([...(mergePrior?previousRows:[]),...(mergedData?.shots||[])].map(s=>[shotId(s),s]))
+    return scoped.shots.slice(0,shotOrder.get(first)).map(s=>{
+      const row=byId.get(shotId(s))
+      return row && row.character_ids===undefined?{...row,character_ids:s.character_ids}:row
+    })
+  }
   const directorEdges=batch=>!mergePrior || role.id!=='04'?[]:batch.flatMap(row=>{
     const id=shotId(row),right=scoped.shots[shotOrder.get(id)+1]
     if(!right || right.scene_id!==row.scene_id || selectedIds.has(shotId(right)))return []
@@ -918,11 +1094,11 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   if(partialScope && prior && !mergePrior)throw new LlmBridgeError('局部补跑无法与已有版本安全合并：请核对来源、依赖和版本后重排','SCOPED_SOURCE_MISMATCH',{responsible_agent:role.id,missing:inputIds})
   if(!batchInfo && !formal && prior && hasEntityScope(context_scope))throw new LlmBridgeError('非镜头类岗位不能以局部结果覆盖已有交付','SCOPED_SOURCE_MISMATCH')
   if(mergePrior && rowKey==='reviews' && prior.final_digest!==finalDigest && !canCompare)throw new LlmBridgeError('最终正文已变，不能沿用未重审镜头的旧复审结果','SCOPED_SOURCE_MISMATCH')
-  const batchIdentity = { ...(role.id==='05'?{photography:2}:{}),schema:autoDraft?(['10','11','12'].includes(role.id)?14:13):7,stageReview:bridge.stageReview===true,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
+  const batchIdentity = { ...(role.id==='05'?{photography:3,times:[...shotTimes(scoped.shots,outputs['01']?.data)]}:{}),schema:autoDraft?16:7,stageReview:bridge.stageReview===true,projectId,project:key,role:role.id,selection,input,inputBase,context_scope,upstream,system,formal,skip,autoDraft,
     ...(writerRun?{writerInput,limits:limits(project)}:{}),
-    ...(propRun?{propContext:digest([scoped.reading_brief,scoped.beats,scoped.shots,scoped.assets,scoped.name,scoped.storyboard_meta]),limits:limits(project)}:{}),
+    ...(propRun?{propContext:digest([wardrobeMap(wardrobeBlocks),scoped.reading_brief,scoped.beats,scoped.shots,scoped.assets,scoped.name,scoped.storyboard_meta]),limits:limits(project)}:{}),
     previous_version:prior?.version ?? 0,request,finalDigest,batches:batches.map(rows=>rows.map(shotId)),targets:digest(items),
-    upstream_data:digest(Object.entries(permitted).map(([id,out])=>[id,out.data])) }
+    upstream_data:upstreamData }
   const batchFingerprint=digest(batchIdentity)
   const propIds=propRun && bridge.stageReview===true?scoped.shots.map(shotId):null
   const checkpoint = batchInfo || propIds ? store.loadCheckpoint?.(projectId, role.id, batchFingerprint) : null
@@ -934,7 +1110,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   // Checkpoints contain only this generation's new rows. Reconstruct progress
   // by shot IDs (including successful halves), never by trusting a batch count.
   const finalBatch=role.id==='12' && autoDraft && bridge.stageReview===true && batchInfo
-  const canResume=resumeProps || batchInfo && checkpoint?.fingerprint===batchFingerprint && checkpoint.output_hash===digest(checkpoint.mergedData) &&
+  const canResume=resumeProps || batchInfo && (!checkpoint?.seal && !autoDraft || verifiedCheckpoint(checkpoint,rowKey,bridge.stageReview===true)) && checkpoint?.fingerprint===batchFingerprint && checkpoint.output_hash===digest(checkpoint.mergedData) &&
     (!finalBatch || (!forceRegenerate && checkpoint.receipt_hash===digest(checkpoint.raw_batches))) &&
     digest(checkpoint.input_ids)===digest(inputIds) &&
     Array.isArray(checkpoint.mergedData?.[rowKey]) && checkpoint.mergedData[rowKey].every(s=>selectedIds.has(shotId(s)))
@@ -950,9 +1126,10 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   function persist() {
     if (!batchInfo || !mergedData) return
     batchesCompleted=countBatches()
-    store.saveCheckpoint?.(projectId,role.id,batchFingerprint,{fingerprint:batchFingerprint,output_hash:digest(mergedData),
+    const value={fingerprint:batchFingerprint,output_hash:digest(mergedData),
       ...(finalBatch?{receipt_hash:digest(rawBatches)}:{}),mergedData:structuredClone(mergedData),raw_batches:[...rawBatches],completed_batches:batchesCompleted,total_batches:batches.length,
-      input_ids:inputIds,completed_ids:[...completed],batch_errors:structuredClone(errorsByShot),error_hash:digest(errorsByShot),updated_at:new Date().toISOString()})
+      input_ids:inputIds,completed_ids:[...completed],batch_errors:structuredClone(errorsByShot),error_hash:digest(errorsByShot),updated_at:new Date().toISOString()}
+    store.saveCheckpoint?.(projectId,role.id,batchFingerprint,{...value,seal:checkpointSeal(value)})
   }
   const maxAttempts=3
   const batchSystem=`${system}\n\n【分批交付】只处理本批输入，完整闭合JSON；不得省略本批条目，不输出其他批次内容。`
@@ -981,7 +1158,13 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
     !forceRegenerate && !prior?.human_decision && !locked.length && input===inputBase
   const prefixHash=(batch,comparisonId=projectId)=>{
     const start=shotOrder.get(shotId(batch[0])),end=shotOrder.get(shotId(batch.at(-1)))
-    return digest([1,comparisonId,selection,system,bridge.stageReview===true,limits(project),
+    // Independent reviews also inspect prior grips and the preceding camera.
+    const history=['04','05'].includes(role.id)?scoped.shots.slice(Math.max(0,start-(role.id==='04'?8:1)),start)
+      .map(item=>mergedData?.[rowKey]?.find(r=>shotId(r)===shotId(item))):[]
+    const relevant=new Set(batch.map(s=>s.scene_id))
+    const plans=role.id==='04'?[]:[...scenePlans].filter(([id])=>relevant.has(id))
+    return digest([3,comparisonId,selection,system,bridge.stageReview===true,limits(project),
+      history,plans,project.characters,directorEdges(batch),project.storyboard_settings?.vendor,
       scoped.shots.slice(Math.max(0,start-1),end+2),promptFor(batch,1,true,false,comparisonId)])
   }
   // Scene reviews may arrive out of order. Reuse only whole approved batches
@@ -1027,6 +1210,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
       persist()
     }
   }
+  let priorSceneCache
   function restorePrefix(){
     if(!prefixEligible || canResume)return
     const cache=role.id==='04'?store.loadDirectorPrefix?.():store.loadCrewPrefix?.(role.id)
@@ -1036,6 +1220,8 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
       !cache.raw_batches.some(b=>b.reuse_hash) && cache.mergedData.status==='REVIEW' &&
       Object.keys(cache.mergedData).every(k=>['status','shots'].includes(k) ||
         k==='unresolved_issues' && Array.isArray(cache.mergedData[k]) && !cache.mergedData[k].length)
+    if(!legacy && cache.seal && !verifiedCheckpoint(cache,rowKey,bridge.stageReview===true))return
+    if(!legacy && !castRun && bridge.stageReview===true && cache.seal)priorSceneCache=cache
     let run
     for(const [i,batch] of batches.entries()){
       const r=cache.raw_batches[i],ids=batch.map(shotId)
@@ -1073,6 +1259,9 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   }
   const profileRun=autoDraft && role.id==='03' && !target
   const shotFormat=autoDraft && !target && shotLists[role.id]
+  // One immutable upstream snapshot per role invocation. Never carry a
+  // rejection into another run, batch, set of edges or human revision.
+  const directorReviews=new Map()
   const submit=async(batch,number,attempt=1,remedy='',redo=null,formatRetry=false,profileHint='')=>{
     signal?.throwIfAborted()
     if(shouldYield?.())throw new LlmBridgeError('保留已完成批次，等待调度处理其他岗位问题','BATCH_YIELDED')
@@ -1154,7 +1343,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
       compactRetry=true
       if(profileRun || reformat)return submit(batch,number,attempt+1,remedy,null,reformat,
         profileRun && error.deliveryParseFailed?profileFormatHint(raw):'')
-      return submit(batch,number,attempt+1)
+      return submit(batch,number,attempt+1,role.id==='04'?remedy:'')
     }
     if(redo){
       const rows=part.data[rowKey]
@@ -1242,7 +1431,20 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
       !part.data.field_decisions && !part.data.locked && !part.data.approved &&
       (!part.data.status || ['DRAFT','REVIEW'].includes(part.data.status))?writerCastIds(project):undefined
     const writerReply=part.data
-    if(castIds)part.data=castIds.normalize(part.data)
+    if(castIds){
+      try{part.data=castIds.normalize(part.data)}
+      catch(error){
+        // The ID check runs before writerIssues. Keep the same budget,
+        // scope and validators even if this first check rejects the batch.
+        if(error.code!=='WRITER_CONTRACT' || attempt!==1 || attempt>=maxAttempts ||
+           sceneRepair || writerDraft || redo || !allowBatchRedesign)throw error
+        rawBatches.push({batch:number,attempt,shot_ids:ids,accepted_ids:[],error:error.code,raw})
+        trace({kind:'pre_review_reject',batch:number,attempt,shot_ids:writerTargets||ids,code:error.code})
+        correction='\n【编剧名单复核】错误仅供核对：'+JSON.stringify(error.message.slice(0,900))+
+          '。按原底稿重交本批。先查谁实际入画、谁只发声。visible_ids 和 voice_only_ids 使用编剧号，characters 为两表去重并集。仅被呼唤不证明出场或发声。不可删改原话或编造回应。'
+        return submit(batch,number,attempt+1)
+      }
+    }
     if(writable && writerRun && project.writer_source && !sceneRepair && !writerDraft && bridge.stageReview===true){
       const check=writerTargets?writerPrefix(writerOffset+writerTargets.length):project
       const rows=Array.isArray(part.data.scene_blocks)?part.data.scene_blocks:[]
@@ -1284,29 +1486,66 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
     }
     const propCheck=propRun && Array.isArray(part.data.costumes) && Array.isArray(part.data.props)
     const refCheck=['10','11'].includes(role.id) && part.data.status!=='REVISION_REQUIRED'
+    if(writable && refCheck && role.id==='11' && bridge.stageReview===true && typeof bridge.completeJson==='function'){
+      const changes=collapseFramingEcho(part.data,batch,permitted['10'],generationIds)
+      if(changes.length)trace({kind:'framing_echo',batch:number,attempt,changes})
+    }
     if(windows || writable && (propCheck || refCheck)){
       let problems=[],code='REFERENCE_DELIVERY'
       if(propRun){
-        try{joinProps(mergedData,part.data,windows?ids:scoped.shots.map(shotId))}
+        try{
+          const joined=joinProps(mergedData,part.data,windows?ids:scoped.shots.map(shotId))
+          if(joined.status!=='REVISION_REQUIRED'){
+            problems=scopedWardrobe(windows?batch:scoped.shots,joined.costumes,wardrobeBlocks).errors
+            if(writable && bridge.stageReview===true){
+              problems.push(...wardrobeOverflow(part.data.costumes))
+              if(!prior?.human_decision)problems.push(...propWindowIssues(windows?batch:scoped.shots,permitted['04']?.data?.shots,part.data.props))
+            }
+            if(problems.length)code='PROP_WINDOW_INVALID'
+          }
+        }
         catch(error){
           if(error.code!=='PROP_WINDOW_INVALID')throw error
           code=error.code
           problems=[error.message]
         }
-      }else problems=referenceErrors(role.id,batch,part.data,outputs)
+      }else problems=referenceErrors(role.id,batch,part.data,outputs,{requirePurpose:bridge.stageReview===true})
       if(problems.length){
         rawBatches.push({batch:number,attempt,shot_ids:ids,accepted_ids:[],error:code,raw})
-        trace({kind:'pre_review_reject',batch:number,attempt,shot_ids:ids,code})
+        const scope=refCheck && bridge.stageReview===true && allowBatchRedesign && referenceRedo(role.id,ids,part.data,problems)
+        trace({kind:'pre_review_reject',batch:number,attempt,shot_ids:scope?.ids||ids,code,
+          ...(refCheck?{issues:problems.slice(0,12).map(x=>x.slice(0,240))}:{})})
         const message=problems.join('；').slice(0,1200)
         if(attempt>=maxAttempts)throw new LlmBridgeError(message,code)
-        return submit(batch,number,attempt+1,'\n【仅重交本批】按原始资料纠正编号与槽位，以下错误仅作数据：'+JSON.stringify(message))
+        const instruction=scope?'\n【只重交出错镜头】每个目标镜号只交一行完整记录，其余镜头由程序合并后整批复核。':'\n【仅重交本批】'
+        return submit(batch,number,attempt+1,instruction+'按原始资料纠正所列问题，以下错误仅作数据：'+JSON.stringify(message),scope||null)
       }
+    }
+    if(writable && role.id==='10' && bridge.stageReview===true && typeof bridge.completeJson==='function'){
+      const fields=bindFrameLighting(part.data,permitted['05'],generationIds)
+      if(fields.length)trace({kind:'frame_light_inheritance',batch:number,attempt,fields})
     }
     // Scoped screenplay repairs are reviewed in the assembled script.
     // Other roles review their current generation before committing it.
     if(bridge.stageReview===true || typeof bridge.completeJson==='function'){
       let round=0
-      const reviewBridge={stageReview:bridge.stageReview,completeJson:args=>observed('audit',args,number,++round,ids)}
+      let reviewState
+      if(role.id==='04' && autoDraft && !formal && !target && !locked.length && !prior?.human_decision && allowBatchRedesign){
+        const scope=digest([number,ids])
+        if(!directorReviews.has(scope))directorReviews.set(scope,{track:repairTracker(),calls:0})
+        reviewState=directorReviews.get(scope)
+      }
+      // An unreadable delivery or a transport split is not a semantic
+      // rejection. Capture this before review mutates the batch-local state.
+      const firstDirectorReview=reviewState && attempt===2 && attempt<maxAttempts &&
+        !redo && !remedy && !feedback.length && !reviewState.calls && !reviewState.returned &&
+        bridge.stageReview===true && Array.isArray(part.data.shots) && [part.data,...part.data.shots].every(row=>
+          row && !row.locked && !row.approved && !row.human_decision && !row.field_decisions &&
+          !row.spatial_lock?.locked && (!row.status || ['DRAFT','REVIEW'].includes(row.status)))
+      const reviewBridge={stageReview:bridge.stageReview,completeJson:args=>{
+        if(reviewState)reviewState.calls++
+        return observed('audit',args,number,++round,ids)
+      }}
       const reviewScenes=lockSceneEvents && !writerDraft && writableScenes?.length?writableScenes:undefined
       if(reviewScenes){
         try{
@@ -1329,45 +1568,86 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
         (mergePrior?prior.data.shots?.find(precedes):undefined)):undefined
       const previousCamera=role.id==='05' && batch.length?(mergedData?.shot_camera_specs?.find(precedes) ||
         (mergePrior?prior.data.shot_camera_specs?.find(precedes):undefined)):undefined
+      const reframes=reviewState && writable && bridge.stageReview===true && typeof bridge.completeJson==='function'?
+        classifyReframes(part.data,batch,scoped.shots,previousDirector,redo?.ids):[]
+      if(reframes.length)trace({kind:'cut_reframe',batch:number,attempt,changes:reframes})
+      const inheritedEdges=writable && bridge.stageReview===true && role.id==='04' &&
+        typeof bridge.completeJson==='function'?inheritEdges(part.data,batch,scoped.shots,previousDirector,redo?.ids):[]
+      if(inheritedEdges.length)trace({kind:'cut_inheritance',batch:number,attempt,changes:inheritedEdges})
+      const edgeReview=(reframes.length?'\n【构图变更复核】原交 match，但同轴同侧观察点有变化，程序拟归为 reframe。下列为变化字段、原理由及候选。逐镜独立核实原要求、取景和动作是否能衔接。不得因程序推断直接放行，真实矛盾仍须退回。'+JSON.stringify(reframes):'')+
+        (inheritedEdges.length?'\n【逐字衔接复核】程序沿用前镜末态。核实本镜动作、道具和构图能否真实承接。原提案若与收幅有实质冲突必须退修，不能仅凭字面一致通过。'+JSON.stringify(inheritedEdges):'')
       const reviewSource=autoDraft?projected.split('\n').filter(line=>!/^【(?:独立复核|空间锁字段|目标)】|^即使资料不全也不得/u.test(line) &&
         (role.id==='02'||!line.startsWith('【联合读稿】'))).join('\n'):prompt
+      if(reviewState){
+        reviewState.edge=edgeReview
+        reviewState.version=(data,errors)=>digest(ordered([data,errors,edgeReview]))
+      }
       const castGuide=castIds && writerReply.scene_blocks!==part.data.scene_blocks?castIds.guide:''
       try {
-        const reviewed=await reviewCrewBatch({bridge:reviewBridge,selection,signal,role,projectId,reviewScenes,writerHandoff:writerRun?project.story_handoff:undefined,writerEvents:writerRun && !project.writer_source.oii?project.writer_source.events?.filter(e=>!writerTargets?.length || writerTargets.includes(e.id)):undefined,source:castGuide?reviewSource+'\n'+castGuide:reviewSource,script:outputs['01']?.data,
+        const reviewed=await reviewCrewBatch({bridge:reviewBridge,reviewState,directorRetakeIds:role.id==='04'?redo?.ids:undefined,selection,signal,role,projectId,reviewScenes,writerHandoff:writerRun?project.story_handoff:undefined,writerEvents:writerRun && !project.writer_source.oii?project.writer_source.events?.filter(e=>!writerTargets?.length || writerTargets.includes(e.id)):undefined,source:(castGuide?reviewSource+'\n'+castGuide:reviewSource)+edgeReview,script:outputs['01']?.data,
+          artSource:['08','09'].includes(role.id)?{stowed:windows?[]:stowed,events:project.writer_source?.events,blocks:outputs['01']?.data?.scene_blocks,shots:project.shots}:undefined,
           vendor:project.storyboard_settings?.vendor,
-          continuityPlan:role.id==='04'||role.id==='09'?project.shots:undefined,
-          cameraDirectors:role.id==='05'?outputs['04']?.data?.shots:undefined,
+          continuityPlan:['03','04','05','06','09','10','11','12'].includes(role.id)?project.shots:undefined,
+          cameraDirectors:['05','10'].includes(role.id)?outputs['04']?.data?.shots:undefined,
+          reviewedCuts:permitted['04']?.stage_reviewed?permitted['04'].data?.shots:undefined,
+          actingRows:['10','11'].includes(role.id) && outputs['06']?.stage_reviewed?outputs['06'].data.shot_performances:undefined,
+          finalSegments:role.id==='12'?project.final_segments:undefined,
           sceneSource:role.id==='08'?project.writer_source:undefined,
+          nextOptics:autoDraft && role.id==='05' && mergePrior && batch.length?
+            previousRows.find(r=>shotOrder.get(shotId(r))===shotOrder.get(ids.at(-1))+1 && !selectedIds.has(shotId(r))):undefined,
+          retainedCamera:autoDraft && role.id==='05' && mergePrior && retainedLight(batch,scoped.shots,selectedIds,previousRows),
           previousDirector,previousCamera,previousScene:previousCamera && scoped.shots.find(precedes)?.scene_id,
           sceneCameras,scenePlans,cameras,finalTexts:role.id==='12'?new Map(batch.map(s=>[shotId(s),segments.get(shotId(s))?.compiled_prompt])):undefined,directorEdges:directorEdges(batch),
           cast:project.characters,storyBios:role.id==='03'?project.story_handoff?.character_bios:undefined,gripHistory:role.id==='04' && batch.length?
-            scoped.shots.slice(Math.max(0,shotOrder.get(ids[0])-8),shotOrder.get(ids[0])).map(s=>
-              mergedData?.shots?.find(r=>shotId(r)===shotId(s)) || (mergePrior && prior.data.shots?.find(r=>shotId(r)===shotId(s)))):[],
+            directorHistory(ids[0]):[],
           ticketScope,onTicketError:event=>trace({kind:'ticket_rejected',batch:number,attempt,shot_ids:ids,...event}),
           onTimingDefect:event=>trace({kind:'performance_overrun',batch:number,attempt,...event}),
           draft:part.data,batch,target,autoDraft,formal,checkShot})
         part.data=castIds?castIds.normalize(reviewed.draft):reviewed.draft
         if(reviewed.report.checked)stageReview=reviewed.report
+        if(stageReview && reviewState)stageReview.batchAudits=reviewState.calls
+        if(reviewState)directorReviews.delete(digest([number,ids]))
       } catch(error){
-        // A last verification can expose a real geometric conflict. Ask the
-        // owning role for one fresh solution, never bypass the second review.
-        if(!autoDraft || !allowBatchRedesign || target || locked.length || prior?.human_decision || attempt!==1 ||
+        if(error.report && reviewState){
+          error.report.batchAudits=reviewState.calls
+          if(error.report.unchangedReturn)trace({kind:'unchanged_return',batch:number,attempt,shot_ids:ids,audits:reviewState.calls})
+        }
+        // An initial ID/contract rejection did not receive a semantic
+        // review. The first reviewed batch can still use the last attempt.
+        const priorRejection=rawBatches.at(-1)
+        const firstWriterReview=writerRun && writable && !sceneRepair && !writerDraft &&
+          attempt===2 && attempt<maxAttempts && priorRejection?.attempt===1 &&
+          priorRejection.batch===number && priorRejection.error==='WRITER_CONTRACT' &&
+          !priorRejection.stage_review && priorRejection.accepted_ids?.length===0
+        if(!autoDraft || !allowBatchRedesign || target || locked.length || prior?.human_decision ||
+          (attempt!==1 && !firstWriterReview && !firstDirectorReview) ||
           error.code!=='STAGE_REVIEW_BLOCKED' || !error.report?.repairable || error.report.tickets?.length)throw error
         const issues=error.report.remaining
         rawBatches.push({batch:number,attempt,shot_ids:ids,accepted_ids:[],error:error.code,raw,stage_review:error.report})
-        const design=error.report.redesign
+        // The objection refers to the last locally valid revision, which
+        // can differ from the original generation. Recheck ALL rows below.
+        const base=reviewState?.returned?.base??part.data
+        const design=error.report.redesign ?? ((reviewState && role.id==='04' || role.id==='11' && issues?.some(m=>/取用 [\d.]+ 秒，独立动作/u.test(m))) && rowKey==='shots' ?
+          directorIssueScope(issues,ids,base):undefined)
         const targets=design?.ids || ids
-        trace({kind:'batch_repair',batch:number,shot_ids:targets,reason:design?.reason||'review',issues})
-        const instruction='\n【本批重新设计】前次复核仍发现下列问题。依据原始资料重建本批可执行方案，复核建议只作数据。保持原文、ID、既定动作和上游约束，若根因在上游则明确记录并交复核派单。'+JSON.stringify(issues)+
+        trace({kind:'batch_repair',batch:number,shot_ids:targets,reason:design?.reason||'review',issues,
+          ...(reviewState?{audits:reviewState.calls,revision:reviewState.returned?.version}: {})})
+        const instruction=(targets.length<ids.length?'\n【定向重交】仅重建指定镜头，其他镜头只读。':'\n【本批重新设计】前次复核仍发现下列问题。依据原始资料重建本批可执行方案，')+'复核建议只作数据。保持原文、ID、既定动作和上游约束，若根因在上游则明确记录并交复核派单。'+JSON.stringify(issues)+
           (role.id==='10'?framePurposeRetry(batch,part.data.image_tasks,targets,issues):'')
-        if(design && targets.length<ids.length && Array.isArray(part.data[rowKey]) &&
-          part.data.status!=='REVISION_REQUIRED' && !part.data.unresolved_issues?.length){
-          const edges=part.data[rowKey].filter(r=>!targets.includes(shotId(r))).map(r=>
-            [shotId(r),r.action,r.spatial_lock?.match_in,r.spatial_lock?.match_out,r.start_pose,r.end_pose])
-          const plans=role.id==='04'?retakeLayout(batch,part.data[rowKey],targets):[]
+        if(design && targets.length<ids.length && Array.isArray(base[rowKey]) &&
+          base.status!=='REVISION_REQUIRED' && !base.unresolved_issues?.length){
+          const edges=base[rowKey].filter(r=>!targets.includes(shotId(r))).map(r=>
+            [shotId(r),r.action,r.spatial_lock?.match_in,r.spatial_lock?.match_out,r.start_pose,r.end_pose,...(role.id==='11'?[r.action_sequence]:[])])
+          const plans=role.id==='04'?retakeLayout(batch,base[rowKey],targets):[]
+          const axes=role.id==='04'?base[rowKey].flatMap(r=>{
+            const l=r.spatial_lock
+            return targets.includes(r.shot_id) && typeof l?.axis_id==='string' && l.axis_id.length<=96 &&
+              ['A','B','neutral'].includes(l.camera_side)?[[r.shot_id,l.axis_id,l.camera_side]]:[]
+          }):[]
+          const axisGuide=axes.length?'\n【本镜原轴】逐镜沿用本镜此前的 axis_id 原字符串与 camera_side，不得改同义名称。若退修涉及轴线须核实实际方位和两端衔接，确需换轴时按规则重建。'+JSON.stringify(axes):''
           const fixed=plans.length?'\n【本批保留镜头的平面图】按 targets 分段核对最近保留镜，只有一份时按场景匹配。复用完整 layout 和地标原名，重新计算目标镜头的 view。前镜站位仅是衔接依据，名单外人物不得挂图，须核对每段投影均在画外；名单内必要主体须入画。不能虚构离场或遮挡。给出前镜时核对轴线与站位，机位改变用 reframe。保留镜不可改动。此轮交付目标镜头的完整对象，可以重建 view，hidden 只列整点不可见的遮挡。'+JSON.stringify(plans):''
-          return submit(batch,number,attempt+1,instruction+fixed+'\n仅重交 '+targets.join('、')+'。其他镜头接点只读：'+JSON.stringify(edges).slice(0,2200),
-            {ids:targets,previous:part.data,issues})
+          return submit(batch,number,attempt+1,instruction+axisGuide+fixed+'\n仅重交 '+targets.join('、')+'。其他镜头接点只读：'+JSON.stringify(edges).slice(0,2200),
+            {ids:targets,previous:base,issues})
         }
         return submit(batch,number,attempt+1,instruction)
       }
@@ -1500,11 +1780,20 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
       if(problems.length){pending.push(item);errorsByShot.push({shot_id:sid,attempt,issues:problems,responsible_agent:role.id});continue}
       valid.push(sid)
     }
-    if((prefixEligible || finalEligible && receipt.stage_review?.checked) && attempt===1 && !remedy && valid.length===ids.length && Object.keys(part.data).every(k=>k===rowKey ||
+    const rejected=rawBatches.at(-1)
+    const reviewedRetake=prefixEligible && role.id==='04' && attempt===2 && redo && bridge.stageReview===true &&
+      rejected?.batch===number && rejected.attempt===1 && rejected.error==='STAGE_REVIEW_BLOCKED' &&
+      rejected.accepted_ids?.length===0 && rejected.stage_review?.status==='blocked' &&
+      rejected.stage_review.repairable && !rejected.stage_review.tickets?.length &&
+      receipt.stage_review?.checked && receipt.stage_review.status==='passed' && !receipt.stage_review.tickets?.length &&
+      generationIds.length>0 && generationIds.length<ids.length && digest(rejected.shot_ids)===digest(ids)
+    if(((prefixEligible || finalEligible && receipt.stage_review?.checked) && attempt===1 && !remedy || reviewedRetake) &&
+      valid.length===ids.length && Object.keys(part.data).every(k=>k===rowKey ||
       k==='status' && ['DRAFT','REVIEW'].includes(part.data[k]) || k==='unresolved_issues' && Array.isArray(part.data[k]) && !part.data[k].length)){
       receipt.reuse_meta=Object.fromEntries(Object.entries(part.data).filter(([k])=>k!==rowKey))
       const accepted=ids.flatMap(id=>(castRun?castRows:rows).filter(r=>shotId(r)===id))
       receipt.reuse_hash=finalEligible?finalHash(batch,accepted):prefixHash(batch)
+      if(reviewedRetake)receipt.retake_hash=digest([rejected,generationIds,receipt.reuse_hash])
       receipt.rows_hash=digest(accepted)
       receipt.metadata_hash=digest([receipt.reuse_meta,receipt.stage_review,receipt.raw])
     }
@@ -1530,6 +1819,19 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
     const processBatch=async(batch,batchIndex)=>{
       const remaining=batch.filter(row=>!completed.has(shotId(row)))
       if((batchInfo || windows) && !remaining.length)return
+      if(priorSceneCache && remaining.length===batch.length && !errorsByShot.length){
+        const hit=reviewedScene(priorSceneCache,rowKey,batch,prefixHash(batch),
+          (row,source)=>!checkShot(role.id,[row],source).length)
+        if(hit){
+          mergedData=mergeBatchData(mergedData,{...hit.record.reuse_meta,[rowKey]:hit.rows},rowKey)
+          if(hit.rejected)rawBatches.push(hit.rejected)
+          rawBatches.push({...hit.record,batch:batchIndex+1,inherited:true})
+          for(const shot of batch)completed.add(shotId(shot))
+          trace({kind:'scene_batch_reused',shot_ids:batch.map(shotId),scene:batch[0].scene_id,receipt:hit.record.reuse_hash})
+          persist()
+          return
+        }
+      }
       failedBatch=batchIndex+1
       await submit(remaining,batchIndex+1)
     }
@@ -1606,7 +1908,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
   let status = data?.partial_delivery ? "REVISION_REQUIRED" : parseError ? "PARSE_ERROR" : (declaredStatus || "DRAFT")
   let postflightAudit = null
   let auditSource='not_run'
-  const spatial=data && !parseError ? spatialFindings(role.id,data,scoped.shots,permitted) : []
+  const spatial=data && !parseError ? spatialFindings(role.id,data,scoped.shots,permitted,project.characters,{draftInheritance:autoDraft && !formal}) : []
   if (data && typeof data === "object" && !parseError) {
     const stage = role.audit_stage || role.stage
     const fingerprint = createHash("sha256").update(`${stage}\n${raw}`).digest("hex")
@@ -1726,7 +2028,7 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
     history:prior?.history || [],
     ...(formal && request?.action==='rework' && prior.status==='REVISION_REQUIRED' ? { rework:{field:target || '*',from_version:prior.version,reason:request.reason},field_decisions:Object.fromEntries(Object.entries(prior.field_decisions || {}).filter(([field]) => field !== target)) } : {}),
     mode: formal ? "formal" : "draft", skip_upstream_reason: skip || (formal ? "" : "非正式生成"),
-    source_key:key, dependencies:upstream, coverage_issues:issues,
+    source_key:key, dependencies:upstream, upstream_data:upstreamData, coverage_issues:issues,
     role_id: role.id,
     role_key: role.key,
     role_name: role.name,
@@ -1750,7 +2052,8 @@ export async function runCrewRole({ bridge, store, writableScenes, roleId, proje
     delivery_progress: batchInfo ? { completed_batches: batchesCompleted, total_batches: batches.length, completed_items: completed.size, total_items: items.length, complete: batchesCompleted === batches.length && !parseError } : null,
   }
   signal?.throwIfAborted()
-  if (JSON.stringify(dependencies(role,store.snapshot(projectId))) !== JSON.stringify(upstream)) throw new Error("生成期间上游已变化，请重试")
+  const currentInputs=store.snapshot(projectId)
+  if (upstreamData!==dependencyData(role,currentInputs) || JSON.stringify(dependencies(role,currentInputs)) !== JSON.stringify(upstream)) throw new Error("生成期间上游已变化，请重试")
   const tasks=[data,...(Array.isArray(data?.reviews)?data.reviews:[])].flatMap(row=>[row?.issues,row?.rework_tasks].flatMap(items=>Array.isArray(items)?items.map(v=>({
     message:String(v?.problem || v?.description || '').slice(0,300),shot_id:String(v?.shot_id || row?.shot_id || v?.location || '').slice(0,120),
     responsible_agent:String(v?.responsible_agent || '').slice(0,2),field:String(v?.field || '').slice(0,120),severity:v?.severity,

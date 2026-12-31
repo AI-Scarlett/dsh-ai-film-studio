@@ -61,7 +61,7 @@ export function adaptEdit(source,clips,options,issues){
 
 // Vendor take handles must not become a multi-second silence in the
 // middle of a sentence. Use only free tail time, never trim an action.
-export function trimSpeechGaps(clips,schedules,budgets,issues){
+export function trimSpeechGaps(clips,schedules,budgets,issues,readOnly=false){
   if(issues.some(i=>i.severity==='error'))return
   const cuts=new Map()
   for(let i=0;i+1<clips.length;i++){
@@ -74,7 +74,7 @@ export function trimSpeechGaps(clips,schedules,budgets,issues){
     if(start==null || end==null)continue
     const pause=/[…？！!?。]$/u.test(c.dialogue.trim())?0.8:0.5
     const edit=Math.max(c.minSec,Math.round((end+pause-start)*1000)/1000)
-    if(edit<span && stagePerformance({...schedules.get(c.id),windowSec:edit}).minimumSec<=edit)cuts.set(c.id,edit)
+    if(!readOnly && edit<span && stagePerformance({...schedules.get(c.id),windowSec:edit}).minimumSec<=edit)cuts.set(c.id,edit)
     const gap=Math.round(((cuts.get(c.id)??span)-end+start)*1000)/1000
     if(gap>pause+0.5)issues.push({severity:'warning',code:'speech_gap',clipId:c.id,message:'同句跨镜预计停顿 '+gap+' 秒，须保留动作与口型，请联镜试读。'})
   }
@@ -110,4 +110,36 @@ export function insertCut(shot,ref,locks){
   if(!tail.includes(object) || !tail.slice(0,tail.indexOf(object)).includes(verb) ||
     first.includes(object) || /没有|不曾|没能|未|不要|不能|不许|拒绝|想象|准备/u.test(tail))return
   return [{action:first,camera:wide},{action:tail,camera:insert+'特写'}]
+}
+
+// Fit a requested running time before laying out actions and captions. Prefer
+// extra room in the shortest takes. A soft target never justifies arbitrary
+// padding: at most two seconds and half a take of additional breathing room.
+// Suffix bitsets keep discontinuous vendor menus exact without partial edits.
+export function fitSilentTakes(clips,allowed,target,captionMs){
+  const before=clips.map(c=>c.durationSec)
+  const gap=target-sum(before)
+  if(!Number.isSafeInteger(target) || gap<=0 || gap>clips.length*2 || target*1000<captionMs ||
+    clips.some(c=>c.dialogue || c.dialogueIds?.length || c.editSec!=null || c.sourceShotId ||
+      !allowed.includes(c.durationSec) || c.durationSec<c.minSec))return
+  const order=before.map((n,i)=>({n,i,steps:[0,1,2].filter(k=>k<=n/2 && allowed.includes(n+k))}))
+    .sort((a,b)=>a.n-b.n || a.i-b.i)
+  const reachable=[1n]
+  for(let i=order.length-1;i>=0;i--){
+    const suffix=reachable.at(-1)
+    reachable.push(order[i].steps.reduce((mask,k)=>mask|(suffix<<BigInt(k)),0n))
+  }
+  const has=(mask,n)=>n>=0 && !!(mask & (1n<<BigInt(n)))
+  if(!has(reachable.pop(),gap))return
+  let left=gap
+  for(const {i,n,steps} of order){
+    const rest=reachable.pop()
+    const step=steps.filter(k=>has(rest,left-k)).sort((a,b)=>{
+      const delta=target/clips.length-n
+      return Math.abs(a-delta)-Math.abs(b-delta) || b-a
+    })[0]
+    before[i]=n+step
+    left-=step
+  }
+  return before
 }

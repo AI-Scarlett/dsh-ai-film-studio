@@ -3,6 +3,40 @@ import {specific} from '../craft.mjs'
 export const lightKeys=['lighting_contrast','light_quality','shadow_detail','lighting_change']
 export const lightSource=o=>o.light_source || o.lighting?.key_light || (typeof o.lighting==='string'?o.lighting:'')
 export const temperature=o=>o.color_temperature || o.white_balance || o.lighting?.color_temperature
+// A location may be revisited at a different time. Resolve by event
+// membership first and never borrow the hour from an unrelated block.
+export function shotTimes(shots,script){
+  const times=new Map()
+  if(!Array.isArray(shots) || !Array.isArray(script?.scene_blocks))return times
+  for(const shot of shots){
+    const id=shot?.shot_id||shot?.id
+    if(!id || !shot.scene_id)continue
+    const blocks=script.scene_blocks.filter(b=>b?.scene_id===shot.scene_id)
+    const events=Array.isArray(shot.event_ids)?shot.event_ids:[]
+    const indexed=events.length && blocks.some(b=>Array.isArray(b.event_ids) && b.event_ids.length)
+    const matches=indexed?blocks.filter(b=>events.every(e=>Array.isArray(b.event_ids) && b.event_ids.includes(e))):blocks
+    const time=matches[0]?.time_weather
+    if(matches.length===1 && typeof time==='string' && time.trim())times.set(id,time.trim())
+  }
+  return times
+}
+function naturalDaylight(value){
+  if(typeof value!=='string')return false
+  const stripped=value.replace(/(?:无|没有|不使用|非|排除|避免|不含|模拟|仿|人造|人工)(?:的)?(?:柔和|自然|直射|的)*?(?:日光|阳光|太阳光|白昼天光|日间天光)|\b(?:no|without|simulated|artificial) (?:natural )?(?:daylight|sunlight)\b/giu,'')
+  return /(?:日光|阳光|太阳光)(?!灯|色|平衡|模拟|白平衡|模式|型)|日间天光|白昼天光|\b(?:daylight|sunlight)\b(?![- ](?:balanced|lamp|bulb|temperature|simulation))/iu.test(stripped)
+}
+export function nightLightConflicts(shots,cameras,script){
+  if(!Array.isArray(cameras))return []
+  const times=shotTimes(shots,script),issues=[]
+  for(const c of cameras){
+    const id=c?.shot_id,time=times.get(id)
+    if(!time || !/(?:[春夏秋冬深午半入雨雪]夜|夜[晚间里景幕]|晚上|凌晨|(?:^|[，、\s])夜(?:$|[，、\s])|\bnight(?:time)?\b)/iu.test(time) ||
+      /白天|清晨|黎明|日出|白昼|傍晚|黄昏|破晓|天亮|极昼|夜转日|日转夜|上午|下午|\b(?:day|dawn|morning)\b/iu.test(time))continue
+    if([c.light_source,c.lighting,c.lighting?.key_light,c.key_light,c.lighting?.fill_light,c.fill_light].some(naturalDaylight))
+      issues.push({id,message:'剧本时段为“'+time+'”，夜景不能使用自然日光。核对主辅光、光影及同场延续，不得修改剧本时间。'})
+  }
+  return issues
+}
 const contrast=s=>/高反差|高对比|high[- ]contrast/iu.test(s)?'high':/中(?:等)?(?:反差|对比)|(?:medium|moderate)[- ]contrast/iu.test(s)?'medium':/低反差|低对比|low[- ]contrast/iu.test(s)?'low':''
 const quality=s=>/混合光|软硬结合|mixed (?:light|soft)/iu.test(s)?'mixed':/柔光|软光|漫射光|soft (?:light|key)|diffused light/iu.test(s)?'soft':/硬光|直射硬|hard (?:light|key)/iu.test(s)?'hard':''
 const warmth=t=>/暖|warm/iu.test(t)?'warm':/冷|cool|cold/iu.test(t)?'cool':/中性|日光平衡|neutral|daylight[- ]balanced/iu.test(t)?'neutral':''
@@ -51,7 +85,7 @@ export function lightErrors(o={}){
 // moving the source. Match complete statements so a second light decision
 // in the same note still requires a plate. Keep the stated beam for comparison.
 const reframed=text=>typeof text==='string' && /^同场连续[，,]\s*(?:主光仍(由[东南西北]{1,2}向[东南西北]{1,2})[，,]不因(?:靠近|推近|拉远|拉宽)而改向|(?:只改取景到[东南西北]{1,2}[，,]|(?:拉宽|推近|拉远|靠近)后)主光方向与冷暖不变|主光不因(?:出句|说话|开口|靠近|推近|拉远|拉宽)而改变)[。.]?$/u.exec(text.trim())
-function fixedLightDifferences(a,b,note){
+function fixedLightDifferences(a,b,declaredBeam){
   const changes=[]
   const key=o=>String(lightSource(o)||'').trim()
   const beam=s=>/^([^。；;]*?)(由[东南西北]{1,2}向[东南西北]{1,2})(?:同时)?照[向见][^。；;，,]+(?:，不来自[^。；;，,]+)?[。.]?$/u.exec(s)
@@ -59,15 +93,18 @@ function fixedLightDifferences(a,b,note){
   const extraDecision=/开灯|关灯|点亮|熄灭|调亮|调暗|转为|改为|新增|增设|补光|换光|光源|灯光|[0-9]{3,5}\s*k/iu
   const changedSource=[key(a),key(b)].some(s=>extraDecision.test(s.split(/照[向见]/u).slice(1).join('')))
   if((key(a)!==key(b) && !(before && after && before[1]===after[1] && before[2]===after[2] && !changedSource)) ||
-     (note[1] && note[1]!==after?.[2]))changes.push('light_source')
+     (declaredBeam && declaredBeam!==after?.[2]))changes.push('light_source')
   for(const name of ['fill_light','back_light','rim_light','ambient_light']){
     if(a[name]!==b[name] || a.lighting?.[name]!==b.lighting?.[name])changes.push(name)
   }
   return changes
 }
 function cameraDifferences(a,b){
-  const frame=reframed(b.lighting_change),diff=lightDifferences(a,b)
-  return frame?[...new Set([...diff,...fixedLightDifferences(a,b,frame)])]:diff
+  const note=b.lighting_change
+  const frame=reframed(note)
+  const steady=typeof note==='string' && steadyClauses(note.trim().replace(noLightTrigger,''))
+  const diff=lightDifferences(a,b)
+  return frame || steady?[...new Set([...diff,...fixedLightDifferences(a,b,frame?.[1])])]:diff
 }
 export function lightDifferences(a,b){
   const out=[]
@@ -87,17 +124,29 @@ export function lightDifferences(a,b){
 }
 // Continuity notes describe a retained light, not permission to relight.
 // A real change in the measured fields still needs evidence and a variant.
+// Remove only a final sound cue explicitly denying a lighting trigger.
+const noLightTrigger=/[，,；;]\s*(?:画外)?(?:掌声|脚步声|环境声|音乐|声响|音效|对白|声音)(?:持续|延续|响起)?(?:传来|传[到入上向](?:舞台|台上|室内|屋内|厅内|场内|房间|走廊))?(?:但|并|而)?不触发(?:调光|换光|灯光变化)[。.]?$/u
+// Legacy notes can combine framing, lighting and ambience. Require an
+// explicit stable light and account for every other clause separately.
+function steadyClauses(note){
+  const parts=note.split(/[、，,。；;]+/u).map(t=>t.trim()).filter(Boolean)
+  const stable=/^(?:舞台|室内|室外|环境)?(?:主光方向|光源方向|光向)(?:与|和|及)(?:色温|冷暖)(?:保持)?(?:不变|一致|未变)$/u
+  const context=/^(?:同机位|同场|同取景范围|同景别|固定机位|同场连续)(?:(?:承接|延续|沿用)(?:前镜|上一镜))?$/u
+  const sound=/^画外(?:掌声|脚步声|环境声|音乐|声响|音效|对白|声音)(?:持续|延续|响起)$/u
+  return parts.some(t=>stable.test(t)) && parts.every(t=>stable.test(t)||context.test(t)||sound.test(t))
+}
 function unchanged(text){
   if(typeof text!=='string' || !text.trim() || /待定|待补|待确认|未知|同上/u.test(text))return false
   // A provenance label qualifies the decision, not the lighting change.
   const decision=text.trim().replace(/^(?:creative|创作设定|摄影设定|摄影提案|布光提案)\s*[:：]\s*/iu,'')
   if(/^(?:无|不变|无变化|无调光|无改变|沿用)$/u.test(decision))return true
   const note=decision.replace(/^(?:无|无变化|不变)\s*[；;，,。:：]\s*/u,'')
-  if(reframed(text))return true
+  if(reframed(text) || steadyClauses(note.replace(noLightTrigger,'')))return true
+  if(/^(?:同场切至[\p{L}·]{1,10}不构成光源反转|同场反打不翻转光源|与前镜同机位连续承接)[，,；;]\s*沿用(?:同场|本场)?(?:固定|既定)?(?:日光|主光|灯光|光源|夜景主光)方向与色温[。.]?$/u.test(note))return true
   const same=/^(?:与|和)?(?:同场)?(?:前镜|上镜|上一镜|首镜)?的?(?:沿用|延续|延用|保持|维持|承接|继续使用)/u
   // A framing preface may precede the light decision. Require an explicit
   // lighting subject and previous-shot link, in either grammatical order.
-  const clause=note.replace(/^同场(?:同机位|同侧|同轴|连续|反打|镜头)*[，,；;]\s*/u,'')
+  const clause=note.replace(noLightTrigger,'').replace(/^同场(?:同机位|同侧|同轴|连续|反打|镜头)*[，,；;]\s*/u,'')
   // Only a complete stability statement can stand alone. A steady ambient
   // source does not preclude switching on a lamp in the same shot.
   if(/^同场(?:清晨|早晨|上午|中午|午后|下午|傍晚|夜间)?环境光(?:保持|连续|持续)?稳定[。.]?$/u.test(note))return true
@@ -111,8 +160,8 @@ function unchanged(text){
   if(!linked && !stays && !continued && !inherited && !same.test(note) && !/(?:光质|光线|灯位|主光|光源|用光)(?:保持)?(?:一致|延续|不变|未变|连续|无变化)|(?:无|未)换光/u.test(note))return false
   // A reverse angle may darken the frame without changing the physical light.
   // Ignore only explicit framing observations, not changes to the source.
-  const physical=note.replace(/(?:但|然而)?(?:因|由于)?(?:反打|构图|取景|换机位|机位变化|景别变化)(?:后|使|导致)?画面(?:略|稍|更|较|变|显得)?[明暗亮](?=[。，,；;]|$)/gu,'')
-  return !/但|然而|转为|改为|切换|入夜|破晓|天亮|点亮|按亮|亮起|熄灭|调暗|调亮|变暗|变亮|渐暗|渐亮|新增(?:了|一)|开灯|关灯|增设|减弱|增强|从.{1,8}变为|(?:升|降)至/u.test(physical)
+  const physical=clause.replace(/(?:但|然而)?(?:因|由于)?(?:反打|构图|取景|换机位|机位变化|景别变化)(?:后|使|导致)?画面(?:略|稍|更|较|变|显得)?[明暗亮](?=[。，,；;]|$)/gu,'')
+  return !/但|然而|(?<!不|未)触发(?:调光|换光|灯光变化)|转为|改为|切换|入夜|破晓|天亮|点亮|按亮|亮起|熄灭|调暗|调亮|变暗|变亮|渐暗|渐亮|新增(?:了|一)|开灯|关灯|增设|减弱|增强|从.{1,8}变为|(?:升|降)至/u.test(physical)
 }
 function relight(text){
   return actual(text) && !unchanged(text)
@@ -124,7 +173,10 @@ function namedLights(shots,cameras){
   const links=new Map(),order=new Map(),plans=new Map()
   for(const c of cameras){
     const text=c?.lighting_change
-    const ref=typeof text==='string' && /^(?:(?:无|无变化|不变)\s*[；;，,。:：]\s*)?(?:与|和)\s*(CLIP_\d+)\s*(?:保持|维持)同场(?:主光方向|光源方向|光向)、冷暖(?:及|与|和)(?:质感|光质)[。.]?$/u.exec(text.trim())?.[1]
+    if(typeof text!=='string')continue
+    const clause=text.trim().replace(noLightTrigger,'').replace(/^(?:无|无变化|不变)\s*[；;，,。:：]\s*/u,'')
+    const ref=/^(?:与|和)\s*(CLIP_\d+)\s*(?:保持|维持)(?:同场|同一)(?:舞台|室内|室外|环境)?(?:主光方向|光源方向|光向)、冷暖(?:及|与|和)(?:质感|光质)[。.]?$/u.exec(clause)?.[1]
+      || /^(?:承接|沿用|延续)\s*(CLIP_\d+)\s*(?:同一|同场)?(?:舞台|室内|室外)?(?:聚光方向|主光方向|光向)与冷暖(?:[，,]不另作调光)?[。.]?$/u.exec(clause)?.[1]
     if(ref)links.set(c,{ref})
   }
   if(!links.size)return links
@@ -139,6 +191,21 @@ function namedLights(shots,cameras){
 }
 // Compare explicit light decisions, never infer a lamp or shadow from genre.
 // A change in framing alone is not a change of time or motivated relighting.
+// A partial retake can end just before a retained row. Only the light
+// decision crosses this edge, never the successor's action or framing.
+export function retainedLight(batch,plan,selected,prior){
+  const last=batch?.at(-1)
+  if(!last?.scene_id || !last.shot_id || !Array.isArray(prior))return
+  const i=plan.findIndex(s=>s.shot_id===last.shot_id),next=plan[i+1]
+  if(i<0 || next?.scene_id!==last.scene_id || !next.shot_id || selected.has(next.shot_id) ||
+     plan.filter(s=>s.shot_id===next.shot_id || s.shot_id===last.shot_id).length!==2)return
+  const rows=prior.filter(c=>c?.shot_id===next.shot_id),r=rows[0]
+  if(rows.length!==1 || !actual(r.color_temperature) || relight(r.lighting_change) ||
+    /CLIP_\d+/u.test(r.lighting_change||''))return
+  return Object.fromEntries(['shot_id','lighting','light_source','lighting_contrast','light_quality','shadow_detail',
+    'color_temperature','white_balance','lighting_change'].filter(k=>r[k]!=null).map(k=>[k,r[k]]))
+}
+
 export function lightContinuity(shots,cameras,{previousCamera}={}){
   const found=[],map=new Map(cameras.filter(Boolean).map(c=>[c.shot_id||c.id,c]))
   const named=namedLights(shots,cameras)
@@ -188,6 +255,8 @@ export function sceneLightErrors(scene={},camera){
     }
     const absent=missingLight(v[0]?.prompt,c,false)
     if(absent.length)errors.push('lighting_variants 缺 '+c.shot_id+' 中文 prompt 的05原文，请逐字保留 '+JSON.stringify(absent))
+    const extraZh=extraKelvins(v[0]?.prompt,c)
+    if(extraZh.length)errors.push('lighting_variants '+c.shot_id+' 中文提示词新增本镜未登记的色温 '+extraZh.join('、')+'。不得沿用其他镜或场景母图的数值。')
     if(!retainsSceneLight(v[0]?.prompt_en,c))errors.push('lighting_variants 缺 '+c.shot_id+' 英文 prompt_en 对应的色温、反差或光质')
     const extra=extraKelvins(v[0]?.prompt_en,c)
     if(extra.length)errors.push('lighting_variants '+c.shot_id+' 英文提示词新增本镜未登记的色温 '+extra.join('、')+'。按该镜摄影方案保留原有精度。')
@@ -293,4 +362,37 @@ export function sceneDraft(scenes,cameras,recover=false){
 export function missingScenes(scenes,cameras){
   const rows=Array.isArray(scenes)?scenes:[]
   return [...cameras.keys()].filter(id=>rows.filter(r=>r?.scene_id===id).length!==1)
+}
+
+// Carry verbatim camera fields into a fresh, unapproved frame proposal
+// before semantic review. Preserve the model text and all original locks.
+export function bindFrameLighting(data,cameraOutput,requested){
+  const tasks=data?.image_tasks,plans=cameraOutput?.data?.shot_camera_specs
+  if(!Array.isArray(tasks)||!Array.isArray(plans)||!Array.isArray(requested)||
+     cameraOutput.stage_reviewed!==true||cameraOutput.generation_status!=='completed'||
+     cameraOutput.status!=='DRAFT'||data.unresolved_issues?.length||data.status==='REVISION_REQUIRED'||
+     data.approved||data.locked||data.human_decision||data.field_decisions)return []
+  const changes=[]
+  for(const t of tasks){
+    const id=t?.shot_id
+    if(!id || !requested.includes(id) || t.task_type!=='I2V_KEYFRAME' || t.locked || t.approved ||
+      t.human_decision || t.field_decisions || t.status && !['REVIEW','DRAFT'].includes(t.status) ||
+      tasks.filter(v=>v?.shot_id===id).length!==1 || typeof t.prompt!=='string' ||
+      !actual(t.prompt) || t.prompt.trim().length<16)continue
+    const matches=plans.filter(c=>c?.shot_id===id),c=matches[0]
+    if(matches.length!==1)continue
+    const values=[temperature(c),c.lighting_contrast,c.light_quality,c.shadow_detail]
+    if(!values.every(v=>typeof v==='string' && v.length<400 && !/[\r\n]/u.test(v) && actual(v)))continue
+    const absent=missingLight(t.prompt,c,true)
+    if(!absent.length)continue
+    // Contradictory numbers and explicit opposite shadows must be fixed,
+    // never hidden by appending another specification.
+    if(extraKelvins(t.prompt,c).length)continue
+    const direction=/(?:阴影|投影)(?:投向|落向|朝|向|在|落在)(?:画面)?([左右])/gu
+    const approved=new Set([...c.shadow_detail.matchAll(direction)].map(m=>m[1]))
+    if(approved.size && [...t.prompt.matchAll(direction)].some(m=>!approved.has(m[1])))continue
+    t.prompt+=' 全镜光影要求（仅在对应细节实际入画时适用，起幅不提前呈现后续状态）'+absent.join('；')+'。'
+    changes.push({shot_id:id,fields:['color_temperature','lighting_contrast','light_quality','shadow_detail'].filter((_,i)=>absent.includes(values[i]))})
+  }
+  return changes
 }

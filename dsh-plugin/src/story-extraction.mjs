@@ -1,3 +1,5 @@
+import {turnEvidence} from './production/turn-evidence.mjs'
+import {timeLayers,stateMemory} from './production/story-ledger.mjs'
 import {storyUtterances,groupSpeechGuidance} from './story-utterances.mjs'
 import {extractionRules} from './story-evidence.mjs'
 
@@ -79,20 +81,38 @@ export async function extractBatches({bridge,request,prose,input,targetSec,repor
   const {project_setup,world_and_assets,era_env_lock}=meta
   const registry=Object.fromEntries(Object.entries({characters:'character_id',core_scenes:'scene_id',core_props:'prop_id'})
     .map(([k,id])=>[k,world_and_assets[k].map(r=>[r[id],r.name])]))
-  const events=[],states=new Map()
-  const rule=extractionRules+extractionFocus+(faithfulProse?'逐条核对 scene_id 与 registry.core_scenes 的编号和动作依据，地点未载不等于编号可省略。不得挪用仅被提到的地点。':'')+' 本次只返回 {"visual_events":[...]}。仅处理 batch 中的事件，严格使用传入 event_id 和 registry 的实体编号。全文用于核对前后因果。不得输出其他批次的发言。本批发言须逐字按 turns 数组顺序提取且每句只登记一次（不含声源说明），包括事件摘录之间的原话。根据上下文判断说话人、动作前的状态以及完成后的状态，登记明确交接、闪回和画外购买，不推测当时尚未揭晓的地点或不影响剧情的细节。不要把后面场景的物件状态搬到闪回里。不得更改原话。上一批末尾与下一批开头只作边界参考。last 是上次出现的状态，闪回和跳时不强制照搬。每个事件只记录必要的状态和动作。'
+  const events=[],memory=new Map(),times=timeLayers(prose.body,prose.events)
+  // Earliest and latest ordered matches must agree before using a
+  // repeated phrase to partition dialogue. This is only a batching hint.
+  // The state cache still requires independently unique source evidence.
+  const ordered=[]
+  let right=prose.body.length
+  for(let i=all.length-1;i>=0;i--){
+    const {pos,quote}=all[i]
+    right=prose.body.lastIndexOf(quote,right-quote.length)
+    if(right===pos)ordered.push({index:i,start:pos,end:pos+quote.length})
+  }
+  const groupKeys=timeLayers(prose.body,prose.events,ordered).map(t=>t.cache)
+  const rule=extractionRules+extractionFocus+(faithfulProse?'逐条核对 scene_id 与 registry.core_scenes 的编号和动作依据，地点未载不等于编号可省略。不得挪用仅被提到的地点。':'')+' 本次只返回 {"visual_events":[...]}。仅处理 batch 中的事件，严格使用传入 event_id 和 registry 的实体编号。全文用于核对前后因果。不得输出其他批次的发言。本批发言须逐字按 turns 数组顺序提取且每句只登记一次（不含声源说明），包括事件摘录之间的原话。根据上下文判断说话人、动作前的状态以及完成后的状态，登记明确交接、闪回和画外购买，不推测当时尚未揭晓的地点或不影响剧情的细节。不要把后面场景的物件状态搬到闪回里。不得更改原话。上一批末尾与下一批开头只作边界参考。last 是上次出现的状态，闪回和跳时不强制照搬。last_reports 若有，保留含观察、指令或未载细节的原记录。逐项核实 value 与原文，不能把要求当成交付，也不能抹掉实际执行的动作。每个事件只记录必要的状态和动作。'
   const {turns,errors}=storyUtterances(prose.body)
   if(errors.length)throw broken("发言或题字的引号不成对，无法分批定位原话")
   const edges=speechEdges(all,turns,prose.body.length)
+  const turnSources=faithfulProse?turnEvidence(prose,world_and_assets.characters)?.filter(r=>r.name):undefined
   const locks=lockPositions(turns,list(prose.locked))
   const group=async(start,end,depth=0)=>{
     const batch=all.slice(start,end)
+    const uncertain=times.slice(start,end).some(t=>!t.source)
+    const {layer,edge}=times[start]
+    const cache=uncertain?'uncertain@'+start:times[start].cache
+    if(!memory.has(cache))memory.set(cache,new Map())
+    const states=memory.get(cache)
     const label='故事策划师 · 事件 '+(start+1)+'-'+end
     report('EXTRACT_EVENTS',{round:start+1,end,total:all.length})
     const from=edges[start],to=edges[end]
     const offset=depth?Math.max(0,from-300):0
     const body=depth?prose.body.slice(offset,to+300):prose.body
-    const payload={body,registry,batch,...(lots.length?{distinct_lots:lots}:{}),previous:all[start-1],next:all[end],last:Object.fromEntries(states),
+    const named=turnSources?.filter(r=>r.event>=start && r.event<end && r.start>=from && r.end<=to)
+    const payload={body,registry,batch,...(named?.length?{turn_sources:named}:{}),...(lots.length?{distinct_lots:lots}:{}),previous:all[start-1],next:all[end],...stateMemory(states,registry.core_props),time_layer:uncertain?null:layer,time_boundary:edge,...(times[start].gap?{time_gap:times[start].gap}:{}),
       ...(offset?{body_offset:offset,position_rule:'pos 是全文位置，定位本段时减去 body_offset。'}:{}),
       ...(guidance?{attribution:guidance}:{}),
       turns:turns.filter(m=>m.index>=from && m.index<to).map(m=>m.text)}
@@ -119,7 +139,12 @@ export async function extractBatches({bridge,request,prose,input,targetSec,repor
       for(const [key,value] of Object.entries(row.end_state||{}))if(typeof value==='string')states.set(key,{at:row.event_id,value})
     }
   }
-  for(let start=0;start<all.length;start+=6)await group(start,Math.min(start+6,all.length))
+  for(let start=0;start<all.length;){
+    let end=start+1
+    while(end<Math.min(start+6,all.length) && groupKeys[end]===groupKeys[start])end++
+    await group(start,end)
+    start=end
+  }
   return {project_setup,world_and_assets,era_env_lock,visual_events:events}
 }
 

@@ -23,7 +23,7 @@ const cleanCode = code => /^[A-Z0-9_]{1,64}$/iu.test(String(code ?? '')) ? Strin
 const terminal = /BUDGET|TOKENIZER|TOKEN_USAGE|COST|PRICING|PAYMENT|BILLING|BALANCE|QUOTA|CREDIT|AUTH|FORBIDDEN|PERMISSION|CREDENTIAL|API_KEY|ACCESS_DENIED|USAGE_STORE|CANCEL|ABORT|CONTENT_BLOCKED|SAFETY|MODEL_UNAVAILABLE|NO_MODEL|OUTDATED|SCHEMA_UNSUPPORTED/u
 const refused = new Set(['LLM_RATE_LIMITED','RATE_LIMITED','TOO_MANY_REQUESTS','SERVICE_UNAVAILABLE','LLM_SERVICE_UNAVAILABLE','TEMPORARILY_UNAVAILABLE','PROVIDER_OVERLOADED','LLM_OVERLOADED','OVERLOADED','OVERLOADED_ERROR'])
 const preconnect = new Set(['EAI_AGAIN','ECONNREFUSED','ENETUNREACH','EHOSTUNREACH','UND_ERR_CONNECT_TIMEOUT'])
-const ambiguous = new Set(['LLM_CALL_FAILED','LLM_FAILED','LLM_TIMEOUT','LLM_IDLE_TIMEOUT','ECONNRESET','ETIMEDOUT','EPIPE','UND_ERR_SOCKET','NETWORK_ERROR','FETCH_FAILED','BAD_GATEWAY','GATEWAY_TIMEOUT'])
+const ambiguous = new Set(['LLM_UPSTREAM_TIMEOUT','LLM_CALL_FAILED','LLM_FAILED','LLM_TIMEOUT','LLM_IDLE_TIMEOUT','ECONNRESET','ETIMEDOUT','EPIPE','UND_ERR_SOCKET','NETWORK_ERROR','FETCH_FAILED','BAD_GATEWAY','GATEWAY_TIMEOUT'])
 const telemetryCode=code=>refused.has(code)||preconnect.has(code)||ambiguous.has(code)||code==='OK'||code==='CIRCUIT_OPEN' ? code : 'CALL_FAILED'
 // Transport request ids and local trace ids do not identify paid jobs.
 const providerTasks=new WeakMap()
@@ -165,7 +165,7 @@ export async function withRecovery(fn, options={}) {
   const probeWait=bounded(options.probeWaitMs,Math.max(limit,cooldown)+300000,1,600000)
   const notify=async (action,attempt,code,ms=0)=>{
     if(!onEvent)return
-    try {await onEvent({kind:'recovery',action,attempt,code:telemetryCode(code),delay_ms:ms,failures:state.failures||0,open_until:state.openUntil||0})} catch { /* telemetry must not change request semantics */ }
+    try {await onEvent({kind:'recovery',action,attempt,code:telemetryCode(code),delay_ms:ms,...(ms>0?{next_attempt_at:now()+ms}:{}),failures:state.failures||0,open_until:state.openUntil||0})} catch { /* telemetry must not change request semantics */ }
   }
   let previous
   for(let attempt=1;attempt<=attempts;attempt++){

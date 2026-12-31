@@ -1,3 +1,8 @@
+import {contextTrack,offCameraBeat} from './report.mjs'
+import {hiddenProp} from '../crew/reference-coverage.mjs'
+import {cutLedger,continuityIndex} from '../crew/edit-continuity.mjs'
+import {actingIssues} from '../crew/acting-evidence.mjs'
+import {keyLightProblem,lightSideConflict} from '../crew/facing-light.mjs'
 import {ensembleLayout} from './ensemble-layout.mjs'
 // Reconstruct the independent reader's input from one completed automatic
 // draft. Never forward the run, provider settings, raw messages or verdicts.
@@ -10,9 +15,12 @@ import {parsePack} from './audit.mjs'
 import {dialogueLines} from './dialogue-lines.mjs'
 import {parseSource} from './source.mjs'
 import {productionTables} from './production-tables.mjs'
-import {layoutErrors,screenMap,validView,views} from './scene-space.mjs'
+import {costumeForClip,wardrobeMap} from './costume-scope.mjs'
+import {layoutErrors,screenMap,speechViews,validView,views} from './scene-space.mjs'
 import {speechRelation} from './gesture-timing.mjs'
+import {speechIntervalError} from './performance-time.mjs'
 import {speechWindow} from './speech-clock.mjs'
+import {bindCamera} from '../storyboard/staging.mjs'
 
 const sha=text=>createHash('sha256').update(text).digest('hex')
 const valid=v=>typeof v==='string' && !!v.trim()
@@ -111,7 +119,13 @@ function checkGeometry(lock,id){
       const u=depth>1e-6?Math.tan(delta)/Math.tan(halfRad):null
       check(Math.abs(depth-row.depth)<0.000006 && (u===null?row.u===null:
         Number.isFinite(row.u) && Math.abs(u-row.u)<0.000006),id+' 角度复算与投影不符')
-      return {point:row.key,xy,deltaDeg:+(delta*180/Math.PI).toFixed(6),hfovHalfDeg:view.hfov/2,
+      // Both products use the same (unnormalized) axis so its length
+      // cancels. Show the operands to prevent mixing unit and world axes.
+      const ax=view.target[0]-x,ay=view.target[1]-y
+      const numerator=dx*ay-dy*ax,denominator=(dx*ax+dy*ay)*Math.tan(halfRad)
+      const uFraction=u!==null && row.kind==='person' && Math.abs(denominator)>1e-6?
+        {numerator,denominator}:undefined
+      return {point:row.key,xy,...(uFraction?{uFraction}:{}),deltaDeg:+(delta*180/Math.PI).toFixed(6),hfovHalfDeg:view.hfov/2,
         depth:+depth.toFixed(6),u:u===null?null:+u.toFixed(6)}
     }))
   }
@@ -137,7 +151,42 @@ function checkText(c,r,review,previous){
     c.prompt.includes(q) && c.copy_prompt.includes(q)),id+' 终审引文未命中正文与副本')
   const bindings=ids(copy.rows)
   check(unique(bindings) && same(ids(c.bindings),bindings) && same(ids(r.bindings),bindings),id+' 挂图顺序不一致')
+  check(r.bindings.every((b,i)=>{
+    const ref=c.referenceList[i]
+    const slot=[ref.subject && c.dialect?.multiline ? '<Subject '+ref.subject+'>' : '',ref.slot].filter(Boolean).join(' / ')
+    return b.name===ref.name && (!slot || slot===b.slot)
+  }),id+' 挂图名称或槽位与原始清单不一致')
   return bindings
+}
+
+// Only the action beats share a serial clock. Camera and speech can run
+// alongside them, but each must fit the edit, not just the generated clip.
+export function checkStagingTracks(c,planned){
+  const {id,staging}=c,edit=c.editSec??c.durationSec
+  check(close(staging?.windowSec,edit) && Number.isFinite(staging.minimumSec) &&
+    staging.minimumSec>=0 && staging.minimumSec<=edit+0.0005 && Number.isInteger(staging.limit) &&
+    rows(staging.timeline,id+' 调度').length<=staging.limit,id+' 调度超出取用时长或动作上限')
+  const within=row=>Number.isFinite(row?.startSec) && Number.isFinite(row.endSec) &&
+    row.startSec>=0 && row.startSec<row.endSec && row.endSec<=edit+0.0005
+  let cursor=0
+  for(const [i,beat] of staging.timeline.entries()){
+    check(within(beat) && beat.startSec>=cursor,id+' 动作轨第 '+(i+1)+' 项时间窗无效、越界或重叠')
+    cursor=beat.endSec
+  }
+  if(staging.camera!==undefined || planned?.camera){
+    check(within(staging.camera) && valid(staging.camera.primary),id+' 摄影轨时间窗无效或越界')
+  }
+  const speech=staging.speech
+  if(speech!==undefined)check(within(speech) && (speech.limitSec===undefined ||
+    Number.isFinite(speech.limitSec) && speech.limitSec>=speech.endSec && speech.limitSec<=edit+0.0005),
+    id+' 发言时间窗无效或越界')
+  if(planned){
+    const selected=bindCamera(planned,c.shotIR?.camera?.camera_motion)
+    check(same(staging.timeline,selected.timeline) && same(staging.speech,selected.speech) &&
+      same(staging.camera,selected.camera) && staging.limit===selected.limit &&
+      close(staging.minimumSec,selected.minimumSec) && close(staging.windowSec,selected.windowSec),
+      id+' 动作、发言或摄影轨与预排及选用运镜不一致')
+  }
 }
 
 function checkTiming(c,r,plan,previous,turn){
@@ -153,8 +202,7 @@ function checkTiming(c,r,plan,previous,turn){
   const sound=c.shotMaster?.sound
   check(sound && ['mode','speaker','dialogue','sourceMode','speechRoute','rate','sfxRoute','sfx','musicRoute','music']
     .every(k=>sound[k]===audio[k]),id+' 镜头主档与音轨不符')
-  check(close(staging?.windowSec,edit) && staging.minimumSec<=edit+0.0005 &&
-    rows(staging.timeline,id+' 调度').length<=staging.limit,id+' 调度超出取用时长或动作上限')
+  checkStagingTracks(c,plan.staging)
   const window=speechWindow(c)
   check(window!==null && same(window,r.speechWindow),id+' 发声时窗无效或与导出不符')
   if(!turn){
@@ -225,7 +273,7 @@ function checkLayout(c,plan,preflight,catalog,exported){
   return {id,componentIds:parts,alias,...(ensemble?{ensemble:true,name:b.name}:{})}
 }
 
-function evidenceRows(c,turn,bindings,assets,costume,ledger,layout,contributors){
+function evidenceRows(c,turn,bindings,assets,costume,ledger,layout,contributors,blocks){
   const records=ledger.filter(r=>r[0]===c.id)
   const find=id=>{
     const found=records.filter(r=>r[1]===id)
@@ -236,17 +284,18 @@ function evidenceRows(c,turn,bindings,assets,costume,ledger,layout,contributors)
   const actual=standalone?layout.componentIds:layout?bindings.slice(0,-1):bindings
   const auditRows=actual.map(id=>{
     const entry=standalone?{id,use:'component',layoutId:layout.id}:{id,use:'direct'}
-    if(contributors.has(id) && assets.find(a=>a.id===id)?.kind==='prop'){
+    const prop=assets.find(a=>a.id===id && a.kind==='prop')
+    if(prop && (contributors.has(id) || prop.state_timeline.length>1)){
       const state=find(id)
       check(state[2]===(standalone?'道具合成参考':'道具参考'),c.id+' 合成图道具缺少画内状态')
       entry.state=state[4]
     }
-    const garments=costume.filter(g=>g.character_id===id)
-    if(garments.length){
-      check(garments.length===1,c.id+' 同一角色有多套服装，须逐镜核实')
-      const [,costume,mode,owner,condition,openingBeat11,endBeat11]=find(garments[0].costume_id)
+    if(costume.some(g=>g.character_id===id)){
+      const garment=costumeForClip(c,id,costume,blocks)
+      check(garment,c.id+' '+id+' 服装与本镜场次不能唯一对应，核实 01 的 event_ids 和 09 的 applicable_blocks')
+      const [,costumeId,mode,owner,condition,openingBeat11,endBeat11]=find(garment.costume_id)
       check(mode==='服装档案随角色核对' && owner===id,c.id+' 服装与角色错配')
-      entry.costumeLedger={costume,condition,openingBeat11,endBeat11}
+      entry.costumeLedger={costume:costumeId,condition,openingBeat11,endBeat11}
     }
     return entry
   })
@@ -254,8 +303,10 @@ function evidenceRows(c,turn,bindings,assets,costume,ledger,layout,contributors)
     if(actual.includes(a.id))continue
     if(a.kind==='prop' && a.state_timeline.some(t=>t.shot_id===c.id)){
       const state=find(a.id)
-      check(state[2]==='道具登记，未直接挂图',c.id+' 道具在画与挂图关系需另行核实')
-      auditRows.push({id:a.id,use:a.state_timeline.length===1?'single_prop':'tracked_prop',state:state[4]})
+      const hidden=state[2]==='画外登记' && a.state_timeline.length>1 &&
+        a.state_timeline.some(t=>t.shot_id===c.id && hiddenProp(t))
+      check(state[2]==='道具登记，未直接挂图' || hidden,c.id+' 道具在画与挂图关系需另行核实')
+      auditRows.push({id:a.id,use:a.state_timeline.length===1?'single_prop':'tracked_prop',state:state[4],...(hidden?{offscreen:true}:{})})
     }
     if(a.kind==='character' && turn?.mode==='voice_over' && turn.characterId===a.id){
       check(c.speaker===a.name && c.audio.speechRoute==='native',c.id+' 画外音无明确原声依据')
@@ -273,6 +324,8 @@ function assemble(s,markdown){
   const role=(id,key)=>rows(s.outputs[id].data[key],id+' '+key)
   const director=role('04','shots'),camera=role('05','shot_camera_specs'),acting=role('06','shot_performances')
   const costume=role('09','costumes'),keyframes=role('10','image_tasks'),blocking=role('11','shots'),reviews=role('12','reviews')
+  check(costume.every(g=>valid(g?.character_id) && valid(g?.costume_id)) && unique(ids(costume,'costume_id')),
+    '09 服装缺少角色、档案 ID 或档案 ID 重复')
   const groups={'04':director,'05':camera,'06':acting,'10':keyframes,'11':blocking,'12':reviews}
   for(const [id,group] of Object.entries(groups))
     check(group.every(r=>byId.has(r.shot_id)),id+' 岗引用了未交付的执行片')
@@ -288,7 +341,13 @@ function assemble(s,markdown){
   }
   const catalog=index(assets,'id','资产')
   check(catalog.size,'资产主档为空')
-  const tables=productionTables({clips:s.clips,layoutMasters:assets,source:doc,propRecords:role('09','props'),roleEvidence:[{costumes:costume}],
+  const blocks=s.outputs['01'].data.scene_blocks
+  if(costume.some(g=>g.applicable_blocks?.length)){
+    const eventsInBlocks=wardrobeMap(blocks).flatMap(([,keys])=>keys)
+    check(eventsInBlocks.length===events.size && eventsInBlocks.every(id=>events.has(id)),
+      '09 服装场次与原稿事件不一致，核对 01 的场次编号及事件归属')
+  }
+  const tables=productionTables({clips:s.clips,layoutMasters:assets,source:doc,propRecords:role('09','props'),roleEvidence:[{role:'01',sceneBlocks:blocks},{role:'09',costumes:costume}],
     assets:role('08','scenes').map(sceneLight=>({id:sceneLight.scene_id,kind:'scene',sceneLight}))}).join('\n')
   check(valid(tables) && markdown.includes(tables),'导出摄影、灯光、服装或道具表与岗位记录不符')
   const section=title=>{
@@ -302,6 +361,7 @@ function assemble(s,markdown){
     .map(l=>l.slice(1,-1).split('|').map(v=>v.trim()))
   check(ledger.every(r=>r.length===7 && byId.has(r[0])),'逐镜登记表列数或片号异常')
   const contributors=new Set(s.clips.flatMap(c=>c.bindings.filter(b=>b.kind==='layout').flatMap(b=>b.componentIds)))
+  const comparisons=new Map(continuityIndex(s.clips,groups['04'],groups['06'],groups['05']).map(r=>[r.id,r]))
   const clips=s.clips.map((c,i)=>{
     const id=c.id,r=actual[i],previous=s.clips[i-1]
     const assigned={}
@@ -324,26 +384,49 @@ function assemble(s,markdown){
     const turn=dialogues.get(c.dialogueIds[0])
     check(!c.dialogueIds.length || turn,id+' 未知对白')
     const window=checkTiming(c,r,s.preflight.shots[i],previous,turn)
+    if(turn?.mode==='on_screen' && turn.characterId){
+      const row=performers.find(p=>p.character_id===turn.characterId)
+      const error=speechIntervalError(row?.micro_timeline,c.staging.speech,window.endSec)
+      check(!error,id+' 06 '+turn.characterId+' '+error)
+    }
     const {screenProjections,angleCheck}=checkGeometry(dir.spatial_lock,id)
     check(dir.spatial_lock.positions.every(p=>screenProjections[0].some(point=>
       point.kind==='person' && point.name===p.character_id && point.side===p.screen_side)),id+' 人物屏幕侧与坐标不符')
-    if(turn?.mode==='on_screen')check(screenProjections.some(group=>group.some(point=>
-      point.kind==='person' && point.name===turn.characterId && point.side!=='offscreen')),id+' 画内发言人未入画')
-    const auditRows=evidenceRows(c,turn,bindings,assets,costume,ledger,layout,contributors)
-    const beatCheck={atZero:performers.map(a=>[a.character_id,a.start_pose]),firstMovement:c.staging.timeline[0]||null,
+    let speakerViews
+    if(turn?.mode==='on_screen'){
+      speakerViews=speechViews(dir.spatial_lock,turn.characterId,c.staging.speech,screenProjections)
+      check(speakerViews?.some(v=>v.visible),id+' 画内发言人未入画或发声时机位不可核，须核对发声窗和内切点')
+    }
+    const auditRows=evidenceRows(c,turn,bindings,assets,costume,ledger,layout,contributors,blocks)
+    const lightProblem=lightSideConflict(dir,assigned['05'])||keyLightProblem(dir.spatial_lock,assigned['05'])
+    check(!lightProblem,id+' 05 '+lightProblem)
+    const issues=actingIssues({shot_id:id,dialogue_character_id:turn?.characterId,dialogue_ids:c.dialogueIds,
+      dialogue_mode:turn?.mode,character_ids:ids(performers,'character_id')},performers)
+    check(!issues.length,id+' 06 '+issues.join('；'))
+    const beatCheck={...comparisons.get(id),atZero:performers.map(a=>[a.character_id,a.start_pose]),firstMovement:c.staging.timeline[0]||null,
       firstStage:video.action_sequence?.起势||video.action_sequence?.start}
     check(valid(beatCheck.firstStage) && beatCheck.atZero.every(([who,pose])=>valid(who) && valid(pose)),id+' 缺少起姿或起势')
+    const cue=offCameraBeat(c)
+    if(cue){
+      const label='画外动作原句：'+cue
+      const lines=markdown.split('\n').filter(l=>l.startsWith('- '+id+' ｜ ') && l.includes(label))
+      check(lines.length===1 && r.copy_prompt.includes(cue),id+' 画外动作时序与投喂稿或剪辑表不符')
+      beatCheck.offCamera={edit:lines[0],events:c.eventIds.map(k=>events.get(k).text),
+        director:dir.action,process:video.action_sequence.物理过程||video.action_sequence.process,copyQuote:cue}
+    }
     const speechCheck=speechRelation(turn,performers)
     return {id,...(speechCheck?{speechCheck}:{}),events:c.eventIds,dialogueIds:c.dialogueIds,speaker:c.speaker,mode:c.mode,audio:c.audio,
       startSec:c.startSec,endSec:c.endSec,generatedSec:c.durationSec,editSec:c.editSec??c.durationSec,bindings,...(layout?{layout}:{}),copy_prompt:r.copy_prompt,staging:c.staging,speechWindow:window,
-      screenProjections,auditRows,...textEvidence(r.copy_prompt,turn,i),angleCheck,beatCheck}
+      screenProjections,...(screenProjections.length>1 && speakerViews?{speakerViews}:{}),auditRows,...textEvidence(r.copy_prompt,turn,i),angleCheck,beatCheck}
   })
   check(close(clips.at(-1).endSec,s.preflight.totalSec),'成片总时长不一致')
   check(same(clips.flatMap(c=>c.dialogueIds),ids(doc.dialogues)),'对白顺序、遗漏或重复')
   check(same([...new Set(clips.flatMap(c=>c.events))],ids(source)),'事件覆盖不全或顺序不符')
   check(new Set(clips.flatMap(c=>ids(c.auditRows))).size===catalog.size,'有资产缺少逐镜回溯依据')
+  const {cuts,errors}=cutLedger(s.clips)
+  check(!errors.length,errors.join('；'))
   const clipClock=clips.map(c=>({picture:[c.id,c.startSec,c.endSec],audio:[c.audio.clipId,c.audio.startSec,c.audio.endSec]}))
-  const notes=markdown.split('\n').filter(l=>l.startsWith('- 创作边界｜')||l.startsWith('- 发声时长按'))
+  const notes=markdown.split('\n').filter(l=>l.startsWith('- 拟音取舍｜')||l.startsWith('- 创作边界｜')||l.startsWith('- 发声时长按'))
   // Director suggestions and the final sound track are separate records.
   // Show what was actually exported, including explicit empty tracks.
   const mixSheet=clips.map(c=>({shot:c.id,speechRoute:c.audio.speechRoute,
@@ -354,11 +437,70 @@ function assemble(s,markdown){
   const mentions=s.text.split(/\r?\n/u).flatMap((line,i)=>/(?:他|她)(?!们|人|乡|方|日|处|国)/u.test(line)?
     [{line:i+1,text:line}]:[])
   const reference=mentions.length?{mentions,instruction:'逐处核实原文代词的指向，连同相邻句和人物关系判断。不能单凭称谓、职业、外貌或身份猜测性别；如指代有歧义仍须保留疑点并核查。'}:null
+  // Supply only screenplay facts actually printed in the writer section.
+  // The action-only script deliberately has no logline or weather columns.
+  const writer=s.outputs['01']?.data
+  const evidenceSection=markdown.split('### 岗位来源与逐片复核依据\n')[1]?.split('\n### ')[0]||''
+  const writerLines=evidenceSection.split('\n').filter(l=>l.startsWith('- 01-v') &&
+    l.endsWith('交付核对码 '+contentHash(writer)))
+  const writerLine=writerLines.length===1?writerLines[0]:''
+  const details=writerLine?evidenceSection.split(writerLine+'\n')[1]?.split('\n- ')[0]?.split('\n')||[]:[]
+  const logline=writer?.logline
+  const screenplay={}
+  const captions=[]
+  if(s.options?.contextCards?.length){
+    const expected=contextTrack(s.options.contextCards,s.clips)
+    check(expected && s.options.contextCards.every(c=>s.text.includes(c.text)) &&
+      same(expected,markdown.split('\n').filter(line=>line.startsWith('- 原文字幕｜'))),
+      '原文字幕、镜号或剪辑时窗与实际导出稿不符')
+    captions.push(...expected)
+  }
+  for(const c of s.clips.slice(0,2)){
+    if(!c.openingCaption)continue
+    const instruction='- '+c.id+' ｜ '+c.startSec+'–'+c.endSec+' 秒 ｜ '+c.openingCaption
+    const subtitle=c.openingCaption.match(/^仅后期叠字，禁止朗读，避开人物与动作区域。(开场|时空)字幕：([\d\p{Script=Han}，]+。?)$/u)
+    check(subtitle && s.text.includes(subtitle[2]) && !c.dialogue &&
+      (subtitle[1]!=='时空' || c.startSec===0 && c.copy_prompt.includes(subtitle[2])) &&
+      (c.endSec-c.startSec)*6>=[...subtitle[2].replace(/。$/u,'')].length &&
+      markdown.split('\n').filter(l=>l===instruction).length===1,
+      '开场后期字幕与原文、剪辑时间或制作附录不一致')
+    captions.push(instruction)
+  }
+  if(captions.length)screenplay.postCaption=captions
+  if(valid(logline) && writerLine.includes(' ｜ '+logline+' ｜ '))screenplay.logline=logline
+  const scenes=(Array.isArray(blocks)?blocks:[]).flatMap(b=>{
+    const {scene_block_id,scene_name,time_weather}=b||{}
+    const line='- '+[scene_block_id,scene_name,time_weather].join(' ｜ ')
+    if(![scene_block_id,scene_name,time_weather].every(valid) ||
+       !details.some(l=>l.trim()===line || l.trim().startsWith(line+' ｜ ')))return []
+    return [{scene_block_id,scene_name,time_weather}]
+  })
+  if(scenes.length)screenplay.scenes=scenes
+  // Report the exact scope of each join, including scene-index events.
+  // This never populates the reviewer's response or proves coverage.
+  const eventIndex=new Map(source.map(e=>[e.id,{id:e.id,shots:[],auditIds:new Set()}]))
+  for(const clip of clips)for(const id of clip.events){
+    const entry=eventIndex.get(id)
+    entry.shots.push(clip.id)
+    for(const row of clip.auditRows)entry.auditIds.add(row.id)
+  }
+  const eventScope=[...eventIndex.values()].map(({id,shots,auditIds})=>({id,shots,auditIds:[...auditIds]}))
+  const eventGroups=new Map()
+  for(const {id,shots,auditIds} of eventScope){
+    if(!shots.length)continue
+    const key=JSON.stringify([shots,auditIds])
+    if(!eventGroups.has(key))eventGroups.set(key,{shots,events:[],auditIds})
+    eventGroups.get(key).events.push(id)
+  }
+  const sharedEventScope=[...eventGroups.values()].filter(g=>g.events.length>1).map(g=>({
+    ...g,checkStowed:clips.filter(c=>g.shots.includes(c.id)).flatMap(c=>c.auditRows
+      .filter(r=>r.use==='tracked_prop' || r.offscreen).map(r=>({shot:c.id,id:r.id,use:r.use,state:r.state})))
+  }))
   const storyContext=script?{mode:s.storyFlow.mode,scope:s.storyFlow.scope||'',locked:s.storyFlow.locked,
-    adaptedSpeech:s.storyFlow.adaptedSpeech||[]}:null
+    adaptedSpeech:s.storyFlow.adaptedSpeech||[],...(Object.keys(screenplay).length?{screenplay}:{})}:null
   return {...(storyContext?{storyContext}:{}),...(reference?{reference}:{}),mixSheet,code:s.code||s.runId,runId:s.runId,sourceHash:sha(s.text),markdownHash:sha(markdown),original:s.text,
-    ...(script?{script}:{}),source,dialogues:doc.dialogues,clips,assets,links,director,camera,acting,costume,keyframes,blocking,
-    exportTables,clipClock,...(notes.length?{exportNotes:notes}:{})}
+    ...(script?{script}:{}),source,eventScope,...(sharedEventScope.length?{sharedEventScope}:{}),dialogues:doc.dialogues,clips,assets,links,director,camera,acting,costume,keyframes,blocking,
+    exportTables,clipClock,cutLedger:cuts,...(notes.length?{exportNotes:notes}:{})}
 }
 
 export function buildAuditPacket(s,markdown){

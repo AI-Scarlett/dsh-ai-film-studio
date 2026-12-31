@@ -45,3 +45,29 @@ test('跨镜道具、仅画外人物须以逐镜台账、原声和独立正文�
     assert.equal(check(input).reg.negative,true,String(mutate))
   }
 })
+
+test('普通道具直挂和后镜画外单独核对，不能用前镜挂图或改写登记代替本镜依据',()=>{
+ const input=sample()
+ const {clips,result}=input
+ clips[0].bindings=[{id:'P',kind:'prop',name:'台灯'}]
+ clips[0].copy_prompt+=' @PROP_P_台灯'
+ input.body=input.body.replace('道具登记，未直接挂图','道具参考').replace('道具登记，未直接挂图','画外登记')
+ Object.assign(result.assets[1],{use:'direct',quoteId:'Q1'})
+ Object.assign(result.assets[2],{offscreen:true,quoteId:'Q2'})
+ function read({body,clips,result}){
+   const reg={nativeIds:new Map([['C','C'],['P','PROP_P_台灯']]),used:new Set(['PROP_P_台灯']),warn(m){this.reason=m}}
+   const md=appendCoverageReview(body,{passed:true,missing:[],result,markdownHash:createHash('sha256').update(body).digest('hex')})
+   nativeCoverage(reg,md,clips)
+   return reg
+ }
+ assert.equal(read(input).evidence,true,read(input).reason)
+ for(const mutate of [
+   v=>v.result.assets[2].offscreen=false,v=>v.clips[0].bindings=[],v=>v.clips[1].bindings=v.clips[0].bindings,
+   v=>v.result.assets[1].state='熄灭',v=>v.result.assets.pop(),v=>v.result.assets[2].quoteId='Q1',
+   v=>v.body=v.body.replace('画外登记','道具参考')
+ ]){
+   const copy=structuredClone(input)
+   mutate(copy)
+   assert.equal(read(copy).negative,true,String(mutate))
+ }
+})

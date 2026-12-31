@@ -1,3 +1,5 @@
+import {performanceRange} from '../production/performance-time.mjs'
+
 // Only expose a post-line cue if the actual quoted line is unique, a
 // different named performer follows it, and both belong to this shot.
 export function listenerCue(shot,cast){
@@ -25,8 +27,8 @@ export function earlyListenerError(shot,row){
   if(!Number.isFinite(w?.startSec) || w.startSec<=0 || !shot.dialogue_character_id ||
     !row.character_id || row.character_id===shot.dialogue_character_id || !Array.isArray(row.micro_timeline))return
   for(const t of row.micro_timeline){
-    const m=String(t?.time||'').match(/^\s*\d+(?:\.\d+)?\s*(?:秒|s)?\s*[-–—~至]\s*(\d+(?:\.\d+)?)/u)
-    if(!m || Number(m[1])>w.startSec+0.0005)continue
+    const range=performanceRange(t?.time)
+    if(!range || range.start>=range.end || range.end>Math.round(w.startSec*1000))continue
     const text=String(t.action||'')
     if(/还未|尚未|未听|不|无|待|等|前镜|前句|上句|此前|回忆|避免|禁止/u.test(text))continue
     if(/听(?:见|到)[^，。；]{0,10}(?:起声|开口|发声|说话|这句)[^，。；]{0,3}后/u.test(text))

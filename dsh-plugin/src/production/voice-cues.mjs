@@ -1,3 +1,9 @@
+// A statement about missing source evidence is not a performance cue.
+// Keep proposals and qualified instructions intact, even if they mention it.
+export function voiceValue(v){
+  return typeof v==='string' && /^(?:原文|原稿|原作|原剧本)(?:中)?(?:未明(?:确|示)?|未(?:说明|注明|提及|交代|指定|设定))(?:音色|声线|口音|语速)?[。.]?$/u.test(v.trim())?'':v
+}
+
 // Numbers identifying the source belong in evidence, never in spoken instructions.
 // Protect quoted dialogue, decimal times and age/quantity expressions.
 const markers=/“[^”\n]*”|「[^」\n]*」|"[^"\n]*"|(?:原镜(?:头)?\s*(?:第\s*)?|\b(?:original|source)\s+shot\s*#?\s*)(\d+)(?![\dA-Za-z]|[.．]\d|\s*(?:秒|岁|枚|个|次|米|元|字))|(\bCLIP_\d+\b)/giu

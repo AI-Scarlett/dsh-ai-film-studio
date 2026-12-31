@@ -1,5 +1,6 @@
 /** SQLite owns storyboard projects and libraries. Old JSON documents are imported once. */
 
+import {portraitBasis} from '../crew/art-evidence.mjs'
 import { inspectReferencePng } from "./reference-png.mjs"
 import { deriveReferenceRole,referenceErrors } from "./reference-policy.mjs"
 import { createHash, randomUUID } from 'node:crypto'
@@ -312,6 +313,7 @@ export class StorageManager {
       single_subject:true,clean_background:true,face_count:Number.isInteger(face_count)?face_count:null,
       transcode:{output_format:"png",source:sourceMetadata,inspection:"server_decoded_pixel_scan"},
       status:"approved",approved_at:new Date().toISOString(),version:Number(version || 0)+1,approval_source:"host_review"}
+    if(kind==='characters')asset.portrait_basis=portraitBasis(project.assets.characters.find(matches),view)
     const errors=referenceErrors(asset)
     if (errors.length) reject(errors.join("，"))
     let current

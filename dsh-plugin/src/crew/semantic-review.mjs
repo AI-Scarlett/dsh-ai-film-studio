@@ -1,23 +1,35 @@
-import {reframeReview,departureReview} from './reframe-review.mjs'
+import {citationReadback} from './review-evidence.mjs'
+import {wardrobeScopeBrief} from '../production/costume-scope.mjs'
+import {resolvePickupLinks} from './pickup-layout.mjs'
+import {onsetBrief,elapsedBrief,movementReview,cutBrief,revealConflicts} from './cut-contract.mjs'
+import {captionReadback,matchOptics,lensConflicts,cutReadback,prematureStop,reframeReview,departureReview} from './reframe-review.mjs'
 import {sceneReviewPermission} from './judgement.mjs'
 import {imageFigureGuide} from './visible-role-action.mjs'
 import {speechLeadGuide} from './silent-lead.mjs'
 import {directorHeardGuide} from '../heard-intent.mjs'
 import {assemblyProps,assemblyDirections} from './assembly-props.mjs'
 import {cameraPostureError} from './camera-posture.mjs'
-import {facingLightError} from './facing-light.mjs'
+import {literaryReview} from './literary-continuity.mjs'
+import {earlyStride,audienceChecks,lateSupport,supportBrief,handContactBrief,freeHandBrief,assistedWalkBrief,assistedWalks,walkMarkReview,lookBrief,lookEdgeIssues} from '../production/blocking-evidence.mjs'
+import {artIssues,storageBrief,storageWindow,storageObjection,prematureHoldIssues,wardrobeDraft,propFramingBrief} from './art-evidence.mjs'
+import {bilingualImageErrors} from '../storyboard/prompt-facts.mjs'
+import {actingIssues} from './acting-evidence.mjs'
+import {facingLightError,keyLightProblem,lightSideConflict,shadowCountercheck} from './facing-light.mjs'
+import {speechIntervalError} from '../production/performance-time.mjs'
+export {speechIntervalError}
 import {earlyListenerError} from './listener-cues.mjs'
-import {quoteCountBrief} from './quote-count.mjs'
-import {directorOrder,openingSpeechError} from './director-order.mjs'
+import {sourceBoundary,misquotedChecks,quoteCountBrief} from './quote-count.mjs'
+import {supportPolarity,directorOrder,openingSpeechError,openingPoseError} from './director-order.mjs'
 import {openingProjection} from './opening-projection.mjs'
-import {directorLayoutSlot} from './reference-coverage.mjs'
-import {planarDraft} from './layout-draft.mjs'
+import {bindingCountercheck,priorPropBrief,framingRoster,directorLayoutSlot} from './reference-coverage.mjs'
+import {planarDraft,actorPositions,standingMarks,nestedLayout} from './layout-draft.mjs'
 import {isDeepStrictEqual} from 'node:util'
 import {mapShot,projectPoint,screenMap,sceneSpaceErrors,sideIssues,singleExclusion,spatialSequence,views} from '../production/scene-space.mjs'
 import {castTargets,blockTargets} from '../literary-review.mjs'
 import {craftErrors,specific} from '../craft.mjs'
-import {lightContinuity,sceneLightErrors,sceneDraft,frameLightErrors} from '../production/lighting.mjs'
-import {gripConflicts} from './grip-continuity.mjs'
+import {nightLightConflicts,lightContinuity,sceneLightErrors,sceneDraft,frameLightErrors} from '../production/lighting.mjs'
+import {actionClauses} from '../production/blocking-evidence.mjs'
+import {gripConflicts,releaseConflicts} from './grip-continuity.mjs'
 import {stagingDefects,reviewTiming} from '../storyboard/staging.mjs'
 import {hasShotMarker} from '../production/voice-cues.mjs'
 import {travelActor,carriedReturn,movingSlotConflicts} from '../production/scene-space.mjs'
@@ -291,21 +303,76 @@ export function shareLayouts(rows,previous){
     return resolved
   })
 }
+// The wire format may use a reference. The reviewer always sees expanded
+// geometry. Compare the current draft again after every repair.
+export function layoutPaths(rows){
+  if(!Array.isArray(rows) || rows.length<2)return ''
+  const paths=[]
+  for(const [i,row] of rows.entries()){
+    if(!row?.shot_id || !row.spatial_lock)continue
+    const lock=row.spatial_lock
+    paths.push([i,row.shot_id,!!(lock.layout && typeof lock.layout==='object' && !Array.isArray(lock.layout)),
+      Object.hasOwn(row,'layout'),Object.hasOwn(row,'layout_ref'),Object.hasOwn(lock,'layout_ref')])
+  }
+  return paths.length?'\n【按当前草稿逐镜读取路径】[下标,镜号,spatial_lock.layout 为对象,镜头根层有 layout,根层有 layout_ref,锁内有 layout_ref] '+
+    JSON.stringify(paths)+'。核对 draft.shots 对应下标，不能按键出现的顺序或旧稿断言错层。展开后无引用属正常，仍须核对内容、站位与动作。facing 指身体朝向，gaze_target 指注视对象；注视已登记在场人物时允许写人物，不能强制改看地标。实际画外视线点仍要定位。':''
+}
+
+export function sharedLayoutEvidence(rows,previous){
+  const pairs=[]
+  let prior=previous
+  for(const row of Array.isArray(rows)?rows:[]){
+    const a=prior?.spatial_lock,b=row?.spatial_lock
+    if(prior?.scene_id && prior.scene_id===row?.scene_id && prior.shot_id && row.shot_id && prior.shot_id!==row.shot_id &&
+      a?.layout && b?.layout && !a.layout_ref && !b.layout_ref && isDeepStrictEqual(a.layout,b.layout))
+      pairs.push([prior.shot_id,row.shot_id])
+    prior=row
+  }
+  return pairs.length?'\n【同场平面图逐字段完全相同的镜号对】'+JSON.stringify(pairs)+'。本表仅证明本版布局相同，不证明站位、视线或机位正确。':''
+}
 // World x is not screen x. For oblique views, show the expert the actual
 // projections used by the host, including same-side and offscreen actors.
 export function obliqueProjection(batch){
-  const rows=[]
+  const rows=[],span=[]
   for(const shot of batch){
     const lock=shot?.spatial_lock
     if(!Array.isArray(lock?.positions) || lock.positions.length<2)continue
     for(const view of views(lock)){
       const people=screenMap(lock,view).filter(p=>p.kind==='person')
       if(people.length<2 || view.eye[0]===view.target[0] || view.eye[1]===view.target[1])continue
-      rows.push([shotId(shot),view.start_sec??0,people.map(p=>[p.name,p.side,p.u==null?null:+p.u.toFixed(4),+p.depth.toFixed(4)])])
+      if(people.length===2 && people.every(p=>p.visible && Number.isFinite(p.u)) &&
+        /空着的手|覆上|回握|相握|接稳|手背/u.test(shot.action)){
+        const width=p=>+(2*p.depth*Math.tan(view.hfov*Math.PI/360)).toFixed(3)
+        span.push([shotId(shot),view.at??0,+(Math.abs(people[1].u-people[0].u)/2).toFixed(4),people.map(width)])
+      }
+      rows.push([shotId(shot),view.at??view.start_sec??0,people.map(p=>[p.name,p.side,p.u==null?null:+p.u.toFixed(4),+p.depth.toFixed(4),...(!p.visible?[p.visibilityReason,p.projectedSide]:[])])])
     }
   }
-  return rows.length?'【斜机位复算】镜号、起秒、各人物的编号、画面侧、横坐标和景深距离。'+JSON.stringify(rows)+
-    ' 画面横坐标从左到右递增，不能按世界东西坐标直接判断画面左右。仅投影点位，遮挡、构图、口型和接触仍需核对。':''
+  return rows.length?'【斜机位复算】镜号、起秒、各人物的编号、画面侧、归一化横坐标 u 和沿光轴深度。u 是无量纲比值，画面左缘 -1、中心 0、右缘 +1，横向占画幅比例为两点 u 差的绝对值除以 2，不能当成米数或物距。深度单位与平面图相同。不可见时附原因和遮挡前投影侧，behind_camera 在机后，outside_frame 在画外，occluded 为登记遮挡。'+JSON.stringify(rows)+
+    ' 画面横坐标从左到右递增，不能按世界东西坐标直接判断画面左右。仅投影站位点，不能据此断言手或道具的边界。遮挡、构图、口型和接触仍需核对，无法确认时指出具体缺少的依据。'+
+    (span.length?'双人接触取景 [镜号,起秒,站位投影占全宽比例,两站位各自深度处的视场全宽] '+JSON.stringify(span)+'。按原文和导演既定站位、持物和手部动作，05 可在 composition 明确提出相邻手部在画内的相对位置、操作余量、可见局部和焦平面安排。只作取景提案，不虚构已测尺寸。平面图不要求手指坐标，不能仅因没有手部三维坐标退回。不可改动作、机位、站位或持有人，确有裁切或接触冲突仍须指出。':''):''
+}
+
+// Aligned views still have perspective. Show people and landmarks from
+// the same projection instead of inferring left/right from world x.
+export function cutProjections(batch,directors){
+  if(!Array.isArray(batch) || !Array.isArray(directors))return ''
+  const rows=[]
+  for(const s of batch){
+    if(!s?.shot_id)continue
+    const matches=directors.filter(d=>d?.shot_id===s.shot_id)
+    if(matches.length!==1 || !s.scene_id || matches[0].scene_id!==s.scene_id)continue
+    const lock=matches[0].spatial_lock
+    if(!Array.isArray(lock?.layout?.landmarks) || !lock.layout.landmarks.length)continue
+    for(const [i,v] of views(lock).entries()){
+      if(!v || i && !Number.isFinite(v.at))continue
+      const points=screenMap(lock,v).filter(p=>['background','person'].includes(p.kind))
+      if(!points.some(p=>p.kind==='person') || !points.some(p=>p.kind==='background') || points.length>24)continue
+      rows.push([s.shot_id,i?v.at:0,points.map(p=>[p.name,p.side,p.u==null?null:+p.u.toFixed(4),p.visibilityReason])])
+    }
+  }
+  return rows.length?'\n【已审机位逐点复算】[镜号,镜内秒,[[人物编号或地标,投影侧,归一化横坐标,可见性依据]]] '+
+    JSON.stringify(rows)+'。核对实际正文与每个点，横坐标从左到右递增。不同深度的地标可同在一侧，不据此推定互相遮挡或整体入画。方位地标不是该处人物入画的证据。判定矛盾须逐项给出冲突点名、正文与投影值，实际缺证仍退回。':''
 }
 
 // Give a camera recheck the director's fixed ground points, never a guess
@@ -321,33 +388,12 @@ export function backgroundProjection(batch,feedback){
       for(const p of screenMap(lock,view)){
         if(p.kind!=='background' || typeof p.key!=='string')continue
         const side=({left:'画左',center:'画中',right:'画右',offscreen:'画外'})[p.side]
-        rows.push([id,i?view.at:0,p.key,p.side==='offscreen' && view.hidden?.[p.key]?'登记遮挡':side])
+        rows.push([id,i?view.at:0,p.key,p.visibilityReason==='occluded'?'登记遮挡':side])
       }
     }
   }
   return rows.length?'\n【地标投影】按04当前机位和地标坐标复算，每行是镜号、段起秒、固定地标、锚点位置。只说明该点，不证明整件物体入画、遮挡或尺寸。不得以此更改站位。结合05构图核实原问题，冲突或依据不足仍须定向派单。'+JSON.stringify(rows.slice(0,64)):''
 }
-// Only check a speaker's explicitly bounded single speech interval.
-// Silence, listener responses, ambiguous or split utterances and post audio
-// must never be treated as evidence of a truncated line.
-export function speechIntervalError(rows,window){
-  if(!Array.isArray(rows) || !Number.isFinite(window?.startSec) || !Number.isFinite(window?.endSec))return
-  const runs=[]
-  for(const row of rows){
-    const body=String(row?.action||row?.motion||'')
-    if(/不说话|不发声|不再|尚未|开口前|说话前|发声前|说完后|说完了|发声结束|对白结束|闭口|声音落下|说话结束|准备开口|听.{0,10}说话/u.test(body))continue
-    if(!/说话|开口(?:说|道)|说出|说完整句|发声并行|同步发声|(?<!不|无|未|没有|无需|避免|禁止)(?:口型|唇形)(?:与|跟随|随|和)?(?:画内|本镜|原声)?(?:对白|声音|台词|发言)?(?:保持)?同步/u.test(body))continue
-    const m=String(row.time??'').match(/^\s*(\d+(?:\.\d+)?)\s*(?:秒|s)?\s*[-–—~至]\s*(\d+(?:\.\d+)?)/u)
-    if(!m)return
-    runs.push([Number(m[1]),Number(m[2])])
-  }
-  if(runs.length!==1)return
-  const [[from,to]]=runs
-  if(!(to>from && from>=window.startSec-0.005 && to<=window.endSec+0.005))return
-  if(to-from+0.05<window.endSec-window.startSec)
-    return '唯一明确的说话段 '+from+'–'+to+' 秒未覆盖本镜发声窗 '+window.startSec+'–'+window.endSec+' 秒。请按已分配时窗落实完整口型；若分段说话，逐段标出。勿缩短台词或擅改预排。'
-}
-
 export function travelSupported(source,position,cast,actor,directed){
   const name=travelActor(source,position.move_evidence)
   if(!name || actor && name!==actor || !Array.isArray(cast) ||
@@ -411,20 +457,144 @@ function propCutBrief(id,batch,plan){
 
 const writerRouting='01 是首岗，没有可派单的上游。后续岗位的交接说明不构成 route 工单。本岗可写的动作、落点等缺陷用 repair。无法按原文裁决的核心冲突用 clarify，指明原句和冲突，不得编造编号或放行。'
 
-export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,bridge, selection, signal, role, projectId, source, draft, batch, target, autoDraft, formal, checkShot,script,continuityPlan,ticketScope,onTicketError,onTimingDefect,vendor,previousDirector,previousCamera,previousScene,cameraDirectors,sceneSource,sceneCameras,scenePlans,cameras,finalTexts,directorEdges=[],gripHistory=[],cast=[],storyBios}) {
+// Compare actual competing camera values only after a correction. The
+// independent reviewer gets both alternatives and the immutable director
+// constraints. Neither a majority nor a change on its own grants approval.
+export function cameraComparison(source,original,current,batch){
+  if(!Array.isArray(original?.shot_camera_specs)||!Array.isArray(current?.shot_camera_specs))return source
+  const changes=[]
+  for(const row of current.shot_camera_specs){
+    if(!row?.shot_id)continue
+    const prior=original.shot_camera_specs.filter(r=>r?.shot_id===row.shot_id)
+    const inputs=batch.filter(s=>s?.shot_id===row.shot_id)
+    if(prior.length!==1 || inputs.length!==1)continue
+    const fields={}
+    for(const name of ['shot_size','focal_length','composition','focus_target','depth_of_field','lighting','lighting_contrast','light_quality','shadow_detail','aperture','color_temperature','camera_motion','camera_angle','camera_height','framing_must_include']){
+      if(!isDeepStrictEqual(prior[0][name],row[name]))fields[name]=[prior[0][name],row[name]]
+    }
+    if(Object.keys(fields).length)changes.push({shot_id:row.shot_id,fields,anchor:inputs[0].spatial_lock?.camera_anchor})
+  }
+  return changes.length?{source,camera_alternatives:changes,rule:'只裁决发生变更的两案差异，第一项为初稿，第二项为现稿。按导演原始机位、画面范围、焦点、光向及相邻镜核实。完整现稿仍须逐项复核，二者均不成立就退修，禁止仅凭已修改放行。'}:source
+}
+
+// Suggest only a checked candidate. Never move the camera or a world mark.
+function contactView(lock,key,actors){
+  if(views(lock).length!==1 || !Array.isArray(actors) || !actors.length ||
+     !Array.isArray(lock.positions) || lock.view.hidden?.[key])return ''
+  const v=lock.view,points=lock.layout.points
+  const visible=actors.map(id=>lock.positions.find(p=>p?.character_id===id))
+  if(visible.some(p=>!p || !Object.hasOwn(points,p.world_mark)))return ''
+  const xy=[points[key],...visible.map(p=>points[p.world_mark])]
+  if(!xy.every(pt=>projectPoint(pt,v)))return ''
+  const target=[0,1].map(k=>+(xy.reduce((sum,p)=>sum+p[k],0)/xy.length).toFixed(3))
+  for(const hfov of [v.hfov,30,40,50,60,70,80,90]){
+    const map=screenMap(lock,{...v,target,hfov})
+    if(!map.some(p=>p.key===key && p.visible && Math.abs(p.u)<.93))continue
+    const people=map.filter(p=>p.kind==='person')
+    if(people.length!==lock.positions.length || people.some(p=>actors.includes(p.name)?
+       !p.visible || Math.abs(p.u)>.93:p.projectedSide!=='offscreen'))continue
+    return ' 固定 eye 的点位试算候选 target='+JSON.stringify(target)+'、hfov='+hfov+'。仅核过登记点，须再核未列人物、身体范围及动作，不能直接据此放行。'
+  }
+  return ''
+}
+
+// Only explicit contact with a unique fixed anchor requires framing.
+// A glance, dialogue, or a prop in the inventory alone is not a mandate.
+export function contactErrors(row,fact){
+  const lock=row?.spatial_lock,plan=lock?.layout
+  if(!plan?.points || !row.shot_id)return []
+  const actions=[...actionClauses(fact?.action),...actionClauses(row.action)]
+    .filter(c=>!/未|没|不|别|想|准备|打算|试图|可能|如果|画外|镜外|看着|看向|目光|说|问|回忆|假设/u.test(c))
+    .map(c=>c.match(/(?:挂|放|摆|搁|插|贴|扣|塞|夹|钉)(?:在|到|上|进|入)(?:了)?(.{2,20})$/u)?.[1]).filter(Boolean)
+  if(!actions.length)return []
+  const maps=views(lock).map(v=>screenMap(lock,v))
+  if(maps.some(m=>!m.length))return []
+  const errors=new Map()
+  for(const dest of actions){
+    const candidates=maps[0].filter(p=>['prop','furniture','background'].includes(p.kind) &&
+      typeof p.name==='string' && p.name.length>=2 && (dest.startsWith(p.name) ||
+        /^(?:空|那只|这只|这个|那个|那张|这张)/u.test(dest) && dest.replace(/^(?:空|那只|这只|这个|那个|那张|这张)/u,'').startsWith(p.name)))
+    const keys=new Set(candidates.map(p=>p.key))
+    if(keys.size!==1)continue
+    const {key}=candidates[0]
+    if(maps.some(m=>m.some(p=>p.key===key && p.visible)))continue
+    errors.set(key,row.shot_id+' 动作接触点 '+key+JSON.stringify(plan.points[key])+' 全程在取景外或被遮挡。保持固定点，调整 view.eye、target 或 hfov，使接触点与操作人物同框，复核画外人物和切点。'+contactView(lock,key,fact?.character_ids))
+  }
+  return [...errors.values()]
+}
+
+// The review sees the entire assembled batch. A retake authorizes edits
+// only to its stable shot IDs, even if the generation arrived out of order.
+function retakeScope(draft,batch,ids){
+  const rows=draft.shots,selected=new Set(Array.isArray(ids)?ids:[])
+  const valid=Array.isArray(ids) && ids.length>0 && selected.size===ids.length &&
+    Array.isArray(rows) && rows.length===batch.length &&
+    rows.every((r,i)=>r?.shot_id && r.shot_id===shotId(batch[i])) &&
+    new Set(rows.map(r=>r.shot_id)).size===rows.length &&
+    ids.every(id=>rows.some(r=>r.shot_id===id))
+  if(!valid)throw Object.assign(new Error('导演重交的镜号缺失、重复或顺序与本批不符'),{code:'STAGE_REVIEW_BLOCKED'})
+  const indices=rows.flatMap((r,i)=>selected.has(r.shot_id)?[[i,r.shot_id]]:[])
+  return {
+    brief:'本次是定向重交，完整复核本批和两端接点。仅下列 [shots 下标,镜号] 可修叶字段：'+JSON.stringify(indices)+
+      '。其余镜头只读。若确需联动保留镜，明确退回并指出两镜问题，禁止代改或放行。',
+    allows([root,i,...keys],current){
+      const row=rows[i]
+      if(root!=='shots' || !Number.isInteger(i) || typeof keys[0]!=='string' ||
+         ['id','shot_id','scene_id','beat_id'].includes(keys[0]) ||
+         !selected.has(row?.shot_id) || current.shots?.[i]?.shot_id!==row.shot_id)return false
+      let node=row
+      for(const key of keys){
+        if(key==='locked' || key==='approved' || node?.locked || node?.approved ||
+           node?.field_decisions || node?.human_decision ||
+           (node?.status && !['DRAFT','REVIEW'].includes(node.status)))return false
+        node=node?.[key]
+      }
+      return true
+    },
+    intact(data){
+      return data?.shots?.length===rows.length && rows.every((r,i)=>
+        r.shot_id===data.shots[i]?.shot_id && (selected.has(r.shot_id) || isDeepStrictEqual(data.shots[i],r)))
+    }
+  }
+}
+
+// Only a director-confirmed pending transfer constrains the landing.
+// A continuous delivery and reception may otherwise share one timed beat.
+export function prematureReceipt(shot,sequence){
+  const t=shot?.staging?.timeline
+  if(t?.length!==1 || t[0].kind!=='exchange' || !/^递[向出给到过]$/u.test(t[0].cue) ||
+    !/(?:尚未|还未|仍未|没有|不表现|不得|不可|不能|不提前)[^，,。；;]{0,8}接稳/u.test(shot.prop_handoff||''))return
+  for(const field of ['起势','start','物理过程','process','变化','落点','end']){
+    if(typeof sequence?.[field]!=='string')continue
+    for(const part of sequence[field].split(/[，,。；;！？]/u)){
+      if(/不|没|未|勿|避免|禁止|下(?:一)?镜|后镜|待|准备|即将|将要|留给|之前|接稳前/u.test(part))continue
+      if(/(?:已(?:经)?|终于|完成|顺利|稳稳地?|成功|随即|随后)(?:接稳|接住|接过)|(?:接稳|接住|接过)(?:了|后|并|$)/u.test(part))return field
+    }
+  }
+}
+
+export async function reviewCrewBatch({artSource,reviewState,directorRetakeIds,reviewScenes,writerHandoff,writerEvents,bridge, selection, signal, role, projectId, source, draft, batch, target, autoDraft, formal, checkShot,script,continuityPlan,ticketScope,onTicketError,onTimingDefect,vendor,previousDirector,previousCamera,previousScene,retainedCamera,nextOptics,actingRows,reviewedCuts,finalSegments,cameraDirectors,sceneSource,sceneCameras,scenePlans,cameras,finalTexts,directorEdges=[],gripHistory=[],cast=[],storyBios}) {
   const id = role.id, key = shotLists[id]
   if(id==='05' && !target && draft?.[key])draft={...draft,[key]:motionDraft(draft[key])}
   const recoverable=autoDraft && !formal && !target && bridge?.stageReview===true &&
     !draft?.human_decision && !draft?.field_decisions && !draft?.locked && !draft?.approved &&
     (!draft?.status || draft.status==='REVIEW' || draft.status==='DRAFT')
-  const layoutReceipts=[]
+  const layoutReceipts=[],pickupReceipts=[],wardrobeChanges=[]
+  if(id==='09' && recoverable && Array.isArray(draft.costumes))
+    draft={...draft,costumes:wardrobeDraft(draft.costumes,wardrobeChanges)}
   // Retain the authored 'auto' markers, so a repaired camera is projected
   // again during validation. Explicit positions are still checked verbatim.
   if(id==='04' && !target && Array.isArray(draft?.shots)){
-    const shots=shareLayouts(draft.shots,previousDirector)
-    draft={...draft,shots:recoverable?shots.map(planarDraft).map(indexHidden).map(unwrapSideArrays)
+    const authored=recoverable?draft.shots.map(r=>directorRetakeIds===undefined || directorRetakeIds?.includes(r?.shot_id)?
+      nestedLayout(r,batch,layoutReceipts):r):draft.shots
+    let shots=shareLayouts(authored,previousDirector)
+    if(recoverable && directorRetakeIds===undefined)shots=standingMarks(shots,layoutReceipts,batch)
+    if(recoverable && directorRetakeIds===undefined)
+      shots=resolvePickupLinks(shots,batch,cast,pickupReceipts,[previousDirector,...gripHistory])
+    draft={...draft,shots:recoverable?shots.map(planarDraft).map(r=>directorRetakeIds===undefined || directorRetakeIds?.includes(r.shot_id)?actorPositions(r,batch,layoutReceipts):r).map(indexHidden).map(unwrapSideArrays)
       .map(r=>directorLayoutSlot(r,batch,layoutReceipts)):shots}
   }
+  const retake=id==='04' && directorRetakeIds!==undefined?retakeScope(draft,batch,directorRetakeIds):null
   const recoverLight=id==='08' && recoverable
   const sceneRepairs=[]
   if(id==='08' && !target && Array.isArray(draft?.scenes))draft={...draft,scenes:sceneDraft(draft.scenes,sceneCameras,recoverLight).map((s,i)=>{
@@ -434,6 +604,20 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
     const plan=scenePlans?.get(s?.scene_id)
     return plan?{...s,spatial_topology_locked:{...s.spatial_topology_locked,layout:plan}}:s
   })}
+  // A leaf patch cannot remove a distinct plate. Reject the writable batch
+  // before model review so the normal bounded redesign can rebuild its list.
+  if(recoverLight && Array.isArray(draft.scenes) && draft.scenes.every(s=>s && !s.locked && !s.approved &&
+    !s.human_decision && !s.field_decisions && (!s.status || ['DRAFT','REVIEW'].includes(s.status)))){
+    const remaining=draft.scenes.flatMap(s=>{
+      const c=sceneCameras?.get(s.scene_id)
+      return (Array.isArray(s.lighting_variants)?s.lighting_variants:[]).flatMap(v=>
+        c?.continuations?.includes(v?.shot_id) && !c.variants?.some(item=>item.shot_id===v.shot_id)?
+          [s.scene_id+' '+v.shot_id+' 已由05确认同光延续，请重交场景并移除该 lighting_variants 行，保留必要布景描述及真实换光变体。']:[])
+    })
+    if(remaining.length)throw Object.assign(new Error(remaining.join('；')),{code:'STAGE_REVIEW_BLOCKED',
+      report:{checked:false,passed:false,repairable:true,attempts:0,remaining,tickets:[]}})
+  }
+
   const roots = new Set([...autoCrewFields(id), ...(id === '01' && !autoDraft ? ['screenplay_text'] : [])])
   const productionDraft=autoDraft && !target && ['04','05','06','08','09','10','11'].includes(id)
   const deferred=productionDraft && id==='06' && Array.isArray(draft?.shot_performances)?
@@ -448,6 +632,7 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
   const directorActions=new Map()
   const movingSlots=new Set()
   const validate = data => {
+    if(retake && !retake.intact(data))return ['重交复核越出指定镜头，保留镜及全部镜号必须保持原样']
     if(id==='04' && !target && Array.isArray(data?.shots))data={...data,shots:shareLayouts(data.shots,previousDirector).map(mapShot)}
     directorActions.clear()
     movingSlots.clear()
@@ -463,6 +648,17 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
     if(productionDraft && data.status==='REVISION_REQUIRED'){
       const reason=Array.isArray(draft.unresolved_issues)?JSON.stringify(draft.unresolved_issues.slice(0,3)).slice(0,500):''
       return ['交付标记需要返修。依据 unresolved_issues 核实真实上游错误并用 route 派单，禁止改状态放行',reason].filter(Boolean)
+    }
+    if((autoDraft || formal) && ['07','08','09','10'].includes(id)){
+      const rows={'07':'character_visual_assets','08':'scenes','09':'props','10':'image_tasks'}[id]
+      const issues=id==='10'?[]:artIssues(id,data,artSource)
+      if(Array.isArray(data[rows]))for(const [i,row] of data[rows].entries()){
+        const pair=({'07':row?.base_reference_sheet_spec,'08':row?.image_prompts,'09':row?.reference_sheet_spec,'10':row})[id]
+        if(pair)for(const problem of bilingualImageErrors(pair))issues.push(rows+'['+i+'] '+problem)
+        if(id==='08' && Array.isArray(row?.lighting_variants))for(const [j,v] of row.lighting_variants.entries())
+          for(const problem of bilingualImageErrors(v?.image_prompts||v))issues.push('scenes['+i+'].lighting_variants['+j+'] '+problem)
+      }
+      if(issues.length)return issues
     }
     // Enforce the export language rule while 07 can still repair a leaf.
     if(id==='07' && autoDraft && Array.isArray(data.character_visual_assets)){
@@ -492,7 +688,7 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
       // Writer blocks and the visual roster have identity-aware retries.
       const required = {'02':['issues'],'03':['characters'],'08':['scenes'],'09':['costumes','props']}[id]
       if(autoDraft && id==='03' && Array.isArray(data.characters)){
-        const roster=characterRosterIssues(data,cast.length?cast:undefined)
+        const roster=[...characterRosterIssues(data,cast.length?cast:undefined),...prematureHoldIssues(continuityPlan,data.characters)]
         if(roster.length)return roster
         return data.characters.flatMap((c,i)=>hasShotMarker(c?.voice_profile?.timbre)?
           ['characters['+i+'].voice_profile.timbre 含镜号。只保留跨镜稳定音色，将临时语气留给表演岗，保留原文事实。']:[])
@@ -515,6 +711,7 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
       // Slot membership is shared by the scene. Request a reviewed retake,
       // never a local change of the object or its identity.
       const fact=batch.find(s=>shotId(s)===shotId(row))
+      defects.push(...contactErrors(row,fact))
       const plan=row?.spatial_lock?.layout
       for(const issue of movingSlotConflicts([row?.action,row?.prop_handoff,fact?.action],plan)){
         const message=shotId(row)+' '+issue
@@ -539,15 +736,35 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
       }
     }
     if(id==='04')for(const row of data.shots)if(row?.spatial_lock?.layout_ref!=null)defects.push(shotId(row)+' 平面图引用无效，只能引用同场已登记平面图的本批前镜或紧邻上批末镜，同时提交的 layout 须与引用完全一致')
+    if(productionDraft && id==='11')for(const [sid,reason] of audienceChecks(continuityPlan,reviewedCuts,data.shots))
+      defects.push(sid+' '+reason)
     if(id==='05' && (formal || autoDraft)){
+      if(productionDraft)defects.push(...lensConflicts(batch,continuityPlan,reviewedCuts,data[key],previousCamera,nextOptics))
+      for(const issue of nightLightConflicts(batch,data[key],script))defects.push(issue.id+' '+issue.message)
       const first=previousCamera && {shot_id:shotId(previousCamera),scene_id:previousScene}
+      if(retainedCamera && batch.length){
+        const end=batch.at(-1),after={shot_id:retainedCamera.shot_id,scene_id:end.scene_id}
+        const camera=data[key].find(r=>r.shot_id===end.shot_id)
+        if(camera)for(const issue of lightContinuity([end,after],[camera,retainedCamera],{previousCamera:camera}))
+          if(issue.id===after.shot_id)defects.push(end.shot_id+' 与未换光的同场保留后镜 '+after.shot_id+' 用光不一致，核实本批灯光并只修本批。'+issue.message)
+      }
       for(const issue of lightContinuity(first?[first,...batch]:batch,[previousCamera,...data[key]],{previousCamera}))defects.push(issue.id+' '+issue.message)
     }
     if(productionDraft && profile && id==='04'){
+      for(const row of data.shots)if(row?.layout!=null || row?.layout_ref!=null)
+        defects.push(shotId(row)+' 平面图字段不能放在镜头根层。核对冲突并仅在 spatial_lock 内提交 layout 或有效 layout_ref。')
+      defects.push(...lookEdgeIssues(batch,data.shots))
+      if(Array.isArray(continuityPlan))defects.push(...revealConflicts(continuityPlan,data.shots))
       const directors=batch.map(s=>data.shots.find(r=>shotId(r)===shotId(s)) || {shot_id:shotId(s)})
       const original=new Map(batch.map(s=>[shotId(s),s]))
       for(const [i,row] of directors.entries()){
         const fact=original.get(shotId(row)),prev=original.get(shotId(directors[i-1]||{}))
+        const pair=assistedWalks([fact])[0]
+        if(pair && Array.isArray(row?.spatial_lock?.positions)){
+          const cues=[pair.helper,pair.walker].map(([id])=>row.spatial_lock.positions.find(p=>p?.character_id===id)?.move_evidence)
+          if(cues[0] && cues[0]===cues[1] && (cues[0]!==pair.action || !row.action?.includes(pair.action)))
+            defects.push(shotId(row)+' 两人共用的走位引文须完整逐字指明两人及同行方向。'+assistedWalkBrief([fact]))
+        }
         for(const position of Array.isArray(row?.spatial_lock?.positions)?row.spatial_lock.positions:[]){
           const move=position?.move_evidence
           const actor=travelActor(row,move)
@@ -560,7 +777,8 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
       }
       const opening=openingProjection(directors,original,cast)
       if(opening)defects.push(opening)
-      for(const conflict of gripConflicts([...gripHistory,...directors],cast)){
+      defects.push(...releaseConflicts([...gripHistory.slice(-8),...directors],original))
+      for(const conflict of gripConflicts([...gripHistory.slice(-8),...directors],cast)){
         if(original.has(conflict.shotId))defects.push(conflict.message)
       }
       // A scoped edit cannot rewrite the neighboring shot. Verify the exit
@@ -569,7 +787,7 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
         const current=directors.find(row=>shotId(row)===here)
         if(!current?.spatial_lock)continue
         const pair=[current,next]
-        for(const f of spatialFindings('04',{shots:pair},pair)){
+        for(const f of spatialFindings('04',{shots:pair},pair,{},cast)){
           if(f.shot_id===shotId(next) && ['scene_geometry','axis_flip','unmatched_cut','position_flip','view_flip','door_jump','door_flip'].includes(f.code)){
             const edge=next.spatial_lock
             const detail=edge?.cut_type==='match' && ['scene_geometry','unmatched_cut'].includes(f.code)?
@@ -582,7 +800,7 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
       // the planned shot for validation only. Never add a new actor.
       const positioned=directors.map(row=>row.character_ids===undefined?
         {...row,character_ids:original.get(shotId(row))?.character_ids}:row)
-      for(const f of spatialSequence(positioned,{history:gripHistory.filter(Boolean)})){
+      for(const f of spatialSequence(positioned,{history:gripHistory.filter(Boolean),cast})){
         const message=f.id+' '+f.message
         defects.push(message)
         if(!f.path)continue
@@ -593,9 +811,20 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
           patchPaths.set(message,f.id+' 补丁路径 '+JSON.stringify(path)+'。'+f.message)
         }
       }
+      for(const [i,row] of data.shots.entries()){
+        // A standalone silence label can already be explained by the source.
+        // Scope this check to an authored elapsed-time device with no such lock.
+        const sourceShot=original.get(shotId(row))
+        if(!sourceShot || sourceShot.sound_design || sourceShot.audio || !elapsedBrief([sourceShot],[row]) ||
+          !/创作调度|导演拟定|调度提案|创作提案/u.test(row.action||''))continue
+        if(!/^(?:全程|保持|本镜)?(?:静默|无声|静音)[。.]?$/u.test(String(row?.sound_design||'').trim()))continue
+        const message=shotId(row)+' 静默未交代声画目的，仅在 sound_design 补充本镜静默的具体理由，保留原音轨。'
+        defects.push(message)
+        patchPaths.set(message,message+' 补丁路径 '+JSON.stringify(['shots',i,'sound_design']))
+      }
       if(previousDirector)directors.unshift(previousDirector)
       const facts=directors.map(row=>original.get(shotId(row))||row)
-      for(const f of spatialFindings('04',{shots:directors},facts)){
+      for(const f of spatialFindings('04',{shots:directors},facts,{},cast)){
         const shot=original.get(f.shot_id)
         if(!shot || !data.shots.some(row=>shotId(row)===f.shot_id))continue
         // The host owns event IDs and checks speech separately. A director
@@ -624,8 +853,10 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
       if(formal || autoDraft){
         for(const msg of craftErrors(id,rows[0],finalTexts?.get(shotId(shot))))defects.push(shotId(shot)+' '+msg)
         if(id==='10')for(const row of rows)if(row.task_type==='I2V_KEYFRAME'){
+          const clash=supportPolarity(row.prompt,row.negative_prompt)
+          if(clash)defects.push(shotId(shot)+' 核对 '+JSON.stringify([key,data[key].indexOf(row),'negative_prompt'])+'。'+clash)
           const early=openingSpeechError(shot,row.prompt)
-          if(early)defects.push(shotId(shot)+' 仅修补丁路径 '+JSON.stringify([key,data[key].indexOf(row),'prompt'])+'。'+early)
+          for(const issue of [early,openingPoseError(row.prompt)])if(issue)defects.push(shotId(shot)+' 仅修补丁路径 '+JSON.stringify([key,data[key].indexOf(row),'prompt'])+'。'+issue)
           for(const msg of frameLightErrors(row.prompt,cameras?.get(shotId(shot))))defects.push(shotId(shot)+' '+msg+'。在 prompt 内逐字保留上述05原文，标作全镜光影要求，勿改写。另注明只画起幅当下可见部分，遮挡物在后续显露时才适用对应细节，不得提前改变动作或物件状态。')
         }
       }
@@ -634,13 +865,21 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
       if (!autoDraft) return []
       if(id==='06' && rows.some(r=>hasShotMarker(r.vocal_direction)))defects.push(shotId(shot)+' vocal_direction 去除内部镜号，保留本镜情绪变化和气口')
       if(productionDraft && shot.staging){
+        if(id==='06')for(const msg of actingIssues(shot,rows))defects.push(shotId(shot)+' '+msg)
         for(const row of rows){
           if(id==='04')for(const [field,reason] of directorOrder(shot,row)){
             defects.push(shotId(shot)+' 仅修补丁路径 '+JSON.stringify(['shots',data.shots.indexOf(row),field])+'。'+reason)
           }
+          if(id==='06' && prematureStop(shot,row,continuityPlan,reviewedCuts))
+            defects.push(shotId(shot)+' '+row.character_id+' 的 start_pose 提前停稳。04前镜收幅及本镜起幅均明确两人仍在行进。核对该人起姿与 micro_timeline，收步按本镜动作时点执行。')
+          const stride=earlyStride(shot,actingRows,row,id)
+          if(stride)defects.push(shotId(shot)+' '+stride)
+          if(lateSupport(shot,row,id))defects.push(shotId(shot)+' 搀扶着同行的起幅已迈步却尚未接触。按原文及04起幅核对双方既有支撑，不能先走再扶。修正本岗起幅及相关过程，若上游确有矛盾退原岗。')
           const seq=row.action_sequence
           // Standalone prompts do not include performance_intent. A held
           // expression must remain unambiguous after the compiler strips it.
+          const earlyReceipt=id==='11' && prematureReceipt(shot,seq)
+          if(earlyReceipt)defects.push(shotId(shot)+' action_sequence.'+earlyReceipt+' 提前完成交接。04明确本镜尚未接稳，只到接触点，核对双方持物和后镜接点。')
           if(id==='11' && shot.dialogue_mode==='on_screen' && shot.dialogue_ids?.length===1 && seq){
             const speech=shot.staging.speech,field=seq.物理过程?'物理过程':'process'
             const process=typeof seq[field]==='string'?seq[field]:''
@@ -672,8 +911,8 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
           }
           if(id==='06' && row.character_id && row.character_id===shot.dialogue_character_id &&
              shot.dialogue_mode==='on_screen' && shot.staging.speech){
-            const problem=speechIntervalError(row.micro_timeline,shot.staging.speech)
-            if(problem)defects.push(shotId(shot)+' '+row.character_id+' '+problem)
+            const problem=speechIntervalError(row.micro_timeline,shot.staging.speech,shot.staging.windowSec)
+            if(problem)defects.push(shotId(shot)+' '+row.character_id+' '+JSON.stringify([key,data[key].indexOf(row),'micro_timeline'])+' '+problem)
           }
           const observe=onTimingDefect && id==='06'?summary=>{
             const detail={shot_id:shotId(shot),row:rows.indexOf(row),...summary}
@@ -683,7 +922,8 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
             onTimingDefect(detail)
           }:undefined
           for(const issue of stagingDefects(shot.staging,{action,microTimeline:row.micro_timeline,...(id==='05'?row.camera_motion:{})},observe)){
-            defects.push(shotId(shot)+' '+issue)
+            const quote=id==='11' && issue.startsWith('取用 ')?'。本镜动作原文节选 '+JSON.stringify(action.slice(0,220)):''
+            defects.push(shotId(shot)+' '+issue+quote)
           }
         }
       }
@@ -699,6 +939,8 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
         const director=Array.isArray(cameraDirectors)?cameraDirectors.find(d=>shotId(d)===shotId(shot)):undefined
         const posture=cameraPostureError(rows[0],director)
         if(posture)defects.push(shotId(shot)+' '+posture)
+        const geometry=lightSideConflict(director,rows[0])||keyLightProblem(director?.spatial_lock||shot.spatial_lock,rows[0])
+        if(geometry)defects.push(shotId(shot)+' '+geometry)
         const conflict=facingLightError(shot,rows[0],cast,cameraDirectors)
         if(conflict)defects.push(shotId(shot)+' '+conflict)
         if(Array.isArray(cameraDirectors) && /(?:^|[；，。])反打(?:不改变|保持|时维持|时保持)/u.test(rows[0].lighting?.key_light)){
@@ -727,12 +969,12 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
   let delivery=deferred.length?
     '04的 edit_cue 明确安排在切后的动作勿补到本镜。按本镜 action、reaction、match_out 和 staging 核对收势。人物 psychology.arc、desire 和关系 change_trigger 仅作整段动机依据，不能决定具体镜次。':
     productionDraft && id==='11'?
-    '这是编译前的动作草稿。camera_intent 和 performance_intent 只写短意图。编译器另行绑定04空间锁的站位与前后层次、05摄影参数、正式对白、音效与音频路由，12核对最终投喂正文。不要因意图未复抄这些字段而返修。camera_intent 是摄影意图摘要，独立可投喂的空间描述在编译稿中检查。若只写承接且无法还原本站位，须核实04、05和本镜动作是否真的缺失依据。仍须逐镜核对对白、动作三段、持物、画内位置、接触、持续状态和收势。实际与摄影、表演或声源冲突，或上游缺必需依据时，指出具体证据并交责任岗。':
+    '这是编译前的动作草稿。后期字幕覆盖时窗不改变道具状态。逐段核对起势、过程和落点，收纳镜起幅可见、收幅隐藏可以同时成立。若判断收纳后复现，须给出收纳之后取出或重新可见的原句和时点，不能只凭背景字幕未复述画面派单。camera_intent 和 performance_intent 只写短意图。编译器另行绑定04空间锁的站位与前后层次、05摄影参数、正式对白、音效与音频路由，12核对最终投喂正文。不要因意图未复抄这些字段而返修。camera_intent 是摄影意图摘要，独立可投喂的空间描述在编译稿中检查。若只写承接且无法还原本站位，须核实04、05和本镜动作是否真的缺失依据。仍须逐镜核对对白、动作三段、持物、画内位置、接触、持续状态和收势。实际与摄影、表演或声源冲突，或上游缺必需依据时，指出具体证据并交责任岗。':
     autoDraft && !target && id==='12' && Array.isArray(draft?.reviews) && draft.reviews.some(r=>
       r?.verdict==='REVISION_REQUIRED' && Array.isArray(r.issues) && r.issues.some(t=>['A','B'].includes(t?.severity)) &&
       Array.isArray(r.rework_tasks) && !r.rework_tasks.length)?
     '程序从 issues 和 rework_tasks 两处读取返修要求。已在 issues 写明等级、定位、问题、证据、唯一责任岗和修正建议的 A/B 项无需重复填入 rework_tasks，不得仅因后者为空再次派单。保留退回结论，核查依据、归责及建议是否成立，缺项或矛盾仍须指出。':''
-  const local=autoDraft && id==='10'?'本阶段只交付文字草稿和待制作的挂图清单。核实每镜参考槽、设计稿、主体归属和起幅接触状态与上游一致。uploads 为空仅表示还未上传，不能据此要求本岗生成或提供真实图片，不能声称图片已核验。若槽位、文字设计、物品归属或接触依据确实缺失或冲突，明确指出并派给有权修复的岗位。逐字比对基准为本镜 camera_plan，场景母图 assets.scenes 只核实光线一致性，不能用整场母图措辞替换本镜阴影。光源方向、冷暖或影调有实质性冲突仍须退回。05 的光影逐字要求仅限色温（color_temperature 或 white_balance）、反差 lighting_contrast、光质 light_quality 和阴影 shadow_detail 四项。lighting 与 light_source 的光源、方向和主辅光关系须一致，允许等义表述，仅凭措辞差异不得退回。起幅只画当下可见部分。若光影原文涉及后续表情或物件状态，保留原文并标注为全镜要求，注明这些细节仅在后续出现时适用。不得删改锁定原文或提前画出结果。若本岗和上游均有硬错误，统一返回 route，patches 为 []，每个问题按原序给一张工单，本岗 owner 填 10，上游各填责任岗。':autoDraft && id==='09'?'上游 prop_ids 是已绑定的参考资产，不是全部剧情道具。09 才首次设计的道具，不可要求 04 预先引用其新 ID。须逐一核实本岗道具名称、出现镜号、持有人和初态，若上游画面确实漏演或矛盾，再凭动作依据派单。':autoDraft && id==='08'?'layout 为导演既有平面图时只读。slots 只列需逐格锁定占位的器物，布景、悬挂物与光源不因出现在背景里就占桌面格位。禁止猜测未给定的数量。若既定图确与原文矛盾，明确派给04。中文空镜提示按本场已登记光源和阴影逐字补齐。':autoDraft && id==='04'?'分批只审shots。机位侧仅 A、B、neutral，反打沿用同侧，cut_type 仅 match、reframe、reestablish。'+directorShotRules+'自定机位、构图与切入方式由 04 用 repair 修正，不向其他岗位派单。layout.landmarks 是全场固定地标，不要求每个地标实际入画。camera_anchor 允许是相对于固定地标的机位描述，无需将相机加入布景。位置路径是 shots[i].spatial_lock.positions[j]，screen_side=auto 已由程序按 view 投影。不要改成手填值。单侧保持时，asymmetry 的 feature 和 absent 沿用前镜逐字原值，避免“刚摘下”等时间修饰。先按本片动作与发言判断必须入画的人，整组参考名单并不要求全员入画，不能仅据挂图缺席要求补人。逐镜叙事目的和剪辑点已承载导演设计，绝不索要全片阐述、全局锁表或批次总结，不将其塞进首镜。':autoDraft && id==='01'?'仅审本批，承接已交付动作中收纳、交接与腾手结果；未在本镜登记道具不代表恢复到此前持物状态。'+(draft.scene_blocks?.some?.(b=>Array.isArray(b?.visible_ids) && b.visible_ids.some(k=>Array.isArray(b.voice_only_ids)&&b.voice_only_ids.includes(k)))?'画外音是声音来源，原镜明确有同一人的画面动作时，visible_ids 与 voice_only_ids 可以同时包含此人，保留两项证据。':'')+'同场在场不等于本镜必入画。仅在实际动作、对白或明确画面证据要求时才登记出镜，不能推定看见、认出或知情。角色登记、事件编号、对白只读。若 beat_result 越过当前事件，改其描述，不能据此提前安排下一场的出镜或反应。':''
+  const local=autoDraft && id==='10'?'本阶段只交付文字草稿和待制作的挂图清单。核实每镜参考槽、设计稿、主体归属和起幅接触状态与上游一致。uploads 为空仅表示还未上传，不能据此要求本岗生成或提供真实图片，不能声称图片已核验。若槽位、文字设计、物品归属或接触依据确实缺失或冲突，明确指出并派给有权修复的岗位。逐字比对基准为本镜 camera_plan，场景母图 assets.scenes 只核实光线一致性，不能用整场母图措辞替换本镜阴影。光源方向、冷暖或影调有实质性冲突仍须退回。05 的光影逐字要求仅限色温（color_temperature 或 white_balance）、反差 lighting_contrast、光质 light_quality 和阴影 shadow_detail 四项。lighting 与 light_source 的光源、方向和主辅光关系须一致，允许等义表述，仅凭措辞差异不得退回。起幅只画当下可见部分。若光影原文涉及后续表情或物件状态，保留原文并标注为全镜要求，注明这些细节仅在后续出现时适用。不得删改锁定原文或提前画出结果。程序可从本镜摄影原文附入缺少的全镜要求，仍须检查前文是否矛盾，有两套冲突的光线不能判通过。若本岗和上游均有硬错误，统一返回 route，patches 为 []，每个问题按原序给一张工单，本岗 owner 填 10，上游各填责任岗。':autoDraft && id==='09'?'上游 prop_ids 是已绑定的参考资产，不是全部剧情道具。09 才首次设计的道具，不可要求 04 预先引用其新 ID。须逐一核实本岗道具名称、出现镜号、持有人和初态，若上游画面确实漏演或矛盾，再凭动作依据派单。':autoDraft && id==='08'?'layout 为导演既有平面图时只读。slots 只列需逐格锁定占位的器物，布景、悬挂物与光源不因出现在背景里就占桌面格位。禁止猜测未给定的数量。若既定图确与原文矛盾，明确派给04。中文空镜提示按本场已登记光源和阴影逐字补齐。':autoDraft && id==='04'?'分批只审shots。机位侧仅 A、B、neutral，反打沿用同侧，cut_type 仅 match、reframe、reestablish。'+directorShotRules+'自定机位、构图与切入方式由 04 用 repair 修正，不向其他岗位派单。layout.landmarks 是全场固定地标，不要求每个地标实际入画。camera_anchor 允许是相对于固定地标的机位描述，无需将相机加入布景。位置路径是 shots[i].spatial_lock.positions[j]，screen_side=auto 已由程序按 view 投影。不要改成手填值。单侧保持时，asymmetry 的 feature 和 absent 沿用前镜逐字原值，避免“刚摘下”等时间修饰。先按本片动作与发言判断必须入画的人，整组参考名单并不要求全员入画，不能仅据挂图缺席要求补人。逐镜叙事目的和剪辑点已承载导演设计，绝不索要全片阐述、全局锁表或批次总结，不将其塞进首镜。':autoDraft && id==='01'?'仅审本批，承接已交付动作中收纳、交接与腾手结果；未在本镜登记道具不代表恢复到此前持物状态。'+(draft.scene_blocks?.some?.(b=>Array.isArray(b?.visible_ids) && b.visible_ids.some(k=>Array.isArray(b.voice_only_ids)&&b.voice_only_ids.includes(k)))?'画外音是声音来源，原镜明确有同一人的画面动作时，visible_ids 与 voice_only_ids 可以同时包含此人，保留两项证据。':'')+'同场在场不等于本镜必入画。仅在实际动作、对白或明确画面证据要求时才登记出镜，不能推定看见、认出或知情。角色登记、事件编号、对白只读。若 beat_result 越过当前事件，改其描述，不能据此提前安排下一场的出镜或反应。':''
   if(autoDraft && !target && id==='12' && Array.isArray(draft?.reviews)){
     const rejected=draft.reviews.filter(r=>r?.verdict==='REVISION_REQUIRED' && Array.isArray(r.issues) &&
       r.issues.some(i=>['A','B'].includes(i?.severity)))
@@ -748,7 +990,7 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
   const wear=autoDraft && !target && id==='09' && Array.isArray(draft?.props) && draft.props.some(p=>
     Array.isArray(p?.state_timeline) && p.state_timeline.some(t=>t?.holder && /佩戴|戴在|戴于|穿戴/u.test(t.position||'')))?
     '可穿戴物件已作为独立道具登记时，按 state_timeline 逐镜核实实际佩戴人、位置和状态，不为同一物件重复创建服装。其他衣着仍需核实。漏镜、归属错误、持有与佩戴冲突必须指出。':''
-  if(productionDraft && id==='04' && !target)delivery+=directorHeardGuide(batch)+speechLeadGuide(batch)+exitPatchGuide(batch,draft)
+  if(productionDraft && id==='04' && !target)delivery+='每镜 sound_design 必填，静默保留其具体声画目的。无可听声源时只将 sfx 留空，不能用清空 sound_design 的补丁修静音。'+supportBrief(batch,continuityPlan)+onsetBrief(batch,continuityPlan)+priorPropBrief(batch,continuityPlan)+freeHandBrief(batch)+lookBrief(batch)+assistedWalkBrief(batch)+directorHeardGuide(batch)+speechLeadGuide(batch)+exitPatchGuide(batch,draft)
   const seated=productionDraft && id==='04' && typeof source==='string' && source.includes('并排双人示例设计')?
     '按实际坐标、身体朝向与口型核对机位，不强求照抄示例。位置或视角问题由04先修，不得提前派给未执行的05。若同场共用布局则逐镜保持一致。修正机位时请使用 shots[i].spatial_lock.camera_facing、camera_anchor、view.eye、view.target、view.hfov 等实际字段，不能在 shots[i] 或字符串 camera 下新增伪字段。原文要求的前后动作和反应不得移除。':''
   const terminology=productionDraft && id==='05' && Array.isArray(draft?.shot_camera_specs) &&
@@ -761,19 +1003,30 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
   const proposedLight=productionDraft && id==='05' && Array.isArray(draft?.shot_camera_specs) &&
     draft.shot_camera_specs.some(c=>/草案|布光提案|摄影设定|摄影提案|创作设定|不指定|不强调可见/u.test(c?.lighting?.key_light||c?.light_source||''))?
     '区分摄影布光提案和具体入画的实景光源。场外柔光或环境补光可标明摄影提案，不能要求凭空增加窗、灯具或实景地标。核对真实入画的光源、机位变化、光向与同场连续性。05 先于08交付，不能派给下游08。已知几何冲突按具体依据派04。':''
+  if(autoDraft && !target && id==='12')delivery+=captionReadback(batch,finalSegments)+cutProjections(batch,reviewedCuts)+citationReadback(batch,draft?.reviews,finalSegments)
+  if(autoDraft && !target && ['06','10','11','12'].includes(id))delivery+=cutReadback(batch,continuityPlan,reviewedCuts,finalSegments,id)
+  if(autoDraft && !target && ['06','10','11','12'].includes(id))delivery+=onsetBrief(batch,continuityPlan)
+  if(autoDraft && !target)delivery+=handContactBrief(id,batch)+(['10','11','12'].includes(id)?framingRoster(batch):'')
+  if(productionDraft && id==='05')delivery+=matchOptics(batch,continuityPlan,cameraDirectors)+propFramingBrief(batch,cameraDirectors)
+  if(productionDraft && ['04','09'].includes(id))delivery+=storageBrief(continuityPlan)
+  if(productionDraft && id==='08')delivery+='场景母图的灯光登记仅约束母图。lighting_variants 的 prompt 和 prompt_en 分别按本镜 shot_id 的05摄影值核实，不跨镜拷贝母图色温。若本镜只写冷暖，两个语言版本均保留定性描述，不得要求新增数字。'
+  if(autoDraft && !target && ['04','05','06','09','10','11','12'].includes(id))delivery+=storageWindow(batch)
+  if(productionDraft && id==='09' && ticketScope?.owners?.length)delivery+='当前可接收上游工单的编号只有 '+ticketScope.owners.join('、')+'。09 自身的持物、服装或可见性记录错误先修本岗，不发给本岗、并行岗位或尚未交稿的下游。上游确有冲突须按实际责任和证据退回。'
+  if(productionDraft && id==='09')delivery+=wardrobeScopeBrief(draft?.costumes)+'costumes 的 description 与 field_evidence 均由 09 负责。证据内的 basis=design 与补丁外层 basis 是两套枚举，不得混用。每条 patches 必须同时有 path、value、basis，修正逐字摘录格式用 basis=format，创意修订用 creative，原文回填用 source。仅本套原词不一致须用 repair，直接修相应 value 字符串或 description，严禁把本岗抄录错误派给 07。仅当上游基础造型本身确有独立矛盾，才引述相应证据退回。'
   if(productionDraft)delivery+=propCutBrief(id,batch,continuityPlan)+(id==='04'?openingCutGuide(batch,continuityPlan,draft):'')
   if(id==='04' && recoverable)delivery+=custodyBrief(batch,draft?.shots)
   const mixedCast=id==='04' && productionDraft && batch.some(b=>b.character_ids?.length>1) &&
     batch.some(b=>b.character_ids?.length===1)
   const directorReadOnly=id==='04' && autoDraft && batch.some(s=>s.dialogue_mode==='voice_over'||/双手|举手|叫了?一声|玻璃门|空位/u.test(s.action||''))?
-    '本镜预排 staging 与 character_ids 从输入只读挂接，无须草稿重复填写；核实动作与其兼容，不向只读字段提交补丁。画外音且不在 character_ids 的声音不分配站位。人物实际在场则仍需站位。布景中未操作的门窗可有明确标示的布景提案；不得冒充原稿事实。程序已展开同场 layout_ref，比对平面图内容，不能仅因展开后可见同一布局而退回。真实时序、物理冲突与遗漏仍须指出。':''
-  const sharedLayout=id==='04' && productionDraft && /后镜用 layout_ref/u.test(source) && Array.isArray(draft?.shots) && draft.shots.some((row,i,all)=>row?.spatial_lock?.layout &&
-    all.slice(0,i).some(old=>old?.scene_id===row.scene_id && isDeepStrictEqual(old.spatial_lock?.layout,row.spatial_lock.layout)))
-  const visibility=(productionDraft?directorRepairBrief(id,source):'')+directorReadOnly+(sharedLayout?'程序已展开 layout_ref。后镜与前镜同场且布局深度相同即有效承接，不要求再填 layout_ref，不删已展开的 layout。仍须核对真实站位、坐标与机位。':'')+(id==='04' && productionDraft && Array.isArray(draft?.shots)?visibilityBrief(draft.shots)+overlapBrief(draft.shots)+(recoverable?cutawayBrief(batch,draft.shots,previousDirector):''):'')+
+    '本镜预排 staging 与 character_ids 从输入只读挂接，无须草稿重复填写；核实动作与其兼容，不向只读字段提交补丁。画外音且不在 character_ids 的声音不分配站位。本镜 character_ids 内人物须登记站位。未列入本镜名单的前镜人物，程序仍记忆原站位，若所有机位实测均在画外且无走位，无须重复追加 positions，不得仅因省略而退回。仍在取景内、移动或确有遮挡冲突时须核实。布景中未操作的门窗可有明确标示的布景提案；不得冒充原稿事实。程序已展开同场 layout_ref，比对平面图内容，不能仅因展开后可见同一布局而退回。真实时序、物理冲突与遗漏仍须指出。':''
+  const sharedLayout=id==='04' && productionDraft?
+    '导演生成时可用 layout_ref 简写。复核时程序已展开有效引用，逐镜保留完整 spatial_lock.layout 是复核格式要求，不要求改回引用或删除相同平面图。核对同场布局差异、引用错误、站位与取景，发现真实冲突仍须退回。':''
+  const visibility=(productionDraft?directorRepairBrief(id,source):'')+directorReadOnly+sharedLayout+(id==='04' && productionDraft && Array.isArray(draft?.shots)?visibilityBrief(draft.shots)+overlapBrief(draft.shots)+(recoverable?cutawayBrief(batch,draft.shots,previousDirector):''):'')+
     (mixedCast?'本片预排人物逐镜对照表，按当前片号读取，禁止将整场或相邻镜的角色要求套入单人镜。另有实际入画、对话或遮挡依据时须报告矛盾。'+
       JSON.stringify(batch.map(b=>[shotId(b),b.character_ids])):'')
+  if(productionDraft && id==='06')delivery+='先判断是表演稿引入的冲突还是导演锁本身冲突。仅表演稿中擅加手位、并发两个反应，须本岗 repair。若确有上游硬冲突且并存本岗问题，用 route，每项单列责任与镜号，patches 必须是空数组。'
   const castRows=id==='06' && autoDraft && Array.isArray(draft?.shot_performances) && draft.shot_performances.length>batch.length?
-    '多人同镜时按此表定位补丁，依次为 shot_performances 实际下标、镜号、角色、micro_timeline 段数。勿按镜号推算下标，禁止将上一镜的发言或动作复制到本镜。只改现有 time、action 等叶字段。'+
+    '多人同镜时按此表定位补丁，依次为 shot_performances 实际下标、镜号、角色、micro_timeline 段数。勿按镜号推算下标，禁止将上一镜的发言或动作复制到本镜。可按角色行下标 i 修改本岗已有的 ["shot_performances",i,"start_pose"]、end_pose、listening_response，以及 micro_timeline 的分段 time、action 叶字段，段下标与角色下标分开。保持原位是持续状态，不等于再次走动或停步。确有重复动作须按上游修正；镜号、人物编号、对白、其他角色和未获授权项不得动。'+
     JSON.stringify(draft.shot_performances.map((r,i)=>[i,r?.shot_id,r?.character_id,r?.micro_timeline?.length])):''
   const projection=id==='02'&&!target?doctorProjection(draft,script):null
   const rewriteFinding=projection && autoDraft && bridge.stageReview===true?async(current,answer)=>{
@@ -789,7 +1042,7 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
   if(autoDraft && id==='01' && reviewScenes?.length)
     delivery+='当前是已合并的整稿，审查指定场次和前后衔接。标题、全剧梗概及其余场次沿用上版，只读。只可按完整 scene_blocks 的从零下标修订 '+reviewScenes.join('、')+' 场内内容，不改变场号和事件编号。发现其余场次的真实错误仍退回并标明依据。'
   if(autoDraft && id==='01')delivery+=writerRouting+imageFigureGuide(writerHandoff,writerEvents)+
-    '逐拍比对编剧底稿。编号时窗尚未绑定 scene 时，以 scene_name 核实地点，scene_id 可以留空。props 仅代表已绑定道具，空表时 prop_ids 和 prop_states 均可为空，不要求 01 提前提供 09 的资产号。'+
+    '逐拍比对编剧底稿。beat_result 不得强化行为性质。被提及、被任免不代表出镜。人物名单需增删时指出场号和原文依据，禁止用叶字段补丁替换 characters、visible_ids 或 voice_only_ids 整表。编号时窗尚未绑定 scene 时，以 scene_name 核实地点，scene_id 可以留空。props 仅代表已绑定道具，空表时 prop_ids 和 prop_states 均可为空，不要求 01 提前提供 09 的资产号。'+
     '仍须核实原文中的每件实物、接触和持有人变化。不得漏写无编号物件、丢失已有编号或自行补造。'
   if(projection && autoDraft && typeof script.title==='string' && script.title &&
     draft.issues.some(i=>/标题|片名|画面文字/u.test(i?.problem) || /画面文字/u.test(i?.suggestion)))
@@ -801,10 +1054,17 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
     reviewed_rosters:script.scene_blocks.map(b=>[b.scene_block_id,...['characters','visible_ids','voice_only_ids'].map(k=>Array.isArray(b[k])?b[k]:null)])
   }:null
   if(rosterSource)delivery+='source.reviewed_rosters 逐场列出场号、characters、visible_ids、voice_only_ids。null 为未给数组，[] 为已有空表，不能混淆。分别核对人物、入画和画外音，不凭提及姓名推定入画。本岗多条意见有误请用 repair 逐条改可写分析字段，不可把多项派回自己。单条独立异议才可申请本岗重写。'
+  if(retake)delivery+=retake.brief
   const hadReframe=id==='04' && Array.isArray(draft?.shots) && draft.shots.some(s=>s?.spatial_lock?.cut_type==='reframe')
   const review=await reviewStage({bridge,selection,signal,rewriteFinding,stage:`crew_${role.key}`,role_id:id,project_id:projectId,
+    reviewState:id==='04' && recoverable?reviewState:undefined,
+    checkObjection:productionDraft && id==='06'?tickets=>storageObjection(tickets,batch):
+      productionDraft && id==='09'?tickets=>bindingCountercheck(tickets,continuityPlan):productionDraft && id==='10'?tickets=>shadowCountercheck(tickets,cameraDirectors,cameras):undefined,
+    framingDraft:recoverable && id==='05',
     appearanceDraft:autoDraft && !formal && !target && id==='07',
-    source:rosterSource?rosterSource:productionDraft && id==='04' && typeof source==='string'?current=>source+gazeEvidence(current?.shots)+reframeReview(batch,current?.shots,hadReframe)+departureReview(batch,current?.shots):
+    source:autoDraft && !target && ['01','02','03'].includes(id) && typeof source!=='function'?
+      current=>literaryReview(id,script,current,cast,rosterSource??source):rosterSource?rosterSource:productionDraft && id==='05'?current=>cameraComparison(source,draft,current,batch):
+      productionDraft && id==='04' && typeof source==='string'?current=>source+layoutPaths(current?.shots)+sharedLayoutEvidence(current?.shots,previousDirector)+cutBrief(batch,current?.shots)+elapsedBrief(batch,current?.shots)+movementReview(batch,current?.shots,cast,gripHistory)+walkMarkReview(batch,current?.shots)+gazeEvidence(current?.shots)+reframeReview(batch,current?.shots,hadReframe)+departureReview(batch,current?.shots):
       productionDraft && id==='11' && typeof source==='string'?
       (_,ctx)=>source+backgroundProjection(batch,ctx.feedback):source,
     draft:projection?.draft??draft,validate,
@@ -812,9 +1072,9 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
     verifyLastRepair:productionDraft || autoDraft && ['01','07'].includes(id) || id==='12' || id==='02' || id==='03',ticketScope,onTicketError,
     sourceActions:id==='04' && recoverable?batch.map(row=>({id:shotId(row),action:row.action})):undefined,
     redesignScope:productionDraft && key && batch.length?{key,ids:batch.map(shotId)}:undefined,
-    instructions:`${roleBrief(id)}\n仅复核本次交付的${scope}。${delivery}${local}${wear}${seated}${terminology}${neutralReference}${proposedLight}${autoDraft && !target && (id==='05' || id==='12')?obliqueProjection(batch):''}${visibility}${castRows}${autoDraft?timing:''}${autoDraft && id==='12'?reviewTiming+quoteCountBrief(draft?.reviews,finalTexts):''}只修本岗交付细节；原句、证据、等级、分数、审核结论和人工决定不可改。漏整镜、漏人由程序定向补跑，不创建新编号。已如实记录的上游问题不算本岗错误；不得为通过审核而消除退回意见。`+
+    instructions:`${roleBrief(id)}\n仅复核本次交付的${scope}。${delivery}${local}${wear}${seated}${terminology}${neutralReference}${proposedLight}${autoDraft && !target && (id==='05' || id==='12')?obliqueProjection(batch):''}${visibility}${castRows}${autoDraft?timing:''}${autoDraft && id==='12'?sourceBoundary+misquotedChecks(draft?.reviews,finalTexts)+reviewTiming+quoteCountBrief(draft?.reviews,finalTexts):''}只修本岗交付细节；原句、证据、等级、分数、审核结论和人工决定不可改。漏整镜、漏人由程序定向补跑，不创建新编号。已如实记录的上游问题不算本岗错误；不得为通过审核而消除退回意见。`+
       (id==='02'?'本岗意见若误读已核实的引文，不得派给上游。修改可写的分析字段用 repair。若意见自身依据失实需重写，用 route、owner 02、source_conflict，问题以对应 issue_id 起首，shot_ids 只填引文原场。citations为程序逐场核实的只读引文，替代original_content，不要求重复提交。只核验问题与依据、建议是否相符。引号、场号、分隔符和换行由程序处理，不作为退回理由。未匹配原文的实质性证据问题不得编造或放行。':''),
-    allowPatch:(path,_draft,value) => sceneReviewPermission(draft,reviewScenes,path) && !(movingSlots.has(path[1]) && path[0]==='shots' && path[2]==='spatial_lock' &&
+    allowPatch:(path,_draft,value) => (!retake || recoverable && retake.allows(path,_draft)) && sceneReviewPermission(draft,reviewScenes,path) && !(movingSlots.has(path[1]) && path[0]==='shots' && path[2]==='spatial_lock' &&
         path[3]==='layout' && path[4]==='slots' && ['place','item'].includes(path[6])) &&
       !(recoverLight && path[0]==='scenes' && path[2]==='shadow_detail' &&
         sceneRepairs.some(r=>r.index===path[1] && r.field==='shadow_detail')) &&
@@ -824,6 +1084,10 @@ export async function reviewCrewBatch({reviewScenes,writerHandoff,writerEvents,b
     throw error
   })
   if(projection)review.draft=projection.restore(review.draft)
+  if(retake && !retake.intact(review.draft))
+    throw Object.assign(new Error('定向重交复核改动了保留镜或镜号，已拒绝写回'),{code:'STAGE_REVIEW_BLOCKED'})
+  if(pickupReceipts.length)review.report.pickupLinks=pickupReceipts
+  if(wardrobeChanges.length)review.report.wardrobeChanges=wardrobeChanges
   if(layoutReceipts.length)review.report.layoutBindings=layoutReceipts
   if(sceneRepairs.length)review.report.sceneLightRepairs=sceneRepairs
   if(id==='04' && !target && Array.isArray(review.draft?.shots))review.draft.shots=shareLayouts(review.draft.shots,previousDirector).map(mapShot)

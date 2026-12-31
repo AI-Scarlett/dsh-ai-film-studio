@@ -1,3 +1,4 @@
+import {voiceValue} from './voice-cues.mjs'
 import {capabilityFor} from '../storyboard/vendor-capabilities.mjs'
 import {supportsNativeAudio} from '../storyboard/audio-policy.mjs'
 import {speechWindow} from './speech-clock.mjs'
@@ -53,9 +54,9 @@ function voiceOf(person) {
   const raw=text(person.text)
   return {
     id:person.id,name:text(person.name),
-    timbre:text(profile.timbre || person.timbre) || raw.match(/(?:音色|声线)[：:]\s*([^；。\n]+)/u)?.[1] || '',
-    accent:text(profile.accent || person.accent) || raw.match(/口音[：:]\s*([^；。\n]+)/u)?.[1] || '',
-    rate:profile.speaking_rate ?? person.rate ?? '',
+    timbre:voiceValue(text(profile.timbre || person.timbre) || raw.match(/(?:音色|声线)[：:]\s*([^；。\n]+)/u)?.[1] || ''),
+    accent:voiceValue(text(profile.accent || person.accent) || raw.match(/口音[：:]\s*([^；。\n]+)/u)?.[1] || ''),
+    rate:voiceValue(profile.speaking_rate ?? person.rate ?? ''),
   }
 }
 
@@ -162,8 +163,8 @@ export function planAudio(source={},clips=[],options={}) {
     const direction=text(row.direction)
     const tone=text(clip.tone || row.tone) || join(direction.split(/[，。；,]/u).filter(x=>/声音|语气|哭腔|哽咽|抽噎|轻声|喊|喝道|低声|结巴|语速|颤声|嘀咕|叮嘱|音调/u.test(x)))
     return {clipId:clip.id,masterId:clip.masterId,dialogueIds:[...dialogueIds],mode,sourceMode,speechRoute,
-      speaker,dialogue,voiceId:voice?.id || '',timbre:voice?.timbre || text(row.timbre),accent:voice?.accent || '',tone,direction,
-      rate:clip.clocks?.rate || clip.rate || row.rate || voice?.rate || '',startSec,endSec,
+      speaker,dialogue,voiceId:voice?.id || '',timbre:voice?.timbre || voiceValue(text(row.timbre)),accent:voice?.accent || '',tone,direction,
+      rate:clip.clocks?.rate || clip.rate || voiceValue(row.rate) || voice?.rate || '',startSec,endSec,
       sfx,sfxRoute:!sfx ? 'none' : nativeSound && !isPost ? 'native' : 'post',music:'',musicRoute:'none'}
   })
   voiceWindows(clips,tracks)

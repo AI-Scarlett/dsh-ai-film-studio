@@ -1,3 +1,4 @@
+import {mapPromptQuotes,promptQuotes} from '../storyboard/prompt-quotes.mjs'
 import {spatialBodyErrors} from '../production/scene-space.mjs'
 import { resolveFrameContinuity, resolveToneStyle } from "../storyboard/prompt-linter.mjs"
 import { checkPromptLimit, promptDialectFor } from "../storyboard/prompt-dialect.mjs"
@@ -135,7 +136,6 @@ function assetMarkerFor(kind, lang = "zh") {
 }
 
 const sections = ["subject_definitions", "summary", "retention_analysis", "detailed_description", "overall_soundscape", "non_diegetic_music"]
-const quoted = /“[^”\n]*”|「[^」\n]*」|"(?:[^"\\\n]|\\.)*"/gu
 const rangePattern = /(?<![\d.\-])(?:\[\s*)?(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*(?:-|–|~|至)\s*(\d+(?:\.\d+)?)\s*(?:s|秒)(?![A-Za-z\d])(?:\s*\])?/gu
 const nativeToken = /\[(?:Image|Video|Audio)\s*\d+\]|<(?:Picture|Audio|Video)\s*\d+>|@(?:Image|Element|Video|Audio)\d+|图\d+/giu
 
@@ -149,7 +149,7 @@ function referencesForDelivery(shot, item, assets, assetIndex, dialect, capabili
     const id = cleanId(row.asset_id || row.id)
     const asset = assetIndex.get(id)
     const kind = asset?.kind || (row.role === "scene" ? "scenes" : row.role === "prop" ? "props" : "characters")
-    return { id, kind, name: asset?.name || row.name || `参考图 ${index + 1}`, label: row.label }
+    return { id, kind, ...(row.purpose ? {purpose: row.purpose} : {}), name: asset?.name || row.name || `参考图 ${index + 1}`, label: row.label }
   }) : referenceListForShot(shot, item, assets, assetIndex)
   const template = capability.reference_label_template || (dialect.multiline ? "<Picture {n}>" : "@Image{n}")
   return list.map((ref, i) => {
@@ -220,7 +220,7 @@ export function formatDeliveryPrompt({
   let text = cleanStr(compiledPrompt)
   if (!text) return ""
   const lines = []
-  text = text.replace(quoted, line => `\uE000${lines.push(line) - 1}\uE001`)
+  text = mapPromptQuotes(text, line => `\uE000${lines.push(line) - 1}\uE001`)
   if(camera){
     const known=visualInstructions(text)
     const details=camera.split(/[；;]\s*/u).filter(part=>!known.includes(part.replace(/^[^:：]+[:：]\s*/u,''))).join(lang==='en'?'; ':'；')
@@ -347,10 +347,10 @@ export function formatDeliveryPrompt({
     .trim()
   if (!normalized) return ""
   if (dialect?.template === 'directing') {
-    const names = refs.filter(r=>r.kind==='characters').map(r=>r.name).filter(Boolean)
+    const names = refs.filter(r=>r.kind==='characters' && (!r.purpose || r.purpose==='identity')).map(r=>r.name).filter(Boolean)
     const world = cleanStr(shot.scene_name || shot.scene_title || shot.narrative_purpose || shot.image_description)
     const scene = [shot.composition,shot.lighting].map(cleanStr).filter(Boolean).join('；')
-    return restore(`【世界观】${world || '承接当前场景'}。【人物】${names.length ? names.join('、')+'按参考图保持外观和各自音色' : '保持已绑定主体，不新增人物'}。【风格】${cleanTone}。【场景】${scene || '保持参考空间与环境声'}。【完整脚本】${trimEndPunct(normalized)}。【负面清单】不加画外解说，不让配乐盖过现场声。`)
+    return restore(`【世界观】${world || '承接当前场景'}。【人物】${names.length ? names.join('、')+'按人物参考保持身份外观' : '保持已绑定主体，不新增人物'}。【风格】${cleanTone}。【场景】${scene || '保持参考空间与环境声'}。【完整脚本】${trimEndPunct(normalized)}。【负面清单】不加画外解说，不让配乐盖过现场声。`)
   }
   if (lang === "en") {
     return restore(`${trimEndPunct(normalized)}. ${toneLabel}: ${cleanTone}.`)
@@ -392,10 +392,13 @@ function timelineErrors(text, duration, bracket) {
   return errors
 }
 
-export function lintPromptPackSegment(segment = {}) {
+export function lintPromptPackSegment(segment = {},audio) {
   const errors = []
   const warnings = []
-  const text = cleanStr(segment.compiled_prompt).replace(quoted, "")
+  const source = cleanStr(segment.compiled_prompt)
+  const parsed = promptQuotes(source,audio)
+  errors.push(...parsed.errors)
+  const text = mapPromptQuotes(source,undefined,undefined,parsed.spans)
   const continuity = segment.frame_continuity || {}
   const dialect = segment.prompt_dialect || {}
   const lang = dialect.lang === "en" ? "en" : "zh"

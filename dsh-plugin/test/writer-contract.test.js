@@ -152,3 +152,52 @@ test('原镜实名编号仍有效，名单中同名歧义不得当作已登记�
   data.scene_blocks[1].characters.push('阿言')
   assert.ok(writerIssues(project,data).some(m=>m.includes('未登记角色')))
 })
+
+test('编剧实名与画内外冲突可在原预算内重交一次，持续冲突不能送审',async()=>{
+ const {project,data}=fixture(1),state={history:[],outputs:{},trace:[],checkpoints:{},partial:{}}
+ project.writer_source.oii=false
+ project.writer_source.events=[{id:"E1",action:"顾言开门。",dialogueIds:[]}]
+ project.story_handoff={world:{characters:[{character_id:'A1',name:'顾言'}]}}
+ data.scene_blocks[0].voice_only_ids=[]
+ const calls=[]
+ const bridge={stageReview:true,complete:async req=>{
+   calls.push(req)
+   return JSON.stringify(data)
+ },completeJson:async()=>assert.fail('冲突未解不得送审')}
+ const run=()=>runCrewRole({bridge,project,store:crewSnapshot(state,()=>{}),roleId:'01',model:{provider:'fixture',model:'offline'},autoDraft:true,skip_upstream_reason:'test'})
+ const {output}=await run()
+ assert.match(output.parse_error,/实名与画内外登记冲突/u)
+ assert.equal(output.error_code,'WRITER_CONTRACT')
+ assert.equal(output.generation_status,'partial')
+ assert.equal(state.history.length,0)
+ assert.equal(calls.length,2)
+ assert.equal(calls[1].repair,true)
+ assert.match(calls[1].prompt,/S1 实名与画内外登记冲突.*visible_ids.*voice_only_ids/u)
+ assert.deepEqual(data.scene_blocks[0].characters,['顾言'])
+})
+
+test('编剧首交在送审前退回时，首次独审的名单异议仍可用剩余一次重交且必须重审',async()=>{
+ const {project,data}=fixture(2),state={history:[],outputs:{},trace:[],checkpoints:{},partial:{}}
+ const sent=[],reviews=[]
+ const bridge={stageReview:true,complete:async r=>{
+  const draft=structuredClone(data)
+  sent.push(r)
+  if(sent.length===1)draft.scene_blocks[0].scene_id='L404'
+  return JSON.stringify(draft)
+ },completeJson:async r=>{
+  reviews.push([sent.length,r.system])
+  if(sent.length===3)return {decision:'pass',issues:[],patches:[]}
+  return {decision:'repair',issues:['S1 人物名单需核对出镜依据'],patches:[
+    {path:['scene_blocks',0,'beat_result'],basis:'source',value:'不可单独采用'},
+    {path:['scene_blocks',0,'visible_ids'],basis:'source',value:['C1']}]}
+ }}
+ const {output}=await runCrewRole({bridge,project,store:crewSnapshot(state,()=>{}),roleId:'01',
+  model:{provider:'fixture',model:'offline'},autoDraft:true,skip_upstream_reason:'test'})
+ assert.equal(sent.length,3,output.parse_error)
+ assert.equal(sent[2].repair,true)
+ assert.match(sent[2].prompt,/人物名单需核对出镜依据/u)
+ assert.equal(reviews.at(-1)[0],3)
+ assert.ok(output.stage_reviewed)
+ assert.equal(output.data.scene_blocks[0].beat_result,data.scene_blocks[0].beat_result)
+ assert.deepEqual(output.data.scene_blocks[0].visible_ids,[])
+})

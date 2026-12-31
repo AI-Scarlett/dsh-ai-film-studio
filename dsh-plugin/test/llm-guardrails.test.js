@@ -183,3 +183,27 @@ test('safe rejection evidence survives the bridge while partial work and unknown
     })
   }
 })
+
+test('上游 408/504 保留状态但不泄漏正文，未证实拒绝前禁止自动重发',async()=>{
+  const {recoveryClass,unsettledFailure}=await import('../src/production/recovery.mjs')
+  for(const status of [408,504]){
+    for(const safe of [false,true]){
+      const failure=Object.assign(Error('private-value'),{response:{status,...(safe?{accepted:false}:{})}})
+      const bridge=make(async function*(){throw failure})
+      await assert.rejects(bridge.complete({prompt:'x'}),e=>{
+        assert.equal(e.code,'LLM_UPSTREAM_TIMEOUT')
+        assert.ok(e.message.includes('HTTP '+status))
+        assert.ok(!e.message.includes('private-value'))
+        assert.equal(recoveryClass(e),safe?'transient':'uncertain')
+        assert.equal(unsettledFailure(e),!safe)
+        return true
+      })
+    }
+  }
+  const partial=make(async function*(){
+    yield {type:'text-delta',text:'partial'}
+    throw {http_status:408,accepted:false}
+  })
+  await assert.rejects(partial.complete({prompt:'x'}),e=>e.code==='LLM_UPSTREAM_TIMEOUT' && unsettledFailure(e))
+  await assert.rejects(make(async function*(){throw Error('镜号408')}).complete({prompt:'x'}),{code:'LLM_CALL_FAILED'})
+})

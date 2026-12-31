@@ -24,7 +24,7 @@ test('block edits to authority and prototype, reject entire mixed patch and boun
  for(const key of ['approved','status','id','provider','__proto__','constructor','shot_id','review_status','selection']){
  let n=0
  const bridge={stageReview:true,completeJson:async r=>{n++;assert.equal(JSON.parse(r.prompt).draft.text,'旧');return repair(patch(['text'],'新'),patch([key],'yes'))}}
- await assert.rejects(reviewStage({stage:'test',bridge,selection,draft:{text:'旧'}}),{code:'STAGE_REVIEW_BLOCKED'});assert.equal(n,3)
+ await assert.rejects(reviewStage({stage:'test',bridge,selection,draft:{text:'旧'}}),e=>e.code==='STAGE_REVIEW_BLOCKED' && e.report.repairs.at(-1).repeated);assert.equal(n,2)
  }
 })
 test('do not publish new defects, requests for confirmation, or results arriving after cancellation',async()=>{

@@ -5,8 +5,8 @@ export {precheckDelivery,isPrecheckEntry}
 export function runDeliveryCli(){
   executePrecheck((raw,args)=>precheckDelivery(
     raw.trimStart().startsWith('{')?JSON.parse(raw):raw,
-    {full:args.includes('--full'),all:args.includes('--all')}
-  ),['--full','--all'])
+    {full:args.includes('--full'),all:args.includes('--all'),promptLimits:args.includes('--prompt-limits')}
+  ),['--full','--all','--prompt-limits'])
 }
 
 if(isPrecheckEntry(import.meta.url))runDeliveryCli()

@@ -165,3 +165,92 @@ test('无人场景英文照明说明仍须保持原稿中性身份，有明确�
  for(const other of [{toneStyle:'白发女老人'}, {characters:[{name:'老人',profile:'年长男子'}]}, {characters:[...source.characters,{name:'老伯'}]}])
   assert.deepEqual(sceneIdentityErrors(scene,{...source,...other}),[])
 })
+
+test('已绑定道具仍保留画外标记，不因绑定成为画内持物',()=>{
+  const {project,outputs}=fixture()
+  outputs['09'].data.props[0].state_timeline=[{shot_id:'S2',holder:'C1',offscreen:true}]
+  for(const id of ['10','11','12']){
+    const ctx=buildCrewContext(role(id),project,{outputs})
+    assert.equal(ctx.context.assets.props.find(p=>p.prop_id==='P1').state_timeline[0].offscreen,true)
+  }
+})
+
+test('固定物两次确认原位之间须逐镜检查，换场、换格、重名和持有不推断',async()=>{
+  const {propWindowIssues,propChecklist}=await import('../src/crew/prop-windows.mjs')
+  const {project:{shots}}=fixture()
+  const d=shots.map(s=>({...s,spatial_lock:{layout:{slots:[{place:'左侧',item:'花桶'}]}}}))
+  const a={prop_id:'P2',name:'花桶',state_timeline:[{shot_id:'S1',position:'摊前原位'},{shot_id:'S3',position:'固定位置'}]}
+  const check=()=>propWindowIssues(shots,d,[a])
+  assert.match(check().join(),/缺 S2/)
+  assert.match(propChecklist(shots,d,[a]),/S2.*P2/)
+  assert.deepEqual(propWindowIssues(shots,d,[a,{...a,prop_id:'P3'}]),[])
+  d[1].scene_id='L2'
+  assert.deepEqual(check(),[])
+  d[1].scene_id='L1'
+  d[1].spatial_lock.layout.slots[0].place='右侧'
+  assert.deepEqual(check(),[])
+  d[1].spatial_lock.layout.slots[0].place='左侧'
+  a.state_timeline[0].holder='C1'
+  assert.deepEqual(check(),[])
+  const {artIssues}=await import('../src/crew/art-evidence.mjs')
+  const review=()=>artIssues('09',{props:[a]})
+  a.state_timeline.push({shot_id:'S2',position:'许晴手中、画外；林秋入镜询问。'})
+  assert.deepEqual(check(),[])
+  assert.match(review().join(),/offscreen=true/)
+  a.state_timeline[2].offscreen=true
+  assert.deepEqual(review(),[])
+  a.state_timeline[2]={shot_id:'S2',position:'画外；随后入画'}
+  assert.deepEqual(review(),[])
+})
+
+test('后期补挂只在已审摄影必入画、导演交接、同镜状态和原始登记一致时授权，预排与原锁只读',async()=>{
+ const {framingRoster,cameraReferencePlan}=await import('../src/crew/reference-coverage.mjs')
+ const shot={shot_id:'S',scene_id:'L',ai_mode:'ref_video',prop_ids:[],refs:['L'],visual_specs:[{id:'L'}]}
+ const reviewed=data=>({auto_draft:true,stage_reviewed:true,generation_status:'completed',status:'DRAFT',data})
+ const d={shot_id:'S',scene_id:'L',prop_handoff:'花桶原位不动',spatial_lock:{reference_ids:['L']}}
+ const c={shot_id:'S',framing_must_include:['敞口空花桶的边沿']}
+ const t={shot_id:'S',position:'摊前原位',condition:'空'}
+ const p={prop_id:'P',name:'花桶',state_timeline:[t]},catalog=[{id:'P',name:'花桶'}]
+ const outputs={'04':reviewed({shots:[d]}),'05':reviewed({shot_camera_specs:[c]}),'09':reviewed({props:[p]})}
+ const before=structuredClone({shot,outputs})
+ const apply=()=>cameraReferencePlan(shot,outputs,catalog)
+ const plan=apply()
+ assert.deepEqual(plan.refs,['L','P'])
+ assert.deepEqual(plan.prop_ids,['P'])
+ assert.match(framingRoster([plan]),/当前生效表.*"refs":\["L","P"\].*"prop_ids":\["P"\].*旧退回单.*实值冲突/)
+ for(const k of ['prop_ids','refs','visual_specs','framing_refs'])assert.equal(framingRoster([{...plan,[k]:[]}]),'')
+ assert.equal(framingRoster([plan,plan]),'')
+ const {storageBrief}=await import('../src/crew/art-evidence.mjs')
+ const shots=[{shot_id:'A',action:'她把票放进衣袋',prop_ids:['ticket'],refs:['ticket']},shot]
+ assert.ok(storageBrief(shots).includes('["S",[],["L"]]'))
+ const brief=storageBrief(shots,{writer_source:{props:catalog}},outputs)
+ assert.ok(brief.includes('["S",["P"],["L","P"]]'))
+ assert.ok(!brief.includes('["S",[],["L"]]'))
+ assert.deepEqual({shot,outputs},before)
+ const check=refs=>referenceErrors('10',[plan],{image_tasks:[{shot_id:'S',reference_slots:refs}]},outputs)
+ assert.match(check(['L']).join(),/缺导演指定参考 P/)
+ assert.deepEqual(check(['L','P']),[])
+ assert.match(check(['L','P','X']).join(),/未指定/)
+ for(const [object,key,value] of [[shot,'locked',true],[shot,'ai_mode','i2v'],[d,'prop_handoff','花桶在画外'],
+   [c,'framing_must_include',['不要花桶入画']],[t,'offscreen',true],[t,'shot_id','other'],[outputs['09'],'stage_reviewed',false],
+   [p,'name','桶'],[shot,'visual_state',[{id:'P',visible:false}]]]){
+   const old=object[key];object[key]=value
+   assert.equal(apply(),shot,key)
+   object[key]=old
+ }
+ catalog.push({id:'X',name:'小花桶'})
+ assert.equal(apply(),shot)
+})
+
+test('导演只核实同场前镜消失的道具参考，不跨场复制或把变体当缺失',async()=>{
+ const {priorPropBrief}=await import('../src/crew/reference-coverage.mjs')
+ const a={shot_id:'A',scene_id:'L',ai_mode:'ref_video',refs:['P'],prop_ids:['P'],visual_specs:[{kind:'prop',name:'手杖',id:'P'}]}
+ const b={...a,shot_id:'B',refs:[],prop_ids:[],visual_specs:[]}
+ const note=priorPropBrief([b],[a,b])
+ assert.match(note,/手杖.*不能补号.*不强制藏物/)
+ assert.deepEqual(b.refs,[])
+ for(const change of [{scene_id:'M'},{ai_mode:'i2v'},{refs:['P']},{visual_specs:[{parentId:'P'}]}]){
+   const v={...b,...change}
+   assert.equal(priorPropBrief([v],[a,v]),'')
+ }
+})

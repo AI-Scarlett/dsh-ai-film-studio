@@ -43,6 +43,8 @@ test('画外音标记对初译透明，译审分开核对同步、听完后的�
   assert.ok(Number.isInteger(s.offscreen_voice_index))
   assert.ok(s.compiled_prompt.includes('⟦'+s.offscreen_voice_index+'⟧ 小明'))
   for(const req of [s,reviews[0]])assert.match(req.system,/Off-screen voice of.*during the line.*only after the line ends.*不能以去重/)
+  assert.match(accepted[0].prompt,/Speech timing: begin at 0\.25s\. Off-screen voice of Ming/u)
+  assert.doesNotMatch(s.compiled_prompt,/Speech timing|begin at 0\.25s/u)
   assert.match(accepted[0].prompt,/during the line.*only after the line ends.*Off-screen voice of Ming, 3.8 characters per second: "早。"/)
 })
 

@@ -14,6 +14,20 @@ function checkName(name,raw){
  if(['名曰','名叫','名为','姓名是','姓名为'].some(prefix=>raw.includes(prefix+name)))return
  return personal
 }
+// A surname can be followed by an adverb. Only flag a second entry
+// when its sole support is the compound verb in the same exchange.
+const normalizeInquiry=text=>text.replace(/[歴歷]/gu,'历')
+export function inquiryNames(raw){
+ const text=normalizeInquiry(raw)
+ const names=new Set()
+ for(const hit of text.matchAll(/(?:^|[。！？；，\n])([\p{Script=Han}])历[问問](?:公卿|众人|眾人|群臣|诸人|諸人|左右|诸将|諸將)/gu)){
+  const name=hit[1]+'历'
+  if(text.indexOf(name)!==text.lastIndexOf(name))continue
+  const before=text.slice(Math.max(0,hit.index-96),hit.index)
+  if([...before.matchAll(/(?:^|[。！？；，\n])([\p{Script=Han}]{2,3})[问問]/gu)].some(m=>m[1].startsWith(hit[1])))names.add(name)
+ }
+ return names
+}
 export function registerIssues(source,draft,narrate){
  if(typeof source!=='string')return []
  const raw=narrate(source),body=narrate(draft.body),issues=[]
@@ -35,6 +49,11 @@ export function registerIssues(source,draft,narrate){
  if(closing.test(body) && !closing.test(raw))
   issues.push('body 把如何收束故事的编校说明写入了叙述。直接保留原有问句和语气，勿加写作分析。同步核对 ending、events。')
  const bios=Array.isArray(draft.character_bios)?draft.character_bios:[]
+ const inquiries=inquiryNames(raw)
+ bios.forEach((bio,i)=>{
+  if(typeof bio?.name==='string' && inquiries.has(normalizeInquiry(bio.name)))
+   issues.push('character_bios['+i+'].name 原文仅在同姓问话后出现“历问”连写，须核实逐一询问的动作和发问者，不凭此处另立姓名。归属无据时保留原称，同步核对正文、事件和人物关系，勿改引语。')
+ })
  const officesInSource=bios.flatMap(bio=>{
   const name=bio?.name
   if(typeof name!=='string')return []

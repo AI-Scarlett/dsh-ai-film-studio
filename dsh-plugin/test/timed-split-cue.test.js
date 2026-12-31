@@ -79,3 +79,16 @@ test('时码阻断提供逐镜最低秒数和差额，分开报告过短与超�
   assert.equal(long.timing.shortfallSec,0)
   assert.match(long.message,/最多可取用/u)
 })
+
+test('同一原稿的全部不足时窗一次返回，不能漏掉中间的有效段或写入部分时码',()=>{
+  const options={vendor:'seedance25@vercel-gateway',modality:'t2v',mode:'faithful',targetSec:16}
+  const text=['16:9。小陆与阿桃在走廊里。','1 0-3 '+action+'阿桃说“我去开门。”',
+    '2 3-13 小陆看着窗外。','3 13-16 '+action+'阿桃说“我来吧。”'].join('\n')
+  const source=parseSource(text,options)
+  const {issues,clips}=planClips(source,buildMaster(source),options,true)
+  const errors=issues.filter(e=>e.code==='source_timecode')
+  assert.deepEqual(errors.map(e=>e.timing.eventId),['E001','E003'])
+  assert(errors.every(e=>e.severity==='error' && e.timing.shortfallSec>0))
+  assert.deepEqual(source.events.map(e=>e.startSec),[0,3,13])
+  assert(!clips.some(c=>c.startSec===3 && c.endSec===13))
+})

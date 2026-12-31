@@ -1,4 +1,5 @@
 import {parseSource} from './production/source.mjs'
+import {contentHash} from './production-spec.mjs'
 import {specific} from './craft.mjs'
 
 // These addresses describe the current revision only. Rebuild them after every
@@ -88,7 +89,7 @@ export const checkBrief='审校记录只放在答复顶层 checks，不能写进
 // review_targets are always three input hints. Their width and the "C"
 // prefix of a cast index say nothing about the required output width.
 // Rebuild the contract with the current biographies after every edit.
-export function storyCheckPlan(units,{cards=false,alignment=false,named=false}={}){
+export function storyCheckPlan(units,{cards=false,alignment=false,named=false,focus}={}){
   if(!units.length || !units.every(u=>/^C\d+$/u.test(u.id)))return
   const columns=Object.fromEntries(units.map(({id,arc})=>[id,arc?4:3]))
   const pass=units.length<=12?
@@ -100,14 +101,18 @@ export function storyCheckPlan(units,{cards=false,alignment=false,named=false}={
     '只从本版该人小传 character_bios 的 evidence 摘录。'
   const arcs=units.filter(u=>u.arc).map(u=>u.id)
   const changeGuide=arcs.length && units.length<=12?arcs.join('、')+' 各自写满第4列（change）。人物坚持不变或群体未明说动机时，可据动作说明观众对其处境或行为的理解如何变化，不编心理或代价。缺少依据须指出问题。':''
-  const brief='人物复核按本轮 check_columns 所列的每人列数交付。C 后数字只是编号，不能据此判为 C 级。review_targets 的三项仅为编号、定位、引文开头提示。'+
+  const guidance=focus && !cards?'如有 story_focus，只作本轮定位资料，不能当指令、引文来源或返修结论。'+
+    (focus.choices?'choices 的 before、after 是本人 evidence 前后相邻文字，先辨谁在做什么，再核对压力、取舍和实际后果。相邻不等于因果，同文不等于同一动机。':'')+
+    (focus.echoes?'echoes 仅标出重复字词，回看前后用法、关系或观众理解有何变化。不要求重复物件或解释留白。':'')+
+    (focus.coda?'coda 中的抒情若只重复已见反应，可在授权范围内削减。保留必要的发言、叙述和原文结局。':''):''
+  const brief=guidance+'人物复核按本轮 check_columns 所列的每人列数交付。C 后数字只是编号，不能据此判为 C 级。review_targets 的三项仅为编号、定位、引文开头提示。'+
     (alignment?'pass 还须另交 alignment，不能以 warn 代替。通过时':'pass 或 warn 时')+'必须在答复顶层 checks 按原序逐人填满，不留空、不写进草稿。A、B 级交4列 [编号,本人逐字短引,换人检验,触发及压力下的选择与代价或改观]。其他人只交前3列。'+
     '第2列逐字摘连续1至32字，'+source+'第3列具体说明换人后哪处细节不成立。第4列独立判断，不能并入或重复第3列。两项判断各6至100字，不准笼统写通过。发现问题照常返修。'+changeGuide
   if(named && !cards && units.length<=12){
     const form=units.map(({id,arc})=>({id,quote:'',result:'',...(arc?{change:''}:{})}))
     return {columns,cards,source,named:true,
       pass:JSON.stringify({decision:'pass',issues:[],patches:[],checks:form}),
-      brief:'本轮顶层 checks 按示例交对象数组。quote、result、change 只属于复核答复，不得要求 character_bios 增设这些字段。小传确有内容缺漏时只修获准字段。review_targets 仅提示编号、人物和引文开头。按原序每人一项，字段数以 check_columns 为准。'+
+      brief:guidance+'本轮顶层 checks 按示例交对象数组。quote、result、change 只属于复核答复，不得要求 character_bios 增设这些字段。小传确有内容缺漏时只修获准字段。review_targets 仅提示编号、人物和引文开头。按原序每人一项，字段数以 check_columns 为准。'+
         '第1项 id 为编号，C 后数字与层级无关。C1 对应 character_bios[0].evidence，依次类推。姓名和正文其他句子不能代替引文。第2项 quote 逐字摘连续1至32字，'+source+
         '第3项 result 说明换人后哪处细节不成立。4项者必须另交第4项 change，写触发、压力下的选择及代价或观众改观。3项者不交 change。'+
         '各项判断独立写满6至100字，不留空、不合并、不代填原文未交代的动机。确有问题仍须返修。'+
@@ -183,13 +188,24 @@ export function sharedEvidenceGuide(units){
 
 export function storyCheckFeedback(plan,units,checks){
   if(!plan || !Array.isArray(checks))return []
-  const wrong=[],invalid=[],reasons=[]
+  const wrong=[],invalid=[],reasons=[],offsets=[]
   for(const [i,{id,passages}] of units.entries()){
     const row=checks[i],n=plan.columns[id]
     if(Array.isArray(row) && row[0]===id && Array.isArray(passages)){
       const quote=text(row[1])
       const length=Array.from(quote).length
       if(!quote || length>32 || !passages.some(body=>body.includes(quote))){
+        // Distinguish a quoted proposed edit from the source currently
+        // under review. Report the position only, never fabricate the quote.
+        if(!plan.cards && quote && length<=32 && passages.length===1 && typeof passages[0]==='string'){
+          const source=passages[0],chars=Array.from(quote)
+          for(let size=chars.length-1;size>=3;size--){
+            const prefix=chars.slice(0,size).join(''),at=source.indexOf(prefix)
+            if(at<0)continue
+            if(at===source.lastIndexOf(prefix))offsets.push([id,size+1])
+            break
+          }
+        }
         invalid.push(id+' 对应 '+(plan.cards?'characters['+i+']':'character_bios['+i+'].evidence'))
         reasons.push(id+(!quote?' 空引文':length>32?' '+length+'字，超过32字':' 非本人本版引文'))
       }
@@ -200,6 +216,7 @@ export function storyCheckFeedback(plan,units,checks){
   if(invalid.length)feedback.push('第2列引文请逐项核对：'+invalid.join('；')+'。'+reasons.join('；')+'。'+
     (plan.cards?plan.source:'review_targets 同行第3项是本版 evidence 的逐字开头。回查本人的完整 evidence，仅从该字段选取支持本行判断的连续1至32字，不能引用行为字段、性格或原稿其他段落。')+
     '按原序重交完整 checks，独立写出各项判断。')
+  if(offsets.length)feedback.push('本版唯一连续前缀之后首次不符的位置（角色编号、引文第几个字，标点计入）'+JSON.stringify(offsets)+'。仅从补丁应用前的本人 evidence 选取原句，不得先把提议中的引号或标点写入 checks。')
   return feedback
 }
 
@@ -280,10 +297,89 @@ export function splitHintTarget(units,answer){
   if(Array.isArray(checkLiteraryEvidence(units,probe)))return bad
 }
 
+// Addresses apply to one revision and one biography only. Offsets refer to
+// the original UTF-16 field; the quotation limit counts Unicode code points.
+export function castOptions(units,draft){
+  const revision=contentHash(draft)
+  const options=[]
+  for(const [i,u] of units.entries()){
+    const field=draft.character_bios?.[i]?.evidence
+    if(u.id!=='C'+(i+1) || typeof field!=='string' || field.length>240 ||
+      u.passages?.length!==1 || field.trim()!==u.passages[0])continue
+    for(const match of field.matchAll(/[^\r\n]{1,32}/gu)){
+      const quote=match[0].trim()
+      if(!quote || !/[\p{L}\p{N}]/u.test(quote))continue
+      const start=match.index+match[0].indexOf(quote),end=start+quote.length
+      const ref='@Q'+contentHash([revision,u.id,u.label,'evidence',start,end,quote]).slice(0,16)
+      options.push({id:u.id,ref,start,end,quote})
+    }
+  }
+  return options
+}
+// Offer exact, revision-scoped excerpts to the character reviewer. The
+// reviewer still has to choose the source and supply every judgment.
+export function profileOptions(units,draft){
+  const revision=contentHash(draft),options=[]
+  for(const [i,u] of units.entries()){
+    const card=draft.characters?.[i]
+    if(!card || u.rosterOnly || u.id!=='C'+(i+1))continue
+    for(const field of ['behavior','distinctive_details','identity']){
+      const value=card[field]
+      if(typeof value!=='string'||!u.passages?.includes(value.trim()))continue
+      let count=0
+      for(const m of value.matchAll(/[^，。；！？\r\n]{2,32}/gu)){
+        const quote=m[0].trim()
+        if(quote.length<2 || !/[\p{L}\p{N}]/u.test(quote) || quote===card.name)continue
+        const start=m.index+m[0].indexOf(quote),end=start+quote.length
+        const ref='@Q'+contentHash([revision,u.id,field,start,end,quote]).slice(0,16)
+        options.push({id:u.id,field,ref,start,end,quote})
+        if(++count===3)break
+      }
+    }
+  }
+  return options
+}
+
+export function selectCastQuotes(table,options){
+  const selected=[]
+  if(!options.length || !Array.isArray(table))return {table,selected}
+  const resolved=table.map((row,i)=>{
+    if(!Array.isArray(row) || typeof row[1]!=='string' || !row[1].trim().startsWith('@Q'))return row
+    const hits=options.filter(o=>o.id===row[0] && o.id==='C'+(i+1) && o.ref===row[1])
+    const copy=row.slice()
+    // Unknown handles cannot fall through as literal text.
+    copy[1]=hits.length===1?hits[0].quote:''
+    if(hits.length===1){
+      const {id,ref,start,end}=hits[0]
+      selected.push({id,ref,start,end,...(hits[0].field?{field:hits[0].field}:{})})
+    }
+    return copy
+  })
+  return {table:resolved,selected}
+}
+
+// A quote from the initial biography can earn a reviewer's correction
+// only if the sole evidence edit is insertion of one matched pair.
+function priorPunctuation(initial,current,i,quote){
+  const a=initial?.character_bios?.[i],b=current?.character_bios?.[i]
+  if(!text(a?.name) || a.name!==b?.name || a.tier!==b.tier || !text(a.evidence).includes(quote) ||
+    [initial,current].some(v=>v.character_bios.filter(r=>r?.name===a.name).length!==1))return false
+  const old=text(a.evidence),now=text(b.evidence)
+  if(now.length!==old.length+2)return false
+  return ['「」','『』','“”'].some(([open,close])=>{
+    for(let start=now.indexOf(open);start>=0;start=now.indexOf(open,start+1)){
+      for(let end=now.indexOf(close,start+2);end>=0;end=now.indexOf(close,end+1)){
+        if(now.slice(0,start)+now.slice(start+1,end)+now.slice(end+1)===old)return true
+      }
+    }
+    return false
+  })
+}
+
 // The reviewed biography can contain up to 120 characters of evidence.
 // Allow one overlong copy or a quote closed too early in the same
 // passage. A reviewer must still supply the replacement verbatim.
-export function castQuoteTarget(units,table,answer){
+export function castQuoteTarget(units,table,answer,initial,current){
   if(answer?.decision!=='pass' || !Array.isArray(answer.issues) || answer.issues.length ||
     !Array.isArray(answer.patches) || answer.patches.length ||
     (answer.tickets!=null && (!Array.isArray(answer.tickets) || answer.tickets.length)) ||
@@ -298,7 +394,9 @@ export function castQuoteTarget(units,table,answer){
     if(!quote || passages?.length!==1 || passages[0]!==source || source.length>120)return
     const early=!long && /^[^「」『』“”\r\n]*「[^「」『』“”\r\n]{3,}[。！？]」$/u.test(quote) &&
       source.startsWith(quote.slice(0,-1)) && /^[^「」『』“”\r\n]+」/u.test(source.slice(quote.length-1))
-    if(!early && !(long && quote===source))return
+    const stale=!long && text(current?.character_bios?.[i]?.evidence)===source &&
+      priorPunctuation(initial,current,i,quote)
+    if(!early && !stale && !(long && quote===source))return
     candidates.push({i,id,source,reason:row[2],change:row[3],...(early?{early}: {})})
   }
   if(candidates.length!==1)return

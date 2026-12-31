@@ -549,7 +549,7 @@ export function apply(ctx, config = {}) {
   )
   registerAiTool(
     "film_recommend_video_model",
-    "Recommend compatible video model profiles for one complete Shot IR. Hard constraints are applied first; historical success rate is used only when at least three matching outcomes exist. Missing cost/speed evidence is shown as unknown, never invented.",
+    "Recommend compatible video model profiles for one complete Shot IR. Hard constraints are applied first; historical success rate is used only when at least three matching outcomes exist. Optional max_cost_usd caps the estimated cost per generated shot on every candidate and excludes unknown costs. Missing cost/speed evidence is shown as unknown, never invented.",
     async (_bridge, args = {}) => {
       if (!storyboardStore) {
         const error = new Error("The storyboard data directory is unavailable.")
@@ -559,6 +559,7 @@ export function apply(ctx, config = {}) {
       await storyboardReady
       const modality = args.modality || args.shot?.modality || args.shot?.ai_mode || ""
       return recommendVendorProfiles(args.shot || {}, {
+        maxCostUsd:args.max_cost_usd,
         modality,
         aspect: args.aspect_ratio || args.aspect || args.shot?.aspect_ratio || "16:9",
         assets: args.assets || args.shot?.assets || {},

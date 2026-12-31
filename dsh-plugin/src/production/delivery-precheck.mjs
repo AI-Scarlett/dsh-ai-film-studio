@@ -6,9 +6,41 @@ import {parsePack} from './audit.mjs'
 import {maskSchedule,maskReadback} from './mask-schedule.mjs'
 import {checkProductionSpec} from './delivery-spec.mjs'
 
-export function precheckDelivery(input,{full=false,all=false}={}){
+import {vendorCapabilities} from '../storyboard/vendor-capabilities.mjs'
+import {checkPromptLimit} from '../storyboard/prompt-dialect.mjs'
+
+// Recount both rendered forms. Never accept supplied counts, infer a channel
+// from a brand, or treat a local text pass as vendor acceptance.
+function readPromptLimits(clips,failures,warnings){
+  const profiles=vendorCapabilities()
+  const groups=new Map()
+  for(const c of clips){
+    const profile=profiles.find(p=>p.id===c.vendor || p.aliases?.includes(c.vendor))
+    if(!profile || !profile.modes.includes(c.modality)){
+      warnings.push(c.id+' 缺少可核验的渠道与模态，未判定提示词长度')
+      continue
+    }
+    const key=profile.id+'/'+c.modality
+    const raw=checkPromptLimit(c.prompt,profile,c.modality)
+    const copy=c.copy_prompt?checkPromptLimit(c.copy_prompt,profile,c.modality):null
+    if(!groups.has(key))groups.set(key,{vendor:profile.id,modality:c.modality,source:profile.source_url,
+      counting:raw.counting,limit:raw.limit,status:'within_limit',shots:[]})
+    const group=groups.get(key)
+    group.shots.push({id:c.id,native:raw.value,copy:copy?.value??null})
+    if(raw.ok===false || copy?.ok===false){
+      group.status='over_limit'
+      failures.push(c.id+' '+key+' 正文或挂图稿超过渠道上限 '+raw.limit+' '+raw.counting+'，请拆镜或精简后复核')
+    }else if(raw.ok===null || copy?.ok===null){
+      if(group.status!=='over_limit')group.status='unverified'
+      warnings.push(key+' 渠道上限或计量方式未核实，不能判定是否超限')
+    }
+  }
+  return [...groups.values()]
+}
+
+export function precheckDelivery(input,{full=false,all=false,promptLimits=false}={}){
   const failures=[],warnings=[]
-  let count=0,coverage,readback,parsed,native
+  let count=0,coverage,readback,parsed,native,lengths
   if(typeof input==='string'){
     parsed=unitHeader.test(input)?readSections(input):null
     const clips=parsed?.units.length?parsed.units:parsePack(input)
@@ -26,6 +58,7 @@ export function precheckDelivery(input,{full=false,all=false}={}){
         timedSpeech:clips.reduce((n,u)=>n+u.speechWindows.length,0)}
     }
     count=clips.length
+    if(promptLimits)lengths=readPromptLimits(clips,failures,warnings)
     failures.push(...maskReadback(input,clips))
     for(const item of unitFindings(input,parsed)) (item.severity==='blocker'?failures:warnings).push((item.location && !item.claim.startsWith(item.location)?item.location+' ':'')+item.claim)
     for(const c of clips){
@@ -36,6 +69,7 @@ export function precheckDelivery(input,{full=false,all=false}={}){
       for(const i of maskSchedule(clips).issues)(i.severity==='blocker'?failures:warnings).push(i.message)
     }
   }else{
+    if(promptLimits)failures.push('渠道长度回读需要带厂商、模态和投喂原文的 Markdown 文件')
     const pack=structuredClone(input?.prompt_pack??input)
     if(Array.isArray(pack?.video_prompt_groups)){
       const segments=pack.video_prompt_groups.flatMap(g=>g.segments)
@@ -53,5 +87,5 @@ export function precheckDelivery(input,{full=false,all=false}={}){
   const specChecks=checkProductionSpec(input,parsed,warnings,full||all,native)
   if(!count)failures.push('没有可复核镜头')
   const status=failures.length?'blocked':warnings.length?'review_required':'passed'
-  return {ok:!failures.length,status,ready:status==='passed',count,...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
+  return {ok:!failures.length,status,ready:status==='passed',count,...(lengths?{promptLimits:lengths}:{}),...(handoff?{handoff}:{}),...(specChecks?{specChecks}:{}),...(coverage?{coverage,readback}:{}),failures:[...new Set(failures)],warnings:[...new Set(warnings)]}
 }

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 
 // The workbench re-encodes a selected crop with canvas. Decode 8-bit,
 // non-interlaced RGB(A) rows to look for gutters inside the actual image.
-export function inspectReferencePng(bytes) {
+export function inspectReferencePng(bytes,visit) {
   const invalid=()=>{throw Object.assign(new Error("参考图须为有效的 RGB/RGBA PNG，最大 8 MiB、8 百万像素"),{status:400})}
   if (bytes.length<45 || bytes.length>8*1024*1024 || bytes.subarray(0,8).toString("hex")!=="89504e470d0a1a0a" ||
       bytes.toString("ascii",12,16)!=="IHDR" || bytes[24]!==8 || ![2,6].includes(bytes[25]) || bytes[28]!==0) invalid()
@@ -38,6 +38,7 @@ export function inspectReferencePng(bytes) {
       }
     }
   }
+  if(typeof visit==='function')visit({pixels,width,height,channels,stride:stride+1})
   function panels(lines,span) {
     const min=Math.max(2,Math.floor(lines.length*0.012))
     let blocks=0,gap=min,run=0

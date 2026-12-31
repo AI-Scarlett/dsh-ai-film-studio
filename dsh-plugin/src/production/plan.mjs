@@ -1,3 +1,4 @@
+import {allocationErrors} from './lineage.mjs'
 // Draft-only orchestration. No project, approval or media writes. The same
 // path serves the project workspace, independent desk and offline acceptance.
 import {photographyOmissions} from './optics.mjs'
@@ -45,7 +46,7 @@ function input({text,pack='',options={},edits={},polishIds=[]}) {
 function checkFinal(c,profile) {
   const result=lintPromptPackSegment({compiled_prompt:c.prompt,prompt_dialect:c.dialect,mode:c.modality,
     duration_sec:c.durationSec,reference_list:c.referenceList,tone_style:c.toneStyle,
-    prompt_measure:checkPromptLimit(c.prompt,profile,c.modality)})
+    prompt_measure:checkPromptLimit(c.prompt,profile,c.modality)},c.audio)
   const errors=[...result.errors]
   if(c.edited || c.polished) {
     const visual=c.prompt.replace(/“[^”]*”|"[^"\n]*"/gu,'').replace(/^(?:overall_soundscape|non_diegetic_music):.*$/gmu,'')
@@ -179,10 +180,10 @@ export async function planProduction(request,ctx={}) {
   for(const change of changes) lines[change.line-1]=lines[change.line-1].replace(change.before,()=>change.after)
   const screenplay=source.sections.filter(s=>s.type==='screenplay').map(s=>lines.slice(s.startLine-1,s.endLine).join('\n')).join('\n').trim()
   const master=buildMaster(source,opts)
-  const plan=planClips(source,master,opts,ctx.adaptive===true && !request.projectId && !Object.keys(edits).length && !pack.trim(),ctx.cutVersion??5,ctx.motion)
+  const plan=planClips(source,master,opts,ctx.adaptive===true && !request.projectId && !Object.keys(edits).length && !pack.trim(),ctx.cutVersion??6,ctx.motion)
   const clips=plan.clips
   requireInput(clips.length<=800,'生成片段过多，请按集拆分')
-  const issues=[...source.issues,...sourceVendorIssues(text,opts.vendor),...plan.issues.filter(i=>i.code!=='target_duration')]
+  const issues=[...source.issues,...sourceVendorIssues(text,opts.vendor),...plan.issues.filter(i=>i.code!=='target_duration' && !source.issues.includes(i))]
   const imported=pack.trim()?parsePack(pack):[]
   requireInput(imported.length<=800,'旧提示词包过长，请按集核对')
   const originalAudit=pack.trim()?auditDelivery(changes.length?parseSource(text,opts):source,imported,{}):null
@@ -267,7 +268,7 @@ export async function planProduction(request,ctx={}) {
     c.fingerprint=contentHash(c.prompt)
   }
   const audit=auditDelivery(source,clips,opts)
-  issues.push(...promptLimitIssues(clips,profile),...audit.issues)
+  issues.push(...allocationErrors({clips,tracks,timeline,assets,source}),...promptLimitIssues(clips,profile),...audit.issues)
   const unique=[...new Map(issues.map(v=>[JSON.stringify([v.severity,v.clipId,v.dialogueId,v.message]),v])).values()]
   const result={source,screenplay,revision,changes,master,clips,totalSec:audit.totalSec,generationSec:audit.generationSec,assets,timeline,voices,tracks,musicTimeline,originalAudit,spatialCalls,handoffs,
     ...(plan.sceneBudgets?{speechBudget:plan.speechBudget,sceneBudgets:plan.sceneBudgets}:{}),

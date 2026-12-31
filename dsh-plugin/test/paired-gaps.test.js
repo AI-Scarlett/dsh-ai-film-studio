@@ -30,3 +30,13 @@ test('对交接有实质异议时禁止续审求通过，不能混同载物及�
  for(const [a,b] of [['位置未载','甲持有'],['两车均未载货','他未载人'],['甲持有','乙持有']])
    for(const c of await review(a,b))assert.doesNotMatch(c.system,/两端都缺/u)
 })
+test('位置未载及在场存疑要逐端核对，不能把缺失当断言，也不能忽略同句已知事实',async()=>{
+ const a='立碑于河畔；此后具体位置未交代。'
+ const b='出发前石碑是否在场及具体位置，原文未交代；只说众人祭碑。'
+ for(const r of await review(a,b)){
+  assert.deepEqual(JSON.parse(r.prompt).locationGapIds,['T1'])
+  assert.match(r.system,/current.before.*肯定.*必要交接/u)
+ }
+ for(const r of await review(a,'石碑已经移到城内，材料未交代。'))
+  assert.equal(JSON.parse(r.prompt).locationGapIds,undefined)
+})

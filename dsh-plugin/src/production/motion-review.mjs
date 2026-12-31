@@ -1,6 +1,6 @@
 import {handLeavesDoor} from '../storyboard/doorway.mjs'
 import {contentHash} from '../production-spec.mjs'
-import {physicalBeats} from '../storyboard/staging.mjs'
+import {physicalBeats,motionText,supportedWalk} from '../storyboard/staging.mjs'
 import {reviewStage} from '../stage-review.mjs'
 
 // Only the host selects editable spans and timing. A reader labels uncertain
@@ -60,16 +60,27 @@ function intendedFitting(clause){
   return !!match && !/手|抬|提|伸|走|拿|举|转|接|抓|取|搬|靠|推|摸|拉|扛|捧|骑|扶|牵|蹲|弯|俯|抱/u.test(match[1])
 }
 
-export function motionEvidence(state,shot,framing,sourceMove){
+// A lean directly into fine work has one endpoint. Do not ask a reader
+// to price the preparation separately or to suppress the work as a pose.
+function fineWork(clause,action,cast){
+  const hit=/^(\p{Script=Han}{0,4}?)((?:俯身|探身|低头|俯首)(?:仔细|小心|手动)?(?:对焦|调焦|穿针引线|穿针|拧紧螺丝|焊接电线|校准仪表))$/u.exec(clause)
+  if(!hit || action.indexOf(hit[2])!==action.lastIndexOf(hit[2]))return
+  if(hit[1] && !/^(?:他|她|我|你)$/u.test(hit[1]) && !cast.includes(hit[1]))return
+  if(physicalBeats(clause).length || /[“”「」『』"‘’]/u.test(action))return
+  return hit[2]
+}
+
+export function motionEvidence(state,shot,framing,sourceMove,cast=[]){
   if(!state || !shot.action || shot.action.length>600)return []
   const action=shot.action
   // A single short glance already fits the reaction allowance.
   if(/^[^，。；,;]{0,8}(?:抬起头|偏头|仰头|俯身)[。.]?$/u.test(action))return []
+  const visible=motionText(action)
   const known=physicalBeats(action)
   // A compound action can be very short and can contain both recognized
   // and unfamiliar verbs. Select text for reading, never infer a new beat.
   const evidence=[],candidates=[]
-  for(const m of action.matchAll(/[^，。；！？,;\n]+/gu)){
+  for(const m of visible.matchAll(/[^，。；！？,;\n]+/gu)){
     const clause=m[0]
     if(clause.length<2 || dataOnly.test(clause))continue
     // A call introducing this very line is already timed in the speech lane.
@@ -84,10 +95,16 @@ export function motionEvidence(state,shot,framing,sourceMove){
     if(!direct && remaining.trim().length<2)continue
     candidates.push({clause,at:m.index,direct})
   }
-  const composite=candidates.length>=2 || known.length>=2 || /随后|接着|再把|然后|之后|继而|、/u.test(action) ||
-    state.comprehensive && (action.length>=9 || known.some(b=>b.end-b.verb.length>=2 && ['exchange','prop','precision'].includes(b.kind)))
+  const active=visible===action?action:visible.replace(/。+/gu,'。')
+  const composite=candidates.length>=2 || known.length>=2 || /随后|接着|再把|然后|之后|继而|、/u.test(active) ||
+    state.comprehensive && (active.length>=9 || known.some(b=>b.end-b.verb.length>=2 && ['exchange','prop','precision'].includes(b.kind)))
   const focused=candidates.some(c=>c.direct)
   for(const {clause,at,direct} of candidates){
+    const operation=fineWork(clause,action,cast)
+    if(operation){
+      evidence.push({kind:'precision',cue:operation})
+      continue
+    }
     if(intendedFitting(clause) && !known.some(b=>b.end>at && b.end<=at+clause.length))continue
     // A completed journey used to date a new visit is not a second
     // movement at the meeting. Retain the entire action and its offsets.
@@ -118,7 +135,9 @@ function timedInClause(task){
     const start=end-verb.length
     if(start<task.at || end>task.at+task.clause.length)continue
     const target=kind==='posture' && verb==='坐上' && seat.exec(task.clause.slice(end-task.at))
-    rows.push({start,kind,cue:verb,...(target?{covers:verb+target[0]}:{})})
+    const support=supportedWalk(task.action,{verb,kind,end})
+    rows.push({start,kind,cue:verb,...(target?{covers:verb+target[0]}:{}),
+      ...(support>=task.at?{concurrentContact:'搀扶着'}:{})})
   }
   return rows
 }
@@ -196,6 +215,7 @@ export async function reviewMotion({state,bridge,selection,signal,save}){
     if(source.some(t=>t.sameShotAs!=null))boundary+='同镜分句分别对应各自的 index。整句 action 只供理解，某分句独有的动作只能登记到该分句所属行，不能塞进前一行的 extras。'
     if(batch.some(([,t])=>grip.test(t.action)))boundary+='捏着、握着、拿着等既有持握姿势本身没有新落点，不单列为 precision、prop 或 gesture。另有换手、移动、放下或精细操作时只登记实际改变，已有 known 不重复登记。'
     if(source.some(t=>t.knownHere))boundary+='knownHere 是本行已计时的动作，covers 包含同一动作的落点。none 表示没有额外落点，已计时动作仍在时间轴上。不可加上状语、地点或物件再登记一次。若还有独立动作，仅摘录新增部分。'
+    if(source.some(t=>t.knownHere?.some(k=>k.concurrentContact)))boundary+='concurrentContact 表示与已计时行走同时发生的搀扶接触。若原文确有两人同行，仅将接触「搀扶着」按 exchange 核实一次，不再把走动放入 extras。同行共用一个时窗。后镜仅维持已有搀扶姿势而无新动作时用 none。'
     if(source.some(t=>t.remainingCue))boundary+='alreadyTimed 是已计时的支撑变化。其后用手臂围成或比出明确形状是独立落点，remainingCue 整体登记为 gesture 一次，勿重复姿势。首个新增动作填主项，不给 known 留空位。'
     const raw=await bridge.completeJson({label:'00 动作辨认 '+part,selection,signal,role_id:'00',temperature:0,maxTokens:2400,
       system:rule+boundary+' 逐项按 index 原序回复 {"rows":[{"index":0,"kind":"none","cue":"","extras":[]}]}，不得漏项。同一分句有多个独立结果时，首项写在 kind 和 cue，后续依次放入 extras，每项同样用 kind 和 cue，最多三项。不要把背景同步反应串加到主角动作中。',prompt:JSON.stringify(source)})

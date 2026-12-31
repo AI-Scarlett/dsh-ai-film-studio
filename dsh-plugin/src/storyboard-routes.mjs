@@ -893,6 +893,7 @@ export function createStoryboardHandler({ bridge, attachments, connection, rules
         const genre = String(body.genre || body.taxonomy?.genre || "")
         const modality = body.modality || body.shot.ai_mode || body.shot.modality || ""
         const result = recommendVendorProfiles(body.shot, {
+          maxCostUsd:body.max_cost_usd,
           modality,
           aspect: body.aspect || body.shot.aspect_ratio || "16:9",
           deliveryKind: body.delivery_kind || body.deliveryKind || "prompt_text",
@@ -1081,6 +1082,7 @@ export function createStoryboardHandler({ bridge, attachments, connection, rules
         if (!prompt) throw httpError("镜头缺少首尾帧提示词，请先重新生成分镜提示词", "FRAME_PROMPT_MISSING", 409)
         const generated = await generateFrameImage({
           prompt,
+          negativePrompt:framePrompt?.negative_prompt,
           aspect: project.meta?.aspect_ratio || "16:9",
           config,
           fetchImpl: config.imageFetchImpl || fetch,

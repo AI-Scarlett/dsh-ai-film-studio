@@ -137,3 +137,37 @@ test('已签收的末次独审允许在请求上限内仅做本地收尾，未�
   assert.equal(localAuditAtLimit({...state,pendingTasks:{x:{}}}),false)
   assert.equal(localAuditAtLimit({...state,recoveredTasks:{x:{}}}),false)
 })
+
+test('普通道具跨镜直挂、只登记和画外允许切换，逐镜引文、用途、可见性与登记必须一致',()=>{
+ const {packet,raw}=fixture()
+ packet.clips[0].bindings.push('P1')
+ packet.clips[0].auditRows[1].use=raw.assets[1].use='direct'
+ packet.clips[1].auditRows[1].offscreen=true
+ const prop=packet.assets[2]
+ prop.state_timeline[1].offscreen=true
+ const check=()=>inspectAudit(packet,raw)
+ assert.deepEqual(check().missing,[])
+ assert.equal(check().result.assets.at(-1).offscreen,true)
+ for(const [obj,k,v] of [[packet.clips[0].auditRows[1],'state',''],[prop.state_timeline[0],'offscreen',true],
+   [prop.state_timeline[1],'offscreen',false],[raw.assets.at(-1),'offscreen',false],[raw.assets[1],'use','tracked_prop'],
+   [packet.clips[0],'bindings',['L1']],[raw.assets.at(-1),'quoteId','Q0']]){
+    const saved=obj[k];obj[k]=v
+    assert.equal(check().passed,false,k)
+    if(saved===undefined)delete obj[k];else obj[k]=saved
+ }
+})
+
+test('同一物件每镜直接挂图时也不得掩盖画外、零可见或收纳冲突',()=>{
+ const {packet,raw}=fixture()
+ for(const c of packet.clips){
+   c.bindings.push('P1')
+   c.auditRows[1].use='direct'
+   raw.assets.find(a=>a.id==='P1' && a.shot===c.id).use='direct'
+ }
+ const t=packet.assets[2].state_timeline[1]
+ assert.deepEqual(inspectAudit(packet,raw).missing,[])
+ for(const edit of [{offscreen:true},{visibleQuantity:0},{position:'衣袋内；尚未取出。',condition:'外观未展示。'}]){
+   packet.assets[2].state_timeline[1]={...t,...edit}
+   assert.match(inspectAudit(packet,raw).missing.join(''),/直挂道具/)
+ }
+})

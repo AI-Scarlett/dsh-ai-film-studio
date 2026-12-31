@@ -85,3 +85,22 @@ test('delivery wrappers explicitly forward CLI options exactly once, imports sta
     }
   }
 })
+
+test('渠道长度与文字通过分开报告，未知、超限、正好到限分别返回2、1、0',()=>{
+  const file=fileURLToPath(new URL('../.dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs',import.meta.url))
+  const body=(vendor,n)=>['视频厂商档案：'+vendor,'### 镜头 1','- 模态：t2v','- 时长：6秒','\x60\x60\x60text','🌿'.repeat(n),'\x60\x60\x60'].join('\n')
+  for(const [vendor,n,exit,status] of [['seedance25@vercel-gateway',30,2,'unverified'],
+    ['minimax-h3@api',7001,1,'over_limit'],['minimax-h3@api',7000,0,'within_limit']]){
+    const input=body(vendor,n)
+    const r=spawnSync(process.execPath,[file,'--prompt-limits','--strict','-'],{input,encoding:'utf8'})
+    assert.equal(r.stderr,'')
+    assert.equal(r.status,exit,r.stdout)
+    const report=JSON.parse(r.stdout)
+    assert.deepEqual(report,check(input,{promptLimits:true}))
+    assert.equal(report.promptLimits[0].status,status)
+    assert.equal(report.promptLimits[0].shots[0].native,n)
+    assert.equal(check(input).promptLimits,undefined)
+  }
+  assert.equal(check(body('unknown@vendor',20),{promptLimits:true}).status,'review_required')
+  assert.equal(check({prompt_pack:{}},{promptLimits:true}).status,'blocked')
+})

@@ -82,7 +82,12 @@ test('有对白用正文总字数当发声证据时补证，保留实际动作�
  const first=prose.events[0]+'，小秋说：「找到了。」'
  const body=prose.body.replace(prose.events[0],first)
  const draft={...prose,body,events:[first,...prose.events.slice(1)],bio_version:bioVersion(body,prose.character_bios)}
- for(const [requirement,expected] of [['',2],['全文朗读',1],['正文最多10字',1]]){
+ for(const [requirement,expected,note] of [
+  ['',2],['全文朗读',1],['正文最多10字',1],
+  ['',2,'现有#字按普通发声速度已超时。'],['全文朗读',1,'现有#字按普通发声速度已超时。'],
+  ['',1,'现有#字按普通发声速度已超时，另有必要停顿超时。'],
+  ['',1,'仅对白按普通发声速度已超时。'],['',1,'现有1字按普通发声速度已超时。']
+ ]){
   const b=plan(),calls=[],key='AI_BUDGET_EXCEEDED'
   b.visual_events[2].preconditions.P1='小秋库房'
   Object.assign(b.visual_events[0],{description:first,speech:[speech]})
@@ -93,12 +98,13 @@ test('有对白用正文总字数当发声证据时补证，保留实际动作�
     if(r.repair)return {checks:[{rule_id:key,status:'FAIL',evidence:prose.events[0],field:'five_act_narrative.act_1_setup',fix_instruction:'现场实际动作超时'}]}
     const total=JSON.parse(r.prompt.split('\n').at(-1)).five_act_narrative.total_char_count
     return {checks:GATE0_RULES.map(rule_id=>rule_id===key?
-      {rule_id:key,status:'FAIL',evidence:String(total),field:'five_act_narrative.total_char_count',fix_instruction:'按普通发声约每秒3.8字核算，压缩正文。'}:
+      {rule_id:key,status:'FAIL',evidence:String(total),field:'five_act_narrative.total_char_count',fix_instruction:note?.replace('#',total)??'按普通发声约每秒3.8字核算，压缩正文。'}:
       {rule_id,status:'PASS',evidence:rule_id==='DRAMA_FLAT_ENDING'?prose.events[2]:prose.events[0]})}
   }},{logline_idea:body,requirement},{prose:draft,originalProse:body,faithfulProse:true,targetSec:25,repairLimit:0,sparseStateReview:true})
   assert.equal(calls.length,expected)
   assert.equal(out.reason,'STORY_REVISION')
   if(expected===2){
+   assert.match(calls[0].system,/登记发言共.*字.*动作下限/u)
    assert.match(calls[1].system,/登记发言.*总字数/u)
    assert.equal(out.failed_items[0].fix_instruction,'现场实际动作超时')
   }

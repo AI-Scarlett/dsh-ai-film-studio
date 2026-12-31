@@ -68,3 +68,15 @@ test('00 exposes timing failures before a paid call and does not silently reuse 
     assert.equal(state.pendingRepair,undefined);assert.deepEqual(state.legacyTiming.pendingRepair,old.pendingRepair)
   }finally{store.close()}
 })
+
+test('终审按当前镜正文复算引用，不采信旧指纹、重复拼接、串镜或矛盾别名',async()=>{
+ const {citationReadback}=await import('../src/crew/review-evidence.mjs')
+ const text='晚风把她手里的信纸吹起了一角。',hash=contentHash(text)
+ const s={shot_id:'S',compiled_prompt:text,prompt_fingerprint:hash}
+ const read=(q,values={},row=s)=>citationReadback([s],[{shot_id:'S',prompt_quote:q,...values}],[row])
+ assert.match(read(hash),/完整指纹","一致/)
+ assert.match(read(text.slice(0,10)),/正文引文或待核值","一致/)
+ for(const value of [read(hash+hash),read('错误'),read(hash,{prompt_hash:'a'.repeat(64)}),read(hash,{}, {...s,compiled_prompt:text+'另一稿'})])
+  assert.match(value,/","不一致"/)
+ assert.equal(read(hash,{}, {...s,shot_id:'X'}),'')
+})

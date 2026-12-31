@@ -232,6 +232,7 @@ export function nativeCoverage(reg,input,clips){
   }
   const cast=new Set([...section('角色').matchAll(/^#### [^\n]+（主资产[^）]*）\s+\x60([^\x60\n]+)\x60\s*$/gmu)].map(m=>m[1]))
   const checked=new Set(),mixedProps=new Set()
+  const isMixed=id=>components.includes(id) || assets.some(a=>a?.id===id && a.use==='direct')
   // A prop that cannot take its own image slot must still be independently
   // verified in every shot. Do not infer this from a positive flag or alias.
   function trace(id,use,ledger){
@@ -239,7 +240,7 @@ export function nativeCoverage(reg,input,clips){
     const range=mapped.get(id)
     if(!range || range.size!==entries.length || proof.length!==entries.length ||
        entries.some(([shot])=>!range.has(shot)) || new Set(entries.map(r=>r[0])).size!==range.size)return false
-    const mixed=use==='tracked_prop' && components.includes(id)
+    const mixed=use==='tracked_prop' && isMixed(id)
     return entries.every(entry=>{
       const [shot,,mode,value,state,start,end]=entry
       const c=locations.get(shot)
@@ -249,7 +250,8 @@ export function nativeCoverage(reg,input,clips){
       if(mixed){
         // A prop's registration follows the slot of this shot only. The
         // composite's actual slot and source list were checked above.
-        const registration={direct:'道具参考',component:'道具合成参考',tracked_prop:'道具登记，未直接挂图'}
+        const registration={direct:'道具参考',component:'道具合成参考',tracked_prop:item.offscreen===true?'画外登记':'道具登记，未直接挂图'}
+        if(item.offscreen===true && item.use!=='tracked_prop' || item.use==='component' && !components.includes(id))return false
         const text=item.quote.replace(/@[\p{L}\p{N}_]+|<(?:Picture|Subject) \d+>/gu,'').trim()
         if(entry.length!==7 || registration[item.use]!==mode || ![state,start,end].every(valid) || item.state!==state ||
            !valid(item.quoteId) || !valid(c.copy_prompt) || c.unitIssues?.length ||
@@ -261,7 +263,7 @@ export function nativeCoverage(reg,input,clips){
           assetAlias({...slots[0],kind:'prop'})==='@'+ids.get(id)
         return !slots.length && ![...c.copy_prompt.matchAll(/@([\p{L}\p{N}_]+)/gu)].some(m=>m[1]===ids.get(id))
       }
-      if(use==='tracked_prop')return range.size>1 && mode==='道具登记，未直接挂图' &&
+      if(use==='tracked_prop')return range.size>1 && mode===(item.offscreen===true?'画外登记':'道具登记，未直接挂图') &&
         valid(state) && valid(start) && valid(end) && item.state===state
       return valid(mode) && valid(value) && c.mode==='voice_over' && c.dialogue===value &&
         !rows(c.bindings).some(b=>b===id || b?.id===id || b?.parentId===id) &&
@@ -283,7 +285,7 @@ export function nativeCoverage(reg,input,clips){
     if(a.use==='component')continue
     if(a.use==='tracked_prop' || a.use==='voice_only'){
       const prop=a.use==='tracked_prop'
-      const mixed=prop && components.includes(a.id)
+      const mixed=prop && isMixed(a.id)
       if(mixed && mixedProps.has(a.id))continue
       if((!mixed && (alias!==a.id || reg.used.has(alias))) || !(prop?propIds:cast).has(a.id) ||
          !trace(a.id,a.use,prop?states:voices))return reject('跨镜道具或画外音缺逐镜正文与登记依据')

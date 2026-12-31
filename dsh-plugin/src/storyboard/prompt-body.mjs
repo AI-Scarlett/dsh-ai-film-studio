@@ -1,3 +1,5 @@
+import {purposeCue,purposeFor} from './prompt-facts.mjs'
+import {mapPromptQuotes,promptQuotes,visualQuote} from './prompt-quotes.mjs'
 import {spaceText,screenText,viewAt} from '../production/scene-space.mjs'
 import { POSTURES,MOVES } from "./intent-rules.mjs"
 import { dialogueText, voiceOverPrefix } from './audio-policy.mjs'
@@ -94,7 +96,12 @@ export function dialogueContent(shot = {}) {
   }
   const pair = raw.match(/^([^：:\n]+)[：:]\s*(.+)$/su)
   const value = pair && names.has(cleanId(pair[1].trim())) ? pair[2] : raw
-  return value.replace(/^[“”"「『]|[“”"」』]$/gu, "").trim()
+  const {spans,errors}=promptQuotes(value)
+  // Legacy shot input may carry one stray outer delimiter. Never strip
+  // a correctly paired phrase at the beginning or end of a longer line.
+  if(errors.length)return value.replace(/^[“”"「『]|[“”"」』]$/gu, "").trim()
+  const outer=spans[0]
+  return outer?.start===0 && outer.end===value.length ? outer.body.trim() : value
 }
 
 export function voiceTone(shot) {
@@ -211,18 +218,18 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     if (!label || isInternalId(label) || !subject.name && label===id || named.has(label)) {errors.push("主体缺少唯一可读名称 "+id); continue}
     named.add(label)
     const subjectReferences=references.filter(r=>cleanId(r.character_id || r.asset_id)===cleanId(id))
-    const refs=subjectReferences.map(r=>r.label)
+    const refs=subjectReferences.filter(r=>!r.purpose || ['identity','outfit'].includes(r.purpose))
     if (/^@?BG_/i.test(id) && !refs.length) errors.push("背景人物没有已绑定的独立参考图")
     if (subject.kind==="voice") { if (!silent) defs.push((zh?"画外音 ":"Voice-over ")+label); continue }
     const posture=zh ? POSTURES[subject.posture] : subject.posture
-    const hasApprovedIdentityReference=subjectReferences.some(reference => /^identity_/.test(String(reference.role || "")) && reference.status === "approved")
+    const hasApprovedIdentityReference=subjectReferences.some(reference => (!reference.purpose || reference.purpose==='identity') && /^identity_/.test(String(reference.role || "")) && reference.status === "approved")
     const asset = assets.characters?.find(row=>cleanId(row?.id || row?.asset_id || row?.character_id)===cleanId(id))
     const appearance=hasApprovedIdentityReference || shot.story_date ? "" : shot.visual_dna?.find?.(r=>r && cleanId(r.character_id)===cleanId(id))?.anchors || subject.identity || subject.appearance || (zh ? asset?.anchors : asset?.anchors_en || asset?.anchors)
     const index=capability.prompt_template==="h3_six_section" ? "<Subject "+(i+1)+">" : ""
     const visibleAppearance = (Array.isArray(appearance) ? appearance : [appearance]).filter(value=>!closeFraming || !isBelowWaistText(render(value)))
     const description = phrase([...visibleAppearance,closeFraming || (!subject.relative_position && !appearance) ? '' : posture,subject.relative_position])
     if (refs.length || index || description) {
-      const identity = [refs.join(' '),index,label].filter(Boolean).join(' ')
+      const identity = [refs.map(r=>r.label).join(' '),index,label].filter(Boolean).join(' ')+[...new Set(refs.map(r=>purposeCue(r,!zh)))].join('')
       defs.push(description ? `${identity}${zh ? '：' : ': '}${description}` : identity)
     }
     // 正负向词隔离：正向只写构图与主体数量，防分身/镜像移至 negative_prompt
@@ -238,8 +245,29 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
   for (const ref of references) {
     if (!ref.label || /^(start_frame|end_frame|first_frame|last_frame)$/.test(ref.role)) continue
     const name = render(ref.name || ref.asset_id)
-    if (name && !defs.some(def => def.includes(ref.label) && def.includes(name))) defs.push(`${ref.label} ${name}`)
+    if (name && !defs.some(def => def.includes(ref.label) && def.includes(name))) defs.push(ref.label+' '+name+purposeCue(ref,!zh))
   }
+  const mediaUses=[]
+  if(!['i2v','t2v','start_end'].includes(options.modality)){
+    for(const [key,media,isVoice] of [['reference_videos','Video',false],['reference_audios','Audio',true]]){
+      for(const [i,item] of (Array.isArray(shot[key])?shot[key]:[]).entries()){
+        if(!item || silent && isVoice)continue
+        const purpose=purposeFor(item)||(isVoice?'voice':'action')
+        if(isVoice && purpose!=='voice'){
+          errors.push('音频参考只能约束声音，不提供可见主体或机位')
+          continue
+        }
+        const slot=capability.prompt_template==='h3_six_section'?'<'+media+' '+(i+1)+'>':
+          (zh?(isVoice?'音频参考':'视频参考'):(media+' reference '))+(i+1)
+        const cue=slot+purposeCue({purpose},!zh)
+        if(isVoice)mediaUses.push(cue)
+        else defs.push(cue)
+      }
+    }
+  }
+  // An action describes the whole operation. Its destination is not
+  // necessarily visible in the first of several authored phases.
+  const operations = new Map()
   const actions = (shot.actions || []).map(a=>{
     if (!a || typeof a!=="object") return render(a)
     if (zh && typeof a.verb === "string" && /^[a-z]+(?:_[a-z]+)+$/iu.test(a.verb) && !Object.hasOwn(lexicon,a.verb.toLowerCase())) {
@@ -256,22 +284,45 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     const validFrom = placeholder.test(from) ? '' : from, validTo = placeholder.test(to) ? '' : to
     if (from!==validFrom || to!==validTo) errors.push('动作路径含占位词，请补充真实起点与落点')
     const path = validFrom && validTo && validFrom!==validTo ? (chinese ? `动作从${validFrom}延伸到${validTo}` : `from ${validFrom} to ${validTo}`) : validFrom || validTo
-    const visible = PHYSICAL_FIELDS.map(k=>a[k]).filter(v=>typeof v==='string' && !(closeFraming && isBelowWaistText(v)))
+    const visible = PHYSICAL_FIELDS.filter(k=>!shot.action_phases?.some(p=>p.action_id===a.action_id && p[k])).map(k=>a[k]).filter(v=>typeof v==='string' && !(closeFraming && isBelowWaistText(v)))
+    if(a.action_id)operations.set(a.action_id,{who,before,core,path,verb,limb,object})
     return phrase([before,core,path,...visible,shot.action_phases?.length ? '' : after])
   })
   const shown=new Set()
   const phases=(shot.action_phases || []).map((p,phaseIndex)=>{
-    const index=shot.actions?.findIndex(a=>a.action_id===p.action_id)
+    const index=shot.actions?.findIndex(a=>a?.action_id===p.action_id)
     const anchor=shown.has(index) ? "" : actions[index]
     shown.add(index)
     const detail = render(p.motion)
-    const contacts = (Array.isArray(p.contact_points) ? p.contact_points : []).map(render).filter(c=>c && (detailFraming || !/脚|鞋|地面|shoe|floor|ground|feet/iu.test(c)) && !detail.includes(c) && !(closeFraming && isBelowWaistText(c)))
+    const contacts = (Array.isArray(p.contact_points) ? p.contact_points : []).map(render).filter(c=>c && (detailFraming || !/脚|鞋|地面|shoe|floor|ground|feet|toes?/iu.test(c)) && !detail.includes(c) && !(closeFraming && isBelowWaistText(c)))
     const last = shot.action_phases[phaseIndex+1]?.action_id !== p.action_id
     const landing = last ? render(shot.actions?.[index]?.state_after) : ''
     const motion = anchor?.includes(detail) || landing.startsWith(detail) ? '' : detail
     const view=shot.spatial_lock?.cuts?.length && viewAt(shot.spatial_lock,p.t)
     const placement=view?screenText(shot.spatial_lock,render,view):''
-    return p.t+" "+phrase([placement,anchor,motion,...contacts,p.contact_relation,p.interaction_order,motion.includes(landing) ? '' : landing])
+    const operation=operations.get(p.action_id)
+    const related=operation && shot.action_phases.filter(v=>v.action_id===p.action_id)
+    const staged=related?.length>1 && related.every(v=>v.motion && v.actor && render(v.actor)===operation.who)
+    const first=staged && related[0]===p, finish=staged && related.at(-1)===p
+    // Per-phase physics overrides a shot-wide default. Never promote
+    // the final object state into an earlier beat.
+    const physical=key=>{
+      const value=p[key] ?? (staged && (key==='object_state_before'?first:finish) &&
+        !related.some(row=>row[key]) ? shot.actions[index]?.[key] : '')
+      const fact=typeof value==='string'?render(value):''
+      return fact && !detail.includes(fact) && !(closeFraming && isBelowWaistText(fact))?fact:''
+    }
+    const preceding=physical('object_state_before'), following=physical('object_state_after')
+    const dynamics=PHYSICAL_FIELDS.filter(k=>!k.startsWith('object_state_')).map(physical)
+    const extra=[...contacts,p.contact_relation,p.interaction_order,...dynamics]
+    if(staged){
+      const {who,before,core,path,verb,object,limb}=operation
+      const lead=detail.startsWith(who)?detail:who+(zh && /\p{Script=Han}/u.test(detail)?'':' ')+detail
+      const complete=[verb,object,limb].every(v=>!v || detail.includes(v))
+      return p.t+' '+phrase([placement,first?before:'',preceding,lead,...extra,
+        finish && !complete?core:'',finish?path:'',following,finish && !detail.includes(landing)?landing:''])
+    }
+    return p.t+" "+phrase([placement,preceding,anchor,motion,...extra,following,motion.includes(landing) ? '' : landing])
   })
   const optics=deliveryOptics(shot,capability.lang),motion=optics.camera_motion
   const camera=phrase([cameraInstructions(optics,{},capability.lang),
@@ -309,12 +360,16 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
   const sanitize = (value) => {
     // Dialogue is emitted once, in the sound section. The visual description
     // may also contain a quoted copy, which would otherwise be spoken twice.
-    const visual = stripStaticTermsForDynamicShot(value, shot).replace(/[：:]?\s*(?:“([^”]+)”|"([^"]+)"|「([^」]+)」)/gu,(match,a,b,c)=>line && (a||b||c)===line ? '' : match)
-    if (!silent && !offscreen) return visual
-    return (line ? visual.replaceAll(line, '') : visual)
-      .replace(/(?:开口(?:说话|说道|说)|张嘴(?:说话|说)|说完台词|说话|嘴唇清晰张合|对白|台词|\b(?:speaks?|speaking|says?|talking)\b)[：:]?/giu, '')
-      .replace(/嘴唇微动|嘴唇翕动|嘴唇张合|嘴巴?张开(?=呼出)/gu,'')
-      .replace(/“”|""/gu, '').replace(/[，、]+(?=。|；|$)/gu,'')
+    const visual = stripStaticTermsForDynamicShot(value, shot)
+    const spokenCopy = span => line && span?.body===line && !visualQuote(visual,span,shot)
+    return mapPromptQuotes(visual,(raw,span)=>spokenCopy(span)?'':raw,(outside,next)=>{
+      const part=spokenCopy(next)?outside.replace(/[：:]?\s*$/u,''):outside
+      if (!silent && !offscreen) return part
+      return (line ? part.replaceAll(line, '') : part)
+        .replace(/(?:开口(?:说话|说道|说)|张嘴(?:说话|说)|说完台词|说话|嘴唇清晰张合|对白|台词|\b(?:speaks?|speaking|says?|talking)\b)[：:]?/giu, '')
+        .replace(/嘴唇微动|嘴唇翕动|嘴唇张合|嘴巴?张开(?=呼出)/gu,'')
+        .replace(/[，、]+(?=。|；|$)/gu,'')
+    })
   }
   const toneStyleValue = resolveToneStyle(shot, { lang: capability.lang, toneStyle: options.toneStyle || "" })
   const toneStyleClause = toneStyleValue ? (zh ? `影调风格：${toneStyleValue}` : `Tone & Style: ${toneStyleValue}`) : ""
@@ -328,7 +383,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     start:sanitize(describeState(shot.start_state,render,zh,null,closeFraming,assets,errors,render(shot.image_description))),
     action:sanitize(join([...(phases.length ? phases : actions),transfer])),
     performance:sanitize(join([shot.expression,...(Array.isArray(shot.performance) ? shot.performance.map(p=>[p.character_id,p.start_pose,p.micro_timeline,p.end_pose,p.vocal_direction]) : [shot.performance])])),
-    speech,sound:silent ? (zh?"静音":"Silent") : render(shot.sfx),music:silent ? "" : render(shot.music),
+    speech,sound:silent ? (zh?"静音":"Silent") : mediaUses.length ? join([...mediaUses,shot.sfx]) : render(shot.sfx),music:silent ? "" : render(shot.music),
     end:sanitize(describeState(shot.end_state,render,zh,shot.start_state,closeFraming,assets,errors)), locks:join(locks),
   }
   const s=sections
@@ -337,16 +392,24 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     if (s[key] && (s.scene===s[key] || s.action.split(separator).includes(s[key]))) s[key]=''
   }
   const template=capability.prompt_template
+  // Frame-led prompts put the change and the camera before static
+  // detail. Text-led prompts must introduce the subject and set first.
+  const motionFirst=['i2v','start_end'].includes(options.modality) && capability.timeline!=='required'
+  const order=motionFirst
+    ? [s.frame_start,s.start,s.action,s.camera,s.performance,s.end,s.subjects,s.scene,s.tone_style,s.speech,s.sound,s.music,s.locks]
+    : options.modality==='t2v' && capability.timeline!=='required'
+      ? [s.subjects,s.scene,s.camera,s.tone_style,s.start,s.action,s.performance,s.end,s.speech,s.sound,s.music,s.locks]
+      : Object.values(sections)
   const body = template==="h3_six_section" ? [
     "subject_definitions: "+(s.subjects || (zh?'以本镜描述中的主体为准':'Use the subjects described in this shot')),"summary: "+join([s.frame_start,s.scene,s.camera,s.tone_style]),"retention_analysis: "+(s.locks || (zh?'保持空间布局与光线连续':'Maintain layout and lighting continuity')),
     "detailed_description: "+join([s.start,s.action,s.performance,s.end]),
     "overall_soundscape: "+([s.speech,s.sound].filter(Boolean).join(separator) || 'none'),"non_diegetic_music: "+(s.music || "none"),
-  ].join("\n") : [...new Set(Object.values(sections).filter(Boolean))].join(separator)
+  ].join("\n") : [...new Set(order.filter(Boolean))].join(separator)
   return {body,sections,render,actions,negativeLocks:[...new Set(negativeLocks)],toneStyle:toneStyleValue,frameContinuity}
 }
 export function forbiddenBody(text) {
   const errors=[]
-  const visual = String(text || '').replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"/gu,'').replace(/^(?:overall_soundscape|non_diegetic_music):.*$/gmu,'')
+  const visual = mapPromptQuotes(String(text || '')).replace(/^(?:overall_soundscape|non_diegetic_music):.*$/gmu,'')
   if (/(?:既定位置|叙事方向|本镜既定状态|动作落点位置|画面位置及朝向|位置和朝向|具体音色；无对白留空|说话语气；无对白留空)/u.test(visual)) errors.push('正文仍含模板占位词，请补充具体的画面事实')
   // Only exact, long, multi-clause repetitions inside one beat. Two names
   // with identical poses, or a repeated action in a later beat, are legal.

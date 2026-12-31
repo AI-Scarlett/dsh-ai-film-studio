@@ -143,6 +143,10 @@ test("real PNG registration rejects relabeled panels and stores only the confirm
   assert.equal(compiled.status,"success",JSON.stringify(compiled.errors))
   assert.equal(compiled.asset_manifest[0].version,1)
   assert.equal(compiled.asset_manifest[0].role,"identity_face")
+  const revise=fields=>compileShotPrompt(saved.shots[0],{vendor:"happywan@replicate",modality:"ref_video",
+    assets:{...saved.assets,characters:[{...saved.assets.characters[0],...fields}]}})
+  assert.equal(revise({wardrobe:"blue coat"}).status,"success")
+  assert.match(revise({hair:"curly"}).errors.join(' '),/身份依据变化/)
   await assert.rejects(store.approveReference({...input,png:bytes.toString("base64")}),/版本/)
 })
 
@@ -258,4 +262,38 @@ test("a confirmed new plate invalidates exactly its scene and blocks stale or un
   assert.equal(out.status,'success',JSON.stringify(out.errors))
   assert.match(out.compiled_prompt,/北窗在画右/)
   assert.match(compileShotPrompt({...row,scene_reference_sha256:'old'},options).errors.join(),/参考图/)
+})
+
+test('抽帧独立对比主体、眼部和口部，仅绑定本版剪入时码，不推断成片通过',async t=>{
+  const {frameReview}=await import('../src/production/frame-review.mjs')
+  const {productionEvidence,productionSnapshot}=await import('../src/production/production-evidence.mjs')
+  const text='测试',selection={},options={},snapshot=productionSnapshot(text,options,selection)
+  const evidence=productionEvidence({text,selection,options,runId:'r',snapshot,clips:[0,1].map(i=>({
+    id:'s'+i,prompt:'p',startSec:2*i,endSec:2*i+2,editSec:2,durationSec:4,
+    performances:[{character_id:'A',micro_timeline:[{time:'0-1s',action:'眨眼'}]}],
+    shotMaster:{scene_id:'room',actors:[{character_id:'A'}]}}))})
+  const samples=[1.5,0,1].map(at=>({shot:'s0',actor:'A',at,png:at?'b.png':'a.png',promptHash:evidence.shots[0].promptHash,
+    regions:{subject:[0,0,200,200],eyes:[95,60,24,8],mouth:[30,50,16,16]}}))
+  const manifest={runId:'r',sourceSha256:snapshot.sourceSha256,samples}
+  const read=name=>png(name==='a.png'?1:2)
+  const r=frameReview(evidence,manifest,read),last=r.rows.at(-1)
+  assert.deepEqual(r.rows[0].cues[0].tracks,['眼神'])
+  assert.deepEqual(last.cues,[])
+  assert.equal(last.values.subject.previous.meanAbsoluteDifference,0)
+  assert.ok(last.values.subject.first.meanAbsoluteDifference>0)
+  assert.ok(last.values.eyes.first.meanAbsoluteDifference>0)
+  assert.equal(last.values.mouth.first.meanAbsoluteDifference,0)
+  assert.deepEqual(r.unsampled,['s1'])
+  assert.equal(r.renderedVideo,null)
+  assert.throws(()=>frameReview(evidence,{...manifest,samples:[{...samples[0],at:2}]},read),/剪入/)
+  assert.throws(()=>frameReview(evidence,{...manifest,samples:[{...samples[0],actor:'B'}]},read),/角色/)
+  assert.throws(()=>frameReview(evidence,{...manifest,samples:[{...samples[0],promptHash:'other'}]},read),/版本/)
+  const dir=await temp(t)
+  for(const name of ['a.png','b.png'])await writeFile(join(dir,name),read(name))
+  const args=['evidence.json','manifest.json'].map(name=>join(dir,name))
+  await writeFile(args[0],JSON.stringify(evidence))
+  await writeFile(args[1],JSON.stringify(manifest))
+  const {execFileSync}=await import('node:child_process')
+  const {fileURLToPath}=await import('node:url')
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath,[fileURLToPath(new URL('../src/production/frame-review.mjs',import.meta.url)),...args])),r)
 })

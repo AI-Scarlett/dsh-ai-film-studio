@@ -1,17 +1,22 @@
+import {directorOnset} from './location-sound.mjs'
+import {lightSideConflict} from '../crew/facing-light.mjs'
+import {bilingualImageErrors,purposeFor} from '../storyboard/prompt-facts.mjs'
+import {artBases,artIssues} from '../crew/art-evidence.mjs'
 import {castLanguageErrors} from './cast-language.mjs'
-import {mapShot,mappedLock,cameraConflicts,sceneSpaceErrors,spatialBodyErrors} from './scene-space.mjs'
+import {validView,mapShot,mappedLock,cameraConflicts,sceneSpaceErrors,spatialBodyErrors} from './scene-space.mjs'
 import {craftErrors} from '../craft.mjs'
 import {sceneLightErrors,frameLightErrors,lightContinuity,firstCameras,translatedLightErrors} from './lighting.mjs'
 import {bindCamera} from '../storyboard/staging.mjs'
-import {voiceCues,hasShotMarker} from './voice-cues.mjs'
+import {voiceValue,voiceCues,hasShotMarker} from './voice-cues.mjs'
 import {readStyle} from '../storyboard/style-lock.mjs'
 // Read-only recovery from archived crew outputs. Never promotes or saves a role.
 import {ROLES} from '../crew/roles.mjs'
 import {unwrapDelivery} from '../crew/judgement.mjs'
 import {renderClip,nonSpeech,displayConstraint} from './render.mjs'
-import {heldLedgerGaps,unplannedFocusProps,missingPropReferences,shotVisualState,foreignSlots} from '../crew/reference-coverage.mjs'
+import {hiddenProp,cameraReferencePlan,heldLedgerGaps,unplannedFocusProps,missingPropReferences,shotVisualState,foreignSlots} from '../crew/reference-coverage.mjs'
 import {actionFromCrew,soundForShot,masterBlocking,roomTone} from './shot-master.mjs'
-import {compileReport} from './report.mjs'
+import {copyPayload} from '../exporters/copy-prompt.mjs'
+import {compileReport,contextTrack} from './report.mjs'
 import {auditDelivery,parsePack} from './audit.mjs'
 import {contentHash} from '../production-spec.mjs'
 import {describeLock,safeLock} from './spatial-fields.mjs'
@@ -95,7 +100,7 @@ export function previewCrewArchive(request={}) {
     const move=motion(cam.camera_motion?.primary)
     const cameraText=cameraInstructions({...cam,shot_size:cam.shot_size || dir.shot_size_intent,
       camera_motion:{...cam.camera_motion,primary:move}},dir.spatial_lock || cam.spatial_lock)
-    const audio={clipId:id,dialogue,speaker,mode,sourceMode:mode,speechRoute:dialogue?'native':'none',tone:dialogue?usable(act.vocal_direction):'',timbre:usable(voice?.timbre),rate:usable(voice?.speaking_rate),musicRoute:'post',sfxRoute:'none'}
+    const audio={clipId:id,dialogue,speaker,mode,sourceMode:mode,speechRoute:dialogue?'native':'none',tone:dialogue?usable(voiceValue(act.vocal_direction)):'',timbre:usable(voiceValue(voice?.timbre)),rate:usable(voiceValue(voice?.speaking_rate)),musicRoute:'post',sfxRoute:'none'}
     const origin=[director,camera,acting,images,video,reviews].map(m=>m.get(id)?.stamp).filter(Boolean).join(' / ')
     const clip={id,masterId:id,title:dir.action || id,action,dialogue,speaker,mode,dialogueIds:match?[match.id]:[],eventIds:[],durationSec,startSec:totalSec,endSec:totalSec+durationSec,bindings,audio,modality:opts.modality,spatial:{camera:cameraText,action,review:`${origin}；12号意见：${review.verdict || '未审'}，非人工审批`,continuity:flatten(v.camera_intent)}}
     totalSec+=durationSec
@@ -107,7 +112,7 @@ export function previewCrewArchive(request={}) {
   const audit=auditDelivery({...source,events:[]},clips,opts);issues.push(...audit.issues)
   audit.coverage.events={total:source.events.length,covered:null,verified:false,missing:[]}
   const execution=versions.map(({record:r,stamp})=>({id:stamp,name:r.role_name,status:r.status,detail:`${r.model} · ${r.project_id || r.source_ids?.project_id} · 审计 ${r.audit_status}`}))
-  const result={source,master,clips,assets,issues,options:opts,execution,changes:[],musicTimeline:[],totalSec,tracks,voices:[...characters.values()].map(({value:v})=>({id:v.character_id,name:v.name,timbre:usable(v.voice_profile?.timbre)})),coverage:audit.coverage,revision:contentHash(versions),status:'blocked',approved:false}
+  const result={source,master,clips,assets,issues,options:opts,execution,changes:[],musicTimeline:[],totalSec,tracks,voices:[...characters.values()].map(({value:v})=>({id:v.character_id,name:v.name,timbre:usable(voiceValue(v.voice_profile?.timbre))})),coverage:audit.coverage,revision:contentHash(versions),status:'blocked',approved:false}
   result.markdown=compileReport(result)
   const back=parsePack(result.markdown)
   if(back.length!==clips.length || back.some((c,i)=>c.prompt!==clips[i].prompt))throw new Error('导出回读不一致，拒绝交付')
@@ -215,6 +220,8 @@ function autoAssets(index,source,add) {
         return /lettering|print|label|inscription|characters/iu.test(en)?'':all
       }):kind==='scene'?sceneInstructions(en,zh,source):en
       const bilingual=!!zh && !!en && /[a-z]/iu.test(instructions) && !/\p{Script=Han}/u.test(instructions)
+      if(bilingual)for(const message of bilingualImageErrors({prompt_zh:zh,prompt_en:en}))
+        add('',stamp+' '+id+' '+message,'asset_bilingual','error',role)
       if(!bilingual)add('',`${stamp} ${id} 双语资产不完整`,'asset_bilingual','error',role)
       if(assets.has(id)){layoutMasters.delete(id);add('',`${id} 跨资产重复登记`,'asset_duplicate','error',role);continue}
       if(bilingual && singleSubmission && !v.parentId && !list(v.componentIds).length && /^[A-Za-z][\w.-]*$/u.test(id) &&
@@ -222,7 +229,7 @@ function autoAssets(index,source,add) {
          !/^(?:tbd|none|null|unknown|n\/a|pending)$/iu.test(en) && actors.get(id)?.[0]?.singleSubmission!==false)
         layoutMasters.set(id,{id,name,en})
       const anchors=unique([safeText(pair.consistency_anchor_prompt),...list(v.anchors).map(safeText),safeText(v.visual_dna_locked?.hair),safeText(pair.base_attire)])
-      assets.set(id,{id,kind,name,usage:'master',prompt:zh,prompt_zh:zh,prompt_en:en,anchors,negative_prompt:safeText(v.negative_prompt),negative_prompt_en:safeText(v.negative_prompt_en),evidence:stamp,
+      assets.set(id,{id,kind,name,art_bases:artBases(kind,v,original),usage:'master',prompt:zh,prompt_zh:zh,prompt_en:en,anchors,negative_prompt:safeText(v.negative_prompt),negative_prompt_en:safeText(v.negative_prompt_en),evidence:stamp,
         ...(kind==='prop'?{quantity:v.quantity??null,state_timeline:list(v.state_timeline)}:{}),...(kind==='scene'?{sceneLight:{light_source:v.light_source,color_temperature:v.color_temperature,
           lighting_contrast:v.lighting_contrast,light_quality:v.light_quality,shadow_detail:v.shadow_detail,lighting_purpose:v.lighting_purpose},
           spatial_topology_locked:v.spatial_topology_locked,lighting_variants:list(v.lighting_variants),lighting_purpose:v.lighting_purpose}:{}),...(kind==='character'?{visual_dna_locked:v.visual_dna_locked}:{})})
@@ -257,8 +264,28 @@ function layoutDirections(clip,variant,images,masters,modality){
   }
 }
 
-function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue,checkDirector,checkCamera){
-  const lock=dir.spatial_lock || cam.spatial_lock || plan.spatial?.lock
+// Resolve an explicit, adjacent fixed-camera reference only in the
+// compiled projection. Keep both signed director rows and hashes intact.
+export function cameraProjection(dir,cam,prev){
+  const prior=prev?.shotIR?.director,a=prior?.spatial_lock,b=dir?.spatial_lock
+  if(!dir?.scene_id || dir.scene_id!==prior?.scene_id || !/^CLIP_\d+$/u.test(prev?.id) ||
+    prev.id!==prior.shot_id || prev.id===dir.shot_id || b?.cut_type!=='match' ||
+    !validView(a?.view) || !isDeepStrictEqual(a.view,b.view) || !a.layout || !isDeepStrictEqual(a.layout,b.layout) ||
+    a.axis_id!==b.axis_id || a.camera_side!==b.camera_side || a.cuts?.length || b.cuts?.length ||
+    [cam,prev.shotIR.camera].some(c=>c?.camera_motion?.primary!=='固定'))return b
+  const projected={...b}
+  for(const k of ['camera_anchor','camera_facing']){
+    const original=a[k],match=typeof b[k]==='string' && /^沿用\s*(CLIP_\d+)\s*(.*)$/u.exec(b[k])
+    if(!match || match[1]!==prev.id || typeof original!=='string' || !original.trim() || hasShotMarker(original))continue
+    const suffix=match[2].replace(/^的/u,'')
+    const named=k==='camera_anchor' && suffix.match(/^(.{2,48})的机位锚点$/u)?.[1]
+    if(!suffix || suffix===original || named && original.split(/[，,。；;]/u)[0]===named)projected[k]=original
+  }
+  return projected
+}
+
+function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue,checkDirector,checkCamera,prev){
+  let lock=dir.spatial_lock || cam.spatial_lock || plan.spatial?.lock
   const optics={...cam,shot_size:cam.shot_size || dir.shot_size_intent}
   const movement=motion(optics.camera_motion?.primary || cam.camera_motion || cam.camera)
   const camera=unique([optics.focal_length,optics.aperture,optics.camera_anchor,optics.camera_height,optics.camera_angle,optics.shot_size,movement,cam.composition,cam.lighting,cam.color_temperature,cam.lighting_contrast,cam.light_quality,cam.shadow_detail].map(safeText)).join('，')
@@ -279,6 +306,7 @@ function makeSpatial(dir,cam,v,performances,img,plan,resolve,issue,checkDirector
   const anchor=cameraAnchorError({spatial_lock:lock})
   if(anchor)issue('spatial_lock.camera_anchor：'+anchor,'camera_anchor',dir.spatial_lock?'04':cam.spatial_lock?'05':'04')
   for(const msg of defects)issue(msg,'optics','05')
+  if(dir.spatial_lock)lock=cameraProjection(dir,cam,prev)
   const lens={...optics,camera_motion:{...optics.camera_motion,primary:movement}}
   delete lens.spatial_lock
   const continuity=describeLock(lock,resolve)
@@ -310,7 +338,7 @@ export function validateFinal(c,text,source,options) {
   if(typeof text!=='string' || !text.trim() || text.length>24000 || /```|\0/u.test(text))return ['成文为空、超长或含嵌套代码块']
   const profile=capabilityFor(options.vendor)
   if(!profile || !c.dialect)return ['目标模型不可用']
-  const check=lintPromptPackSegment({mode:c.modality,duration_sec:c.durationSec,compiled_prompt:text,reference_list:c.referenceList,prompt_dialect:c.dialect,prompt_measure:checkPromptLimit(text,profile,c.modality),tone_style:c.toneStyle})
+  const check=lintPromptPackSegment({mode:c.modality,duration_sec:c.durationSec,compiled_prompt:text,reference_list:c.referenceList,prompt_dialect:c.dialect,prompt_measure:checkPromptLimit(text,profile,c.modality),tone_style:c.toneStyle},c.audio)
   const errors=[...check.errors],visual=bodyText(text)
   const display=displayConstraint(source,c.dialect.lang==='en')
   if(display){
@@ -372,11 +400,111 @@ function checkReview(c,review,previous,allowUnreviewed,add){
   return failed?'rework':'model_reviewed'
 }
 
-function autoPreview({records=[],source={},order,options={},notes=[],plannedClips=[],plannedAssets=[],musicTimeline=[],finalPrompts={},deferMissing=false}) {
+// Carry only literal, corroborated opening facts. Do not pass a raw brief
+// into a video prompt, invent a speaker or infer extras from a cast list.
+export function openingFacts(adaptation,source,clip,logline,options={}){
+  const {original,story}=adaptation||{}
+  const cast=list(source.characters),places=list(source.scenes)
+  if(typeof original!=='string' || typeof story!=='string' || clip?.startSec!==0 ||
+      places.length!==1 || places[0].id!==clip.shotIR?.director?.scene_id)return {}
+  const name=places[0].name,visible=list(clip.spatial?.lock?.positions).filter(p=>p.screen_side!=='offscreen')
+  const actors=cast.filter(a=>visible.some(p=>p.character_id===a.id) && /^[\p{Script=Han}]{2,5}$/u.test(a.name))
+  if(!name || !actors.length || actors.length!==visible.length)return {}
+  const [first,second]=original.trim().split('。')
+  const facts={}
+  const pair=second?.match(/^([\p{Script=Han}]{2,10})(前|里|内|旁|上)只有([\p{Script=Han}]{2,5})和([\p{Script=Han}]{2,16})$/u)
+  if(pair && name.endsWith(pair[1]) && actors.length===2 && actors.some(a=>a.name===pair[3]) &&
+    actors.some(a=>a.name!==pair[3] && pair[4].endsWith(a.name) &&
+      /^(?:来[\p{Script=Han}]{1,4}的)?[男女]?(?:顾客|客人|店主|摊主|同事|朋友|乘客|邻居)?$/u.test(pair[4].slice(0,-a.name.length))) &&
+    !/[也另或和及与共、]|其他|别人|路人|旁人/u.test(pair[4]))facts.scope=second+'，此处不增添其他人'
+  // The motivation must already occur in both the literary adaptation
+  // and the writer's approved synopsis. Keep it on the edit track only.
+  const line=first.split('，').slice(-2).join('，')
+  const goal=line.match(/^[\p{Script=Han}]{2,12}在[\p{Script=Han}]{2,10}，(?:给|为)([\p{Script=Han}]{2,9}筹(?:集)?[\p{Script=Han}]{1,5}费)$/u)?.[1]
+  const actor=actors.find(a=>line.startsWith(a.name+'在'))
+  if(goal && actor && first.endsWith(line) && original.includes(line+'。') &&
+    story.includes(goal) && typeof logline==='string' && logline.includes(goal) && logline.includes(actor.name) &&
+    !/未能|没能|放弃|拒绝|不愿|谎称|假装|假借|并非|不是|从未|不再|本想|原本|据说|传言|误以为/u.test(first+logline) &&
+    !clip.dialogue && !list(source.postTasks).length && !list(source.dialogues).some(t=>t.text?.includes(goal)) &&
+    !/字幕|字卡|叠字|文字|无字|禁字|纯画面|屏显|画面字|假如|如果|并非|不是|没有|不在|不得|无需|“|「|『/u.test(first) &&
+    !/字幕|字卡|叠字|文字|无字|禁字|纯画面|屏显|画面字/u.test([original,source.toneStyle,options.universal_negative_prompt,options.toneStyle].join(' ')) &&
+    Number.isFinite(clip.endSec) && [...line].length<=clip.endSec*6 && clip.endSec<=6)
+    facts.caption='仅后期叠字，禁止朗读，避开人物与动作区域。开场字幕：'+line+'。'
+  return facts
+}
+
+export function openingSetting(original,story,blocks,clip){
+  const m=typeof original==='string' && original.trim().match(/^((\d{4}年(?:0?[1-9]|1[0-2])月)的([\p{Script=Han}]{2,8})，([春夏秋冬]?(?:夜|清晨|白天|傍晚|夜晚|凌晨|黄昏|午后)))，/u)
+  if(!m || typeof story!=='string' || !story.includes(m[1]) || clip.startSec!==0)return ''
+  const matches=list(blocks).filter(b=>b.scene_id===clip.shotIR?.director?.scene_id &&
+    clip.eventIds.some(id=>list(b.event_ids).includes(id)))
+  const b=matches[0]
+  return matches.length===1 && b.scene_name?.startsWith(m[3]) && b.time_weather===m[2]+'，'+m[4]?m[1]:''
+}
+
+// A storage record is not a request for an additional picture slot.
+// Each prompt can be run in isolation. Carry an explicit two-person
+// limit only within its own script scene, with both subjects on screen.
+export function scenePairLimit(adaptation,source,clip){
+  const scene=clip?.shotIR?.director?.scene_id,cast=list(source?.characters)
+  if(!scene || !adaptation?.original || !adaptation.story || cast.length!==2 ||
+    cast.some(a=>!a?.id || !/^[\p{Script=Han}]{1,10}$/u.test(a.name)) ||
+    cast[0].id===cast[1].id || cast[0].name===cast[1].name)return ''
+  const people=list(clip.spatial?.lock?.positions)
+  if(people.length!==2 || !cast.every(a=>people.some(p=>p?.character_id===a.id &&
+    ['left','right','center'].includes(p.screen_side))))return ''
+  const events=list(source.events),here=events.filter(e=>list(clip.eventIds).includes(e.id))
+  const line=here[0]?.sceneLine
+  if(!line || here.length!==list(clip.eventIds).length || here.some(e=>e.sceneLine!==line || e.locationId!==scene))return ''
+  const rows=events.filter(e=>e.sceneLine===line && e.locationId===scene)
+  const clauses=rows.flatMap(e=>list(e.dialogueIds).length?[]:String(e.text||'').split(/[。；;！!\n]/u)
+    .map(t=>t.trim()).filter(t=>/^(?:台上|舞台上|屋里|室内|房间里|车内|车里|店里|场内|现场|画面中)只有[\p{Script=Han}]{1,10}和[\p{Script=Han}]{1,10}$/u.test(t) &&
+      cast.some((a,i)=>t.endsWith('只有'+a.name+'和'+cast[1-i].name))).map(t=>({e,t})))
+  if(clauses.length!==1)return ''
+  const {e,t}=clauses[0]
+  // A scene heading and its first action can share one shot. Never
+  // project a later restriction backwards over a real earlier action.
+  const first=here.find(r=>!/^(?:场景|地点)\s*[:：]\s*[^。；\n]+$/u.test(r.text))
+  if(!first || rows.indexOf(e)>rows.indexOf(first) || ![adaptation.original,adaptation.story].every(v=>typeof v==='string' &&
+    v.split(/[。；;！!\n]/u).some(x=>x.trim()===t)) ||
+    rows.slice(rows.indexOf(e),rows.indexOf(here.at(-1))+1).some(r=>/第三人|又有人|另一人|有人上台|离场|退场|独自|只剩/u.test(r.text)))return ''
+  return t
+}
+
+export function stowedItems(records,clip,cast){
+  return list(records).flatMap(p=>{
+    const rows=list(p.state_timeline).filter(r=>r.shot_id===clip.id)
+    const row=rows[0]
+    if(rows.length!==1 || !hiddenProp(row) || !/^[\p{Script=Han}]{2,10}$/u.test(p.name) ||
+      clip.bindings.some(b=>b.id===p.prop_id || list(b.componentIds).includes(p.prop_id)) ||
+      clip.action.includes(p.name) || row.visible===true || row.visibleQuantity>0 ||
+      row.offscreen===false || typeof row.position!=='string')return []
+    const owners=list(cast).filter(a=>a.id===row.holder)
+    const actor=owners[0]
+    if(owners.length!==1 || !/^[\p{Script=Han}]{1,10}$/u.test(actor.name) ||
+      cast.filter(a=>a.name===actor.name).length!==1)return []
+    const legacy=/^收纳状态，外观未展示。?$/u.test(row.condition) &&
+      /；(?:尚未取出|本镜明确尚未出现或离开衣袋)。?$/u.test(row.position)
+    const explicit=row.visible===false && /^隐藏[；;]无取出或交接依据。?$/u.test(row.condition) &&
+      /[，,；;]未露出。?$/u.test(row.position)
+    if(!legacy && !explicit)return []
+    const where=legacy?row.position.replace(/；(?:尚未取出|本镜明确尚未出现或离开衣袋)。?$/u,''):
+      row.position.replace(/[，,；;]未露出。?$/u,'')
+    if(!['衣袋内','口袋内','背包内','包内'].some(k=>where===actor.name+k || where===actor.name+'自己的'+k))return []
+    return [p.name+'仍藏在'+where+'，全程不可见']
+  }).join('；')
+}
+
+function autoPreview({adaptation,records=[],source={},order,options={},notes=[],plannedClips=[],plannedAssets=[],musicTimeline=[],finalPrompts={},deferMissing=false}) {
   const opts={vendor:'seedance25@vercel-gateway',modality:'ref_video',aspect_ratio:'16:9',referenceStyle:'manual',...options}
   const issues=list(notes).map(x=>object(x)?x:{severity:'warning',message:String(x)})
   const add=(clipId,message,code='missing_delivery',severity='error',responsible_agent='')=>issues.push({severity,code,clipId,message,responsible_agent})
   const index=indexAuto(records,add,opts), {assets,actors,layoutMasters}=autoAssets(index,source,add)
+  const scripts=index.evidence.filter(x=>x.role==='01')
+  const artSource={events:source.events,blocks:scripts.length===1?scripts[0].sceneBlocks:undefined}
+  for(const role of ['07','08','09'])for(const {data} of index.roleData.get(role)||[]){
+    for(const issue of artIssues(role,data,artSource))add('',issue,'art_evidence','error',role)
+  }
   const visualPlan=new Map(list(plannedAssets).filter(a=>a?.id).map(a=>[a.id,a]))
   const propRecords=[...index.group('09','props','prop_id').values()].flatMap(entries=>entries.map(e=>e.value))
   const owners=new Map()
@@ -403,6 +531,10 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
   let totalSec=0
   const rowsFor=(role,id)=>(grouped[role].get(id)||[]).map(x=>x.value)
   const writers=list(records).filter(r=>r?.role_id==='11')
+  const reviewedInputs=Object.fromEntries(['04','05','09'].map(id=>{
+    const matches=records.filter(r=>r?.role_id===id)
+    return [id,matches.length===1?matches[0]:null]
+  }))
   const reviewedVideo=writers.length===1 && writers[0].auto_draft===true &&
     writers[0].generation_status==='completed' && writers[0].stage_reviewed===true
   const directors=keys.map(id=>mapShot(rowsFor('04',id)[0] || {shot_id:id}))
@@ -415,7 +547,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     for(const msg of sceneLightErrors(scene,first.get(sceneId)))add(first.get(sceneId)?.shot_id||'',sceneId+' '+msg,'scene_light','error','08')
   }
   try {
-    for(const f of spatialFindings('04',{shots:directors},directors))add(f.shot_id,f.message,f.code,'error','04')
+    for(const f of spatialFindings('04',{shots:directors},directors,{},source.characters))add(f.shot_id,f.message,f.code,'error','04')
   }catch {add('','空间交付异常，未能验证所有接点','spatial_incomplete','error','04')}
   for(const id of keys) {
     const plannedClip=planned.get(id) || {}
@@ -431,7 +563,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       for(const msg of frameLightErrors(image.prompt,cam))err(msg,'frame_light','10')
     }
     if(evidence['04'].length)for(const msg of craftErrors('04',dir))err(msg,'direction','04')
-    const lighting=lightSourceConflict(dir,cam,assets.get(dir.scene_id)?.spatial_topology_locked)
+    const lighting=lightSideConflict(dir,cam)||lightSourceConflict(dir,cam,assets.get(dir.scene_id)?.spatial_topology_locked)
     if(lighting)err(lighting,'optics','05')
     const dur=Number(plannedClip.durationSec ?? dir.duration_sec ?? v.duration_sec)
     const durationSec=Number.isSafeInteger(dur)&&dur>0?dur:0
@@ -448,6 +580,16 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       if(row.dialogue_mode && row.dialogue_mode!==mode)err(`${role}声音模式与原文不符`,'voice_mode',role)
     }
     const slots=images.flatMap(t=>names(t.reference_slots)),proposedRefs=names(v.asset_refs)
+    const slotPurposes=new Map()
+    for(const task of images){
+      for(const problem of bilingualImageErrors(task))err(problem,'asset_bilingual','10')
+      for(const slot of list(task.reference_slots)){
+        const purpose=purposeFor(slot)
+        if(!purpose)continue
+        if(purpose==='voice')err('声音参考不能占用 10 号图像槽位','reference_gap','10')
+        else slotPurposes.set(clean(slot.asset_id),purpose)
+      }
+    }
     const modality=options.modality || plannedClip.modality || opts.modality
     if(modality!=='t2v' && (!slots.length || slots.includes('')))err('10号挂图为空或有空槽位','reference_gap','10')
     if(modality!=='t2v' && slots.length && !isDeepStrictEqual(slots,proposedRefs))err('11号引用与10号槽位不一致，预览保留10号顺序','reference_gap','11')
@@ -457,7 +599,10 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       err('现场亲属互动缺少出镜资产 '+plannedClip.family.id,'reference_gap','10')
     }
     if(modality!=='t2v' && refIds.length!==slots.filter(Boolean).length)err('10号挂图槽位重复，预览仅保留首次引用，须核对槽位序号','reference_duplicate','10')
-    const plannedView={shot_id:id,ai_mode:modality,refs:plannedClip.bindings,visual_specs:plannedClip.bindings,visual_state:plannedClip.visualState}
+    const plannedView=cameraReferencePlan({shot_id:id,scene_id:dir.scene_id,ai_mode:modality,refs:plannedClip.bindings,
+      visual_specs:plannedClip.bindings,visual_state:plannedClip.visualState,spatial:plannedClip.spatial,
+      source_shot_id:plannedClip.sourceShotId,oii:source.oii},reviewedInputs,source.props,source.characters)
+    for(const k of list(plannedView.framing_refs))if(!refIds.includes(k))err('10号槽位缺少构图补充参考 '+k,'reference_gap','10')
     const prev=clips.at(-1)
     const sameCut=prev?.cutPlan && prev.masterId===plannedClip.masterId && prev.cutPlan.part+1===plannedClip.cutPlan?.part
     const foreign=foreignSlots(plannedView,dir,refIds)
@@ -497,7 +642,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
         if(item?.parentId)dependencies.add(item.parentId)
         for(const component of list(item?.componentIds))dependencies.add(component)
       }
-      bindings.push({id:assetId,kind:asset.kind,boundary:asset.boundary||variant?.boundary,name:asset.name,parentId:asset.parentId,componentIds:asset.componentIds})
+      bindings.push({id:assetId,...(slotPurposes.has(assetId)?{purpose:slotPurposes.get(assetId)}:{}),kind:asset.kind,boundary:asset.boundary||variant?.boundary,name:asset.name,parentId:asset.parentId,componentIds:asset.componentIds})
     }
     if(evidence['10'].length){
       for(const prop of unplannedFocusProps(plannedView,cam,propRecords,bindings)){
@@ -507,25 +652,27 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     const act=performances.find(p=>p.character_id===original?.characterId || (speaker && resolve(p.character_id)===speaker)) || (!original?.characterId && mode!=='voice_over' && performances.length===1?performances[0]:null)
     const voice=actors.get(original?.characterId)?.[0]?.value?.voice_profile || {}
     const track=plannedClip.audio || {}
-    const audio={...track,clipId:id,dialogue,speaker,mode:track.mode||mode,sourceMode:mode,speechRoute:track.speechRoute || (!dialogue?'none':['post','silent_for_dubbing'].includes(opts.audioMode)?'post':'native'),tone:usable(act?.vocal_direction) || track.tone || '',timbre:usable(voice.timbre) || track.timbre || '',rate:track.rate || usable(voice.speaking_rate),musicRoute:track.musicRoute||'post',sfxRoute:track.sfxRoute||'none',startSec:totalSec,endSec:totalSec+durationSec}
+    const audio={...track,clipId:id,dialogue,speaker,mode:track.mode||mode,sourceMode:mode,speechRoute:track.speechRoute || (!dialogue?'none':['post','silent_for_dubbing'].includes(opts.audioMode)?'post':'native'),tone:usable(voiceValue(act?.vocal_direction)) || track.tone || '',timbre:usable(voiceValue(voice.timbre)) || voiceValue(track.timbre) || '',rate:voiceValue(track.rate) || usable(voiceValue(voice.speaking_rate)),musicRoute:track.musicRoute||'post',sfxRoute:track.sfxRoute||'none',startSec:totalSec,endSec:totalSec+durationSec}
     if(!audio.sfx && opts.audioMode==='native_sync' && usable(dir.sfx)){audio.sfx=dir.sfx;audio.sfxRoute='native'}
     const assigned=list(source.events).filter(e=>eventIds.includes(e.id))
     const sourceActions=assigned.filter(e=>!list(e.dialogueIds).length).map(e=>e.text)
+    const places=list(source.scenes).filter(s=>s.id===dir.scene_id)
     const ambience=roomTone(dir.sound_design,audio,opts,[...list(source.continuityNotes),source.toneStyle,dir.action,plannedClip.action,...assigned.map(e=>e.text)],
       clean(dir.scene_id) && dir.scene_id===prev?.shotIR?.director?.scene_id?prev.audio:undefined,sourceActions,
-      {scene:clean(dir.scene_id),first:!prev,setting:source.toneStyle,notes:list(source.continuityNotes),events:assigned.map(e=>e.text),
+      {scene:clean(dir.scene_id),sceneName:places.length===1?places[0].name:undefined,first:!prev,setting:source.toneStyle,notes:list(source.continuityNotes),events:assigned.map(e=>e.text),
         action:plannedClip.action,actors:new Set(list(plannedClip.refs).filter(k=>/^C[0-9]+$/u.test(k))).size})
     if(ambience){audio.sfx=[audio.sfx,ambience].filter(Boolean).join('；');audio.sfxRoute='native'}
     Object.assign(audio,soundForShot(audio,{previous:clips.at(-1)?.id,next:keys[clips.length+1]}))
+    if(audio.sfx)audio.sfx=directorOnset(audio,track,dir,plannedClip.editSec??durationSec,opts.audioMode)
     Object.assign(audio,voiceCues(audio,source.events,eventIds))
     if(audio.speechRoute==='native' && dialogue){
-      if(hasShotMarker(audio.timbre) && usable(voice.timbre))err('角色 voice_profile.timbre 含原镜编号，仅保留跨镜稳定音色，逐镜情绪由表演岗处理','sound_reference','03')
-      if(hasShotMarker(audio.tone) && usable(act?.vocal_direction))err('表演 vocal_direction 含镜号，保留本镜语调与气口，去除编号','sound_reference','06')
+      if(hasShotMarker(audio.timbre) && usable(voiceValue(voice.timbre)))err('角色 voice_profile.timbre 含原镜编号，仅保留跨镜稳定音色，逐镜情绪由表演岗处理','sound_reference','03')
+      if(hasShotMarker(audio.tone) && usable(voiceValue(act?.vocal_direction)))err('表演 vocal_direction 含镜号，保留本镜语调与气口，去除编号','sound_reference','06')
     }
     if(!track.sfx && audio.sfxRoute==='native' && /\bCLIP_\d+/u.test(audio.sfx)){
       err('导演 sfx 含无法绑定的跨镜编号，请按实际声源改为自然语言，保留环境声与对白衔接','sound_reference','04')
     }
-    const seq=v.action_sequence || {},{beats,action}=actionFromCrew(dir,v,performances,plannedClip,resolve,source.characters,{previous:prev?.id,next:keys[clips.length+1],reviewedVideo})
+    const seq=v.action_sequence || {},{beats,action}=actionFromCrew(dir,v,performances,plannedClip,resolve,source.characters,{previous:prev?.id,next:keys[clips.length+1],reviewedVideo,images})
     if(!beats.length)err('11号缺动作过程，备稿只引用导演或计划资料','action_missing','11')
     if(v.duration_sec && [seq['起势'] || seq.start,seq['物理过程'] || seq.process,seq['落点'] || seq.end].some(t=>!safeText(t)))err('11号缺起势、过程或落点','action_incomplete','11')
     if(!action || /待确认|待核|待审/u.test(action))err('动作缺失或仍需确认','action_unresolved','11')
@@ -546,7 +693,7 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
     if(!masters.has(masterId))masters.set(masterId,{id:masterId,eventIds:[],action:''})
     const master=masters.get(masterId);master.eventIds=unique([...master.eventIds,...eventIds]);master.action=unique([master.action,safeText(dir.action || action)]).join('；')
     try {
-      clip.spatial=makeSpatial(dir,cam,v,performances,images,plannedClip,resolve,err,compareDirector,!deferMissing || evidence['05'].length)
+      clip.spatial=makeSpatial(dir,cam,v,performances,images,plannedClip,resolve,err,compareDirector,!deferMissing || evidence['05'].length,prev)
       if(['ref_video','multi_ref'].includes(modality)) {
         const bound=new Set(bindings.flatMap(b=>[b.id,b.parentId,...list(b.componentIds)]))
         for(const ref of unique(names(clip.spatial.lock?.reference_ids))){
@@ -558,6 +705,19 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
         }
       }
       clip.shotIR={director:dir,camera:cam,video:v}
+      if(!prev && reviewedVideo && scripts.length===1){
+        const facts=openingFacts(adaptation,source,clip,index.roleData.get('01')?.[0]?.data?.logline,opts)
+        const setting=openingSetting(adaptation?.original,adaptation?.story,scripts[0].sceneBlocks,clip)
+        if(setting)clip.openingSetting=setting
+        clip.action=[setting,facts.scope,clip.action].filter(Boolean).join('。')
+        if(facts.caption && !opts.contextCards?.length)clip.openingCaption=facts.caption
+      }
+      if(reviewedVideo && reviewedInputs['09']?.stage_reviewed && adaptation){
+        const limit=scenePairLimit(adaptation,source,clip)
+        if(limit && !clip.action.includes(limit))clip.action+='。'+limit
+        const stowed=stowedItems(propRecords,clip,source.characters)
+        if(stowed)clip.action+='。'+stowed
+      }
       const {issues:extra,...compiled}=renderClip(source,clip,{...opts,modality})
       Object.assign(clip,compiled)
       if(clip.prompt.includes('```'))throw new Error('正文含代码围栏，禁止伪造额外镜头')
@@ -584,12 +744,25 @@ function autoPreview({records=[],source={},order,options={},notes=[],plannedClip
       const item=issues[i]
       if(item.code==='prompt_limit_unverified' || (item.code==='format' && item.severity==='warning' && item.message==='计数器或上限未确认，请在目标模型中核对长度'))issues.splice(i,1)
     }
-    issues.push(...promptLimitIssues(clips,profile))
+    issues.push(...promptLimitIssues(clips,profile,opts.referenceStyle==='manual'?c=>{
+      const copy=copyPayload({shot_id:c.id,mode:c.modality,compiled_prompt:c.prompt,reference_list:c.referenceList,prompt_dialect:c.dialect})
+      return copy.errors.length?undefined:copy.text
+    }:undefined))
+  }
+  const post=contextTrack(opts.contextCards,clips)
+  if(!post || post.length && list(source.postTasks).length)add('','原文背景字幕超出剪辑时间或与剧本字卡重叠，须复核','caption_schedule')
+  const [openingClip,second]=clips
+  if(openingClip?.openingSetting && openingClip.openingCaption && second && !second.dialogue &&
+    openingClip.shotIR?.director?.scene_id===second.shotIR?.director?.scene_id &&
+    second.startSec===openingClip.endSec && second.endSec-second.startSec>=openingClip.endSec &&
+    second.endSec<=9 && [...openingClip.openingSetting].length<=openingClip.endSec*6){
+    second.openingCaption=openingClip.openingCaption
+    openingClip.openingCaption='仅后期叠字，禁止朗读，避开人物与动作区域。时空字幕：'+openingClip.openingSetting
   }
   const audit=auditDelivery(source,clips,{...opts,planOnly:false});issues.push(...audit.issues)
   for(const c of clips)c.draftState=issues.some(i=>i.clipId===c.id && i.severity==='error')?'blocked':c.reviewState==='model_reviewed'?'draft':'pending'
-  const voices=[...actors.values()].map(([{value:v}])=>({id:v.character_id,name:v.name,timbre:usable(v.voice_profile?.timbre),accent:usable(v.voice_profile?.accent),rate:usable(v.voice_profile?.speaking_rate)}))
-  const result={mode:'auto',source,master:[...masters.values()],clips,assets:[...assets.values()],issues,options:opts,execution:index.execution,roleEvidence:index.evidence,propRecords,changes:[],musicTimeline:list(musicTimeline),totalSec:audit.totalSec,generationSec:audit.generationSec,tracks,voices,coverage:audit.coverage,
+  const voices=[...actors.values()].map(([{value:v}])=>({id:v.character_id,name:v.name,timbre:usable(voiceValue(v.voice_profile?.timbre)),accent:usable(voiceValue(v.voice_profile?.accent)),rate:usable(voiceValue(v.voice_profile?.speaking_rate))}))
+  const result={mode:'auto',contextTrack:post,source,master:[...masters.values()],clips,assets:[...assets.values()],issues,options:opts,execution:index.execution,roleEvidence:index.evidence,propRecords,changes:[],musicTimeline:list(musicTimeline),totalSec:audit.totalSec,generationSec:audit.generationSec,tracks,voices,coverage:audit.coverage,
     revision:contentHash([index.evidence,clips.map(c=>[c.id,c.fingerprint])]),status:issues.some(i=>i.severity==='error')?'blocked':'draft',approved:false}
   result.markdown=compileReport(result)
   const back=parsePack(result.markdown)

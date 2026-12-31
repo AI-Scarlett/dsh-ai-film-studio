@@ -151,6 +151,19 @@ export function reviewAssignments(development){
   return {issues,author,extraction,reason:descriptions.join('，')}
 }
 
+// A local cycle confined to generated action/prop tables has no field
+// the prose author can edit. A second cycle must stop, not rewrite the story.
+export function tableCycle(issues,story){
+  if(issues[0]?.code!=='REPAIR_CYCLE' || issues.length<2 || !Array.isArray(story?.events))return false
+  return issues.slice(1).every(row=>{
+    const path=/^visual_events\.(0|[1-9]\d*)\.(required_actions|required_props)$/u.exec(fieldOf(row))
+    if(!path || row.rule_id!=='EVENT_STATE' || row.status!=='FAIL' ||
+       typeof row.fix_instruction!=='string' || !row.fix_instruction.trim())return false
+    const quote=story.events[Number(path[1])]
+    return typeof quote==='string' && !!quote.trim() && typeof story.body==='string' && story.body.includes(quote)
+  })
+}
+
 // Carry the category, never the old reviewer's instructions, character IDs
 // or spoilers. Both the next extraction and review must use the new version.
 export function extractionReminders(issues){

@@ -3,6 +3,7 @@ import {capabilityFor,vendorEvidence} from '../storyboard/vendor-capabilities.mj
 import {contentHash} from '../production-spec.mjs'
 import {diagnostics,edition} from '../knowledge/methods.mjs'
 import {creativeSettings} from './quality-compare.mjs'
+import {actingTracks} from '../crew/acting-evidence.mjs'
 import {videoSlots,attachmentIssues} from './attachment-plan.mjs'
 
 const list=v=>Array.isArray(v)?v:[]
@@ -53,6 +54,7 @@ function shot(c,source){
   return {id:c.id,sourceShotId:c.sourceShotId||null,mode:c.modality||null,scene:m?.scene_id??null,
     edit:[c.startSec??null,c.endSec??null],editSec:c.editSec??c.durationSec,generationSec:c.durationSec,
     dialogueIds:list(c.dialogueIds),eventIds:list(c.eventIds),
+    frameReview:{actors:list(m?.actors).map(a=>a?.character_id).filter(Boolean),tracks:actingTracks(c.performances)||[]},
     anchors:contentHash([m?.scene_id,m?.actors?.map(a=>a.character_id),c.speaker,c.dialogue,c.action,c.startState,c.endState,c.visualState]),
     promptHash:c.prompt?contentHash(c.prompt):null,compiledVideoSlots:refs,
     composites:list(c.bindings).filter(b=>list(b?.componentIds).length).map(b=>pick(b,['id','kind','componentIds'])),

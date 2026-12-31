@@ -1,3 +1,4 @@
+import {promptQuotes} from './prompt-quotes.mjs'
 import {speechCounts} from '../production/dialogue-lines.mjs'
 import {viewChanged} from '../production/scene-space.mjs'
 /**
@@ -361,23 +362,7 @@ export function lintCompiledPrompt(promptText = "", shot = {}, { lang = "zh" } =
   const errors = []
   const warnings = []
 
-  // 1. Quote pairing check (Chinese “ ” and straight ")
-  let openDepth = 0
-  let quoteUnbalanced = false
-  for (const ch of text) {
-    if (ch === "“") openDepth += 1
-    else if (ch === "”") {
-      if (openDepth === 0) { quoteUnbalanced = true; break }
-      openDepth -= 1
-    }
-  }
-  if (quoteUnbalanced || openDepth !== 0) {
-    errors.push("提示词中文引号未闭合或配对错误（请检查“与”）")
-  }
-  const straightQuotes = (text.match(/"/g) || []).length
-  if (straightQuotes % 2 !== 0) {
-    errors.push("提示词英文双引号未闭合")
-  }
+  errors.push(...promptQuotes(text).errors)
 
   // 2. Duplicate CJK nouns & raw English enum leaks (zh)
   if (lang === "zh") {

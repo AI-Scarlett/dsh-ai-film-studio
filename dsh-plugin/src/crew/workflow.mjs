@@ -1,3 +1,4 @@
+import {wardrobeMap} from '../production/costume-scope.mjs'
 import {craftErrors} from '../craft.mjs'
 import {firstCameras,missingScenes,sceneLightErrors,lightContinuity,frameLightErrors} from '../production/lighting.mjs'
 import {opticsErrors,cameraAnchorError,cameraFacingError} from '../production/optics.mjs'
@@ -49,6 +50,16 @@ export function performanceTargets(shot,director,characters=[]) {
   return {required,visible,offscreen,unresolved,speaker,voiceOnly}
 }
 export const dependencies = (role, outputs) => Object.fromEntries(role.upstream.map(id => [id, outputs[id]?.version ?? null]))
+// Same version numbers can survive a restored project or a manually
+// replaced file. Bind only the actual inputs, not transient trace/status.
+export function dependencyData(role,outputs){
+  const inputs=role.upstream.map(id=>[id,outputs[id]?.data??null])
+  // The costume join is derived from 01 even when the full script is
+  // intentionally excluded from the downstream role's context.
+  if(['09','10','11','12'].includes(role.id))inputs.push(['wardrobe',wardrobeMap(outputs['01']?.data?.scene_blocks)])
+  return digest(inputs)
+}
+export const changedInputs=(role,out,outputs)=>out?.upstream_data!=null && out.upstream_data!==dependencyData(role,outputs)
 export function sourceKey(project, role) {
   const { brief, genre, story_development, narrative_design, world_defaults, storyboard_settings, characters, locations } = project
   const script = project.screenplays?.at(-1)
@@ -69,7 +80,7 @@ export function currentRoles(project, outputs) {
         record.source_key !== sourceKey(project, role)) continue
     if(role.id==='03' && (Array.isArray(record.data?.characters) || array(project.characters).length) &&
       coverageIssues('03',record.data,[],project.characters).length)continue
-    if (role.upstream.every(id => ready.has(id) && record.dependencies?.[id] === outputs[id].version)) ready.add(role.id)
+    if (!changedInputs(role,record,outputs) && role.upstream.every(id => ready.has(id) && record.dependencies?.[id] === outputs[id].version)) ready.add(role.id)
   }
   return ready
 }
@@ -151,7 +162,7 @@ function checkHandoff(id,data,project,outputs,ready,add){
   }
   const grouped=new Map()
   const transitions=new Set(array(data.shots).filter(row=>['reframe','reestablish'].includes(row?.spatial_lock?.cut_type)).map(shotId))
-  for(const f of spatialFindings(id,data,project.shots,context)){
+  for(const f of spatialFindings(id,data,project.shots,context,project.characters)){
     const task=assigned.has(f.shot_id) && id==='04' && !['event_loss','dialogue_loss'].includes(f.code)
     if(!task && !handoffCodes.has(f.code) && !(f.code==='missing_transition' && transitions.has(f.shot_id)))continue
     const row=grouped.get(f.shot_id)
@@ -190,6 +201,8 @@ export function autoDraftReadiness(project,outputs={}) {
       for(const dep of role.upstream) {
         if(!ready.has(dep) || out.dependencies?.[dep]!==outputs[dep]?.version) add('STALE_DEPENDENCY',`上游 ${dep} 不可用或版本已变化`,dep)
       }
+      if(changedInputs(role,out,outputs) && !issues.some(i=>i.code==='STALE_DEPENDENCY'))
+        add('STALE_DEPENDENCY','上游内容与交付时不一致，需重新核对引用和输入')
       if(out.auto_draft && !issues.length)checkHandoff(id,data,project,outputs,ready,add)
       const key=shotLists[id]
       if (key) {
@@ -219,7 +232,7 @@ export function crewProgress(store,project,outputs=store.snapshot(project.projec
   const calls=store.crewCallCounts?.(project.project_id) || []
   return ROLES.map(role=>{
     const out=outputs[role.id], run=calls.find(r=>r.role_id===role.id)
-    const issues=out?[...new Set([...(out.coverage_issues || []),...spatialFindings(role.id,out.data,project.shots,outputs).map(f=>f.message)])]:[]
+    const issues=out?[...new Set([...(out.coverage_issues || []),...spatialFindings(role.id,out.data,project.shots,outputs,project.characters).map(f=>f.message)])]:[]
     return {role_id:role.id,role_name:role.name,status:out?.status || (run?'NO_OUTPUT':'NOT_RUN'),
       version:out?.version ?? null,current:ready.has(role.id),missing_upstream:role.upstream.filter(id=>!ready.has(id)),
       coverage_issues:issues,call_count:run?.call_count || 0,audit_call_count:run?.audit_call_count || 0,
@@ -295,7 +308,7 @@ export function batchScope(project, outputs, batch) {
   const splitLines=project.shots.filter(s=>shared.has(shotId(s))).map(s=>({shot_id:shotId(s),dialogue_ids:s.dialogue_ids}))
   return { project: { ...filter(project), ...(splitLines.length?{split_lines:splitLines}:{}), previous_shot:prev, next_shot:next, shots:batch, assets:filter(project.assets), camera_plan:filter(project.camera_plan),
     ...(segments && {final_segments:segments}), performance_plan:filter(project.performance_plan), analysis_reports:[report].filter(Boolean) },
-    outputs: Object.fromEntries(Object.entries(outputs).map(([id,out]) => [id,{role_id:id,version:out.version,status:out.status,data:filter(out.data)}])) }
+    outputs: Object.fromEntries(Object.entries(outputs).map(([id,out]) => [id,{role_id:id,version:out.version,status:out.status,...(id==='10' && out.stage_reviewed===true?{stage_reviewed:true}:{}),data:filter(out.data)}])) }
 }
 export const shotLists = { "04":"shots", "05":"shot_camera_specs", "06":"shot_performances", "10":"image_tasks", "11":"shots", "12":"reviews" }
 function reviewIssues(row, label) {
@@ -387,7 +400,7 @@ export async function decideRole(store, project, {role_id:id,version,action,fiel
       const issues=coverageIssues(id,out.data,[],project.characters)
       if(issues.length)reject(issues.slice(0,5).join('；'))
     }
-    const spatial=spatialFindings(id,out.data,project.shots,outputs)
+    const spatial=spatialFindings(id,out.data,project.shots,outputs,project.characters)
     if(spatial.length) reject(spatial.map(f=>f.message).slice(0,5).join('；'))
     const audit=out.data?.production_constraint_audit
     if (audit?.status==="needs_review" || audit?.status==="passed_with_warnings" && !audit.human_approval) {
@@ -400,7 +413,7 @@ export async function decideRole(store, project, {role_id:id,version,action,fiel
     if (out.mode !== "formal" || out.source_key !== sourceKey(project,role) || !["REVIEW","APPROVED"].includes(out.status) ||
         !auditGate(out.data?.production_constraint_audit).may_formal_deliver || out.coverage_issues?.length) reject("草稿、过期、退回或未通过审核的交付无法批准")
     const ready = currentRoles(project,outputs)
-    if (!role.upstream.every(k => ready.has(k) && out.dependencies[k] === outputs[k].version)) reject("上游版本已变更")
+    if (changedInputs(role,out,outputs) || !role.upstream.every(k => ready.has(k) && out.dependencies[k] === outputs[k].version)) reject("上游版本已变更")
     if (action === "lock" && !field && out.status !== "APPROVED") reject("请先批准再锁定")
   }
   const decision = { action, field: field || "*", reason: String(reason || "").trim(), at: new Date().toISOString(), version }

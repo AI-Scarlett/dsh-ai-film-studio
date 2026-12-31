@@ -1,3 +1,4 @@
+import {imageRequestFields} from './prompt-facts.mjs'
 export const MAX_FRAME_IMAGE_BYTES = 20 * 1024 * 1024
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
@@ -73,6 +74,7 @@ async function readJsonCapped(response, maxBytes) {
  */
 export async function generateFrameImage({
   prompt,
+  negativePrompt,
   aspect = "16:9",
   config = {},
   env = process.env,
@@ -105,7 +107,7 @@ export async function generateFrameImage({
     response = await fetchImpl(endpointFrom(baseUrl), {
       method: "POST",
       headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({ model, prompt: text, n: 1, size: sizeForAspect(aspect), output_format: "png" }),
+      body: JSON.stringify({ model, ...imageRequestFields(text,negativePrompt,config.imageNegativeField), n: 1, size: sizeForAspect(aspect), output_format: "png" }),
       signal: controller.signal,
     })
     payload = await readJsonCapped(response, Math.ceil(MAX_FRAME_IMAGE_BYTES * 4 / 3) + 1024 * 1024)

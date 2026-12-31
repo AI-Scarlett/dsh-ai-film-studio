@@ -96,6 +96,8 @@ export function resolveProductionOptions(request={},project={},preferences={}) {
   const groups=[layers(request),layers(project),layers(preferences)]
   const field=key=>select(groups,key)
   const options={...request.options}
+  if(options.eventTiming!==undefined && !['fixed','flexible'].includes(options.eventTiming))
+    fail('编号时窗策略须为 fixed 或 flexible')
   validateProductionBudget(options)
   delete options.selection
   delete options.model

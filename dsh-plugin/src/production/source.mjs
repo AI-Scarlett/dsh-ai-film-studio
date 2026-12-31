@@ -2,7 +2,7 @@ import {readNarration} from './narration.mjs'
 import {applyTimedEvidence} from './ledger-evidence.mjs'
 // Deterministic intake. Line numbers always refer to the original document;
 // scene directions, production notes and reference prompts are not speech.
-import {dialogueLines,hasSpeechMark,narrativeLabel,timedRow,ledgerWindow,shotRow,numberedTurns,ledgerSetting} from './dialogue-lines.mjs'
+import {dialogueLines,screenParts,splitSpeechLine,hasSpeechMark,narrativeLabel,timedRow,ledgerWindow,shotRow,numberedTurns,ledgerSetting,sourceSeconds} from './dialogue-lines.mjs'
 import {parseOii} from './oii-source.mjs'
 import {plainEvidence,sceneLocation} from './screenplay.mjs'
 import {familyEvidence} from './plain-cast.mjs'
@@ -16,15 +16,14 @@ const number = value => {
   const [a,b] = value.split('十')
   return (a ? digit(a) : 1)*10 + (b ? digit(b) : 0)
 }
-const time = str => str.split(/[:：]/u).reduce((acc,n)=>acc*60+Number(n),0)
-const rangePattern = /(\d{1,3}[:：]\d{2}(?:[:：]\d{2})?)\s*[-–—至~～]\s*(\d{1,3}[:：]\d{2}(?:[:：]\d{2})?)/u
-function timing(value) {
-  const span = value.match(rangePattern)
-  return {startSec:span ? time(span[1]) : null, endSec:span ? time(span[2]) : null}
-}
+// Capture full clock tokens before validating them. Matching a numeric
+// suffix of a broken HH:MM:SS or truncating a fraction changes the cut.
+const rangePattern = /(?<![\d.])(\d+[:：][\d:：.]*\d)\s*[-–—至~～]\s*(\d+[:：][\d:：.]*\d)/u
+const ledgerCandidate=/^\d{1,3}\s+\d[\d.:：]*\s*(?:秒|s)?\s*[-–—至~～]/iu
+const ordinal=/^\d{1,3}\s+/u
 function seconds(value) {
-  const clock=value.match(/\d{1,3}[:：]\d{2}(?:[:：]\d{2})?/u)
-  if (clock) return time(clock[0])
+  const clock=value.match(/\d+[:：][\d:：.]*\d/u)
+  if (clock) return sourceSeconds(clock[0])
   const units=[...value.matchAll(/(\d+(?:\.\d+)?)\s*(小时|分钟?|秒|[hms])/giu)]
   return units.reduce((total,[,n,unit])=>total+Number(n)*(/小时|h/iu.test(unit)?3600:/分|m/iu.test(unit)?60:1),0) || null
 }
@@ -52,12 +51,16 @@ const prefix={characters:'C',scenes:'L',props:'P'}
 const nonSpeaker=/^(?:片名|标题|剧名|故事|梗概|本集|台词|对白|对话|场景|字幕|镜头|物品|道具|服装|人物|声音|音效|配乐|画面|时间|动作|特写|旁注|环境|提示词|运镜|景别|角色|地点|背景|剧情|说明|参考|风格|时长|画幅|场次|导演|编剧|转场|内景|外景|BGM|SFX|INT\.|EXT\.|https?\b|summary\b|retention_analysis|detailed_description|overall_soundscape|non_diegetic_music)/iu
 const voice=/(?:旁白|画外音?|独白|心声|内心|\b(?:V\.?O|O\.?S)\b|voice[-_ ]?over)/iu
 function markedTurns(value){
-  return dialogueLines(value).map(({speaker,text,voiceOver,locked})=>({
-    speaker:speaker || (voiceOver?'画外音':''),text:text.replace(/^(?:“([^”]+)”|「([^」]+)」|『([^』]+)』|"([^"]+)")$/u,(_,a,b,c,d)=>a||b||c||d),
-    mode:voiceOver?'voice_over':'on_screen',direction:'',...(locked?{locked:true}:{})
+  return dialogueLines(value).map(({speaker,text,voiceOver,locked,direction=''})=>({
+    speaker:speaker || (voiceOver?'画外音':''),text,
+    mode:voiceOver?'voice_over':'on_screen',direction,...(locked?{locked:true}:{})
   })).filter(t=>t.speaker)
 }
 export function speech(value,characters) {
+  const parts=screenParts(value)
+  return parts ? parts.rest.map(v=>readTurn(v,characters)).find(Boolean) || null : readTurn(value,characters)
+}
+function readTurn(value,characters) {
   if(hasSpeechMark(value))return markedTurns(value)[0] || null
   if(/^(?:\d{1,2}\s*[:：]\s*\d{2}(?:\.\d+)?\s*[-–—]|(?:v[\d.]+\s*)?删戏测试(?:记录)?[：:]|[^：:]{1,16}续测[：:]\s*承接\s*project_)/iu.test(value))return null
   const lock=/\s+\x60?LOCKED(?:\s*#\d+)?\x60?\s*$/iu
@@ -85,12 +88,11 @@ export function speech(value,characters) {
   const [,raw,direct='',line]=m
   if (!value.includes('：') && !value.includes(':') && !direct && !/(?:说|道|问|答|喊|呼)$/u.test(raw)) return null
   if (!direct && /^(?:她|他|我|你)?(?:在|有|看见|听到|看到).{3,}/u.test(raw)) return null
-  const before=line.match(/^[（(]([^）)]+)[）)]\s*(?=\S)/u)
+  const {text,direction:before}=splitSpeechLine(line)
   const narrative=narrativeLabel(raw.trim())
-  const direction=[narrative?.direction,direct,before?.[1]].filter(Boolean).join('，')
+  const direction=[narrative?.direction,direct,before].filter(Boolean).join('，')
   const off=voice.test(raw+' '+direction)
   const speaker=narrative?.name||raw.replace(/^(?:画外音|旁白|独白)\s*[/／·-]\s*/u,'').replace(/(?:惊呼|喊道|说道|问道|答道|低声说|说|画外音|旁白|[ ·/／-](?:V\.?O\.?|O\.?S\.?))$/iu,'').trim() || raw.trim()
-  const text=line.slice(before?.[0].length || 0).trim().replace(/^(?:“([\s\S]+)”|「([\s\S]+)」|『([\s\S]+)』|"([\s\S]+)")[。.]?$/u,(_,a,b,c,d)=>a||b||c||d)
   if (!text || !speaker) return null
   return {speaker,text,mode:off?'voice_over':'on_screen',direction:direction || (speaker!==raw ? raw : ''),...(locked?{locked:true}:{})}
 }
@@ -130,21 +132,40 @@ export function parseSource(text,options={},corrections=[]) {
     return f && fieldType(f[1])==='dialogue' || /^主体动作\s*[/／]\s*表情[：:]/u.test(clean(raw))
   })
   const voiceOnly=new Set(lines.flatMap(raw=>[...clean(raw).matchAll(/(?:^|[。；;])\s*([\p{L}\p{N}·]{1,12})[，,：:]\s*只(?:出|有|用)画外音/gu)].map(m=>m[1])))
-  const numbered=lines.map(clean).filter(v=>timedRow.test(v)||shotRow.test(v))
+  const cleaned=lines.map(clean)
+  // An appendix cannot supply the missing second row of a standalone
+  // schedule, a speaker's name or an invalid clock for the main script.
+  const boundary=cleaned.findIndex(v=>heading(v)==='notes')
+  const body=!explicit && !inlineScript && boundary>=0?cleaned.slice(0,boundary):cleaned
+  const numbered=body.filter(v=>timedRow.test(v)||shotRow.test(v))
   const windows=numbered.filter(v=>timedRow.test(v) && v.replace(timedRow,'').trim())
   // One window is sufficient with a film setup. A lone row from a list,
   // an appendix, or a price range must not turn prose into a screenplay.
-  const setup=ledgerSetting(lines.map(clean))
+  const numberedSetup=ledgerSetting(body,ordinal)
+  const setup=numberedSetup || ledgerSetting(body,ledgerCandidate)
   const only=windows.length===1 && ledgerWindow(windows[0])
   const single=only && only.index===1 && only.startSec===0 && numbered.length===1 && !!setup &&
-    !lines.some(raw=>heading(clean(raw)))
-  const firstTimed=windows.length>1 || single?lines.findIndex(raw=>timedRow.test(clean(raw))):-1
-  const lastTimed=firstTimed>=0 && !explicit?lines.findLastIndex(raw=>timedRow.test(clean(raw))):-1
+    !body.some(heading)
+  const candidates=body.filter(v=>ledgerCandidate.test(v))
+  const mixed=numberedSetup && candidates.length>0 && body.some(v=>ordinal.test(v) && !timedRow.test(v)) ||
+    candidates.some(v=>!timedRow.test(v)) && (!!setup || candidates.length>1 && windows.length>0)
+  const firstTimed=windows.length>1 || single || mixed?body.findIndex(v=>(numberedSetup?ordinal:ledgerCandidate).test(v)):-1
+  const lastTimed=firstTimed>=0 && !explicit?body.findLastIndex(v=>ordinal.test(v)):-1
   const turnsByValue=numberedTurns(numbered,setup)
   // Numbered windows describe events even when the entire script is silent.
   const timedScript=firstTimed>=0 && !explicit && !inlineScript && !promptPack
   const implicit=!explicit && !inlineScript && !promptPack && lines.some(raw=>!heading(clean(raw)) && (turnsByValue.get(clean(raw))||speech(clean(raw))))
   const issue=(severity,message,line)=>doc.issues.push({severity,message,line})
+  const timeError=(line,message)=>doc.issues.push({code:'source_timecode',severity:'error',line,message:'第'+line+'行'+message})
+  const timing=(value,line)=>{
+    const span=value.replace(/^【?(?:镜头|分镜|SHOT)\s*[A-Z]?\d+\s*[:：]/iu,'').match(rangePattern)
+    if(span){
+      const startSec=sourceSeconds(span[1]),endSec=sourceSeconds(span[2])
+      if(Number.isFinite(startSec) && Number.isFinite(endSec))return {startSec,endSec}
+      timeError(line,'时码无效，请核对分秒和小数位：'+span[0])
+    }
+    return {startSec:null,endSec:null}
+  }
   const field=(key,value,line)=>{
     if (doc[key] || !value) return
     doc[key]=value
@@ -177,7 +198,7 @@ export function parseSource(text,options={},corrections=[]) {
     const line=index+1, value=clean(raw)
     if (!value || /^```|^[-=_]{3,}$/u.test(value)) continue
     if(/^\s*#{1,6}\s/u.test(raw) && /\d{1,2}[:：]\d{2}(?:\.\d+)?\s*[-–—~至]\s*\d{1,2}[:：]\d{2}/u.test(value) &&
-      !shotHeading.test(value) && !actHeading.test(value) && !exported){
+      !shotHeading.test(value) && !actHeading.test(value) && !ledgerCandidate.test(value) && !exported){
       const title=value.match(/^第\s*([一二三四五六七八九十\d]+)\s*场/u)
       if(title){
         open('screenplay',line,value)
@@ -257,6 +278,7 @@ export function parseSource(text,options={},corrections=[]) {
     }
     if (/^(?:(?:目标|总|预计总?|成片|目标成片)?时长\s*[:：]|(?:原片|成片|全片)(?:全长|时长)\s*[:：]?)/u.test(value) && !shot) {
       const span=value.split(/[（(，,。；;]/u)[0].split(/[-–—至~～]/u).map(seconds)
+      if(span.some(Number.isNaN)){timeError(line,'时长格式无效，请核对分秒和小数位');continue}
       if(scene && /^时长/u.test(value))scene.durationSec=span[0]
       else if(span.length===2 && span[0]>0 && span[1]>=span[0]){
         doc.durationRangeSec=span
@@ -287,13 +309,13 @@ export function parseSource(text,options={},corrections=[]) {
       const headingBody=value.replace(/^[一二三四五六七八九十\d]+\s*[、.．]\s*/u,'')
       const a=headingBody.match(actHeading)
       if (a) {
-        act=number(a[1]);doc.acts.push({id:act,title:value,line,...timing(value)})
+        act=number(a[1]);doc.acts.push({id:act,title:value,line,...timing(value,line)})
       }
       const ref=headingBody.match(shotHeading)
       if (ref) {
         if(inlineScript) act=parentAct
         const belongs=value.match(/第([一二三四五六七八九十\d]+)幕/u)
-        shot={id:id('S',doc.shots.length+1),number:ref[1],title:ref[2].trim() || ref[1],line,act:belongs?number(belongs[1]):act,text:'',refs:[],camera:'',action:'',prompt:'',dialogueIds:[],eventIds:[],...timing(value)}
+        shot={id:id('S',doc.shots.length+1),number:ref[1],title:ref[2].trim() || ref[1],line,act:belongs?number(belongs[1]):act,text:'',refs:[],camera:'',action:'',prompt:'',dialogueIds:[],eventIds:[],...timing(value,line)}
         embedded.set(shot,{section,lines:[]})
         doc.shots.push(shot)
       }
@@ -405,16 +427,23 @@ export function parseSource(text,options={},corrections=[]) {
     }
     const cardHeader=value.match(/^(片尾[^：:]{0,24}(?:字卡|金句卡|字幕卡)|片尾字幕|叙事字幕|画内文字)\s*[：:]\s*(.*)$/u)
     const follow=card && !card.text && card.line===line-1 && !cardHeader && (/^\s*>/u.test(raw) || !speech(value))
+    const parts=screenParts(value)
     const turns=cardHeader || follow || exported && !/^\*\*[^*]+\*\*/u.test(raw.trim())?[]:
-      turnsByValue.get(value) || (timedRow.test(value)?[]:hasSpeechMark(value)?markedTurns(value):[speech(value,doc.characters)].filter(Boolean))
+      turnsByValue.get(value) || (timedRow.test(value)?[]:(parts?.rest??[value]).flatMap(v=>
+        hasSpeechMark(v)?markedTurns(v):[readTurn(v,doc.characters)].filter(Boolean)))
     if(!turns.length && hasSpeechMark(value) && /^\[对白\]\s*\S/u.test(value))
       issue('error','对白缺少可确认的说话人，请补角色名，保留原句',line)
     const say=turns[0]
     const event={id:id('E',doc.events.length+1),text:value,line,act,direction:say?.direction || '',dialogueIds:[],dependsOn:doc.events.length?[doc.events.at(-1).id]:[]}
     if(firstTimed!==-1 && !explicit && timedRow.test(value)){
       const {startSec,endSec}=ledgerWindow(value)
-      event.startSec=startSec;event.endSec=endSec
+      if(!Number.isFinite(startSec) || !Number.isFinite(endSec) || endSec<=startSec)
+        timeError(line,'编号时窗起止无效，请核对原稿')
+      else {event.startSec=startSec;event.endSec=endSec}
+    }else if(timedScript && index>=firstTimed && index<=lastTimed){
+      timeError(line,'编号时窗缺失或格式无效，请核对原稿时间轴')
     }
+    if(parts && turns.length)event.action=parts.visible.join('；')
     if(turnsByValue.has(value))event.action=value.replace(timedRow,'').replace(shotRow,'')
     if(scene)Object.assign(event,{scriptScene:scene.number,episode:episode?.number,locationId:scene.locationId})
     if(scene && !episode)event.sceneLine=scene.line
@@ -445,7 +474,7 @@ export function parseSource(text,options={},corrections=[]) {
     doc.events.forEach((e,i)=>{e.dependsOn=i?[doc.events[i-1].id]:[]})
   }
   for (const entry of [...doc.shots,...doc.acts]) {
-    if (entry.startSec!=null && entry.endSec<=entry.startSec) issue('error',`时间范围无效：${entry.title}`,entry.line)
+    if (entry.startSec!=null && entry.endSec<=entry.startSec) timeError(entry.line,'时间范围无效：'+entry.title)
   }
   for (const [row,value,line] of references) {
     for (const m of value.matchAll(/(角色|人物|场景|物品|道具)\s*([A-Z\d]+(?:[、,，]\s*[A-Z\d]+)*)/gu)) {

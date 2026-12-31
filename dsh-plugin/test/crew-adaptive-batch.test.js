@@ -73,6 +73,11 @@ test('upstream repair preserves only an intact director prefix, with adjacent sh
   }
   assert.deepEqual(await resume(legacy),['V3','V4'])
   assert.equal((await resume(s=>{legacy(s);s.trace.find(e=>e.kind==='generation').input_hash='bad'})).length,5)
+  // Change the first scene. Rebuild its neighbour, then reuse V2 only
+  // after the re-reviewed grip history and local inputs match exactly.
+  project.shots[0].action='打开柜门'
+  assert.deepEqual(await resume(()=>{}),['V0','V1','V3','V4'])
+  project.shots[0].action='转头'
   project.shots[3].action='用右手翻页'
   assert.deepEqual(await resume(()=>{}),['V2','V3','V4'])
 })
@@ -249,6 +254,9 @@ test('05 does not see late final text; unchanged auto-draft content rebinds depe
   assert.deepEqual(performed,['V2']);performed.length=0
   const edge=prompts.at(-1).split('\n').find(s=>s.startsWith('【同场已交前镜末态，只读】'))
   assert.ok(edge?.startsWith('【同场已交前镜末态，只读】V1 '),'scoped 05 repair needs the previous committed camera before review')
+  const tail=prompts.at(-1).split('\n').find(s=>s.startsWith('【同场保留后镜灯光，只读】'))
+  assert.match(tail,/V3.*5100K/u)
+  assert.doesNotMatch(tail,/composition|framing_must_include|camera_motion/u)
   const [light]=JSON.parse(edge.slice(edge.indexOf(' ')+1))
   assert.deepEqual([light.lighting_contrast,light.light_quality,light.shadow_detail,light.color_temperature],
     ['中反差','柔光','右侧留浅影','5100K'])
@@ -628,4 +636,116 @@ test('both director and reviewer see the physical predecessor and only the plann
   }}
   await call(bridge.complete,{bridge,autoDraft:true})
   assert.deepEqual(seen,[true,'review'])
+})
+
+test('终审逐镜复用随同场首镜依据变化，独立场景仍可沿用',()=>{
+  const p={...projectFor(5),auto_draft:true,shot_order:['V0','V1','V2','V3','V4']}
+  p.shots=p.shots.map((s,i)=>({...s,scene_id:i===4?'elsewhere':'room',character_ids:['x']}))
+  const directors=p.shots.map(s=>({...s,spatial_lock:{positions:[{character_id:'x',world_mark:'门边',screen_side:'left'}]}}))
+  const performances=p.shots.map(s=>({shot_id:s.shot_id,character_id:'x',start_pose:'抬头',end_pose:'低头'}))
+  const permitted={'04':{version:1,data:{shots:directors}},'06':{version:1,data:{shot_performances:performances}}}
+  const role=ROLES.find(r=>r.id==='12')
+  const project=()=>projectedInputs(p,permitted,role,'system',model,'').hashes
+  const initial=project()
+  performances[0].start_pose='转头'
+  assert.notEqual(initial.V3,project().V3)
+  assert.equal(initial.V4,project().V4)
+})
+
+test('04导演生成和独审看到同一份当镜注意力与人物选择依据',async t=>{
+  const {project,store,call}=await kit(t,1)
+  const s=project.shots[0]
+  s.action='阿森闻声回头，目光停在窗边。'
+  s.script_moments=[{actor:'C1',cue:'阿森闻声回头'}]
+  await seed(store,project)
+  const prompts=[]
+  const bridge={stageReview:true,complete:async req=>{
+    prompts.push(req.prompt)
+    return JSON.stringify({status:'REVIEW',shots:[{...row('V0'),action:s.action}],unresolved_issues:[]})
+  },completeJson:async req=>{
+    prompts.push(JSON.stringify(JSON.parse(req.prompt).source))
+    return {decision:'pass',issues:[],patches:[]}
+  }}
+  await call(bridge.complete,{autoDraft:true,bridge})
+  assert.equal(prompts.length,2)
+  for(const text of prompts){
+    assert.match(text,/导演参考，非验收条件/)
+    assert.match(text,/人物选择的可见依据/)
+    assert.match(text,/听觉、反应/)
+  }
+})
+
+test('09 分批末镜持物，下一镜挂稳只作复核依据。服饰证据溢出先退本批，不消耗独审',async()=>{
+  const project=projectFor(13)
+  project.shots[6].action='从衣袋取出挂件，仍握在手中'
+  project.shots[7].action='挂上挂件，确认挂稳后松手'
+  project.characters=[{character_id:'A',name:'阿森'}]
+  project.assets={props:[{prop_id:'P',name:'挂件'}]}
+  const state={outputs:{},partial:{},history:[],trace:[],progress:[],checkpoints:{},passedStops:[]}
+  const store=crewSnapshot(state,()=>{})
+  await seed({...store,save:(pid,id,out)=>store.save(pid,id,out,0,{})},project,4)
+  const seven=ROLES.find(r=>r.id==='07')
+  state.outputs['07']={role_id:'07',generation_status:'completed',version:1,source_key:sourceKey(project,seven),dependencies:dependencies(seven,state.outputs),data:{character_visual_assets:[{character_id:'A'}]}}
+  state.outputs['04'].data.shots[7].prop_handoff='P挂稳留在桶沿'
+  let calls=0,audits=0
+  const bridge={stageReview:true,complete:async req=>{
+    const ids=idsOf(req)
+    assert.doesNotMatch(req.prompt,/无变化用空数组|本批变化的 state_timeline/)
+    assert.match(req.prompt,/持续持有、原位不动也逐镜登记/)
+    assert.match(req.prompt,/颜色与版型不得合并/)
+    const first=ids.includes('V6')
+    if(first){
+      assert.match(req.prompt,/后批首镜，只读.*V6.*V7.*挂稳后松手.*P挂稳留在桶沿/)
+      assert.match(req.prompt,/衣袋.*description/)
+      assert.equal(audits,0)
+      if(calls)assert.match(req.prompt,/field_evidence 超过三条/)
+    }else assert.doesNotMatch(req.prompt,/后批首镜，只读/)
+    calls++
+    const fields=['material','color','cut'].map((field,i)=>({field,value:['棉','蓝色','直筒'][i],basis:'design'}))
+    if(calls===1)fields.push({field:'cut',value:'衣袋',basis:'design'})
+    return JSON.stringify({costumes:first?[{costume_id:'K',character_id:'A',description:'蓝色直筒棉外套，有衣袋',field_evidence:fields}]:[],
+      props:[{prop_id:'P',...(first?{name:'挂件'}:{}),state_timeline:ids.map(shot_id=>({shot_id,holder:first?'A':null}))}]})
+  },completeJson:async req=>{
+    if(!audits++)assert.match(req.prompt,/后批首镜，只读.*P挂稳留在桶沿/)
+    return {decision:'pass',issues:[],patches:[]}
+  }}
+  const {output}=await runCrewRole({bridge,store,project,roleId:'09',model,skip_upstream_reason:'test',autoDraft:true})
+  assert.equal(calls,3)
+  assert.equal(audits,2)
+  assert.equal(output.data.costumes[0].field_evidence.length,3)
+  assert.deepEqual(output.data.props[0].state_timeline.map(r=>r.shot_id),project.shots.map(s=>s.shot_id))
+})
+
+test('09 核对逐镜持物和原位道具仅限本批，编号不匹配前缀，同名无唯一依据不猜',async()=>{
+  const {propChecklist}=await import('../src/crew/prop-windows.mjs')
+  const shots=projectFor(4).shots
+  const assets=[{id:'P01',name:'花桶'},{id:'P010',name:'向日葵'},{id:'P03',name:'挂件'},{id:'P04',name:'挂件'}]
+  const directors=['继续持有P010','花桶原位不动','挂件未出现','P03挂好'].map((prop_handoff,i)=>({...shots[i],prop_handoff}))
+  const check=q=>propChecklist(shots.slice(0,3),q,assets)
+  const note=check(directors)
+  assert.ok(note.endsWith(JSON.stringify([['V0',['P010']],['V1',['P01']]])))
+  assert.doesNotMatch(note,/V3|P03|P04/)
+  assert.equal(check([...directors,...directors]),'')
+  assert.equal(check(directors.map(s=>({...s,scene_id:'other'}))),'')
+})
+
+test('已审画外持物变化使11本镜缓存失效，参考清单未变也需核实，其他镜不受影响',()=>{
+ const p={...projectFor(3),auto_draft:true,shot_order:['V0','V1','V2']}
+ const tasks=p.shots.map(({shot_id})=>({shot_id,task_type:'I2V_KEYFRAME',reference_slots:[{asset_id:'A'}],prompt:'人物画内。'}))
+ const permitted={'10':{version:1,stage_reviewed:true,data:{image_tasks:tasks}}}
+ const role=ROLES.find(r=>r.id==='11')
+ const project=()=>projectedInputs(p,permitted,role,'system',model,'').hashes
+ const initial=project()
+ tasks[1].prompt='另一只手仍持有花，但花在画外。'
+ const after=project()
+ assert.deepEqual(Object.keys(initial).filter(id=>initial[id]!==after[id]),['V1'])
+})
+
+test('双人多物起幅在派单前限制为两镜，按原顺序保留场景边界及简单批次',()=>{
+ const shots=projectFor(6).shots.map((s,i)=>({...s,scene_id:i<3?'A':'B',character_ids:['1','2'],prop_ids:['P','Q']}))
+ const batches=rows=>crewBatches(rows,'10',{auto_draft:true})
+ const parts=batches(shots)
+ assert.deepEqual(parts.map(b=>b.length),[2,1,2,1])
+ assert.deepEqual(parts.flat(),shots)
+ assert.deepEqual(batches(shots.map(s=>({...s,prop_ids:[]}))).map(b=>b.length),[3,3])
 })

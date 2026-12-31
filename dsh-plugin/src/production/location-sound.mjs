@@ -38,7 +38,75 @@ function interiorLayer(raw,track,previous,facts){
   const beds=previous.sfx.split(/[。；;]/u).map(x=>x.trim()).filter(s=>noise.test(s))
   return beds.length===1 && beds[0]===bed?bed:''
 }
+// A ban on new action foley does not cancel an explicit ambient bed.
+// Do not invent an ambience from the location alone or carry from another cut.
+function explicitBed(design,track,facts){
+  if(typeof design!=='string' || unquote(design)!==design || !facts?.scene || !facts.events?.length ||
+     !facts.action || !facts.sceneName || !['none','native',undefined].includes(track.sfxRoute) ||
+     track.sfx && (track.sfxRoute!=='native' || /环境|底噪|静音|仅|只有|只留|禁止|无声/u.test(track.sfx)))return ''
+  const forbidden=/假如|如果|假设|建议|可能|待定|若|取消|关闭|停止|中断|改为|淡出|禁止|消除|无需|不要|未保留|不保留|不延续|不添加|静音|无声|静默|仅保留|只保留|不需要|不应|不得|不设|无环境|没有环境|去掉|只留|勿加|不加|不许|严禁|不配/u
+  if([design,facts.setting,...(facts.notes||[]),...facts.events,facts.action].some(x=>forbidden.test(x)))return ''
+  const candidates=design.split(/[。；;\n]/u).map(x=>x.trim()).filter(x=>/环境(?:底声|声|音)|现场同步声|底噪/u.test(x))
+  if(candidates.length!==1)return ''
+  const cue=candidates[0]
+  if(/^保留现场同步声意图，不新增(?:明确|具体)音源或动作声$/u.test(cue))return cue.replace('声意图','声')
+  if(/^保留(?:同步现场环境声|现场同步声意图)$/u.test(cue))
+    return cue.endsWith('意图')?'保留现场同步声，不新增音源':'保留同步现场环境声'
+  const site=cue.match(/^(?:保留)?(?:轻微|微弱|远处)?(街边|街道|路边|巷口|街口|市集|广场|公园|站台|走廊|操场|教室|候车室)环境(?:底声|声)(?:持续|平稳延续|延续|轻而连续|压低但不断)?(?:，(?:画外空间声、远而平稳|画外、远|画内外空间自然延续、远|不覆盖对白|无新增声源|留自然反应余量))?$/u)?.[1]
+  if(!site || !facts.sceneName.includes(site) || /远离|离开|不在|并非|不是|望向|看向|室内/u.test(facts.sceneName))return ''
+  return cue
+}
+
+// If a reviewed sound direction is the only source, project the audible
+// part only. A relative mix level never starts a new effect. An adjacent
+// sound bridge also needs matching source action and a real native bed.
+function directedSound(design,track,previous,facts){
+  if(!facts?.scene || !facts.events?.length || !facts.action || track.sfx || track.dialogue ||
+    ![undefined,'none'].includes(track.sfxRoute) || typeof design!=='string' || unquote(design)!==design)return ''
+  const pieces=design.split(/[。；;\n]/u).map(s=>s.trim()).filter(s=>s && !/^(?:无对白(?:，不添加其他声源)?|无台词|不添加其他声源)$/u.test(s))
+  if(pieces.length!==1 || [facts.action,...facts.events,facts.setting,...(facts.notes||[])].some(s=>
+    /静默|无声|静音|禁止|取消|关闭|去掉|淡出|中断|停止|不再|没有掌声|不添加|不保留|拒绝|假设|如果|不配|不延续/u.test(s)))return ''
+  const [cue]=pieces
+  const bed=/^(?:仅|只)?保留((?:轻微|自然)?现场底噪)(?:，不添加无依据的(?:掌声或)?其他声源)?$/u.exec(cue)
+  if(bed)return bed[1]
+  const paper=/^(?:收纳动作|收起时|放入时)只保留实际发生的((?:轻微)?纸张(?:与|和)衣料声)(?:，不额外强化或添加声源)?$/u.exec(cue)
+  const pocket=s=>/(?:收进|收回|放入|放进|装进|塞进)[^，。；]{0,8}(?:衣袋|口袋|内袋)/u.test(s) &&
+    /纸|记录单|票据|信封|信件|车票/u.test(s) && !/未|没有|并不|打算|准备|不要/u.test(s)
+  if(paper && pocket(facts.action) && facts.events.some(pocket))return '收纳时只保留实际发生的'+paper[1]+'，不额外强化'
+  const room=/^([\p{Script=Han}]{2,8})空间声保持克制(?:，CLIP_\d+的画外掌声此镜不提前进入)?$/u.exec(cue)
+  if(room && facts.sceneName?.endsWith(room[1]) && !/不|无|未|若|勿|禁止|取消/u.test(room[1]))
+    return '仅限已有'+room[1]+'空间声保持克制，不额外添加声源'
+  const applause=/^画外(?:观众)?掌声(?:从前镜)?(?:连续|持续)?延续(?:，远处宽阔)?(?:[，、]与[\p{Script=Han}]{1,14}动作同步)?$/u
+  const continued=s=>!/(?:未|没|不|无|并非|没有|假设|设想|想象|如果)[^，。；]{0,6}掌声|掌声[^，。；]{0,5}(?:不|未|无|没)/u.test(s) && /掌声[^。；]{0,8}(?:持续|延续|仍从|接续)/u.test(unquote(s))
+  if(applause.test(cue) && !/不|未|停止|结束|中断|取消|关闭/u.test(cue) && continued(facts.action) && facts.events.some(continued) &&
+     previous?.sfxRoute==='native' && !['mute','silent','silent_for_dubbing','post'].includes(previous.mode) &&
+     /^画外(?:观众)?(?:起立)?(?:鼓掌声|掌声)(?:延续|持续)?(?:；远处宽阔)?[。.]?$/u.test(previous.sfx))
+    return '画外观众掌声延续'+(cue.includes('远处宽阔')?'；远处宽阔':'')
+  return ''
+}
+
 export function locationSound(design,track,previous,facts){
+  const directed=directedSound(design,track,previous,facts)
+  if(directed)return directed
+  // Keep only the bed. Conditional foley in a separate clause is not
+  // proof of an audible event. The caller supplies only same-scene audio.
+  if(facts?.scene && facts.events?.length && facts.action && typeof facts.sceneName==='string' &&
+    typeof design==='string' && unquote(design)===design && !track.sfx && [undefined,'none'].includes(track.sfxRoute)){
+    const parts=design.split(/[。；;\n]/u).map(s=>s.trim()).filter(Boolean)
+    const cue=parts.filter(t=>/环境|底噪/u.test(t))
+    const clean=parts.every(t=>t===cue[0] || /^(?:无对白|无台词|动作声若现场自然产生则与动作同步，不额外指定声源|[\p{Script=Han}]{1,6}动作声若现场自然产生则与动作同步，不额外指定声源)$/u.test(t))
+    if(clean && cue.length===1 && ![facts.setting,facts.sceneName,facts.action,...facts.events,...(facts.notes||[])].some(t=>/取消|静音|无声|去掉|关闭|中断|淡出|禁止|不保留|不延续|不在|离开|并非/u.test(t))){
+      const m=/^(?:仅|只)?保留与([\p{Script=Han}]{1,8}(?:通道|走廊|教室|大厅|候车室))相符的(轻微|微弱)环境底声(?:，不突出具体声源)?$/u.exec(cue[0])
+      if(m && facts.sceneName.endsWith(m[1]))return m[1]+'的'+m[2]+'环境底声'
+      if(/^环境底声延续(?:上一镜|前镜)?(?:，不新增明确声源)?$/u.test(cue[0]) && previous?.sfxRoute==='native' &&
+        !['mute','silent','silent_for_dubbing','post'].includes(previous.mode)){
+        const prior=/^([\p{Script=Han}]{1,8}(?:通道|走廊|教室|大厅|候车室))的(?:轻微|微弱)环境底声$/u.exec(previous.sfx)
+        if(prior && facts.sceneName.endsWith(prior[1]))return previous.sfx
+      }
+    }
+  }
+  const bedCue=explicitBed(design,track,facts)
+  if(bedCue)return bedCue
   if(!facts?.scene || !facts.events.length || !facts.action || !facts.setting)return ''
   if(typeof design==='string' && design.includes('环境底声'))return interiorLayer(design,track,previous,facts)
   if(track.sfx || !['none',undefined].includes(track.sfxRoute))return ''
@@ -75,4 +143,29 @@ export function locationSound(design,track,previous,facts){
   }
   if(new Set(layers).size!==layers.length)return ''
   return layers.join('；')
+}
+
+// Preserve a single director cue's local onset only when two independent
+// fields name the same sound at the same instant inside the retained cut.
+export function directorOnset(audio,track,dir,seconds,mode){
+  const fx=audio.sfx
+  if(mode!=='native_sync' || track.sfx || ![undefined,'none'].includes(track.sfxRoute) ||
+     audio.sfxRoute!=='native' || ['silent','mute','post','silent_for_dubbing'].includes(audio.mode) ||
+     !Number.isFinite(seconds) || typeof fx!=='string' || dir.sfx?.replace?.(/[。.]$/u,'')!==fx)return fx
+  const source=fx.match(/^(?:画外|画内)?(?:台下|门外|楼上|远处)?(?:观众|人群)?(?:的)?(掌声|鼓掌声|脚步声|敲门声|门铃声|铃声|钟声|敲击声|哨声|汽笛声)$/u)?.[1]
+  if(!source)return fx
+  function cue(text){
+    if(typeof text!=='string' || unquote(text)!==text || quiet.test(text) ||
+      /不|未|没|勿|无|假如|可选|或|结束|消失|减弱|持续至|上一镜|下一镜|全片|绝对|[：:]/u.test(text) ||
+      text.split(source).length!==2)return
+    const part=text.split(/[。；;\n]/u).find(s=>s.includes(source))
+    const m=part?.match(/^(约?)(\d+(?:\.\d+)?)秒起[，,]([^，,。；;]+)/u)
+    if(!m || !m[3].includes(source) || (part.match(/秒/gu)||[]).length!==1 ||
+       /[、和与]|以及|(?:画内.*画外|画外.*画内)/u.test(m[3]) ||
+       /画内/u.test(fx+m[3]) && /画外/u.test(fx+m[3]))return
+    const named=m[3].match(/鼓掌声|掌声|脚步声|敲门声|门铃声|铃声|钟声|敲击声|哨声|汽笛声/gu)
+    if(named?.length===1 && named[0]===source && +m[2]>0 && +m[2]<seconds)return m[1]+m[2]
+  }
+  const start=cue(dir.sound_design)
+  return start && start===cue(dir.info_change)?start+'秒起，'+fx:fx
 }

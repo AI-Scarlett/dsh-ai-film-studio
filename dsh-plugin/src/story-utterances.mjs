@@ -1,5 +1,5 @@
 import {omittedAgentIssues,encounterIssues} from './source-obligations.mjs'
-import {registerIssues} from './classical-register.mjs'
+import {registerIssues,inquiryNames} from './classical-register.mjs'
 import {classicalRelationshipIssues,classicalCoverageIssues} from './classical-relationships.mjs'
 import {sensorySourceIssues,sensoryContext} from './sensory-source.mjs'
 import {openingContextIssue,waterBackground} from './prose-context.mjs'
@@ -39,6 +39,22 @@ function parseQuotes(body,includeCaptions){
 // A narrative name in quotation marks is neither dialogue nor a caption.
 // Preserve the original offsets and punctuation. Never classify nested
 // speech, malformed text, speaker cues with a colon, or quoted sentences.
+// Preserve the outer delimiters and offsets; a written quotation nested
+// inside a speech turn must never be scheduled as a separate speaking turn.
+export function sourceSegments(body){
+  const all=parseQuotes(body,true)
+  if(all.errors.length)return []
+  const spoken=new Set(storyUtterances(body).turns.map(t=>t.index))
+  const rows=[]
+  let at=0
+  for(const {index,text,opening} of all.turns){
+    if(index>at)rows.push({start:at,end:index,kind:'narrative'})
+    at=index+text.length+2
+    rows.push({start:index,end:at,kind:opening==='〈'?'written':spoken.has(index)?'speech':'quoted_name'})
+  }
+  if(at<body.length)rows.push({start:at,end:body.length,kind:'narrative'})
+  return rows
+}
 export function storyUtterances(body){
   const parsed=parseQuotes(body,false)
   if(parsed.errors.length)return parsed
@@ -344,14 +360,15 @@ export function writtenVerseGuide(cues){
 // An explicit surface distinguishes an inscription from a spoken answer.
 // Retain the original outer index. Do not classify readings or shared text.
 export function inscriptionCues(source){
-  if(typeof source!=='string'||!/[题題]其上[曰云]/u.test(source))return []
+  if(typeof source!=='string'||!/[题題]其上[曰云]|榜|告示/u.test(source))return []
   const {turns,errors}=parseQuotes(source,true)
   if(errors.length)return []
   return turns.flatMap(({index,text},i)=>{
     if(text.length<4 || /[「」『』“”〈〉]/u.test(text) || source.indexOf(text)!==source.lastIndexOf(text))return []
     const lead=source.slice(0,index).split(/[。；！？」』”\n]/u).at(-1)
     const after=source.slice(index+text.length+2).split(/[。；！？「『“\n]/u)[0]
-    if(!/[题題]其上[曰云]\s*[:：]?\s*$/u.test(lead) ||
+    const notice=/(?:^|[，,])\s*(?:榜(?:文|上)?|告示(?:上)?)(?:[书書]?[曰云]|[写寫](?:着|著|道))\s*[:：]?\s*$/u.test(lead)
+    if(!(notice || /[题題]其上[曰云]\s*[:：]?\s*$/u.test(lead)) ||
        /[吟诵誦咏詠读讀唱念声聲朗]|宣[示讲講]|口述|[未不勿莫欲拟擬][题題]/u.test(lead+after))return []
     return [{turn:i+1,text}]
   })
@@ -914,6 +931,11 @@ function movingAnimals(raw){
 }
 export function sourceRoleGuide(seed){
   const raw=placeNarration(seed),notes=[]
+  if(/(?:^|。)初[，、]?[\p{Script=Han}]{1,6}(?:尝|嘗|常|曾)/u.test(raw))
+    notes.push('结尾追述旧因时，往事和返回当下的结果分条摘录，分别保留原有顺序与时间提示，不把后来遭遇写进往事。')
+  if(/常曰[：:][^「」『』“”\n]{80,}/u.test(seed) && !storyUtterances(seed).turns.length)
+    notes.push('长篇发言未加引号，先辨明说话与叙述的分界。身份、发言场合或频次、完整原话和他人反应可按原有事实分别分段，不为凑段把原话再转述一遍。主张中的设想不拍成已发生的行动。')
+  if(inquiryNames(raw).size)notes.push('前文问话后见单姓接“历问”，先核实是否为逐一询问。不可无据拆出另一姓名，归属未明保留原称。')
   if(edict.test(raw))notes.push('分别核实携带者与册文受领者。保留授受事实，核实名册和证据，不推定亲手接取。')
   if(courtMarriage.test(raw))notes.push('分开摘录归降和婚配，各自核对行动者。关系说明留正文，不虚构共同现场或婚礼。')
   if(career.test(raw))notes.push('官职履历留在正文和小传，事件从有现场行动依据处开始，不补演任命。')

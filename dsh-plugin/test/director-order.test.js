@@ -49,3 +49,11 @@ test('预排与开口同步的摇头不得在说话前收住',async()=>{
  await assert.rejects(run('她轻轻摇头，摇头收住时带起浅笑，并说出回应。'),/同步开始摇头/)
  await run('她一边摇头一边开口，摇头收住时还在说话。')
 })
+
+import {supportPolarity} from '../src/crew/director-order.mjs'
+test('起幅未建立托扶时负面词不能要求保持接触，已接触与后续约束另核',()=>{
+ const early='两人尚未建立托扶接触',loss='人物失去托扶接触'
+ assert.ok(supportPolarity(early,loss))
+ for(const [p,n] of [['已托扶',loss],[early,'提前搀扶'],[early,'行进中失去托扶接触'],['“'+early+'”',loss]])
+   assert.equal(supportPolarity(p,n),'')
+})

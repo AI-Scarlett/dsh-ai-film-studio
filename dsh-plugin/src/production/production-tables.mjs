@@ -1,4 +1,6 @@
+import {hiddenProp} from '../crew/reference-coverage.mjs'
 import {ensembleLayout} from './ensemble-layout.mjs'
+import {costumeForClip} from './costume-scope.mjs'
 import {lightSource,temperature} from './lighting.mjs'
 import {assetAlias} from '../exporters/copy-prompt.mjs'
 
@@ -61,7 +63,10 @@ function layoutSources({clips,assets,layoutMasters=assets}){
 // to a character, never additional image slots. No guessed outfit changes.
 export function continuityLinks(result,layouts=layoutSources(result)){
   const {clips,propRecords,roleEvidence}=result
-  const costumes=list(roleEvidence).flatMap(r=>list(r?.costumes)).filter(c=>c?.character_id && c.costume_id)
+  const costumes=list(roleEvidence).filter(r=>r && (r.role===undefined || r.role==='09')).flatMap(r=>list(r.costumes))
+  const writers=list(roleEvidence).filter(r=>r && (r.role==='01' || r.role===undefined && Array.isArray(r.sceneBlocks)))
+  const blocks=writers.length===1?writers[0].sceneBlocks:undefined
+  const wearers=new Set(costumes.map(g=>g?.character_id).filter(Boolean))
   const links=[]
   for(const c of list(clips)){
     if(!c?.id || c.sourceKind!=='crew')continue
@@ -72,15 +77,17 @@ export function continuityLinks(result,layouts=layoutSources(result)){
     const video=c.shotIR?.video
     const seq=(!video?.shot_id || video.shot_id===c.id) && video?.action_sequence
     const start=seq?.起势||seq?.start||'',end=seq?.落点||seq?.end||''
-    for(const v of costumes){
-      if(!(bound.has(v.character_id) || components.includes(v.character_id)) || costumes.filter(w=>w.character_id===v.character_id).length!==1)continue
+    for(const actor of wearers){
+      if(!bound.has(actor) && !components.includes(actor))continue
+      const v=costumeForClip(c,actor,costumes,blocks)
+      if(!v)continue
       links.push([c.id,v.costume_id,'服装档案随角色核对',v.character_id,detail([v.description,v.condition]),start,end])
     }
     for(const p of list(propRecords)){
       if(!p?.prop_id)continue
       for(const s of list(p.state_timeline)){
         if(s?.shot_id!==c.id)continue
-        const use=s.visible===false||s.offscreen?'画外登记':bound.has(p.prop_id)?'道具参考':
+        const use=hiddenProp(s)?'画外登记':bound.has(p.prop_id)?'道具参考':
           components.includes(p.prop_id)?'道具合成参考':'道具登记，未直接挂图'
         links.push([c.id,p.prop_id,use,Array.isArray(s.holder)?words(s.holder):s.holder,detail([s.position,s.condition]),start,end])
       }

@@ -67,3 +67,37 @@ export function selectScene(candidate,bible,reply){
     patch.field.replace(/\[(\d+)\]/gu,'.$1')!==candidate.field)return
   bible.world_and_assets.core_scenes.push({...candidate.row})
 }
+
+// A single editor finding sometimes asks the extractor to create a place
+// while granting only the event foreign key. Offer a host-owned append
+// operation, never an editable registry. No inference for ambiguous spans.
+export function sceneRegistration(bible,prose,checks,limits){
+  const failed=checks?.filter(x=>x.status==='FAIL')
+  if(failed?.length!==1)return
+  const [issue]=failed
+  if(issue.rule_id!=='AI_MATERIAL_LOGIC_ERR' || issue.related?.length ||
+     !/(?:增补|补登|新增|漏登|缺少|缺失|补充).{0,15}(?:地点|现场|场景)/u.test(issue.fix_instruction))return
+  const match=/^visual_events(?:\[(\d+)\]|\.(\d+))\.scene_id$/u.exec(issue.field)
+  if(!match)return
+  const index=Number(match[1]??match[2]),event=bible.visual_events?.[index],rows=bible.world_and_assets?.core_scenes
+  const source=prose.events?.[index],evidence=issue.evidence,body=prose.body
+  if(!source || source!==event?.source_quote || !Array.isArray(rows) || !rows.some(r=>(r.scene_id||r.id)===event.scene_id) ||
+    (limits?.max_core_scenes!=null && !(Number(limits.max_core_scenes)>rows.length)) ||
+    typeof evidence!=='string' || evidence.length<3 || evidence.length>100 || !body?.includes(evidence) ||
+    body.indexOf(evidence)!==body.lastIndexOf(evidence) || !body.includes(source) || body.indexOf(source)!==body.lastIndexOf(source))return
+  const at=body.indexOf(source),from=body.indexOf(evidence)
+  if(from>at+source.length || from+evidence.length<at || /[「」“”『』〈〉]/u.test(evidence))return
+  const used=new Set([...rows.map(r=>r.scene_id||r.id),...bible.visual_events.map(e=>e.scene_id)])
+  let n=rows.length+1
+  while(used.has('L'+n))n++
+  return {index,field:'visual_events.'+index+'.scene_id',id:'L'+n,source,evidence}
+}
+export function registerScene(plan,reply){
+  if(!plan || reply?.patches?.length!==1 || Object.keys(reply).length!==1)return
+  const p=reply.patches[0],v=p?.value
+  if(!v || typeof v!=='object' || typeof p.field!=='string' || Object.keys(p).length!==2 ||
+     p.field.replace(/\[(\d+)\]/gu,'.$1')!==plan.field || Object.keys(v).length!==2 || v.scene_id!==plan.id ||
+     typeof v.name!=='string' || !/^[\p{L}\p{N}]{2,24}$/u.test(v.name) ||
+     !(plan.evidence.includes(v.name)||plan.source.includes(v.name)))return
+  return {index:plan.index,field:plan.field,row:{scene_id:plan.id,name:v.name}}
+}

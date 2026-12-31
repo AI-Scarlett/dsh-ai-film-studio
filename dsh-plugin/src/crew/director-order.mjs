@@ -65,6 +65,29 @@ export function directorOrder(shot,row){
 
 // The opening image is sampled at t=0. Visibility of the lips is not
 // articulation. Neither a later acting note nor a light requirement is a pose.
+// Check only an immediate self-negation, not a later action, a quoted
+// direction or the distinction between reaching and touching.
+export function supportPolarity(prompt,negative){
+  if(typeof prompt!=='string'||typeof negative!=='string')return ''
+  const terms=s=>s.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu,'').split(/[，,。；;！!?？\n]/u)
+  const missing=terms(prompt).some(s=>!/(?:避免|禁止|不要|后续|随后|并非|不能)/u.test(s) &&
+    /(?:尚未|还未|还没有|未曾)(?:开始|建立|形成|发生)?(?:搀扶|托扶|搀扶接触|托扶接触)/u.test(s))
+  const loss=terms(negative).some(s=>!/(?:随后|之后|行进中|后续|不失去|未失去)/u.test(s) &&
+    /(?:失去|脱离|中断|丢失)(?:了)?(?:托扶|搀扶)接触/u.test(s))
+  return missing && loss?'起幅写尚未建立扶持，负面词却禁止失去已建立的扶持。先核实起姿，若尚未接触，移除与后续状态有关的失去接触禁项，保留其他排除项；若本就已经接触则应按上游核实正面词。':''
+}
+
+export function openingPoseError(prompt){
+  if(typeof prompt!=='string')return ''
+  const clauses=prompt.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu,'').split(/[，,。；;！!?？\n]/u)
+  for(const line of clauses){
+    if(/禁止|不要|避免|不能|并非|尚未.*的|准备|将要|即将|将(?:伸|抬|举|放)|待(?:伸|抬|举|放)/u.test(line))continue
+    const m=/(伸出|抬起|举起|放下)的(空手|左手|右手|双手|手臂|手|胳膊|头)(?:尚未|还没(?:有)?|并未)\1(?=$|[、：:])/u.exec(line.trim())
+    if(m)return '同一肢体的起姿自相矛盾“'+m[0]+'”。按本镜已审起姿核实，去掉与实际状态冲突的定语或否定，保留原有左右、持物和支撑关系，不提前画动作结果。'
+  }
+  return ''
+}
+
 export function openingSpeechError(shot,prompt){
   const speech=shot?.staging?.speech
   if(shot?.dialogue_mode!=='on_screen' || shot.dialogue_ids?.length!==1 ||

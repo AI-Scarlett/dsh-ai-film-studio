@@ -87,3 +87,23 @@ test('摄影岗补丁下标由实际表格解析，不能把光向问题转派�
   const corrected=await review(first,route(director,camera),options)
   assert.deepEqual(corrected.report.localRepairs,[{...camera,severity:'error'}])
 })
+
+test('自动摄影仅可在保留所有原项时追加构图需求，整批复核后才可过',async()=>{
+ const row={shot_id:'S',composition:'双人',framing_must_include:['甲','乙']}
+ const apply=async(value,framingDraft=true)=>{
+   let count=0
+   const result=await reviewStage({stage:'crew_cinematographer',role_id:'05',framingDraft,verifyLastRepair:true,
+    selection:{provider:'fixture',model:'offline'},draft:{shot_camera_specs:[row]},redesignScope:{key:'shot_camera_specs',ids:['S']},
+    allowPatch:(path,_,v)=>crewPatchAllowed(path,v),bridge:{stageReview:true,completeJson:async()=>++count===1?
+     {decision:'repair',issues:['S 构图需要信封'],patches:[
+      {path:['shot_camera_specs',0,'composition'],basis:'creative',value:'双人与信封'},
+      {path:['shot_camera_specs',0,'framing_must_include'],basis:'creative',value}]}:
+     {decision:'pass',issues:[],patches:[]}}})
+   assert.ok(count>1)
+   return result.draft.shot_camera_specs[0]
+ }
+ const ok=['甲','乙','信封']
+ assert.deepEqual(await apply(ok),{...row,composition:'双人与信封',framing_must_include:ok})
+ for(const v of [['甲','信封'],['乙','甲','信封'],['甲','乙','甲']])assert.deepEqual(await apply(v),row)
+ assert.deepEqual(await apply(ok,false),row)
+})
