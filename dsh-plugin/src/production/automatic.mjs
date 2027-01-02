@@ -1,3 +1,4 @@
+import {readingReceipt,readingTask} from './reading-receipt.mjs'
 import {renderReadingPack} from '../exporters/reading-pack.mjs'
 import {precheckDelivery} from './delivery-precheck.mjs'
 import {reviewedCaptions,plannedCaptions} from './report.mjs'
@@ -162,11 +163,14 @@ function artifacts(s,details=true){
   if(s.markdown && s.status!=='running' && !s.retainedPrevious){
     const flow=s.storyFlow
     const draft=details&&drafts.find(a=>a.id==='screenplay-md')?.data
-    out.push({id:'reading-md',name:'全量包阅读版（草稿）',data:details?renderReadingPack({
+    const data=details?renderReadingPack({
       title:flow?.story?.title||s.preflight?.source?.title||s.options?.title,story:flow?.development,
       source:flow?.development?.input?.inspiration_source,boundary:flow?.creativeBrief?.goal,
       script:flow?.script?.body||draft,options:s.options,markdown:s.markdown,version:s.cutVersion,
-      shots:s.clips,issues:s.issues}):true})
+      shots:s.clips,issues:s.issues,task:readingTask(s.snapshot?.settings||s.options),
+      review:flow?.script?.review}):true
+    out.push({id:'reading-md',name:'全量包阅读版（草稿）',data})
+    out.push({id:'reading-check',name:'全量包实际导出稿验收',data:details?readingReceipt(s,data):true})
   }
   if(s.storyFlow){
     const {story,method,development,script,scriptRepairs,revisions,timing,sourceHash,mode,stage,referenceChars,lockedSpeechSec,reviewError}=s.storyFlow

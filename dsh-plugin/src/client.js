@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "1.18.25"
+    const CLIENT_BUILD_VERSION = "1.18.26"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔",
@@ -175,6 +175,10 @@ window.__ModuleLoader__.load({
       autoProgress:['岗位进度','Role progress'],autoIssues:['需核对事项','Review items'],autoUsage:['用量（以供应商账单为准）','Usage (provider billing prevails)'],autoArtifacts:['岗位产物','Role outputs'],
       autoScenes:['场景进度 · 已交镜数 / 计划镜数','Scene progress · delivered / planned'],autoCompare:['返工前后 · 修复 / 退步 / 净增','Revision · fixed / regressed / net'],autoProtected:['已保留返工前整版草稿，候选单独下载','Previous full draft retained; candidate available separately'],autoCooldown:['服务暂时不可用，正在退避，保留进度','Service cooldown; progress saved'],
       autoGrade:['主下载：可核对 / 阻断（非审批）','Main download: ready for review / blocked (not approval)'],autoPartial:['仅列前','Showing first'],
+      readingAudit:['阅读版文件验收','Reading file checks'],readingText:['文字 ','Text '],readingChannel:['渠道 ','Channel '],
+      readingCompile:['编译来源 ','Compiler '],readingMaterials:['实图 ','Images '],readingProvider:['实投 ','Submission '],
+      readPass:['通过','passed'],readBlock:['有阻断','blocked'],readReview:['待核','review required'],readSkip:['不适用','not applicable'],
+      readUnknown:['未核验','unverified'],readMatch:['已匹配','matched'],readNotRun:['未执行','not run'],
       autoReading:['下载全量包阅读版（Markdown 草稿）','Download full reading draft (Markdown)'],autoMarkdown:['下载提示词草稿包','Download prompt draft'],autoAll:['下载本次全部记录 JSON','Download all run data (JSON)'],autoDownload:['下载岗位数据','Download role data'],autoMissing:['未返回提示词包。可下载已有记录，查看缺项。','No prompt pack returned. Download existing records to inspect gaps.'],
       'run.running':['运行中','Running'],'run.blocked':['已阻断，需核对','Blocked — needs review'],'run.draft':['文字草稿已生成','Text draft available'],'run.paused':['已暂停','Paused'],'run.cancelled':['已停止','Cancelled'],'run.failed':['运行失败','Failed'],
       open: ['打开生产统筹','Open production planning'],
@@ -5981,6 +5985,8 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const storyResult=job?.summary?.story
       const documentFor=id=>list(job?.artifacts).find(a=>a?.id===id && typeof a.data==='string' && a.data.trim())
       const reading=documentFor('reading-md'),screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md'),craft=documentFor('craft-md')
+      const fileCheck=list(job?.artifacts).find(a=>a.id==='reading-check')?.data
+      const readingState=layer=>tr(({passed:'readPass',blocked:'readBlock',review_required:'readReview',matched:'readMatch',not_applicable:'readSkip',not_run:'readNotRun'})[layer]||'readUnknown')
       const isPreview=job?.summary?.copyable_clips!=null && (!job.summary.copyable_clips || job.summary.copyable_clips!==job.summary.clips)
       // Reopened jobs use only the host receipt, never the form selection.
       const unattendedRun=job?.approvalMode==='unattended'
@@ -6172,6 +6178,10 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
               independent && button('unattendedReview',()=>exportData('independent-review',independent)),
               originalDraft && button('unattendedOriginal',()=>exportData('pre-audit',originalDraft.data,true))),
             downloadError && h('p',{role:'alert',className:'fs-warn'},t('prepare.downloadError')),
+            reading && fileCheck?.layers && h('details',null,
+              h('summary',null,tr('readingAudit')+' · '+tr('readingText')+readingState(fileCheck.layers.text)+' · '+tr('readingChannel')+readingState(fileCheck.layers.channel)),
+              note(tr('readingCompile')+readingState(fileCheck.layers.compilation)+' · '+tr('readingMaterials')+readingState(fileCheck.layers.materials)+' · '+tr('readingProvider')+readingState(fileCheck.layers.provider)),
+              [...list(fileCheck.failures),...list(fileCheck.warnings)].map((message,i)=>h('p',{key:i},message))),
             reading && row(button('autoReading',()=>exportData('全量包-阅读版',reading.data,true),false,true)),
             row(job.markdown && button(isPreview?'autoPreview':'autoMarkdown',()=>exportData(isPreview?'preview':'prompts',job.markdown,true),false,!isPreview),button('autoAll',()=>exportData('run',job))),
             !job.markdown && note(tr('autoMissing')),

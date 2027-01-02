@@ -1,3 +1,4 @@
+import {sceneAliases} from './asset-readback.mjs'
 import {nativeCoverage} from './coverage-appendix.mjs'
 import {compareProjection} from './board-readback.mjs'
 // Production evidence is separate from the format of the executable prompt.
@@ -194,8 +195,9 @@ function markdown(reg,parsed){
   // A separate asset register is authoritative. Cards must not silently
   // repair a missing or mismatched entry in that register.
   if(!reg.assets.size)for(const id of imageCards)if(reg.images.has(id))reg.assets.add(id)
-  reg.units=parsed.units.length
+  reg.units=parsed.units.filter(u=>!u.postOnly).length
   for(const u of parsed.units){
+    if(u.postOnly)continue
     const label=clean(u.header)
     const location=idOf(label)
     if(scene(location) && /清晨|深夜|夜\s*\d|黎明|黄昏|白天/u.test(label))
@@ -281,6 +283,9 @@ export function checkProductionSpec(input,parsed,warnings,full=false,native){
       }
     }
     markdown(reg,parsed)
+    const aliases=sceneAliases(parsed.visible)
+    reg.lights=reg.lights.map(id=>aliases.get(id)||id)
+    for(const [from,to] of aliases)if(reg.images.has(from)&&!reg.images.has(to))reg.images.set(to,reg.images.get(from))
     if(native){
       reg.units=native.length
       for(const c of native){

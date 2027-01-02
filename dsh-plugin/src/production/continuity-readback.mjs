@@ -1,4 +1,4 @@
-import {canon,base} from './asset-readback.mjs'
+import {canon,base,variant,variantId,sceneAliases} from './asset-readback.mjs'
 
 const named=v=>typeof v==='string' && !!v.trim()
 const fields=['identity','holder','count','position','light','condition']
@@ -47,6 +47,7 @@ const numeral=s=>/^\d+$/u.test(s)?Number(s):'零一二三四五六七八九十'.
 const cells=line=>line.replace(/[\x60*\\]/gu,'').trim().slice(1,-1).split('|').map(x=>x.trim())
 const alias=s=>canon(s?.match(/(?:SCENE|SC|CHAR|PROP)_\d+(?:_[\p{L}\p{N}_]+)?/u)?.[0])
 export function checkContinuity({units,visible}){
+  const variants=sceneAliases(visible)
   const states=new Map(),lights=new Map(),sizes=new Set(),totals=new Map()
   const observations=[]
   const note=(code,message,line,evidence,severity='review',unit)=>observations.push({code,message,line,evidence:evidence.slice(0,500),severity,unit})
@@ -61,11 +62,12 @@ export function checkContinuity({units,visible}){
     const light=get(/主光|光源|^(?:source|key_light)$/iu)
     if(location && light){
       const key=get(/^(?:灯态(?:键)?(?:\s*[（(]light[)）])?|光照变体|lighting_id|key)$/iu)||''
-      if(!lights.has(location))lights.set(location,[])
-      const entries=lights.get(location)
+      const target=variants.get(location)||variantId(location)
+      if(!lights.has(target))lights.set(target,[])
+      const entries=lights.get(target)
       if(entries.some(e=>e.key===key && e.light!==light))
         note('light_variant',location+' 同一场景键有多组主光，请分配灯态编号及适用镜号',index+1,light)
-      entries.push({key,light,line:index+1})
+      entries.push({key,light,line:index+1,temp:get(/色温|temperature/iu)})
     }
     const id=alias(row[0])
     if(id.startsWith('CHAR_') && /手部/u.test(line) &&
@@ -77,17 +79,36 @@ export function checkContinuity({units,visible}){
   let stateRows=0
   for(const u of units){
     const add=(code,message,severity='review',evidence=u.header)=>note(code,message,u.headerLine,evidence,severity,u.id)
+    if(u.postOnly){
+      if(/(?:^绑定图\s+@|\[Image\s+\d+\]|视频生成请求|^References @)/mu.test(u.prompt)||u.slotIds?.length)
+        add('post_conflict','后期卡含生成绑定或请求，须按生成单元核验','blocker')
+      continue
+    }
     const ledger=u.metadata.split('\n').find(line=>/(?:剪辑依据|跨镜状态)[：:]/u.test(line))
     trackStates(u,states,(c,m)=>add(c,m,'blocker',ledger),add)
     stateRows+=u.editRecord?.states?.length||0
     const binding=u.prompt.split('\n')[0]
     const scene=alias(binding.match(/@SC(?:ENE)?_\d+[\p{L}\p{N}_]*/u)?.[0]||
       u.slotIds?.find(id=>/^SC(?:ENE)?_\d+/u.test(id)))
-    const records=lights.get(scene)||lights.get(base(scene))||[]
+    const records=lights.get(variantId(scene))||lights.get(base(scene))||[]
     const tag=u.editRecord?.light
-    const selected=tag?records.filter(r=>r.key===tag):records
-    if(tag && !selected.length)add('light_unknown',scene+' 灯态编号没有登记 '+tag)
+    const selected=tag?records.filter(r=>canon(r.key)===canon(tag)):records
+    const declared=canon(tag)
+    if(variant(declared)&&variant(scene)&&variantId(declared)!==variantId(scene))
+      add('light_mismatch',scene+' 挂图时段与灯态 '+tag+' 不符','blocker')
+    if(visible.some(line=>line.startsWith('> 全量包阅读版')) && tag && !selected.length && records.length && records.every(r=>r.key)){
+      add('light_missing',scene+' 灯态编号没有登记 '+tag+'，可用 '+records.map(r=>r.key).join('、'),'blocker')
+    }else if(tag && !selected.length)add('light_unknown',scene+' 灯态编号没有登记 '+tag)
     if(!tag && records.length>1 && records.every(e=>e.key))add('light_pending',scene+' 缺适用灯态编号')
+    if(selected.length===1){
+      const ref=selected[0],current=u.metadata.match(/主光[：:=]\s*([^\n｜]+)/u)?.[1]||''
+      const temp=u.metadata.match(/色温[：:=]\s*(\d{3,5})K/iu)?.[1]
+      const flip=(a,b)=>a&&b&&a!==b
+      const direction=re=>flip(ref.light.match(re)?.[0],current.match(re)?.[0])
+      const changed=direction(/[左右]/u)||direction(/[逆顺]光/u)
+      if(changed && !/反打|反向机位|换机位|调光依据|光向变化依据/u.test(u.metadata))
+        add('light_direction','主光方向待核，灯表 L'+ref.line+' '+ref.light+' '+(ref.temp||'')+'，本镜 '+current+(temp?' '+temp+'K':'')+'。请核对机位与光源')
+    }
     const source=u.prompt.match(/主光[：:]\s*([^，；。｜\n]+)/u)?.[1]||''
     if(selected.length===1 && /无[^；。]{0,6}灯泡/u.test(selected[0].light) &&
        /灯泡/u.test(source) && !/无|未亮|熄灭/u.test(source))

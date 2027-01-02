@@ -1,3 +1,4 @@
+import {canon} from './asset-readback.mjs'
 import {readAnnex} from './import-annex.mjs'
 import {checkContinuity} from './continuity-readback.mjs'
 import {readEditRecord,editSegments,checkEditTimeline} from './edit-map.mjs'
@@ -167,7 +168,8 @@ export function readSections(text) {
     const slotPairs=line=>[...line.matchAll(/(?:\[?Image\s+(\d+)\]?)\s*=\s*@?((?:CHAR|SCENE|PROP|SC)_\d+[A-Z]?(?:_[\p{L}\p{N}_]+)?)/gu)]
     const inlineSlots=slotPairs(firstLine)
     const table=declarations[0]?.[1]||''
-    const slots=declarations.length?slotPairs(table):inlineSlots
+    const ordered=slotPairs(declared)
+    const slots=declarations.length?slotPairs(table):ordered.length?ordered:inlineSlots
     u.slotIds=slots.map(m=>m[2])
     for(const id of u.slotIds)if(!refs.includes(id))refs.push(id)
     const prev=spec.match(/@(U\d+)_(?:尾帧|end_frame)/iu)?.[1].toUpperCase()
@@ -178,6 +180,26 @@ export function readSections(text) {
     const issues=[]
     const add=(code,message,severity='blocker')=>issues.push({code,message,severity})
     u.editRecord=readEditRecord(u.metadata,message=>add('edit_record',message))
+    const orderAliases=line=>[...line.matchAll(/@(?:CHAR|SCENE|SC|PROP|ASSET)_\d+[\p{L}\p{N}_]*/gu)].map(m=>canon(m[0]))
+    const order=ordered.length?ordered.map(m=>canon(m[2])):orderAliases(declared)
+    const bound=orderAliases(firstLine)
+    const checkOrder=(actual,expected)=>{
+      if(!actual.length||!expected.length)return
+      const i=Array.from({length:Math.max(actual.length,expected.length)},(_,j)=>j).find(j=>actual[j]!==expected[j])
+      if(i!=null)add('slot_order','挂图槽 '+(i+1)+' 清单 '+(expected[i]||'缺失')+' 与正文 '+(actual[i]||'缺失')+' 不符')
+    }
+    checkOrder(bound,order)
+    if(declarations.length)checkOrder(order.length?order:bound,slots.map(m=>canon(m[2])))
+    if(/^绑定\s*\[Image/iu.test(firstLine) && !inlineSlots.length){
+      const labels=[...firstLine.matchAll(/\[Image\s+(\d+)\]\s*([^、，,。｜|\s]+)/giu)]
+      if(!slots.length||labels.length!==slots.length)add('slot_order','绑定名称与挂图槽数不一致')
+      for(const [j,m] of labels.entries()){
+        const id=slots[j]?.[2]
+        if(+m[1]!==j+1||!id||!(id.endsWith('_'+m[2])||canon(id)===canon(m[2])))
+          add('slot_order','挂图槽 '+(j+1)+' 清单 '+(id||'缺失')+' 与正文 '+m[2]+' 不符')
+        else if(slots.filter(v=>v[2].endsWith('_'+m[2])).length>1)add('slot_ambiguous','挂图名称不唯一 '+m[2],'review')
+      }
+    }
     if(declarations.length && !(declarations.length===1 && u.postOnly && /^无挂图/u.test(table))){
       const slotUsage=inlineSlots.length?prompt.slice(firstLine.length):prompt
       const called=new Set([...withoutSpeech(slotUsage).matchAll(/\[Image\s+(\d+)\]/giu)].map(m=>Number(m[1])))
@@ -212,8 +234,8 @@ export function readSections(text) {
     seen.add(u.id)
     if(u.durationSec && Math.abs(u.reelEndSec-u.reelStartSec-u.durationSec)>.001)
       add('unit_duration','标称 '+u.durationSec+' 秒，源窗 '+(u.reelEndSec-u.reelStartSec).toFixed(2)+' 秒，须标明实际取用和独立插入时长','review')
-    const missing=refs.filter(id=>!u.slotIds.includes(id) && !names.some(n=>n==='@'+id || n.startsWith('@'+id+'_')))
-    if(names.some(n=>/^@SC_|^@(?:CHAR|PROP|SCENE)_\d+$/u.test(n)))
+    const missing=refs.filter(id=>!u.slotIds.some(s=>canon(s)===canon(id)||canon(s).startsWith(canon(id)+'_')) && !names.some(n=>canon(n)===canon(id) || canon(n).startsWith(canon(id)+'_')))
+    if(names.some(n=>/^@(?:CHAR|PROP|SCENE|SC)_\d+$/u.test(n)))
       add('alias_legacy','已按原名读取简写资产，交付前需核对完整别名和场景变体','review')
     if(missing.length || frameMode && !names.some(n=>n.startsWith('@FRAME_')))add('copy_binding','缺少固定别名绑定头或实际输入帧 '+missing.join('、'))
     if(!names.length && /@(?:CHAR|PROP|SCENE|SC|FRAME)_/u.test(prompt))add('copy_binding','内联资产缺首行绑定头')
@@ -228,7 +250,7 @@ export function readSections(text) {
         const variant=name.match(/^@SC(?:ENE)?_\d+_(DAY|NIGHT|DAWN|DUSK)(?:_|$)/u)?.[1]
         const id=variant?code+'_'+variant:code
         if(!id)continue
-        if(aliases.has(id)&&aliases.get(id)!==name)add('copy_drift',id+' 全片别名不一致')
+        if(aliases.has(id)&&canon(aliases.get(id))!==canon(name))add('copy_drift',id+' 全片别名不一致')
         aliases.set(id,name)
       }
     }

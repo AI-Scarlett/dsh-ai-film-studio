@@ -2978,6 +2978,8 @@ window.__ModuleLoader__.load({
       const storyResult=job?.summary?.story
       const documentFor=id=>list(job?.artifacts).find(a=>a?.id===id && typeof a.data==='string' && a.data.trim())
       const reading=documentFor('reading-md'),screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md'),craft=documentFor('craft-md')
+      const fileCheck=list(job?.artifacts).find(a=>a.id==='reading-check')?.data
+      const readingState=layer=>tr(({passed:'readPass',blocked:'readBlock',review_required:'readReview',matched:'readMatch',not_applicable:'readSkip',not_run:'readNotRun'})[layer]||'readUnknown')
       const isPreview=job?.summary?.copyable_clips!=null && (!job.summary.copyable_clips || job.summary.copyable_clips!==job.summary.clips)
       // Reopened jobs use only the host receipt, never the form selection.
       const unattendedRun=job?.approvalMode==='unattended'
@@ -3169,6 +3171,10 @@ window.__ModuleLoader__.load({
               independent && button('unattendedReview',()=>exportData('independent-review',independent)),
               originalDraft && button('unattendedOriginal',()=>exportData('pre-audit',originalDraft.data,true))),
             downloadError && h('p',{role:'alert',className:'fs-warn'},t('prepare.downloadError')),
+            reading && fileCheck?.layers && h('details',null,
+              h('summary',null,tr('readingAudit')+' · '+tr('readingText')+readingState(fileCheck.layers.text)+' · '+tr('readingChannel')+readingState(fileCheck.layers.channel)),
+              note(tr('readingCompile')+readingState(fileCheck.layers.compilation)+' · '+tr('readingMaterials')+readingState(fileCheck.layers.materials)+' · '+tr('readingProvider')+readingState(fileCheck.layers.provider)),
+              [...list(fileCheck.failures),...list(fileCheck.warnings)].map((message,i)=>h('p',{key:i},message))),
             reading && row(button('autoReading',()=>exportData('全量包-阅读版',reading.data,true),false,true)),
             row(job.markdown && button(isPreview?'autoPreview':'autoMarkdown',()=>exportData(isPreview?'preview':'prompts',job.markdown,true),false,!isPreview),button('autoAll',()=>exportData('run',job))),
             !job.markdown && note(tr('autoMissing')),

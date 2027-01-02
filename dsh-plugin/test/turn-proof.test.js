@@ -140,3 +140,21 @@ test('灯态键和摄影行的同义标题不改变回读，不放过真正的�
   assert.ok(!accept(alt).warnings.some(s=>s.includes('灯态编号没有登记')))
   assert.ok(accept(alt.replace('"DIM"','"DAY"')).warnings.some(s=>s.includes('灯态编号没有登记')))
 })
+
+test('三级分镜、短镜号、空剧本和逐句表按有效发言去重，冲突不拼接',()=>{
+  const actual=[{speaker:'甲',text:'快走。'},{speaker:'乙',text:'好。'}]
+  const table='## 五、逐句台词\n甲：[对白] 快走。\n乙：[对白] 好。'
+  const board=source.replace('镜头 01','S01')
+  const empty='## 一、完整剧本\n见后附台词。\n'
+  const compare=s=>compareSpeech(s,actual,'原稿',[],[])
+  for(const s of [source,'#'+source,board,'#'+board,table,empty+table,empty+board+'\n'+table,board+'\n'+table,source+'\n'+table]){
+    const result=compare(s)
+    assert.equal(result.aligned,true,s)
+    assert.equal(result.matchedTurns,2)
+  }
+  assert.equal(compare(board+'\n'+table.replace('乙','甲')).aligned,false)
+  assert.equal(compare(table.replace('乙','甲')).aligned,false)
+  assert.equal(compare(table.split('乙')[0]).aligned,false)
+  assert.equal(compareSpeech('全片无对白',[],'原稿',[],[]).silent,true)
+  assert.equal(compareSpeech('全片无对白\n甲：“走。”',[],'原稿',[],[]).aligned,false)
+})

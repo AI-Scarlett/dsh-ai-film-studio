@@ -80,3 +80,38 @@ test('桌面阅读草稿保留投喂正文，隔离技术附录和隐藏记录',
   assert.match(result,/## 七、导演分镜表\s+\| 单元 \| 源镜号/u)
   assert.equal(read(result).ready,false)
 })
+
+test('任务独立于文件，外部稿的实图、编译和实投证据分开处理',()=>{
+  const a=precheckDelivery(film,{accept:true,task:{vendor:'happywan@replicate',durationSec:6,lockedLines:['走吧。']}})
+  assert.equal(a.evidence.scope,'reading')
+  assert.equal(a.evidence.layers.text,'passed')
+  assert.equal(a.evidence.layers.compilation,'unverified')
+  assert.equal(a.evidence.layers.materials,'unverified')
+  assert.equal(a.evidence.layers.provider,'not_run')
+  for(const task of [{vendor:'different'},{durationSec:9},{aspect_ratio:'9:16'},{lockedFacts:['五美元']},{lockedLines:['别走。']}]){
+    assert.ok(precheckDelivery(film,{accept:true,task}).failures.some(v=>v.includes('任务')))
+  }
+  assert.equal(precheckDelivery('# 我的全量包\n说明',{accept:true}).evidence.scope,'reading')
+  assert.equal(precheckDelivery('# 分镜提示词包\n说明',{accept:true}).evidence.scope,'production')
+})
+
+test('阅读合同拒绝画内外反写、标题错配、无效画幅、挂图对调和空洞核验',()=>{
+  const reverse='@CHAR_01_甲、@SCENE_01_画室、@PROP_01_杯子'
+  for(const [from,to,re] of [
+    ['画内同步','画外同步',/画内同步/u],['# 杯子','# 杯子 · Seedance 2.5',/标题渠道/u],
+    ['16:9','99:1',/不支持画幅/u],['@SCENE_01_画室、@CHAR_01_甲、@PROP_01_杯子',reverse,/挂图槽/u],
+    ['对白一条。','通过',/第六章/u],['渠道仅作文字核验。','自评通过',/第十二章/u],
+    ['## 九、','### 额外报告\n\n## 九、',/无关内容/u],['01 | U01','01 | U02',/节拍未覆盖/u],
+    ['灯态编号：白天','灯态编号：不存在',/没有登记/u],['放下','直接生成可读文字，放下',/禁字/u]]){
+    const result=read(film.replace(from,to))
+    assert.match(result.failures.join('\n'),re)
+  }
+})
+
+test('逐镜声源和跨镜概述分别回查，修正后相应阻断消失',()=>{
+  const vo=film.replace('甲：“走吧。”','甲（画外音）：“走吧。”').replace('甲：[对白]','甲：[OS]')
+  const mismatch=vo.replace('取用六秒','全部发声均为画内同步，取用六秒')
+  assert.match(read(mismatch).failures.join('\n'),/剪辑概述/u)
+  assert.match(read(vo).failures.join('\n'),/应为画外同步/u)
+  assert.doesNotMatch(read(vo.replace('画内同步','画外同步')).failures.join('\n'),/应为画外同步|剪辑概述/u)
+})

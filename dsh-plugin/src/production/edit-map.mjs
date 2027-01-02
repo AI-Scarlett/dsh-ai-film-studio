@@ -83,7 +83,9 @@ function soundMap(u,end,issue){
     }
     if(r.route==='sync'){
       if(!u.segments.length || !projectSource(u.segments,r.source).some(p=>same(p,r.program))){
-        issue('speech_trim','第 '+r.line+' 句同步原声未完整落在对应取用段')
+        const room=Math.max(0,...u.segments.map(({source:[a,b]})=>Math.min(b,r.source[1])-Math.max(a,r.source[0])))
+        const missing=ms(length(r.source)-room)
+        issue('speech_trim','第 '+r.line+' 句同步原声未完整落在对应取用段'+(missing>0?'，连续取用缺 '+missing+' 秒':'，请核对成片映射'))
         continue
       }
     }else{

@@ -1,3 +1,4 @@
+import {auditReading} from './reading-contract.mjs'
 import {ACT_KEYS,GATE0_RULES} from './story-acts.mjs'
 import {splitUnits} from './import-units.mjs'
 
@@ -55,7 +56,15 @@ export function readProject(text,failures=[]){
 
 export function checkReading(text,clips,failures,warnings=[]){
   if(typeof text!=='string'){failures.push('阅读版须提交 Markdown');return}
-  const {bible,fields,visible,heads,section}=readProject(text,failures)
+  const fieldErrors=[]
+  const doc=readProject(text,fieldErrors)
+  const {bible,fields,visible,heads,section}=doc
+  if(!isReading(text)&&heads.filter(h=>chapters.includes(h.line.slice(3))).length<5){
+    failures.push('全量包缺少阅读版标记和十二章结构，请保留旧稿并迁移副本。未执行依赖章节的检查')
+    return
+  }
+  failures.push(...fieldErrors)
+  auditReading(doc,clips,failures,warnings)
   if(visible.filter(s=>s===readingMark).length!==1 || visible.filter(s=>/^# /u.test(s)).length!==1)failures.push('阅读版缺少唯一片名或版本行')
   if(machineData(text))failures.push('阅读版含机器数据、隐藏回执或折叠附件，请改为中文字段和表格')
   if(/〔[^〕\n]+〕|（待补全）|^> (?:草稿|待补)|^缺项[：\s]/mu.test(text))failures.push('阅读版仍有草稿、缺项或模板占位')
@@ -99,6 +108,8 @@ export function checkReading(text,clips,failures,warnings=[]){
   if(voices.length&&(!sound.some(r=>r.join('|')===soundColumns.join('|'))||entries.length!==voices.length))failures.push('第十章逐句声音表未覆盖全部发声')
   for(const [i,{id,r,w}] of voices.entries()){
     const row=entries[i],route={post:'后配',bridge:'跨切',sync:'同步'}[r.route]
+    if(r.route==='sync'&&w&&row?.[2]!== (w.voiceOver?'画外同步':'画内同步'))
+      failures.push(id+' 第 '+r.line+' 句 '+w.speaker+' 应为'+(w.voiceOver?'画外':'画内')+'同步，声音表为 '+(row?.[2]||'缺失'))
     if(!row||row[0]!==id||w?.speaker&&row[1]!==w.speaker||!row[2]?.includes(route)||
       r.route!=='post'&&!same(row[3],r.source)||!same(row[4],r.program))
       failures.push(id+' 第 '+r.line+' 句声音表与单元的发声人、路线或时窗不符')

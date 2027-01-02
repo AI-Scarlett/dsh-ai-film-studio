@@ -26,7 +26,7 @@ export function byTime(id,text){
 export function readCoverage(reg,line){
   // Only the actual coverage record can attest success. Negative evidence
   // is sticky, even when a title or a later summary claims 100%.
-  if(/^[- ]*资产回查：通过，缺失实体：无$/u.test(line))reg.evidence=true
+  if(/^[- ]*资产回查：(?:通过|[^。\n]*(?<!未)全部建卡完成)，缺失实体：无[。.]?$/u.test(line))reg.evidence=true
   if(/^[- ]*资产回查：(?:未通过|失败)/u.test(line))reg.negative=true
   if(/覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line))reg.negative=true
   if(/\bcoverage_qc\b/iu.test(line))reg.qcBlock=true
@@ -44,7 +44,7 @@ export function readCoverage(reg,line){
 
 // Use the formal register, not free prose in a self-review, as evidence.
 // These are review leads for interaction nouns, never proof of completeness.
-const objects=/筷子|竹筷|木筷|鼠标|汤碗|饭碗|瓷碗|茶杯|水杯|玻璃杯|纸巾盒|热敷袋|桌垫|毛巾|钥匙|雨伞|手电筒|遥控器|剪刀|钢笔|信封|钱包|公文包|行李箱|药瓶|眼镜盒|纸杯|水瓶|保温杯|扳手|螺丝刀|打火机|相机|录音笔/gu
+const objects=/筷子|竹筷|木筷|鼠标|汤碗|饭碗|瓷碗|茶杯|水杯|玻璃杯|纸巾盒|热敷袋|桌垫|毛巾|钥匙|雨伞|手电筒|遥控器|剪刀|钢笔|信封|钱包|公文包|行李箱|药瓶|眼镜盒|纸杯|水瓶|保温杯|扳手|螺丝刀|打火机|相机|录音笔|布包|警务终端|手持终端|对讲机|指示牌/gu
 const noun=s=>s.replace(/竹筷|木筷/gu,'筷子').replace(/茶杯|玻璃杯|水杯/gu,'杯子').replace(/瓷碗|汤碗|饭碗/gu,'碗')
 export function checkProps(reg,parsed){
   if(!reg.registry.length)return
@@ -104,4 +104,18 @@ export function checkBodySides(reg,units){
       if(locked && locked!==m[1])reg.warn(u.id+' '+phase.start+'s '+actor+' 的'+m[1]+m[2]+'与资产单侧锁 '+locked+m[2]+' 不一致')
     }
   }
+}
+
+// A/B are local labels. Resolve only a unique explicit time in a scene card.
+export function sceneAliases(visible){
+  const candidates=new Map(),counts=new Map()
+  for(const line of visible){
+    const m=line.match(/^#{3,5}\s+@?(SC(?:ENE)?_\d+_[A-Z])(?:[｜|\s]+)(.+)$/u)
+    if(!m)continue
+    const id=canon(m[1]),times=[...new Set((m[2].match(/清晨|黎明|破晓|晨光|晨曦|黄昏|傍晚|白天|日间|午后|夜晚|深夜|夜景/gu)||[]).map(v=>byTime(id,v)))]
+    if(candidates.has(id)||times.length!==1){candidates.set(id,null);continue}
+    candidates.set(id,times[0])
+    counts.set(times[0],1+(counts.get(times[0])||0))
+  }
+  return new Map([...candidates].filter(([,v])=>v && counts.get(v)===1))
 }

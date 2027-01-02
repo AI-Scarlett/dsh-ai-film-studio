@@ -1,4 +1,5 @@
-import {isReading,checkReading} from './reading-pack.mjs'
+import {checkTask,reviewPatterns,uploadOrder,groupMessages} from './reading-contract.mjs'
+import {isReading,checkReading,readProject} from './reading-pack.mjs'
 import {actionWindows,checkClipEvidence,suppliedMasks} from './clip-evidence.mjs'
 import {checkContinuity} from './continuity-readback.mjs'
 import {splitUnits,unitHeader} from './import-units.mjs'
@@ -92,7 +93,8 @@ function checkInventory(parsed,warnings){
     warnings.push('正文要求后期贴图或叠字，缺少带入出点及归一化区域的遮罩台账')
 }
 
-export function precheckDelivery(input,{full=false,all=false,promptLimits=false,accept=false,reading=false,source,peer}={}){
+export function precheckDelivery(input,{full=false,all=false,promptLimits=false,accept=false,reading=false,source,peer,task}={}){
+  if(typeof input==='string' && accept && (/^# [^\n]*全量包/mu.test(input)||isReading(input)))reading=true
   if(reading){
     accept=true
     if(typeof input!=='string')return {ok:false,status:'blocked',ready:false,failures:['阅读版须提交 Markdown'],warnings:[]}
@@ -132,6 +134,17 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
         timedSpeech:clips.reduce((n,u)=>n+u.speechWindows.length,0)}
     }
     count=clips.length
+    if(accept){
+      evidence.scope=reading?'reading':'production'
+      evidence.task=task?'provided':'internal_only'
+      if(task)checkTask(task,clips,readProject(input).fields,upstreamErrors)
+      const generated=clips.filter(c=>!c.postOnly)
+      if(reading){
+        reviewPatterns(generated,warnings)
+        evidence.uploadPlan=generated.map(c=>({id:c.id,slots:uploadOrder(c)}))
+      }
+      evidence.materials=generated.some(c=>c.modality&&c.modality!=='t2v')?'unverified':'not_applicable'
+    }
     if(reading || isReading(input))checkReading(input,clips,upstreamErrors,upstreamNotes)
     if(promptLimits)lengths=readPromptLimits(clips,channelErrors,channelNotes,accept)
     if(parsed?.units.length){
@@ -229,6 +242,12 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
   const checks=accept?{
     production:summary(failures,warnings),handoff:summary(upstreamErrors,upstreamNotes),channel:summary(channelErrors,channelNotes)
   }:undefined
+  if(accept){
+    evidence.groups={failures:groupMessages(failures.concat(upstreamErrors,channelErrors)),warnings:groupMessages(warnings.concat(upstreamNotes,channelNotes))}
+    evidence.layers={text:summary([...failures,...upstreamErrors],[...warnings,...upstreamNotes]).status,
+      compilation:'unverified',channel:checks.channel.status,materials:evidence.materials||'unverified',
+      request:'unverified',provider:'not_run',review:'unverified'}
+  }
   failures.push(...upstreamErrors,...channelErrors)
   warnings.push(...upstreamNotes,...channelNotes)
   const {status}=summary(failures,warnings)

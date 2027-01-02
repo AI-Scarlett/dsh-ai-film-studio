@@ -1,3 +1,4 @@
+import {groupMessages} from '../production/reading-contract.mjs'
 // Read-only projection. Only public creative fields enter this document.
 // The original prompt, signed audit material and technical files stay intact.
 import {chapters,readingMark,projectFields,boardColumns,soundColumns,gateNames,machineData} from '../production/reading-pack.mjs'
@@ -34,7 +35,7 @@ function lens(shot){
   }))
 }
 
-export function renderReadingPack({title,story,script,source,boundary,options={},beats,markdown='',shots=[],issues=[],version,review}){
+export function renderReadingPack({title,story,script,source,boundary,options={},beats,markdown='',shots=[],issues=[],version,review,task}){
   const b=story?.bible||{},setup=b.project_setup||{},budget=setup.budget_lock||{},era=b.era_env_lock||{}
   const world=b.world_and_assets||{},people=list(world.characters).filter(c=>!c.tier||c.tier==='A')
   const acts=namedActs(b.five_act_narrative),checks=list(story?.review?.checks)
@@ -48,7 +49,7 @@ export function renderReadingPack({title,story,script,source,boundary,options={}
     setup.duration_per_episode_sec??story?.input?.duration_per_episode_sec??options.targetSec,Number.isFinite(stop)?stop+'秒':'',era.exact_era,
     cap.every(Number.isInteger)?cap.join('/'):'',keys(people),keys(list(world.core_scenes)),keys(list(world.core_props)),
     arrayText(era.era_tech_rules?.anachronism_blacklist),arrayText(era.era_dialogue_rules?.forbidden_terms??era.era_dialogue_rules?.forbidden_modern_slang)]
-  const about=projectFields.map((k,i)=>'- '+k+'：'+(field(data[i]).replace(/\r?\n/gu,' ')||'〔待补〕')).join('\n')
+  const about='- 生成工具：DSH 影视工作室 1.18.26\n'+projectFields.map((k,i)=>'- '+k+'：'+(field(data[i]).replace(/\r?\n/gu,' ')||'〔待补〕')).join('\n')
   const bios=list(b.character_bios).map(r=>{
     const id=r.char_id||r.character_id||keys(list(world.characters).filter(p=>p.name===r.name))[0]||r.tier
     return '- '+[id,r.name,r.bio||join([r.background,r.portrait,r.inner,r.relationships,r.choice,r.behavior])].join('｜')
@@ -122,9 +123,12 @@ export function renderReadingPack({title,story,script,source,boundary,options={}
     const text=body.split('\x60\x60\x60').map((s,n)=>n%2?s:s.replace(/^#{1,2} /gmu,'### ')).join('\x60\x60\x60')
     return '## '+name+'\n\n'+text
   }).join('\n\n')
-  const preview=[...header,'> 草稿',content].join('\n\n')
-  const check=precheckDelivery(preview,{reading:true})
-  const notes=[...check.failures,...check.warnings].map(v=>'- '+safe(v.replaceAll('JSON','内部记录')))
-  return [...header,'> 草稿 · '+check.failures.length+' 项阻断，'+check.warnings.length+' 项待核。详见第十二章。',content,
+  const preview=[...header,content].join('\n\n')
+  const check=precheckDelivery(preview,{reading:true,task})
+  const state=v=>({passed:'通过',blocked:'有阻断',review_required:'待核'})[v]
+  const {text,channel}=check.evidence.layers
+  const notes=groupMessages([...check.failures,...check.warnings]).map(v=>'- '+safe(v.replaceAll('JSON','内部记录')))
+  return [...header,'> 草稿 · 合订前检查 '+check.failures.length+' 项阻断，'+check.warnings.length+' 项待核。详见第十二章。',content,
+    '候选内容检查　文字'+state(text)+'，渠道'+state(channel)+'。本稿未经批准，不自动投喂。缺项按镜号交对应岗位处理。',
     notes.join('\n')].join('\n\n')+'\n'
 }

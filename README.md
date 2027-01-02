@@ -1,6 +1,6 @@
 # DSH AI Film Studio
 
-全案交付请使用[全量包阅读版规范](dsh-plugin/docs/full-pack-standard.md)和[十二章模板](dsh-plugin/docs/full-pack-template.md)。生产统筹的“下载全量包阅读版”提供可读草稿。技术归档单独下载。
+全案交付请使用[全量包阅读版规范](dsh-plugin/docs/full-pack-standard.md)和[十二章模板](dsh-plugin/docs/full-pack-template.md)。生产统筹的“下载全量包阅读版”提供可读草稿。技术归档单独下载。展开「阅读版文件验收」可看实际导出文件的声源、挂图顺序和时间线问题。命令行支持另附任务、旧回执和本地图片清单，详见阅读版规范。
 
 [![GitHub](https://img.shields.io/badge/GitHub-AI--Scarlett%2Fdsh--ai--film--studio-181717?logo=github)](https://github.com/AI-Scarlett/dsh-ai-film-studio) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
@@ -167,7 +167,7 @@ node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept fi
 
 无分场的古籍段落可在独立自动任务中显式使用 `options.inputKind="prose"`、`storyMode="faithful"` 和 `mode="faithful"`。原文留作对照，后续仍要核对五段故事、剧本、引语归属和事件顺序。已带剧本、镜号或时间轴的素材沿用原入口。仅需试排朗读时，在本地 `planProduction` 使用 `options.inputKind="narration"`。此入口按原文生成旁白时窗，不代编视觉动作，音轨和画面仍待独审，不用于自动改编。
 
-**正式版 1.18.25** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v1.18.25) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.25/dsh-ai-film-studio-1.18.25.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.25/dsh-ai-film-studio-1.18.25.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v1.18.25/release/1.18.25/manifest.json) · MIT License
+**正式版 1.18.26** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v1.18.26) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.26/dsh-ai-film-studio-1.18.26.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.26/dsh-ai-film-studio-1.18.26.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v1.18.26/release/1.18.26/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 

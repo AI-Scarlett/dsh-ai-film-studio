@@ -25,15 +25,21 @@ function originRows(raw){
   for(const [i,line] of lines.entries()){
     if(/^\s*(?:\x60{3}|~~~)/u.test(line)){fence=!fence;continue}
     if(fence)continue
-    if(/^#{1,2}\s/u.test(line) && !/^#{1,2}\s*镜头\s*\d/u.test(line)){active=/分镜剧本|逐镜剧本/u.test(line);shot=''}
-    const marker=line.match(/^\s*(?:#{1,6}\s*)?\**镜头\s*(\d+)\**\s*(?:[｜|]|$)/u)
+    if(/^#{1,6}\s/u.test(line) && !/^#{1,6}\s+\**(?:镜头\s*|S)\d/u.test(line)){active=/分镜剧本|逐镜剧本/u.test(line);shot=''}
+    const marker=line.match(/^\s*(?:#{1,6}\s*)?\**(?:镜头\s*|S)(\d+)\**\s*(?:[｜|]|$)/u)
     if(marker){shot='S'+marker[1];continue}
     if(!shot || !active)continue
     const m=line.match(/^\s*\**([\p{L}\p{N}·_]{1,32})\**\s*([（(][^）)]*[）)])?\s*[：:]\s*["“「『](.+)["”」』]\s*$/u)
     if(m && !/^(?:字卡|字幕|音效|拟音|画面|动作|配乐)$/u.test(m[1]))
       found.push({speaker:m[1],text:m[3],voiceOver:off(m[2]||''),line:i+1,id:shot,continuation:/承接上一镜|接上镜|接前句/u.test(m[2])})
   }
-  return found.length?found:dialogueLines(raw)
+  const script=dialogueLines(raw)
+  if(found.length && script.length && runs(found).map(key).join('|')!==runs(script).map(key).join('|')){
+    const a=runs(found),b=runs(script)
+    const i=a.findIndex((v,j)=>!b[j]||key(v)!==key(b[j]))
+    found.conflict='分镜与剧本或逐句表冲突，首个差异 '+brief(a[i<0?a.length:i])+' → '+brief(b[i<0?a.length:i])
+  }
+  return found.length?found:script
 }
 export function compareSpeech(expected,actual,label,failures,warnings){
   const src=typeof expected==='string'?originRows(expected):expected
@@ -59,8 +65,17 @@ export function compareSpeech(expected,actual,label,failures,warnings){
   const left=runs(source),right=runs(actual)
   const textEqual=left.map(t=>t.text).join('')===right.map(t=>t.text).join('')
   const index=left.findIndex((t,i)=>!right[i] || key(t)!==key(right[i]))
-  const equal=!!left.length && index<0 && left.length===right.length
-  if(!left.length)failures.push(label+' 未识别可核对的发言，请提供分镜剧本或逐句剧本')
+  const silent=typeof expected==='string' && /^(?:-\s*)?(?:全片|本片|本集)?(?:无对白且无旁白|无对白|无发声|纯默片)[。.]?\s*$/mu.test(expected) &&
+    !/[:：]\s*(?:\[|[“「])/u.test(expected) && !left.length && !right.length
+  const equal=!src.conflict && (silent || !!left.length && index<0 && left.length===right.length)
+  if(src.conflict)failures.push(label+' '+src.conflict)
+  if(silent)return {expected:0,actual:0,matchedTurns:0,continuations:0,textEqual:true,aligned:true,silent:true}
+  if(!left.length){
+    const lines=typeof expected==='string'?expected.split(/\r?\n/u):[]
+    const names=lines.filter(s=>/^#+ /u.test(s)).slice(0,6).map(s=>s.slice(0,30))
+    const candidates=lines.filter(s=>/[:：]\s*(?:\[|[“「])/u.test(s))
+    failures.push(label+' 未识别可核对的发言，请提供分镜剧本或逐句剧本。扫描 '+names.join('、')+'，候选 '+candidates.length+' 句，未找到有效署名与正文，示例 '+(candidates[0]||'无').slice(0,50))
+  }
   else if(!equal){
     const i=index<0?left.length:index
     let a=left[i],b=right[i]
