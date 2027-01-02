@@ -298,7 +298,7 @@ export function screenText(lock,resolve=x=>x,v=lock?.view){
   })
   const off=map.filter(p=>p.side==='offscreen' && p.kind!=='background').map(p=>
     resolve(p.name)+(p.kind==='person'?'':'（'+p.key+'）')+(p.visibilityReason==='occluded'?'被遮挡不入画':'画外'))
-  return [v?.anchor && '机位'+v.anchor+'朝'+v.facing,parts.length>1 && '入画从左至右',...parts,...off].filter(Boolean).join('，')
+  return [v?.anchor && '机位'+v.anchor+(/^(?:朝|面向|望向)/u.test(v.facing)?'':'朝')+(v.facing||''),parts.length>1 && '入画从左至右',...parts,...off].filter(Boolean).join('，')
 }
 export function spaceText(lock,resolve=x=>x,{view=lock?.view,includeMap=true}={}){
   return [layoutText(lock?.layout),includeMap && screenText(lock,resolve,view),sideText(lock,resolve)].filter(Boolean).join('；')

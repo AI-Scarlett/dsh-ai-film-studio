@@ -4,12 +4,13 @@ import {scriptRows} from './dialogue-lines.mjs'
 export const canon=s=>String(s??'').replace(/^@/u,'').replace(/^SC_/iu,'SCENE_')
 export const base=id=>id.match(/^(?:SCENE|CHAR|PROP|ASSET)_\d+[A-Z]?/u)?.[0]??id
 export const scene=id=>id.startsWith('SCENE_')
-const period=/^SCENE_\d+_(DAY|DAWN|DUSK|NIGHT|EVENING|MORNING|NOON|AFTERNOON|MIDNIGHT)(?:_|$)/u
+const period=/^SCENE_\d+_(DAY\d*|DAWN|DUSK|NIGHT|EVENING|MORNING|NOON|AFTERNOON|MIDNIGHT)(?:_|$)/u
 export const variant=id=>id.match(period)?.[1]
 export const variantId=id=>variant(id)?base(id)+'_'+variant(id):id
 export function compatible(a,b){
   if(a===b)return true
   if(base(a)!==base(b))return false
+  if(scene(a) && (a.startsWith(b+'_') || b.startsWith(a+'_')))return true
   if(variant(a) && variant(b))return variant(a)===variant(b)
   return a===base(a)||b===base(b)||scene(a) && !!(variant(a)||variant(b))
 }
@@ -25,6 +26,8 @@ export function byTime(id,text){
 export function readCoverage(reg,line){
   // Only the actual coverage record can attest success. Negative evidence
   // is sticky, even when a title or a later summary claims 100%.
+  if(/^[- ]*资产回查：通过，缺失实体：无$/u.test(line))reg.evidence=true
+  if(/^[- ]*资产回查：(?:未通过|失败)/u.test(line))reg.negative=true
   if(/覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line))reg.negative=true
   if(/\bcoverage_qc\b/iu.test(line))reg.qcBlock=true
   if(!reg.qcBlock)return

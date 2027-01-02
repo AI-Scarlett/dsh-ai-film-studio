@@ -1,3 +1,4 @@
+import {isReading,checkReading} from './reading-pack.mjs'
 import {actionWindows,checkClipEvidence,suppliedMasks} from './clip-evidence.mjs'
 import {checkContinuity} from './continuity-readback.mjs'
 import {splitUnits,unitHeader} from './import-units.mjs'
@@ -91,7 +92,11 @@ function checkInventory(parsed,warnings){
     warnings.push('正文要求后期贴图或叠字，缺少带入出点及归一化区域的遮罩台账')
 }
 
-export function precheckDelivery(input,{full=false,all=false,promptLimits=false,accept=false,source,peer}={}){
+export function precheckDelivery(input,{full=false,all=false,promptLimits=false,accept=false,reading=false,source,peer}={}){
+  if(reading){
+    accept=true
+    if(typeof input!=='string')return {ok:false,status:'blocked',ready:false,failures:['阅读版须提交 Markdown'],warnings:[]}
+  }
   if(accept)full=all=promptLimits=true
   const legacy=input?.schema==='dsh-full-case/1.0'?input:null
   const doc=legacy?importCase(legacy):input?.schema===deliverySchema?input:null
@@ -127,6 +132,7 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
         timedSpeech:clips.reduce((n,u)=>n+u.speechWindows.length,0)}
     }
     count=clips.length
+    if(reading || isReading(input))checkReading(input,clips,upstreamErrors,upstreamNotes)
     if(promptLimits)lengths=readPromptLimits(clips,channelErrors,channelNotes,accept)
     if(parsed?.units.length){
       continuity=parsed.continuity
@@ -229,8 +235,8 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
   if(accept){
     const groups=new Map()
     for(const raw of new Set(warnings)){
-      const message=raw.replace(/^(?:U|S)\d+\s+/u,'').replace(/（S\d+）$/u,'')
-      const kind=['基础摄影','摄影光影','状态继承','灯态编号没有登记','缺少可核验的渠道','未声明模态','无逐句净发声窗','摄影与光影仅见','可见福字','合计建议时长','未找到发声时窗','按分镜表原时长','缺素材内入出点'].find(s=>message.includes(s))||message
+      const message=raw.replace(/^(?:U|S)\d+(?:-\d+)?\s+/u,'').replace(/（S\d+）$/u,'')
+      const kind=['正文有摄影与光影描述','基础摄影','摄影光影','状态继承','灯态编号没有登记','缺少可核验的渠道','未声明模态','无逐句净发声窗','摄影与光影仅见','可见福字','合计建议时长','未找到发声时窗','按分镜表原时长','缺素材内入出点'].find(s=>message.includes(s))||message
       const row=groups.get(kind)||{kind,count:0,example:raw}
       row.count++
       groups.set(kind,row)

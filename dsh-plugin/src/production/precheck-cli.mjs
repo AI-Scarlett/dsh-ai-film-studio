@@ -35,7 +35,7 @@ export function executePrecheck(check,flags=[],entry){
     if(invalid || files.length>1)throw Error('用法 node pre-check.mjs [--strict] '+flags.map(f=>'['+f+']').join(' ')+' [文件或 -]')
     bytes=readFileSync(!files.length || files[0]==='-'?0:files[0])
     const raw=new TextDecoder('utf-8',{fatal:true}).decode(bytes)
-    if(accept && args.some(a=>flags.includes(a) && a!=='--accept'))throw Error('--accept 已固定全案、制片和渠道检查，请勿混用其他范围')
+    if(accept && args.some(a=>flags.includes(a) && a!=='--accept'&&a!=='--reading'))throw Error('--accept 已固定全案、制片和渠道检查，请勿混用其他范围')
     if(!raw.trim())throw Error('输入为空，请提供文件或标准输入')
     const options={}
     for(const [key,path] of Object.entries(inputs)){
@@ -51,11 +51,15 @@ export function executePrecheck(check,flags=[],entry){
   }
   const status=!result.ok?'blocked':result.warnings?.length?'review_required':'passed'
   const output={...result,status,ready:status==='passed'}
-  const exitCode=!output.ok?1:(accept || args.includes('--strict')) && !output.ready?2:0
+  const exitCode=!output.ok?1:(accept || args.includes('--reading') || args.includes('--strict')) && !output.ready?2:0
   if(accept)output.receipt={
     version:'film-accept/1.0.0',command:'--accept',strict:true,all:true,full:true,promptLimits:true,
     ...extra,inputSha256:bytes?hash(bytes):null,checkerSha256:hash(readFileSync(new URL(entry))),
     status,ready:output.ready,exitCode,failures:output.failures.length,warnings:output.warnings.length}
-  console.log(JSON.stringify(output,null,2))
+  if(flags.includes('--reading')&&args.includes('--reading')){
+    console.log(['# 阅读版验收',output.ready?'本地文字检查通过':'未通过正式交付检查',
+      output.failures.length+' 项阻断，'+output.warnings.length+' 项待核',
+      ...output.failures.map(v=>'- 阻断　'+(v.detail??v)),...output.warnings.map(v=>'- 待核　'+(v.detail??v))].join('\n'))
+  }else console.log(JSON.stringify(output,null,2))
   process.exitCode=exitCode
 }

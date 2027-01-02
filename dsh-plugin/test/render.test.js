@@ -810,7 +810,7 @@ test("an approved screenplay flows through breakdown into the Storyboard lab", a
   let body = collectText(tree).join(" ")
   assert.match(body, /extract\.approved/, "an approved screenplay unlocks the breakdown")
   assert.doesNotMatch(body, /extract\.gate/, "the review gate is not shown")
-  assert.match(body, /✓ 审核/, "the review flow step is done in the compact strip")
+  assert.match(body, /✓ pipeline\.review/, "the review flow step is done in the compact strip")
 
   const runButton = findNodes(tree, (node) => node.tag === "button"
     && collectText(node).join("") === "extract.run")[0]

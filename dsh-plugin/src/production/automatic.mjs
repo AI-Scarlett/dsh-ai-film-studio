@@ -1,3 +1,5 @@
+import {renderReadingPack} from '../exporters/reading-pack.mjs'
+import {precheckDelivery} from './delivery-precheck.mjs'
 import {reviewedCaptions,plannedCaptions} from './report.mjs'
 import {revealRetake} from '../crew/cut-contract.mjs'
 import {lightSideConflict} from '../crew/facing-light.mjs'
@@ -156,6 +158,16 @@ function artifacts(s,details=true){
     {id:'trace',name:'调用和返工证据',data:{runId:s.runId,selection:s.selection,usage:s.usage,trace:s.trace,tickets:s.tickets}},
     {id:'first-pass',name:'首稿结构、协议与重复请求统计',data:firstPassMetrics(s)},
     {id:'audit',name:'逐镜成文和实际审计',data:{clips:s.clips,issues:s.issues,coverage:s.coverage,polish:s.retainedPrevious?s.baseline?.polish:s.polish}}]
+  const drafts=draftArtifacts(s)
+  if(s.markdown && s.status!=='running' && !s.retainedPrevious){
+    const flow=s.storyFlow
+    const draft=details&&drafts.find(a=>a.id==='screenplay-md')?.data
+    out.push({id:'reading-md',name:'全量包阅读版（草稿）',data:details?renderReadingPack({
+      title:flow?.story?.title||s.preflight?.source?.title||s.options?.title,story:flow?.development,
+      source:flow?.development?.input?.inspiration_source,boundary:flow?.creativeBrief?.goal,
+      script:flow?.script?.body||draft,options:s.options,markdown:s.markdown,version:s.cutVersion,
+      shots:s.clips,issues:s.issues}):true})
+  }
   if(s.storyFlow){
     const {story,method,development,script,scriptRepairs,revisions,timing,sourceHash,mode,stage,referenceChars,lockedSpeechSec,reviewError}=s.storyFlow
     if(s.storyFlow.layout)out.push({id:'source-layout',name:'原镜时码、清单及原稿冲突',data:s.storyFlow.layout})
@@ -178,7 +190,7 @@ function artifacts(s,details=true){
       {id:'independent-review',name:'独立场记与严格回读',data:evidence})
   }
   if(s.revision)out.push({id:'revision',name:'修订来源和影响范围',data:s.revision})
-  return [...out.filter(a=>a.data),...draftArtifacts(s)]
+  return [...out.filter(a=>a.data),...drafts]
 }
 function receipt(s,full=false){
   const {runId,engine,progress,status,selection,approvalMode,usage,coverage,error,updatedAt}=s
@@ -209,9 +221,34 @@ function receipt(s,full=false){
     summary.story={mode:f.mode,stage:f.stage,biographies:f.story?.character_bios?.length,review:f.story?.stage_review?.status,gate0:f.development?.review?.passed===true,
       stateTransitions:f.development?.bible?.state_transitions?.length||0,beats:f.development?.structure?.beat_sheet?.length,storyRevisions:f.revisions?.length||0,scriptRevisions:f.scriptRepairs?.length||0,approved:false}
   }
+  // A completed text draft and a combined delivery have different scopes.
+  // Hash the downloadable bytes, including any appendix added after review.
+  if(full && status!=='running' && s.markdown){
+    const final=precheckDelivery(s.markdown,{accept:true})
+    const clues=s.storyFlow?.creativeBrief?.audience?.split(/[，,、；;\n]/u).map(t=>t.trim()).filter(Boolean)
+    if(clues?.length){
+      // Index exact occurrences only. Descriptions and words heard are
+      // different evidence, neither proves final audience comprehension.
+      summary.audience=[...new Set(clues)].map(term=>({
+        term,spoken:clips.filter(c=>(c.audio?.dialogue||c.dialogue?.text||c.dialogue||'').toString().includes(term)).map(c=>c.id),
+        prompt:clips.filter(c=>c.copy_prompt?.includes(term)).map(c=>c.id)
+      }))
+    }
+    summary.delivery={inputSha256:hashText(s.markdown),ready:final.ready,status:final.status,
+      checks:final.checks,missingSections:final.failures.filter(m=>m.startsWith('全案缺少章节 ')),
+      unreadable:final.warnings.filter(m=>/未识别|无法核验|未读到|不可解析/u.test(m)).length}
+  }
   const unattended=s.unattended?.enabled===true
   if(unattended){
     summary.unattended=unattendedSummary(s)
+    const requests=s.trace.filter(t=>t.kind==='request')
+    const index=requests.findLastIndex(t=>t.code==='LLM_BAD_JSON')
+    if(index>=0){
+      const r=requests[index]
+      summary.jsonFailure={number:index+1,role:r.role_id,label:r.label,position:r.jsonPosition,
+        complete:r.responseState==='complete_invalid_json',chars:r.usage?.outputChars,
+        costUsd:r.usage?.observedCostUsd??null}
+    }
     if(localAuditAtLimit(s))summary.unattended.localFinalize=true
     if(!summary.unattended.passed)summary.copyable_clips=0
   }
@@ -417,7 +454,7 @@ function measuredBridge(state,bridge,persist,saveMeter,stopping,checkStorage,dra
       metered=true;meter.record(m)
       args.onUsage?.(m)
     }}
-    let result,error
+    let result,error,formatIssue=false
     try {
       if(typeof bridge[method]==='function')result=await bridge[method](req)
       else if(method==='complete')result=JSON.stringify(await bridge.completeJson(req))
@@ -425,7 +462,7 @@ function measuredBridge(state,bridge,persist,saveMeter,stopping,checkStorage,dra
       return result
     }catch(e){
       error=rememberTask(state,e,evidence,{stage,inputHash,method,label:args.label})?taskPending():e
-      const formatIssue=error===e && state.unattended?.enabled && method==='completeJson' &&
+      formatIssue=error===e && state.unattended?.enabled && method==='completeJson' &&
         !args.signal?.aborted && (
           (formatRepairStage(state.storyFlow?.stage,args.label) && args.role_id==='00') ||
           (stage==='02' && args.role_id==='02' && meter.phase==='review' &&
@@ -440,7 +477,10 @@ function measuredBridge(state,bridge,persist,saveMeter,stopping,checkStorage,dra
     }
     finally{
       if(!metered && !meter.delta.notDispatched)meter.record({input_chars:(req.system?.length||0)+(req.prompt?.length||0),output_chars:result==null?0:JSON.stringify(result).length})
-      state.trace.push({kind:'request',stage,repair,inputHash,outputHash:result==null?null:contentHash(result),role_id:args.role_id,phase:meter.phase,usage:meter.delta,label:args.label,status:error?'failed':'returned',code:error?.code,elapsed_ms:Date.now()-start,attempt,at:new Date().toISOString(),
+      state.trace.push({kind:'request',stage,repair,inputHash,outputHash:result==null?null:contentHash(result),role_id:args.role_id,phase:meter.phase,usage:meter.delta,label:args.label,
+        ...(error?.code==='LLM_BAD_JSON'?{responseState:formatIssue?'complete_invalid_json':'unconfirmed_json',
+          ...(Number.isSafeInteger(error.details?.position)?{jsonPosition:error.details.position}:{})}:{}),
+        status:error?'failed':'returned',code:error?.code,elapsed_ms:Date.now()-start,attempt,at:new Date().toISOString(),
         ...(reference?{methods:reference.record}:{})})
       try{
         if(saveMeter && !state.unattended?.uncertain && error?.code!=='PROVIDER_TASK_PENDING')saveMeter(usage,state.trace.at(-1))

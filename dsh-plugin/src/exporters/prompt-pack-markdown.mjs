@@ -1,3 +1,4 @@
+import {editNotes,renderDub} from '../production/reading-edit.mjs'
 import {referenceLabel} from '../reference-manifest.mjs'
 import {precheckDelivery} from '../production/delivery-precheck.mjs'
 import {opticsErrors,shotOptics} from '../production/optics.mjs'
@@ -396,6 +397,7 @@ export function buildStructuredPromptPack(pack = {}, options = {}) {
       tone_style: defaultToneStyle,
       vendor_profile: [...new Set(vendorConstraints.map(row => row.vendor_id))].join(" / ") || vendorProfile,
       aspect_ratio: aspectRatio,
+      targetSec:meta.targetSec??meta.target_sec??meta.target_duration_sec??pack.targetSec,
       audio_mode: audioMode,
       negative_field: headerNegativeField,
     },
@@ -436,9 +438,15 @@ function executionNote(note,seg) {
   if(note.strong_physical_action) lines.push(`- 强物理动作：${note.strong_physical_action}`)
   if(note.post_audio) lines.push(`- 后期：${note.post_audio}`)
   if(Array.isArray(note.post_dialogue) && note.post_dialogue.length===2){
-    lines.push(`- 后期对白任务：${JSON.stringify(note.post_dialogue).replaceAll('`','\\u0060').replaceAll('<','\\u003c')}`)
+    lines.push(renderDub(note.post_dialogue))
   } else {
-    for(const row of legacy)if(/^- (?:后期对白任务|母镜|剪辑点)：/u.test(row))lines.push(row)
+    for(const row of legacy){
+      if(/^- (?:母镜|剪辑点)：/u.test(row))lines.push(row)
+      if(row.startsWith('- 后期对白任务：')){
+        try{lines.push(renderDub(JSON.parse(row.slice('- 后期对白任务：'.length))))}
+        catch{lines.push('- 提醒：后期对白记录损坏，请回查原文。')}
+      }
+    }
   }
   for(const warning of new Set(seg.format_check?.warnings || [])){
     const text=cleanStr(warning).replace(/\s+/gu,' ')
@@ -482,6 +490,8 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   const settings=Object.entries(WORLD_FIELDS).filter(([k])=>world[k] && k!=='tone_style').map(([k,label])=>`${label}：${world[k]}`)
   if(settings.length) lines.push(`> 世界观设定（制作核对）：${settings.join('；')}。`)
   lines.push(`> 视频厂商档案：${structured.header.vendor_profile}，画幅 ${structured.header.aspect_ratio}。`)
+  const target=Number(structured.header.targetSec)
+  if(Number.isFinite(target) && target>0)lines.push('> 剪辑目标 '+target+' 秒')
   const language = structured.header.prompt_language || 'auto'
   lines.push(`> 资产：中英双语。视频：${({auto:'中文优先，按模型档案适配',zh:'中文',en:'英文',bilingual:'中英双语，每次仅复制一种语言'})[language]}。台词保留原文；译文不改变厂商请求语种。`)
   for (const constraint of structured.vendor_constraints || []) {
@@ -560,7 +570,7 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
       lines.push(`- ${seg.edit_sec!=null?'生成':''}时长：${durLabel} ｜ 场景：${seg.scene || "未标注场景"}`)
       if(seg.edit_sec!=null)lines.push(`- 剪辑取用：${seg.edit_sec} 秒`)
       const requiredMasks=seg.required_masks?.length?seg.required_masks:undefined
-      if(seg.source_takes!==undefined || requiredMasks || seg.states)lines.push('- 剪辑依据：'+JSON.stringify({takes:seg.source_takes,requiredMasks,states:seg.states}))
+      lines.push(...editNotes({takes:seg.source_takes,requiredMasks,states:seg.states}))
       if(seg.speech_window!==undefined)lines.push(seg.speech_window?
         `- 镜内发声窗口：${seg.speech_window.startSec}–${seg.speech_window.endSec} 秒`:'- 镜内发声窗口：无可用区间')
       lines.push(`- 厂商：${seg.vendor_id || structured.header.vendor_profile}${seg.prompt_dialect?.template_label ? `（${seg.prompt_dialect.template_label}）` : ""} ｜ 模态：${seg.mode} ｜ 镜号：${seg.shot_id}`)
@@ -630,11 +640,16 @@ export function renderPromptPackMarkdown(pack = {}, options = {}) {
   if(total){
     const review=precheckDelivery(lines.join('\n'),{accept:true})
     const {production,handoff,channel}=review.checks
-    if(production.failures || channel.failures)success=false
+    if(!review.ready)success=false
+    const time=review.timeline
+    if(time)lines.push('生成素材 '+time.generatedSec+' 秒 ｜ 计划取用 '+(time.usedSec??time.programEndSec)+' 秒 ｜ 已排至 '+time.programEndSec+' 秒'+
+      (time.targetSec?' ｜ 目标 '+time.targetSec+' 秒，差额 '+time.deltaSec+' 秒':'')+
+      (time.estimatedSpeech?' ｜ '+time.estimatedSpeech+' 句按整镜估算，待补发声窗':''),'')
+    lines.push('**本次文字验收** '+review.status+' ｜ ready='+review.ready+' ｜ '+review.failures.length+' 项阻断，'+review.warnings.length+' 项待核','')
     lines.push('**导出时回读**：制作 '+production.status+' ｜ 全案 '+handoff.status+' ｜ 渠道 '+channel.status+
       ' ｜ 实投未核验。修改、合订或拆分后须重新验收。','')
   }
-  lines.push('本地校验不代表厂商已接受请求、媒体已生成或项目已获审批。编译状态仅覆盖本地片段，请对最终文件另跑 --accept 核实制作、上游与渠道。', '',
+  lines.push('片段编译只检查本地文本。最终交付以合订后 --accept 回执中的 inputSha256 和 ready 为准。厂商接收、媒体生成和审批另行确认。', '',
     total ? `**编译状态**：${passed}/${total} 个片段通过本地检查；提示词包 status=${success ? 'success' : 'draft'}。` : '**编译状态**：未编译。')
 
   return lines.join("\n")

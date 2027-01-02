@@ -39,7 +39,7 @@ import { auditProductionArtifact, detectDeterministicFindings, ProductionAuditSt
 import { completeStoryPrompt, developStory, inputTriage, parseDurationRange, narrativeText } from "./story-development.mjs"
 import {actRevisionErrors,quoteTargets,linkRevisionDiff} from './production/story-returns.mjs'
 import {reviewStage as reviewWritingStage,storyParagraphCount} from './stage-review.mjs'
-import {storyAnchors} from './story-evidence.mjs'
+import {storyAnchors,restoreExcerpts} from './story-evidence.mjs'
 import {dynastyContext,dynastyNameIssues,bioSchema,bioRules,bioRepairRules,bioReview,bioDirection,bioErrors,bioVersion,bioPatch,checkedBios} from './story-biographies.mjs'
 import {writeLockedStory} from './production/locked-story.mjs'
 import {adaptationRules,alignmentRules,readAdaptation,checkAlignment,storyReference,dialogueGuide,speechFloor,speechEstimate} from './story-adaptation.mjs'
@@ -1257,6 +1257,8 @@ export async function writeReadableStory(bridge,request,selection,{production=fa
     draft.title=request.sourceTitle
     if(!previous && !scopeAudit && bridge.stageReview)Object.assign(draft,alignExcerptStops(draft))
   }
+  if(production && !previous && !scopeAudit && !constraints.locked?.length && !byReference && bridge.stageReview)
+    draft.events=restoreExcerpts(draft.body,draft.events)
   if(background.length && !previous && !scopeAudit && bridge.stageReview && !storyAnchors(draft.body,draft.events).length)
     draft.events=separateBackground(draft.events,draft.body,background)
   const collectIssues=v=>[

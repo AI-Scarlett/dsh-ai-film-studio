@@ -23,7 +23,8 @@ test('stage time is a fallback per utterance, explicit audio wins, SFX is silent
 test('audio clocks use valid fractions, preserve cross-cut checks and reject bad times',()=>{
   const doc=unit('[0-3s] 风起。[3-6s] 风停。\n声音设计：[旁白 00:01.0–00:04.5] 乙：「到站了。」')
   assert.deepEqual(timing(doc),[[1,4.5,true]])
-  assert.match(warnings(doc),/跨切点/u)
+  assert.doesNotMatch(warnings(doc),/跨切点/u)
+  assert.match(warnings(doc.replace('风停。','硬切到窗外，风停。')),/跨切点/u)
   assert.ok(!check(doc.replace('00:04.5','00:61.0')).ok)
   assert.ok(!check(doc.replace('00:04.5','00:07.0')).ok)
   const absolute=unit('[0-6s] 车停。\n声音设计：[画外音 成片 01:35.0–01:41.0] 乙：「再见。」','','01:35–01:41')
@@ -120,4 +121,33 @@ test('combined camera table requires all values and scene variants do not stand 
   assert.match(warnings(doc.replace('柔光 / 墙面补光','柔光 / ')),/shadow_detail/u)
   assert.match(warnings(doc.replace('接：放杯；','')),/action_endpoint/u)
   assert.match(warnings(doc.replace('SC_01 | 场景','SC_01_NIGHT | 场景').replaceAll('SCENE_01_画室','SCENE_01_DAY')),/未登记资产/u)
+})
+
+test('Markdown 参考图按镜匹配英文灯态及正文槽位，拒绝漏用、重复、冲突声明',()=>{
+  const slots='- `nativeRef`：[Image 1]=SC_01_DAY1_门口, [Image 2]=CHAR_01_甲'
+  const intro=['## 场景灯光登记表','| scene | key | source | temperature | contrast | quality | shadow |',
+    '|---|---|---|---|---|---|---|','| SC_01 | SC_01_DAY1 | 门前灯 | 3200K | 中 | 柔光 | 向右 |'].join('\n')
+  const doc=intro+'\n'+unit('[0-6s] [Image 2]甲站在[Image 1]门口。',slots)
+  const result=check(doc,{accept:true})
+  assert.equal(result.specChecks.lightingRows,1)
+  assert.equal(result.readback.bindings,2)
+  assert.equal(result.specChecks.referenced,2)
+  assert.equal(result.failures.filter(v=>v.includes('nativeRef')).length,0)
+  for(const bad of [doc.replace('2]甲','3]甲'),doc.replace(slots,slots+'\n'+slots),doc.replace('2]=','1]=')])
+    assert.ok(check(bad).failures.some(v=>/nativeRef|槽位/u.test(v)))
+})
+test('按场次剧本计重复原话，另报台词表差异',()=>{
+  const line='小夏：“等等。”'
+  const src=['### 逐句台词',line,line,'## 三、场次剧本','### 第1场',line,line,'## 分镜',unit('[0-6s] 人停下。')].join('\n')
+  const r=check(src,{accept:true})
+  assert.equal(r.handoff.speech,2)
+  assert.ok(!r.warnings.some(s=>s.includes('台词清单')))
+  assert.ok(check(src.replace('等等','走吧'),{accept:true}).warnings.some(s=>s.includes('台词清单')))
+})
+test('提示词区分持物、人物接触、固定门扇与台词内容',()=>{
+  const src=unit('[0-6s] 仅小夏入镜。小夏，手持木门；手持小夏。')
+  const r=check(src)
+  assert.equal(r.failures.filter(s=>s.includes('held_props')).length,2)
+  for(const body of ['小夏手持木门模型。','小夏推开木门。','小夏：“手持木门。”'])
+    assert.ok(!check(unit('[0-6s] '+body)).failures.some(s=>s.includes('held_props')))
 })

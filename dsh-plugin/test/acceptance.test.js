@@ -62,8 +62,8 @@ test('多段取用按顺序投影两句原声，裁掉实录、伪造时码、�
     assert.equal(check(doc(bad)).ok,false)
   }
   const raw=renderDelivery(doc(u))
-  assert.ok(check(raw.replace(/^- 剪辑依据：.*$/mu,'- 素材内取用：0–3s、7–10s')).ok)
-  assert.equal(check(raw.replace('剪辑依据：{','剪辑依据：?')).ok,false)
+  assert.ok(check(raw.replace(/^- 素材内取用：.*$/mu,'- 素材内取用：0–3s、7–10s')).ok)
+  assert.equal(check(raw.replace('素材内取用：','素材内取用：?')).ok,false)
 })
 test('有依据的画外跨切和后配保留音轨复核，越出全片或挪用画内台词不放行',()=>{
   const shot={...unit(),takes:[[0,6]],prompt:'[0-10s] 门开。\n声音设计：\n6s–10s 甲（画外）：“慢点。”'}
@@ -91,9 +91,9 @@ test('结构化交付与 Markdown 共用出入点、遮罩、独立片尾与灯�
   const converted=text.replace('| 镜内 |','| 素材内 |').replace('00:01.000–00:02.000','00:03.000–00:04.000')
   assert.ok(check(converted).ok)
   assert.ok(!check(text.replace('| 镜内 |','| 素材内 |')).ok)
-  assert.ok(!check(text.replace('[0,0,1,1]','[0,0,1,1.2]')).ok)
+  assert.ok(!check(text.replace('（0，0，1，1）','（0，0，1，1.2）')).ok)
   assert.ok(!check(text.replace('00:09.000','00:09.010')).ok)
-  assert.ok(accept(text.replace('"夜"','"白天"')).warnings.some(m=>m.includes('灯态编号')))
+  assert.ok(accept(text.replace('灯态编号：夜','灯态编号：白天')).warnings.some(m=>m.includes('灯态编号')))
 })
 
 test('同轨逐实体检查数量、持有人、身份、位置和灯态，闪回另轨，推断只提醒',()=>{
@@ -156,5 +156,5 @@ test('场记约束引擎与离线入口使用同一条跨镜证据',async()=>{
   const issue=live.find(i=>i.category==='state_balance')
   assert.equal(issue.severity,'blocker')
   assert.ok(report.failures.includes(issue.claim))
-  assert.match(issue.evidence,/剪辑依据/u)
+  assert.match(issue.evidence,/跨镜状态/u)
 })

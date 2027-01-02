@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "1.18.24"
+    const CLIENT_BUILD_VERSION = "1.18.25"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔",
@@ -78,6 +78,21 @@ window.__ModuleLoader__.load({
       assetSummary:['原稿中的角色、场景和道具','Characters, settings and props from source'],
       allowTrim:['允许精简对白','Allow trimming'],allowNewEvents:['允许新增事件','Allow new events'],allowDubbing:['允许后期配音','Allow post dubbing'],
       intro: ['默认一键运行文字草稿。也可仅离线预检，或在项目页逐岗审批。打开页面不会发起模型调用。','Generate a text draft in one run, check offline, or review formal roles in Projects. Opening this panel does not invoke a model.'],
+      creativeBrief:['改编要求与资产上限（可选）','Adaptation and asset limits (optional)'],
+      creativeGoal:['改编目标','Adaptation goal'],onScreen:['出镜人物','Visible characters'],offScreen:['仅发声人物','Offscreen voices'],
+      audience:['观众需知的关键词，用逗号分隔','Audience cues, comma separated'],
+      audienceEvidence:['关键词逐字检索，仍须核对画面与声音','Exact cue matches. Verify the picture and sound.'],
+      spokenMatch:['台词','Dialogue'],promptMatch:['投喂正文','Copy prompt'],
+      lockedLines:['保留原句，每行填写“姓名：台词”或“姓名（画外音）：台词”','Locked source lines, one per line as Name: line or Name (OS): line'],
+      max_a_tier_characters:['主要人物上限','Lead limit'],max_core_scenes:['场景上限','Scene limit'],max_core_props:['道具上限','Prop limit'],
+      finalText:['下载文件全案验收','Combined file check'],sectionsMissing:['缺少章节','Missing sections'],
+      unreadable:['格式或证据待核','Format or evidence to check'],channelPending:['渠道待核','Channel review'],
+      'delivery.blocked':['阻断','Blocked'],'delivery.review_required':['待复核','Review required'],'delivery.passed':['通过','Passed'],
+      jsonFailure:['最近一次 JSON 解析失败 · 请求','Last JSON failure · request'],
+      jsonComplete:['已确认返回，格式无效','Completed response with invalid JSON'],
+      jsonUnknown:['响应完整性未确认','Response completeness unconfirmed'],
+      jsonOffset:['字符偏移','Character offset'],costMissing:['未返回费用','Cost unavailable'],
+      settlementHint:['已暂停重复提交。请按运行编号查看调用记录，并到模型服务核对任务和账单。另开草稿并启动会产生新的请求。','Resubmission paused. Check the run trace and provider task and billing records. Starting another run sends new requests.'],
       adaptationBrief:['拉片限定改编要求（可选，仅改所列内容）','Optional adaptation brief for an analysis (change only what you specify)'],
       storyMode:['创作入口','Creative workflow'],
       'storyMode.auto':['自动识别素材','Detect source type'],
@@ -119,7 +134,7 @@ window.__ModuleLoader__.load({
       autoMethodHint:['次数按模型请求统计。待核问题可在本地匹配，不计入请求。引用次数不代表采纳或验证通过。','Counts reflect model requests. Local matches for open issues are excluded. Counts do not imply adoption or verification.'],
       autoCraft:['下载创作审核记录','Download creative review'],autoBoard:['下载分镜草稿','Download storyboard draft'],autoImages:['下载逐镜图像提示词','Download image prompts'],autoPreview:['下载预览与缺项记录','Download preview and gaps'],
       reviseShot:['本镜全部字段','Entire shot'],
-      'autoPhase.generation':['生成','Generation'],'autoPhase.review':['审核','Review'],autoScript:['下载剧本草稿（Markdown）','Download screenplay draft (Markdown)'],autoZip:['下载全部草稿与记录（ZIP）','Download all drafts and records (ZIP)'],
+      'autoPhase.generation':['生成','Generation'],'autoPhase.review':['审核','Review'],autoScript:['下载剧本草稿（Markdown）','Download screenplay draft (Markdown)'],autoZip:['下载技术归档（含运行记录 ZIP）','Download all drafts and records (ZIP)'],
       automatic:['全自动草稿（默认）','Automatic draft (default)'],checkpoints:['关键节点暂停','Pause at checkpoints'],formal:['正式逐岗审批','Formal role review'],
       unattended:['无人值守 · 自动文字验收','Unattended · automatic text checks'],
       unattendedHint:['自动生成草稿，另请模型逐镜核对原稿、台词、动作和素材引用，再由程序严格回读。','After drafting, a separate model pass checks the source, lines, actions and asset references shot by shot. The plugin then validates the export.'],
@@ -160,9 +175,9 @@ window.__ModuleLoader__.load({
       autoProgress:['岗位进度','Role progress'],autoIssues:['需核对事项','Review items'],autoUsage:['用量（以供应商账单为准）','Usage (provider billing prevails)'],autoArtifacts:['岗位产物','Role outputs'],
       autoScenes:['场景进度 · 已交镜数 / 计划镜数','Scene progress · delivered / planned'],autoCompare:['返工前后 · 修复 / 退步 / 净增','Revision · fixed / regressed / net'],autoProtected:['已保留返工前整版草稿，候选单独下载','Previous full draft retained; candidate available separately'],autoCooldown:['服务暂时不可用，正在退避，保留进度','Service cooldown; progress saved'],
       autoGrade:['主下载：可核对 / 阻断（非审批）','Main download: ready for review / blocked (not approval)'],autoPartial:['仅列前','Showing first'],
-      autoMarkdown:['下载提示词草稿包','Download prompt draft'],autoAll:['下载本次全部记录 JSON','Download all run data (JSON)'],autoDownload:['下载岗位数据','Download role data'],autoMissing:['未返回提示词包。可下载已有记录，查看缺项。','No prompt pack returned. Download existing records to inspect gaps.'],
+      autoReading:['下载全量包阅读版（Markdown 草稿）','Download full reading draft (Markdown)'],autoMarkdown:['下载提示词草稿包','Download prompt draft'],autoAll:['下载本次全部记录 JSON','Download all run data (JSON)'],autoDownload:['下载岗位数据','Download role data'],autoMissing:['未返回提示词包。可下载已有记录，查看缺项。','No prompt pack returned. Download existing records to inspect gaps.'],
       'run.running':['运行中','Running'],'run.blocked':['已阻断，需核对','Blocked — needs review'],'run.draft':['文字草稿已生成','Text draft available'],'run.paused':['已暂停','Paused'],'run.cancelled':['已停止','Cancelled'],'run.failed':['运行失败','Failed'],
-      open: ['导入资料、规划镜头或审核旧包','Import source, plan clips or audit a pack'],
+      open: ['打开生产统筹','Open production planning'],
       source: ['原始资料','Source'], confirm: ['资料确认','Verify source'], permissions: ['改编与锁定','Adaptation'], ledger: ['对白与事件','Ledgers'], master: ['导演母版','Director master'], clips: ['模型分片','Clips'], assets: ['资产与声音','Assets & audio'], audit: ['审计与导出','Audit & export'], history: ['草稿历史','Drafts'],
       original: ['故事、剧本或综合资料 · 最多 15 万字符','Story, screenplay or mixed material · up to 150k characters'],
       pack: ['可选：待核对的旧提示词包 · 最多 40 万字符','Optional: previous prompt pack · up to 400k characters'],
@@ -357,7 +372,7 @@ window.__ModuleLoader__.load({
       "pipeline.title": "制作流程",
       "pipeline.main": "主流程：",
       "pipeline.optional": "可选：",
-      "pipeline.hint": "从任意一步开始都行；剧本审核通过后拆解，最终在分镜工坊生成提示词。",
+      "pipeline.hint": "推荐顺序：剧本 → 剧本审核并通过 → 拆解与设置 → 分镜工坊；视频要把提示词交给外部模型生成。",
       "pipeline.roles": "故事策划师 → 故事责编 → 01 编剧 → 02 剧本医生 → 03 人物关系 → 04 总导演 → 05 摄影 / 06 表演 → 07/08/09 美术 → 10 图像 / 11 视频 → 12 连续性监制",
       "pipeline.screenplay": "剧本",
       "pipeline.review": "剧本审核",
@@ -371,6 +386,18 @@ window.__ModuleLoader__.load({
       "pipeline.needScript": "先写剧本",
       "pipeline.needExtract": "先拆解剧本",
       "pipeline.needPrompts": "生成镜头提示词",
+      "workflow.title": "从这里开始",
+      "workflow.subtitle": "正式项目推荐路线。沿着主线走即可，不用同时进入所有页面。",
+      "workflow.primary": "项目 → 剧本 → 剧本审核并通过 → 拆解与设置 → 1 分镜资产 → 2 分镜提示词 → 3 连续性",
+      "workflow.start": "没有完整剧本：在本页顶部创作卡片写故事概要并生成剧本。有完整剧本：点「剧本」，粘贴正文并保存。",
+      "workflow.end": "插件产出可投喂的提示词文本；复制到 Seedance、HappyWan 等外部视频工具生成成片。",
+      "workflow.otherTitle": "独立生产和生产统筹有什么区别？",
+      "workflow.standalone": "独立生产：不建项目，逐步试做文字资料。每一步都要点「生成本步产物」；「交给下一步」只在本页带入结果，不会写入项目；完成后记得下载。",
+      "workflow.planning": "生产统筹：在「项目」或「独立生产」页打开，对项目剧本或独立原稿生成文字草稿。",
+      "workflow.unattended": "选择「无人值守 · 自动文字验收」后，顺利运行时会自动生成草稿、独立复核并程序回读，中途不用逐步点继续。你仍要选原稿和文本模型、设置请求上限并启动；结束后要审阅结果，正式审批和视频生成仍要另做。请求上限按调用次数计算，不是费用金额；额度耗尽、服务状态不明或验收未通过时，需要人回来处理。",
+      "workflow.externalVideo": "外部视频生成",
+      "workflow.optionalScore": "AI 评分",
+      "workflow.optionalAnalysis": "分析",
 
       "quick.title": "直接写剧本开始",
       "quick.hint": "创建项目并写入第一版剧本，随后进入 AI 剧本审核。",
@@ -1290,7 +1317,7 @@ window.__ModuleLoader__.load({
       "pipeline.title": "Production flow",
       "pipeline.main": "Main:",
       "pipeline.optional": "Optional:",
-      "pipeline.hint": "Start at any step; after the screenplay passes review, break it down and finish with prompts in the Storyboard lab.",
+      "pipeline.hint": "Recommended order: screenplay → review and approve → breakdown & setup → Storyboard lab; send prompts to an external model to generate video.",
       "pipeline.roles": "Story developer → story editor → 01 writer → 02 script doctor → 03 character architect → 04 director → 05 DP / 06 acting → 07/08/09 art → 10 image / 11 video → 12 continuity",
       "pipeline.screenplay": "Screenplay",
       "pipeline.review": "Script review",
@@ -1304,6 +1331,18 @@ window.__ModuleLoader__.load({
       "pipeline.needScript": "Write the screenplay first",
       "pipeline.needExtract": "Break the screenplay down first",
       "pipeline.needPrompts": "Generate shot prompts",
+      "workflow.title": "Start here",
+      "workflow.subtitle": "Recommended route for a saved project. Follow this path; you do not need to open every page.",
+      "workflow.primary": "Project → screenplay → review and approve → breakdown & setup → 1 shot assets → 2 shot prompts → 3 continuity",
+      "workflow.start": "No complete screenplay yet: enter a story synopsis in the creation card at the top of this page and generate one. Already have a screenplay: open Screenplay, paste it, and save.",
+      "workflow.end": "The plugin produces prompt text. Copy it into an external video tool such as Seedance or HappyWan to generate the video.",
+      "workflow.otherTitle": "How are Standalone production and Production planning different?",
+      "workflow.standalone": "Standalone production: work without a project, one text stage at a time. Click Generate output for each stage. Pass to next only fills the next input on this page; it does not write to a project. Download the results before leaving.",
+      "workflow.planning": "Production planning: open it from Project or Standalone production to create a text draft from a project screenplay or standalone source.",
+      "workflow.unattended": "With Unattended · automatic text checks selected, a healthy run drafts, performs an independent review, and validates the text without asking you to continue each stage. You still choose the source and text model, set a request cap, and start it. Review the result afterward; formal approval and video generation are separate. The request cap counts calls, not dollars. A reached cap, uncertain service status, or failed checks needs human attention.",
+      "workflow.externalVideo": "External video generation",
+      "workflow.optionalScore": "AI scoring",
+      "workflow.optionalAnalysis": "Analysis",
 
       "quick.title": "Start from a screenplay",
       "quick.hint": "Create a project and save the first screenplay version; AI script review comes next.",
@@ -2079,7 +2118,8 @@ function draftZip(job){
   for(const [i,a] of job.artifacts.entries()){
     if(a?.data==null)continue
     const id=String(a.id||'data').replace(/[^A-Za-z0-9_-]/g,'_').slice(0,56)
-    if(id==='screenplay-md'&&typeof a.data==='string')file('编剧草稿.md',a.data)
+    if(id==='reading-md' && typeof a.data==='string')file('全量包阅读版.DRAFT.md',a.data)
+    else if(id==='screenplay-md'&&typeof a.data==='string')file('编剧草稿.md',a.data)
     else if(id==='craft-md' && typeof a.data==='string')file('创作审核记录.md',a.data)
     else if(id==='storyboard-md' && typeof a.data==='string')file('分镜草稿.md',a.data)
     else if(id==='keyframes-md' && typeof a.data==='string')file('逐镜图像提示词草稿.md',a.data)
@@ -3287,32 +3327,59 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       h("p", { className: "fs-muted" }, t("pipeline.roles")))
     }
 
+    /** One recommended route plus a plain-language boundary for the other entry points. */
+    function WorkflowGuide({ studio }) {
+      const { t, goTab } = studio
+      const shortcuts = [
+        ["screenplay", "pipeline.screenplay"],
+        ["ai", "pipeline.review"],
+        ["extract", "pipeline.extract"],
+        ["wb-assets", "tab.wbAssets"],
+        ["wb-shots", "tab.wbShots"],
+        ["wb-continuity", "tab.wbContinuity"],
+      ]
+      return h(Card, { title: t("workflow.title"), subtitle: t("workflow.subtitle") },
+        h("div", { className: "fs-col" },
+          h("p", { className: "fs-item-text" }, t("workflow.primary")),
+          h("p", { className: "fs-muted" }, t("workflow.start")),
+          h("div", { className: "fs-row" }, shortcuts.map(([tab, label]) => h(Btn, {
+            key: tab,
+            onClick: () => goTab(tab),
+          }, t(label)))),
+          h("p", { className: "fs-muted" }, t("workflow.end")),
+          h("details", { className: "fs-details" },
+            h("summary", null, t("workflow.otherTitle")),
+            h("p", { className: "fs-muted" }, t("workflow.standalone")),
+            h("p", { className: "fs-muted" }, t("workflow.planning")),
+            h("p", { className: "fs-muted" }, t("workflow.unattended")))))
+    }
+
     /** Compact text-only flow line shown under the tab bar on non-home tabs. */
     function FlowStrip({ studio, activeTab }) {
       const { t, project, storyboardProjects } = studio
       if (!project) return null
       const state = pipelineState(project, storyboardProjects)
       const tabStep = {
-        projects: "项目",
-        screenplay: "剧本",
-        review: "审核",
-        ai: "审核",
-        extract: "拆解",
-        "wb-assets": "分镜资产",
-        "wb-shots": "分镜提示词",
-        "wb-continuity": "连续性",
+        projects: t("tab.projects"),
+        screenplay: t("pipeline.screenplay"),
+        review: t("pipeline.review"),
+        ai: t("pipeline.review"),
+        extract: t("pipeline.extract"),
+        "wb-assets": t("tab.wbAssets"),
+        "wb-shots": t("tab.wbShots"),
+        "wb-continuity": t("tab.wbContinuity"),
       }[activeTab]
       const steps = [
-        ["项目", true],
-        ["剧本", state.screenplayDone],
-        ["审核", state.approved],
-        ["拆解", state.extracted],
-        ["分镜资产", false],
-        ["分镜提示词", state.hasPrompts],
-        ["连续性", false],
-        ["生成", false],
+        [t("tab.projects"), true],
+        [t("pipeline.screenplay"), state.screenplayDone],
+        [t("pipeline.review"), state.approved],
+        [t("pipeline.extract"), state.extracted],
+        [t("tab.wbAssets"), false],
+        [t("tab.wbShots"), state.hasPrompts],
+        [t("tab.wbContinuity"), false],
+        [t("workflow.externalVideo"), false],
       ]
-      const optional = ["AI 评分", "分析", "台词", "人物物品", "分镜表"]
+      const optional = [t("workflow.optionalScore"), t("workflow.optionalAnalysis"), t("tab.dialogue"), t("tab.cast"), t("tab.storyboard")]
       return h("div", { className: "fs-flowstrip" },
         h("strong", null, t("pipeline.main")),
         steps.map(([label, done]) => h("span", {
@@ -4460,6 +4527,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
           item.brief ? h("p", { className: "fs-item-text" }, clip(item.brief, 120)) : null,
           h("span", { className: "fs-muted" }, `${t("updatedAt")}: ${formatTime(item.updated_at)}`)))))
       return h("div", { className: "fs-wrap" },
+        h(WorkflowGuide, { studio }),
         h(AiWriterCard, { studio, onDone: "screenplay" }),
         studio.project ? h('section',{ref:studio.crewAnchor,tabIndex:-1,'aria-label':t('tab.crew')},h(DeliveryCenter,{studio,key:studio.project.project_id})) : null,
         history)
@@ -5783,6 +5851,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const [pending,setPending]=useState('')
       const [raise,setRaise]=useState('')
       const [edit,setEdit]=useState({})
+      const [brief,setBrief]=useState({})
       const [catalogOpen,setCatalogOpen]=useState(false)
       const [methodQuery,setMethodQuery]=useState('')
       const [methodStage,setMethodStage]=useState('')
@@ -5860,6 +5929,16 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         opts.approvalMode=mode
         if(projectId)delete opts.storyMode
         if(opts.storyMode!=='direct' || mode==='checkpoints')delete opts.eventTiming
+        if(!projectId && opts.storyMode==='original'){
+          const creativeBrief={},budget={}
+          for(const [key,value] of Object.entries(brief)){
+            if(!value.trim())continue
+            if(key.startsWith('max_'))budget[key]=Number(value)
+            else creativeBrief[key]=value.trim()
+          }
+          if(Object.keys(creativeBrief).length)opts.creativeBrief=creativeBrief
+          if(Object.keys(budget).length)opts.custom_budget_override={...opts.custom_budget_override,...budget}
+        }
         if(opts.storyMode==='faithful' && state.adaptationBrief?.trim())opts.adaptationBrief=state.adaptationBrief.trim()
         else delete opts.adaptationBrief
         Object.assign(opts,limits)
@@ -5901,11 +5980,13 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const bible=list(job?.artifacts).find(a=>a.id==='story-bible')?.data
       const storyResult=job?.summary?.story
       const documentFor=id=>list(job?.artifacts).find(a=>a?.id===id && typeof a.data==='string' && a.data.trim())
-      const screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md'),craft=documentFor('craft-md')
+      const reading=documentFor('reading-md'),screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md'),craft=documentFor('craft-md')
       const isPreview=job?.summary?.copyable_clips!=null && (!job.summary.copyable_clips || job.summary.copyable_clips!==job.summary.clips)
       // Reopened jobs use only the host receipt, never the form selection.
       const unattendedRun=job?.approvalMode==='unattended'
       const audit=unattendedRun && job.summary?.unattended
+      const json=job?.summary?.jsonFailure
+      const delivery=job?.summary?.delivery
       const verified=job?.status==='draft' && !isPreview && audit?.phase==='passed' && audit.passed===true
       const phase=verified?'passed':audit?.phase==='stopped'?'stopped':
         running && ['production','audit'].includes(audit?.phase)?audit.phase:'pending'
@@ -5981,6 +6062,13 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             ['auto','original','faithful','direct'].map(v=>[v,tr('storyMode.'+v)])),
           !linked && mode!=='checkpoints' && options.storyMode==='direct' && field('eventTiming',options.eventTiming||'fixed',v=>patch({options:{...options,eventTiming:v}}),
             [['fixed',tr('fixedEvents')],['flexible',tr('flexibleEvents')]]),
+          !linked && options.storyMode==='original' && h('details',null,
+            h('summary',null,tr('creativeBrief')),
+            h('div',{className:'fs-col'},
+              ...['goal','onScreen','offScreen','audience'].map(k=>field(k==='goal'?'creativeGoal':k,brief[k],v=>setBrief({...brief,[k]:v}))),
+              h(Field,{label:tr('lockedLines')},h('textarea',{className:'fs-input',rows:3,maxLength:1500,disabled:!!pending,
+                'aria-label':tr('lockedLines'),value:brief.lines||'',onChange:e=>setBrief({...brief,lines:e.target.value})})),
+              row(...['max_a_tier_characters','max_core_scenes','max_core_props'].map(k=>field(k,brief[k],v=>setBrief({...brief,[k]:v})))))),
           !linked && options.storyMode==='faithful' && field('adaptationBrief',state.adaptationBrief||'',v=>patch({adaptationBrief:v})),
           !linked && note(tr(options.storyMode==='direct'?'directHint':options.storyMode==='original'?'originalHint':options.storyMode==='faithful'?'faithfulHint':'autoStoryHint')),
           !linked && field('targetSec',options.targetSec,v=>patch({options:{...options,targetSec:v}})),
@@ -5999,10 +6087,21 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         job && h('div',{className:'fs-col'},
           row(h('strong',null,tr('autoRun')),h('code',null,runId),job.status && h(Badge,{tone:running?'neutral':job.status==='draft' && (!unattendedRun || verified)?'ok':'warn'},tr('run.'+job.status))),
           note([selectionKey(job.selection),job.approvalMode && tr(job.approvalMode)].filter(Boolean).join(' · ')),note(tr('autoActive')),
+          job.summary?.audience?.length>0 && h('details',null,h('summary',null,tr('audienceEvidence')),
+            job.summary.audience.map(item=>note(item.term+' · '+tr('spokenMatch')+' '+(item.spoken.join(', ')||'—')+
+              ' · '+tr('promptMatch')+' '+(item.prompt.join(', ')||'—')))),
+          delivery && h('div',{className:'fs-item fs-col',role:'status'},
+            row(h('strong',null,tr('finalText')),h(Badge,{tone:delivery.ready?'ok':'warn'},tr('delivery.'+delivery.status))),
+            note([tr('sectionsMissing')+' '+delivery.missingSections.length,tr('unreadable')+' '+delivery.unreadable,
+              tr('channelPending')+' '+delivery.checks.channel.warnings].join(' · ')),
+            h('details',null,h('summary',null,'SHA-256 · '+delivery.inputSha256.slice(0,12)),h(Pre,{value:delivery}))),
           unattendedRun && h('div',{className:'fs-item fs-col',role:'status'},
             row(h(Badge,{tone:verified?'ok':running?'neutral':'warn'},tr('unattended.'+phase)),
               note(tr('unattendedRestarts')+' '+(audit?.restarts??'—')+' / 2')),
             audit?.reason && summary(audit.reason)!==stop && h('div',{className:'fs-warn'},summary(audit.reason)),
+            json && note([tr('jsonFailure')+' #'+json.number,json.label,tr(json.complete?'jsonComplete':'jsonUnknown'),
+              json.position!=null && tr('jsonOffset')+' '+json.position,json.costUsd==null?tr('costMissing'):'USD '+json.costUsd].filter(Boolean).join(' · ')),
+            audit?.uncertain && h('div',{className:'fs-warn'},tr('settlementHint')),
             note(tr('unattendedScope')),
             (running || resume) && note(tr('unattendedResume'))),
           storyResult && note([tr('storyMode.'+storyResult.mode),'Gate 0 '+tr(storyResult.gate0?'storyPass':'storyPending'),
@@ -6043,7 +6142,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             running && button('autoCancel',()=>request('cancel',runId)),
             !running && (job.status || error) && button('autoNew',()=>{
               if(unattended)patch({options:{...options,approvalMode:'automatic'}})
-              setJob(null);setEdit({});setError('');setLookup('')
+              setJob(null);setEdit({});setBrief({});setError('');setLookup('')
             })),
           list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
             [item.id,item.name].filter(Boolean).join(' · '),h(Badge,null,item.status),item.detail && note(summary(item.detail))))),
@@ -6073,6 +6172,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
               independent && button('unattendedReview',()=>exportData('independent-review',independent)),
               originalDraft && button('unattendedOriginal',()=>exportData('pre-audit',originalDraft.data,true))),
             downloadError && h('p',{role:'alert',className:'fs-warn'},t('prepare.downloadError')),
+            reading && row(button('autoReading',()=>exportData('全量包-阅读版',reading.data,true),false,true)),
             row(job.markdown && button(isPreview?'autoPreview':'autoMarkdown',()=>exportData(isPreview?'preview':'prompts',job.markdown,true),false,!isPreview),button('autoAll',()=>exportData('run',job))),
             !job.markdown && note(tr('autoMissing')),
             methods.length>0 && h('details',null,h('summary',null,tr('autoMethods')+' · '+methods.length),
@@ -6083,7 +6183,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
                   card && h('div',null,card.mechanism,' ',card.check),
                   note([tr('autoMethodPlan')+' '+planning,tr('autoMethodFix')+' '+diagnosis,card?.source?.repo,card?.loc].filter(Boolean).join(' · '))))),
             list(job.artifacts).length>0 && h('details',null,h('summary',null,`${tr('autoArtifacts')} · ${job.artifacts.length}`),job.artifacts.map((a,i)=>h('div',{key:i,className:'fs-row'},
-              [a.id,a.name].filter(Boolean).join(' · '),button('autoDownload',()=>exportData(`${a.id}-${a.name}`,a)))))),
+              [a.id,a.name].filter(Boolean).join(' · '),button('autoDownload',()=>typeof a.data==='string'?exportData(a.name,a.data,true):exportData(`${a.id}-${a.name}`,a)))))),
         ),
         pending && pending!=='status' && h(Spinner),
         persistError && note(tr('autoStorage')),

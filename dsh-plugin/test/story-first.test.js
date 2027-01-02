@@ -2784,3 +2784,71 @@ test('要求补登记现场却只退事件编号时追问同一责编，未核�
   assert.deepEqual(result.bible.world_and_assets.core_scenes,bible.world_and_assets.core_scenes)
  }
 })
+
+test('改编只修有据的物件状态键，仍有疑问则保留已审正文停止',async t=>{
+ const {run,read,bridge}=setup(t,r=>{
+   if(r.label.includes('圣经1'))return change()
+   if(r.label.includes('状态判读'))return {rows:[{...proposed,kind:'conflict',reason:'原文未说明位置，没有互斥陈述，需核对起点'}]}
+   if(r.label.includes('圣经2'))return {patches:[{field:'visual_events.1.preconditions.P1',value:'位置未说明'}]}
+ })
+ const result=await run({storyMode:'original',maxRepairPasses:3},{text:'父女重归于好，小夏不敢敲门，最后拿钥匙开门。'})
+ assert.equal(result.status,'blocked')
+ assert.equal(bridge.calls.filter(r=>r.label.startsWith('故事首稿')).length,1)
+ assert.equal(read().storyFlow.story.body,story.body)
+ const patch=bridge.calls.find(r=>r.label.endsWith('圣经2'))
+ assert.match(patch.prompt,/visual_events\.1\.preconditions\.P1/u)
+ assert.match(patch.prompt,/visual_events\.0\.end_state\.P1/u)
+ assert.equal(read().storyFlow.development.reason,'PRE_CHECK')
+})
+
+test('改编要求与原稿分开，画外锁句需要逐字来源',()=>{
+ const text='母亲接过相纸。店员笑了：“还有礼物吗？”'
+ const options={storyMode:'original',creativeBrief:{goal:'次日重拍',lines:'店员（画外音）：还有礼物吗？'}}
+ const route=storyRoute({text},options)
+ assert.equal(route.locked[0].mode,'voice_over')
+ assert.equal(route.locked[0].speaker,'店员')
+ assert.throws(()=>storyRoute({text:'母亲接过相纸。'},options),/原稿/u)
+})
+
+test('仅有一次明确画外提示的功能声源可无小传，出镜、改词、重复发言均需复核',async()=>{
+ const {bioErrors}=await import('../src/story-biographies.mjs')
+ const body=story.body+'\n店员只用画外声提示：「还有礼物吗？」'
+ const cast=[...bible.world_and_assets.characters,{name:'店员',tier:'C',character_id:'C2',voice_profile:'短促轻快'}]
+ const speech={speaker:'店员',text:'还有礼物吗？',direction:'画外音'}
+ const errors=(lines,ids=[])=>bioErrors(bios,body,cast,[{speech:lines,required_characters:ids}])
+ assert.deepEqual(errors([speech]),[])
+ assert.ok(errors([speech],['C2']).length)
+ assert.ok(errors([speech,speech]).length)
+ assert.ok(errors([{...speech,text:'变词'}]).length)
+})
+
+test('无人值守的圣经返修收到已计量的无效 JSON，单独计量一次格式修复',async t=>{
+ const {LlmBridge}=await import('../src/llm.mjs')
+ const {run,read,bridge}=setup(t,r=>{
+   if(r.label==='故事策划师 · 圣经1')return change()
+   if(r.label.includes('状态判读'))return {rows:[{...proposed,kind:'conflict',reason:'原文未说明位置，没有互斥陈述，需核对起点'}]}
+   if(r.label==='格式返修 · 故事策划师 · 圣经2')return {patches:[{field:'visual_events.1.preconditions.P1',value:'手中'}]}
+ })
+ const ordinary=bridge.completeJson.bind(bridge)
+ bridge.completeJson=async r=>{
+   if(r.label!=='故事策划师 · 圣经2')return ordinary(r)
+   const text='{"secret_fixture":}'
+   r.onUsage({status:'success',output_chars:text.length,observed_output_tokens:6})
+   return LlmBridge.prototype.completeJson.call({complete:async()=>text},r)
+ }
+ const result=await run({approvalMode:'unattended',storyMode:'original',maxRequests:12},{text:'父女重归于好，小夏不敢敲门，最后拿钥匙开门。'})
+ assert.equal(result.summary.jsonFailure?.complete,true,result.error)
+ assert.equal(result.summary.jsonFailure.costUsd,null)
+ assert.equal(read().storyFlow.formatRepairs[0].status,'returned')
+ assert.equal(bridge.calls.filter(r=>r.label.startsWith('格式返修')).length,1)
+ assert.equal(read().storyFlow.development.bible.visual_events[1].preconditions.P1,'手中')
+ assert.ok(!JSON.stringify(result).includes('secret_fixture'))
+})
+
+test('事件摘录只恢复唯一原文的空格及外引号，保留英文词界和歧义',async()=>{
+ const {restoreExcerpts}=await import('../src/story-evidence.mjs')
+ const event='Contessa  回头说：「等等。」'
+ assert.deepEqual(restoreExcerpts(event,['Contessa回头说：“等等。”']),[event])
+ for(const [body,q] of [['a b','ab'],['甲 说甲 说','甲说'],['他跑了','她跑了'],['甲\n说','甲说']])
+   assert.deepEqual(restoreExcerpts(body,[q]),[q])
+})

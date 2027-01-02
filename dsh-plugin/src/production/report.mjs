@@ -343,7 +343,7 @@ export function compileReport(result) {
   const tone=inline(source.toneStyle || clips[0]?.toneStyle || '未指定').replace(/[。.]$/u,'')
   const transcript=issues.some(i=>i.code==='spoken_choice')?'草稿读法':list(result.changes).length?'已确认修订稿':'原句'
   const pack={schema_version:'dsh-prompt-pack/1.2',title:`《${inline(source.title)}》分镜提示词包`,draft:true,scope:'preproduction',
-    header:{generator:'film-studio · 生产统筹',genre:inline(options.genre || '未指定'),world_defaults:source.world_defaults,visual_tone:tone,tone_style:tone,vendor_profile:options.vendor,aspect_ratio:aspect},
+    header:{generator:'film-studio · 生产统筹',genre:inline(options.genre || '未指定'),world_defaults:source.world_defaults,visual_tone:tone,tone_style:tone,vendor_profile:options.vendor,aspect_ratio:aspect,targetSec:options.targetSec??source.targetSec},
     vendor_constraints:[...constraints.values()],assets:visual.assets,video_prompt_groups:groups,
     reading_notes:[`${master.length} 个导演镜头 → ${clips.length} 个片段 ｜ ${clock(totalSec)}（${totalSec} 秒） ｜ ${transcript}拼接匹配 ${ratio(coverage.dialogues)} ｜ 事件分配 ${ratio(coverage.events)}。分配只核对引用，语义与正式审批须另行核验。`,
       ...(clips.some(c=>c.editSec!=null)?[`成片时间轴 ${totalSec} 秒，生成素材合计 ${result.generationSec} 秒。时间范围按成片计；同镜多段按动作和发声估分，余量留作剪辑，不得直接截断对白。`]:[]),

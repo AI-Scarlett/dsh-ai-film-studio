@@ -1,10 +1,27 @@
 # DSH AI Film Studio
 
+全案交付请使用[全量包阅读版规范](dsh-plugin/docs/full-pack-standard.md)和[十二章模板](dsh-plugin/docs/full-pack-template.md)。生产统筹的“下载全量包阅读版”提供可读草稿。技术归档单独下载。
+
 [![GitHub](https://img.shields.io/badge/GitHub-AI--Scarlett%2Fdsh--ai--film--studio-181717?logo=github)](https://github.com/AI-Scarlett/dsh-ai-film-studio) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 **AI 短剧生产工作台**：作为 DSH 侧边栏插件，为从故事构思、剧本创作到分镜提示词提供连贯的可视化制作流程。默认在 DSH Host 内运行项目后端，不要求另起网关服务。
 
 新项目默认 **16:9 · Seedance 2.5 · 参考生视频**。请先准备并绑定参考素材；如要纯文本生成，请明确选择文生视频。人物三视图白底，场景和道具四视图。物品总数与可见数分开核对，剧情增减须登记原因。
+
+### 从故事自动生成文字草稿
+
+1. 打开「生产统筹」，在原始资料中粘贴故事。在运行模式中选择「无人值守 · 自动文字验收」。
+2. 想保留故事的冲突与揭示节奏并允许改写时，选择「拉片 → 保留核心改写」。展开「改编要求与资产上限」，按需填写改编目标、出镜人物、画外声、观众需知的关键词、原句及主要人物、场景和道具上限。锁句逐行填写，例如 `店员（画外音）：还有礼物吗？`。台词应按顺序逐字出现在原稿里。
+3. 核对画幅、目标秒数和视频渠道，选择文本模型，设置累计请求次数和返修上限，然后启动。请求次数与费用分别记录。经过确认的格式返修也会占用请求次数。
+4. 完成后查看「下载文件全案验收」。文字草稿独审、片段编译和整份材料的验收分别显示。关键词逐字检索帮助定位台词和提示词，仍需看画面与声音能否传达该信息。合订、拆分或修改后，对最终文件运行 `--accept`，以当次输入文件的 SHA-256 和 `ready` 为准。
+
+有未决请求时，请用原运行编号查询任务及模型服务的账单。新建另一份草稿会使下次启动产生新请求。程序不会通过改写已审正文来解决仅有物件状态依据不足的问题，局部返修后仍存在分歧时会保留记录并停止。
+
+### 正式项目与独立生产
+
+正式项目按 **项目 → 剧本 → 剧本审核并通过 → 拆解与设置 → 分镜资产 → 分镜提示词 → 连续性** 操作。改过剧本后要重新审核。生产统筹生成的文字草稿仍需正式审批，成片由外部视频工具生成。
+
+「独立生产」便于逐步试做。「交给下一步」只在当前页带入结果，结束前请下载。
 
 ### 一键生产与按阶段修改
 
@@ -150,7 +167,7 @@ node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept fi
 
 无分场的古籍段落可在独立自动任务中显式使用 `options.inputKind="prose"`、`storyMode="faithful"` 和 `mode="faithful"`。原文留作对照，后续仍要核对五段故事、剧本、引语归属和事件顺序。已带剧本、镜号或时间轴的素材沿用原入口。仅需试排朗读时，在本地 `planProduction` 使用 `options.inputKind="narration"`。此入口按原文生成旁白时窗，不代编视觉动作，音轨和画面仍待独审，不用于自动改编。
 
-**正式版 1.18.24** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v1.18.24) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.24/dsh-ai-film-studio-1.18.24.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.24/dsh-ai-film-studio-1.18.24.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v1.18.24/release/1.18.24/manifest.json) · MIT License
+**正式版 1.18.25** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v1.18.25) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.25/dsh-ai-film-studio-1.18.25.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.25/dsh-ai-film-studio-1.18.25.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v1.18.25/release/1.18.25/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 

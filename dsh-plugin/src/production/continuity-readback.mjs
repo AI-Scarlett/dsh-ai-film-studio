@@ -1,7 +1,7 @@
-import {canon} from './asset-readback.mjs'
+import {canon,base} from './asset-readback.mjs'
 
 const named=v=>typeof v==='string' && !!v.trim()
-const fields=['identity','holder','count','position','light']
+const fields=['identity','holder','count','position','light','condition']
 function validState(v){
   return v && typeof v==='object' && !Array.isArray(v) && Object.keys(v).length &&
     Object.entries(v).every(([k,x])=>fields.includes(k) && (k==='count'?Number.isSafeInteger(x) && x>=0:named(x)))
@@ -19,6 +19,8 @@ function trackStates(u,history,fail,review){
       continue
     }
     const {id,track='main',before,after,delta=0,reason}=row
+    if([before,after].some(s=>/^(?:向[内外])?(?:敞开|关闭|开启|打开|紧闭|半开|虚掩|闭合)(?:状态)?$/u.test(s.holder)))
+      fail('state_holder',id+' 请将开合状态写入 condition，holder 只登记持有人')
     const key=JSON.stringify([track,id])
     if(seen.has(key)){fail('state_duplicate',id+' 同一时间线重复登记');continue}
     seen.add(key)
@@ -55,10 +57,10 @@ export function checkContinuity({units,visible}){
     if(!head){head=row;continue}
     if(/^:?-+/u.test(row[0]))continue
     const get=re=>row[head.findIndex(col=>re.test(col))]
-    const location=alias(get(/^(?:场景|scene_id)/iu))
-    const light=get(/主光|光源/u)
+    const location=alias(get(/^(?:场景|scene_id|scene$)/iu))
+    const light=get(/主光|光源|^(?:source|key_light)$/iu)
     if(location && light){
-      const key=get(/^(?:灯态(?:键)?(?:\s*[（(]light[)）])?|光照变体|lighting_id)$/iu)||''
+      const key=get(/^(?:灯态(?:键)?(?:\s*[（(]light[)）])?|光照变体|lighting_id|key)$/iu)||''
       if(!lights.has(location))lights.set(location,[])
       const entries=lights.get(location)
       if(entries.some(e=>e.key===key && e.light!==light))
@@ -75,12 +77,13 @@ export function checkContinuity({units,visible}){
   let stateRows=0
   for(const u of units){
     const add=(code,message,severity='review',evidence=u.header)=>note(code,message,u.headerLine,evidence,severity,u.id)
-    const ledger=u.metadata.split('\n').find(line=>/剪辑依据[：:]/u.test(line))
+    const ledger=u.metadata.split('\n').find(line=>/(?:剪辑依据|跨镜状态)[：:]/u.test(line))
     trackStates(u,states,(c,m)=>add(c,m,'blocker',ledger),add)
     stateRows+=u.editRecord?.states?.length||0
     const binding=u.prompt.split('\n')[0]
-    const scene=alias(binding.match(/@SC(?:ENE)?_\d+[\p{L}\p{N}_]*/u)?.[0])
-    const records=lights.get(scene)||[]
+    const scene=alias(binding.match(/@SC(?:ENE)?_\d+[\p{L}\p{N}_]*/u)?.[0]||
+      u.slotIds?.find(id=>/^SC(?:ENE)?_\d+/u.test(id)))
+    const records=lights.get(scene)||lights.get(base(scene))||[]
     const tag=u.editRecord?.light
     const selected=tag?records.filter(r=>r.key===tag):records
     if(tag && !selected.length)add('light_unknown',scene+' 灯态编号没有登记 '+tag)

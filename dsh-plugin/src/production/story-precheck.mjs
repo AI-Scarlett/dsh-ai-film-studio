@@ -1,3 +1,4 @@
+import {readProject,isReading} from './reading-pack.mjs'
 import {ACT_KEYS,validActArray,hasShotVocabulary,vagueEra,shortYearHint,storyParts} from './story-acts.mjs'
 /**
  * Stage 1 PRE_CHECK for StoryBible.
@@ -126,6 +127,7 @@ export function precheckStoryBible(bible, options = {}) {
 }
 
 export function findBible(text){
+  if(isReading(text))return readProject(text).bible
   for(const block of text.matchAll(/^ {0,3}\x60{3}json[ \t]*\r?\n([\s\S]*?)^ {0,3}\x60{3}[ \t]*\r?$/gimu)){
     try{
       const obj=JSON.parse(block[1])

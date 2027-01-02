@@ -1,9 +1,10 @@
+import {checkActionText} from './action-consistency.mjs'
 // Evidence common to imported units, native clipboard Markdown and compiled
 // segments. Source-time motion and edit-local voice windows use distinct clocks.
 import {phaseWindows} from './import-units.mjs'
 import {quantityConflicts} from '../prop-counts.mjs'
 
-import {invalidRegion} from './import-schedule.mjs'
+import {invalidRegion,normalizedBox} from './import-schedule.mjs'
 import {withoutSpeech} from './speech-quotes.mjs'
 
 const list=a=>Array.isArray(a)?a:[]
@@ -46,7 +47,7 @@ function checkMasks(c,text,rows,warn,fail,accept){
     }
   }
   for(const j of jobs){
-    const region=String(j.region??'')
+    const region=normalizedBox(j.region??'')
     if(!c.unit && invalidRegion(region))fail((j.target||'后期任务')+' 遮罩矩形越界、倒置或尺寸无效')
     else if(accept && !/\[[\s\d.,]+\]|全幅|全屏|全画幅|全画面|x\s*[:=：]\s*\d+(?:\.\d+)?%/iu.test(region))
       warn((j.target||'后期任务')+' 缺归一化区域，须定位跟踪')
@@ -58,7 +59,7 @@ function checkMasks(c,text,rows,warn,fail,accept){
   for(const j of jobs){
     if(!Number.isFinite(j.start_sec)||!Number.isFinite(j.end_sec))continue
     const match=(j.action||'').match(/(纸条|纸张|红纸|卡片|标签|标牌|信封|票据|贴纸|结心)\s*([0-9一二三四五六七八九十]+)/u)
-    const box=String(j.region).match(/\[[\s\d.,]+\]/u)?.[0]
+    const box=normalizedBox(j.region).match(/\[[\s\d.,]+\]/u)?.[0]
     if(!box)continue
     let coords
     try{coords=JSON.parse(box)}catch{continue}
@@ -105,6 +106,23 @@ export function checkClipEvidence(clips,timeline,input,failures,warnings,{accept
       cuts.set(m[1],entries)
     }
   }
+  if(accept && timeline){
+    // Only explicit targets in project metadata count. Keep insertions
+    // separate from generated footage, never infer cuts to hit the target.
+    const targets=typeof input==='string'
+      ? [...input.split(/^##\s/mu)[0].matchAll(/^(?:[-*>]\s*)?(?:体量[：:][^\n]*?)?(?:剪辑目标|目标成片时长|成片目标|目标时长)[：:\s约]*([\d.]+)\s*(?:秒|s\b)/gimu)].map(m=>Number(m[1]))
+      : [input?.header?.targetSec??input?.targetSec]
+    const values=[...new Set(targets.filter(t=>Number.isFinite(t) && t>0))]
+    const end=timeline.programEndSec
+    if(values.length>1)warnings.push('目标时长有多个不同值，请统一剪辑目标')
+    if(values.length===1 && Number.isFinite(end)){
+      timeline.targetSec=values[0]
+      timeline.deltaSec=Number((end-values[0]).toFixed(3))
+      if(timeline.deltaSec)warnings.push('剪辑目标 '+timeline.targetSec+' 秒，已排 '+end+' 秒，需'+(timeline.deltaSec>0?'缩短 ':'补足 ')+Math.abs(timeline.deltaSec)+' 秒，请核对逐镜取用和发声窗')
+    }
+    const whole=timeline.units.flatMap(u=>u.voices||[]).filter(v=>v.basis==='whole').length
+    if(whole)timeline.estimatedSpeech=whole
+  }
   if(accept && typeof input==='string'){
     const ids=new Set(clips.map(c=>c.id))
     let music=false
@@ -130,6 +148,8 @@ export function checkClipEvidence(clips,timeline,input,failures,warnings,{accept
     for(const p of lostActions(phases,takes))warn('动作段 '+p.start+'–'+p.end+'s 与素材取用无交集，请核对动作落点')
     const visual=withoutSpeech(text.split(/(?:声音设计|音效设计|overall_soundscape)[：:]/iu)[0])
     for(const msg of quantityConflicts(visual))fail(msg)
+    checkActionText(visual,fail,warn)
+    if(accept && entry?.voices?.some(v=>v.basis==='whole'))warn('无逐句净发声窗，仅按整镜估算，剪辑前需标明入出点')
     for(const [type] of visual.matchAll(/(?:顶灯|吊灯|壁灯)(?=[^。；\n]{0,9}(?:亮起|铺满暖光|亮了))/gu)){
       if(new RegExp('(?:阴影(?:与辅光)?|光源|主光|光质)[：:][^。；\\n]{0,32}'+type+'未开','u').test(visual))
         warn(type+'亮灯动作与摄影灯态冲突，请核实开关事件')

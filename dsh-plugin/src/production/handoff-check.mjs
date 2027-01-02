@@ -1,3 +1,5 @@
+import {isReading} from './reading-pack.mjs'
+import {dialogueLines} from './dialogue-lines.mjs'
 import {GATE0_RULES, ACT_KEYS, namedActs} from './story-acts.mjs'
 import {precheckStoryBible,findBible,scriptLocks} from './story-precheck.mjs'
 import {precheckScript} from './script-precheck.mjs'
@@ -50,22 +52,25 @@ function gateCheck(lines,bible,failures,warnings){
 
 function verifyBodies(lines,bible,warnings,failures){
   const marks=lines.flatMap((s,i)=>{
-    const m=s.match(/^(?:#{2,5}\s+|\*\*)第([一二三四五六七八九\d]+)幕/u)
+    const m=s.match(/^(?:#{2,5}\s+|\*\*)第\s*([一二三四五六七八九\d]+)\s*幕/u)
     return m?[{i,n:'一二三四五'.indexOf(m[1])+1||Number(m[1])}]:[]
   })
-  if(!marks.length){warnings.push('未识别可与附录核对的五幕正文');return}
+  if(!marks.length){warnings.push('未识别可与附录核对的五幕正文');return 0}
   if(marks.length!==5 || marks.some(({n},i)=>n!==i+1))failures.push('正文五幕缺项、重复或顺序不正确')
   const acts=namedActs(bible?.five_act_narrative)
+  let verified=0
   for(const {i,n} of marks){
     let body=''
     for(let j=i+1;j<lines.length;j++){
-      if(/^(?:\*\*第|##|---)/u.test(lines[j]))break
+      if(/^(?:\*\*第|##|---|[-*]\s+\*{0,2}(?:节拍表|节拍清单|大纲))/u.test(lines[j]))break
       body+=lines[j].trim()
     }
     if(!body)failures.push('第'+n+'幕正文为空')
     else if(acts?.[ACT_KEYS[n-1]] && body!==acts[ACT_KEYS[n-1]].replace(/\r?\n/gu,''))
       warnings.push('第'+n+'幕正文与故事 JSON 不一致')
+    else if(acts?.[ACT_KEYS[n-1]])verified++
   }
+  return verified
 }
 
 // --full also accepts a standalone production pack. --all explicitly asks
@@ -90,14 +95,26 @@ export function checkHandoff(input,parsed,all,failures,warnings,spec){
   else for(const error of story.failures)failures.push('故事 '+error.rule+' '+error.detail)
   const storyHead=find(sections.故事圣经)
   const storyEnd=heads.find(h=>h.i>storyHead?.i && /^##\s/u.test(visible[h.i]))?.i
-  verifyBodies(storyHead?visible.slice(storyHead.i,storyEnd):[],bible,warnings,failures)
+  const verifiedActs=verifyBodies(storyHead?visible.slice(storyHead.i,storyEnd):[],bible,warnings,failures)
+  const lists=heads.filter(h=>/^(?:[一二三四五六七八九十\d]+[、.]\s*)?(?:逐句台词|对白清单|台词清单|逐句对白|对白汇总)(?:$|[（(：:])/u.test(h.title))
+  if(lists.length && find(sections.场次剧本)){
+    const turns=dialogueLines(input)
+    for(const h of lists){
+      const end=heads.find(next=>next.i>h.i)?.i
+      const ledger=dialogueLines(visible.slice(h.i+1,end).join('\n'))
+      if(!ledger.length)warnings.push('未识别可比对的台词清单，请核对场次剧本')
+      else if(ledger.length!==turns.length || ledger.some((t,i)=>t.speaker!==turns[i].speaker ||
+        t.text!==turns[i].text || !!t.voiceOver!==!!turns[i].voiceOver))
+        warnings.push('台词清单与场次剧本逐句内容、声源或顺序不符，按场次剧本计数')
+    }
+  }
   const script=precheckScript(input,{
     ...scriptLocks(bible),
-    allowSilent:!!find(/剧本.*(?:无对白|无声剧本)/u),
+    allowSilent:!!find(/剧本.*(?:无对白|无声剧本)|^无对白剧本$/u),
   })
   for(const row of script.failures)failures.push('剧本 '+(row.line?'L'+row.line+' ':'')+row.rule+' '+row.detail)
   for(const row of script.warnings)warnings.push('剧本 L'+row.line+' '+row.rule+' '+row.detail)
   const end=heads.find(h=>h.i>gate?.i && /^##\s/u.test(visible[h.i]))?.i
   const gate0=gateCheck(gate?visible.slice(gate.i,end):[],bible,failures,warnings)
-  return {story:story?.ok??null,gate0,script:script.ok,speech:script.speechCount,literaryQuestions:script.literaryQuestions||[]}
+  return {story:story?.ok??null,...(isReading(input)?{actSource:'正文回读',readActs:verifiedActs,verifiedActs:0}:{verifiedActs}),gate0,script:script.ok,speech:script.speechCount,literaryQuestions:script.literaryQuestions||[]}
 }

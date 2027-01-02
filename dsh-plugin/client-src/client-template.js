@@ -604,32 +604,59 @@ window.__ModuleLoader__.load({
       h("p", { className: "fs-muted" }, t("pipeline.roles")))
     }
 
+    /** One recommended route plus a plain-language boundary for the other entry points. */
+    function WorkflowGuide({ studio }) {
+      const { t, goTab } = studio
+      const shortcuts = [
+        ["screenplay", "pipeline.screenplay"],
+        ["ai", "pipeline.review"],
+        ["extract", "pipeline.extract"],
+        ["wb-assets", "tab.wbAssets"],
+        ["wb-shots", "tab.wbShots"],
+        ["wb-continuity", "tab.wbContinuity"],
+      ]
+      return h(Card, { title: t("workflow.title"), subtitle: t("workflow.subtitle") },
+        h("div", { className: "fs-col" },
+          h("p", { className: "fs-item-text" }, t("workflow.primary")),
+          h("p", { className: "fs-muted" }, t("workflow.start")),
+          h("div", { className: "fs-row" }, shortcuts.map(([tab, label]) => h(Btn, {
+            key: tab,
+            onClick: () => goTab(tab),
+          }, t(label)))),
+          h("p", { className: "fs-muted" }, t("workflow.end")),
+          h("details", { className: "fs-details" },
+            h("summary", null, t("workflow.otherTitle")),
+            h("p", { className: "fs-muted" }, t("workflow.standalone")),
+            h("p", { className: "fs-muted" }, t("workflow.planning")),
+            h("p", { className: "fs-muted" }, t("workflow.unattended")))))
+    }
+
     /** Compact text-only flow line shown under the tab bar on non-home tabs. */
     function FlowStrip({ studio, activeTab }) {
       const { t, project, storyboardProjects } = studio
       if (!project) return null
       const state = pipelineState(project, storyboardProjects)
       const tabStep = {
-        projects: "项目",
-        screenplay: "剧本",
-        review: "审核",
-        ai: "审核",
-        extract: "拆解",
-        "wb-assets": "分镜资产",
-        "wb-shots": "分镜提示词",
-        "wb-continuity": "连续性",
+        projects: t("tab.projects"),
+        screenplay: t("pipeline.screenplay"),
+        review: t("pipeline.review"),
+        ai: t("pipeline.review"),
+        extract: t("pipeline.extract"),
+        "wb-assets": t("tab.wbAssets"),
+        "wb-shots": t("tab.wbShots"),
+        "wb-continuity": t("tab.wbContinuity"),
       }[activeTab]
       const steps = [
-        ["项目", true],
-        ["剧本", state.screenplayDone],
-        ["审核", state.approved],
-        ["拆解", state.extracted],
-        ["分镜资产", false],
-        ["分镜提示词", state.hasPrompts],
-        ["连续性", false],
-        ["生成", false],
+        [t("tab.projects"), true],
+        [t("pipeline.screenplay"), state.screenplayDone],
+        [t("pipeline.review"), state.approved],
+        [t("pipeline.extract"), state.extracted],
+        [t("tab.wbAssets"), false],
+        [t("tab.wbShots"), state.hasPrompts],
+        [t("tab.wbContinuity"), false],
+        [t("workflow.externalVideo"), false],
       ]
-      const optional = ["AI 评分", "分析", "台词", "人物物品", "分镜表"]
+      const optional = [t("workflow.optionalScore"), t("workflow.optionalAnalysis"), t("tab.dialogue"), t("tab.cast"), t("tab.storyboard")]
       return h("div", { className: "fs-flowstrip" },
         h("strong", null, t("pipeline.main")),
         steps.map(([label, done]) => h("span", {
@@ -1497,6 +1524,7 @@ window.__ModuleLoader__.load({
           item.brief ? h("p", { className: "fs-item-text" }, clip(item.brief, 120)) : null,
           h("span", { className: "fs-muted" }, `${t("updatedAt")}: ${formatTime(item.updated_at)}`)))))
       return h("div", { className: "fs-wrap" },
+        h(WorkflowGuide, { studio }),
         h(AiWriterCard, { studio, onDone: "screenplay" }),
         studio.project ? h('section',{ref:studio.crewAnchor,tabIndex:-1,'aria-label':t('tab.crew')},h(DeliveryCenter,{studio,key:studio.project.project_id})) : null,
         history)
@@ -2820,6 +2848,7 @@ window.__ModuleLoader__.load({
       const [pending,setPending]=useState('')
       const [raise,setRaise]=useState('')
       const [edit,setEdit]=useState({})
+      const [brief,setBrief]=useState({})
       const [catalogOpen,setCatalogOpen]=useState(false)
       const [methodQuery,setMethodQuery]=useState('')
       const [methodStage,setMethodStage]=useState('')
@@ -2897,6 +2926,16 @@ window.__ModuleLoader__.load({
         opts.approvalMode=mode
         if(projectId)delete opts.storyMode
         if(opts.storyMode!=='direct' || mode==='checkpoints')delete opts.eventTiming
+        if(!projectId && opts.storyMode==='original'){
+          const creativeBrief={},budget={}
+          for(const [key,value] of Object.entries(brief)){
+            if(!value.trim())continue
+            if(key.startsWith('max_'))budget[key]=Number(value)
+            else creativeBrief[key]=value.trim()
+          }
+          if(Object.keys(creativeBrief).length)opts.creativeBrief=creativeBrief
+          if(Object.keys(budget).length)opts.custom_budget_override={...opts.custom_budget_override,...budget}
+        }
         if(opts.storyMode==='faithful' && state.adaptationBrief?.trim())opts.adaptationBrief=state.adaptationBrief.trim()
         else delete opts.adaptationBrief
         Object.assign(opts,limits)
@@ -2938,11 +2977,13 @@ window.__ModuleLoader__.load({
       const bible=list(job?.artifacts).find(a=>a.id==='story-bible')?.data
       const storyResult=job?.summary?.story
       const documentFor=id=>list(job?.artifacts).find(a=>a?.id===id && typeof a.data==='string' && a.data.trim())
-      const screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md'),craft=documentFor('craft-md')
+      const reading=documentFor('reading-md'),screenplay=documentFor('screenplay-md'),board=documentFor('storyboard-md'),images=documentFor('keyframes-md'),craft=documentFor('craft-md')
       const isPreview=job?.summary?.copyable_clips!=null && (!job.summary.copyable_clips || job.summary.copyable_clips!==job.summary.clips)
       // Reopened jobs use only the host receipt, never the form selection.
       const unattendedRun=job?.approvalMode==='unattended'
       const audit=unattendedRun && job.summary?.unattended
+      const json=job?.summary?.jsonFailure
+      const delivery=job?.summary?.delivery
       const verified=job?.status==='draft' && !isPreview && audit?.phase==='passed' && audit.passed===true
       const phase=verified?'passed':audit?.phase==='stopped'?'stopped':
         running && ['production','audit'].includes(audit?.phase)?audit.phase:'pending'
@@ -3018,6 +3059,13 @@ window.__ModuleLoader__.load({
             ['auto','original','faithful','direct'].map(v=>[v,tr('storyMode.'+v)])),
           !linked && mode!=='checkpoints' && options.storyMode==='direct' && field('eventTiming',options.eventTiming||'fixed',v=>patch({options:{...options,eventTiming:v}}),
             [['fixed',tr('fixedEvents')],['flexible',tr('flexibleEvents')]]),
+          !linked && options.storyMode==='original' && h('details',null,
+            h('summary',null,tr('creativeBrief')),
+            h('div',{className:'fs-col'},
+              ...['goal','onScreen','offScreen','audience'].map(k=>field(k==='goal'?'creativeGoal':k,brief[k],v=>setBrief({...brief,[k]:v}))),
+              h(Field,{label:tr('lockedLines')},h('textarea',{className:'fs-input',rows:3,maxLength:1500,disabled:!!pending,
+                'aria-label':tr('lockedLines'),value:brief.lines||'',onChange:e=>setBrief({...brief,lines:e.target.value})})),
+              row(...['max_a_tier_characters','max_core_scenes','max_core_props'].map(k=>field(k,brief[k],v=>setBrief({...brief,[k]:v})))))),
           !linked && options.storyMode==='faithful' && field('adaptationBrief',state.adaptationBrief||'',v=>patch({adaptationBrief:v})),
           !linked && note(tr(options.storyMode==='direct'?'directHint':options.storyMode==='original'?'originalHint':options.storyMode==='faithful'?'faithfulHint':'autoStoryHint')),
           !linked && field('targetSec',options.targetSec,v=>patch({options:{...options,targetSec:v}})),
@@ -3036,10 +3084,21 @@ window.__ModuleLoader__.load({
         job && h('div',{className:'fs-col'},
           row(h('strong',null,tr('autoRun')),h('code',null,runId),job.status && h(Badge,{tone:running?'neutral':job.status==='draft' && (!unattendedRun || verified)?'ok':'warn'},tr('run.'+job.status))),
           note([selectionKey(job.selection),job.approvalMode && tr(job.approvalMode)].filter(Boolean).join(' · ')),note(tr('autoActive')),
+          job.summary?.audience?.length>0 && h('details',null,h('summary',null,tr('audienceEvidence')),
+            job.summary.audience.map(item=>note(item.term+' · '+tr('spokenMatch')+' '+(item.spoken.join(', ')||'—')+
+              ' · '+tr('promptMatch')+' '+(item.prompt.join(', ')||'—')))),
+          delivery && h('div',{className:'fs-item fs-col',role:'status'},
+            row(h('strong',null,tr('finalText')),h(Badge,{tone:delivery.ready?'ok':'warn'},tr('delivery.'+delivery.status))),
+            note([tr('sectionsMissing')+' '+delivery.missingSections.length,tr('unreadable')+' '+delivery.unreadable,
+              tr('channelPending')+' '+delivery.checks.channel.warnings].join(' · ')),
+            h('details',null,h('summary',null,'SHA-256 · '+delivery.inputSha256.slice(0,12)),h(Pre,{value:delivery}))),
           unattendedRun && h('div',{className:'fs-item fs-col',role:'status'},
             row(h(Badge,{tone:verified?'ok':running?'neutral':'warn'},tr('unattended.'+phase)),
               note(tr('unattendedRestarts')+' '+(audit?.restarts??'—')+' / 2')),
             audit?.reason && summary(audit.reason)!==stop && h('div',{className:'fs-warn'},summary(audit.reason)),
+            json && note([tr('jsonFailure')+' #'+json.number,json.label,tr(json.complete?'jsonComplete':'jsonUnknown'),
+              json.position!=null && tr('jsonOffset')+' '+json.position,json.costUsd==null?tr('costMissing'):'USD '+json.costUsd].filter(Boolean).join(' · ')),
+            audit?.uncertain && h('div',{className:'fs-warn'},tr('settlementHint')),
             note(tr('unattendedScope')),
             (running || resume) && note(tr('unattendedResume'))),
           storyResult && note([tr('storyMode.'+storyResult.mode),'Gate 0 '+tr(storyResult.gate0?'storyPass':'storyPending'),
@@ -3080,7 +3139,7 @@ window.__ModuleLoader__.load({
             running && button('autoCancel',()=>request('cancel',runId)),
             !running && (job.status || error) && button('autoNew',()=>{
               if(unattended)patch({options:{...options,approvalMode:'automatic'}})
-              setJob(null);setEdit({});setError('');setLookup('')
+              setJob(null);setEdit({});setBrief({});setError('');setLookup('')
             })),
           list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
             [item.id,item.name].filter(Boolean).join(' · '),h(Badge,null,item.status),item.detail && note(summary(item.detail))))),
@@ -3110,6 +3169,7 @@ window.__ModuleLoader__.load({
               independent && button('unattendedReview',()=>exportData('independent-review',independent)),
               originalDraft && button('unattendedOriginal',()=>exportData('pre-audit',originalDraft.data,true))),
             downloadError && h('p',{role:'alert',className:'fs-warn'},t('prepare.downloadError')),
+            reading && row(button('autoReading',()=>exportData('全量包-阅读版',reading.data,true),false,true)),
             row(job.markdown && button(isPreview?'autoPreview':'autoMarkdown',()=>exportData(isPreview?'preview':'prompts',job.markdown,true),false,!isPreview),button('autoAll',()=>exportData('run',job))),
             !job.markdown && note(tr('autoMissing')),
             methods.length>0 && h('details',null,h('summary',null,tr('autoMethods')+' · '+methods.length),
@@ -3120,7 +3180,7 @@ window.__ModuleLoader__.load({
                   card && h('div',null,card.mechanism,' ',card.check),
                   note([tr('autoMethodPlan')+' '+planning,tr('autoMethodFix')+' '+diagnosis,card?.source?.repo,card?.loc].filter(Boolean).join(' · '))))),
             list(job.artifacts).length>0 && h('details',null,h('summary',null,`${tr('autoArtifacts')} · ${job.artifacts.length}`),job.artifacts.map((a,i)=>h('div',{key:i,className:'fs-row'},
-              [a.id,a.name].filter(Boolean).join(' · '),button('autoDownload',()=>exportData(`${a.id}-${a.name}`,a)))))),
+              [a.id,a.name].filter(Boolean).join(' · '),button('autoDownload',()=>typeof a.data==='string'?exportData(a.name,a.data,true):exportData(`${a.id}-${a.name}`,a)))))),
         ),
         pending && pending!=='status' && h(Spinner),
         persistError && note(tr('autoStorage')),

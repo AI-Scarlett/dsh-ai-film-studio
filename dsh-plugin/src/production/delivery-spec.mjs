@@ -40,13 +40,20 @@ function hasCameraData(camera){
 }
 function inspectShot(reg,id,camera,states,scope='shotRows'){
   if(scope)reg[scope]++
+  const inline=reg.inlineOptics?.has(id)
+  let partial=false
   const fields=missingCameraFields(camera)
-  if(fields.length)reg.warn(id+' 基础摄影 缺少或无效 '+fields.join('、'))
+  if(fields.length){
+    if(inline)partial=true
+    else reg.warn(id+' 基础摄影 缺少或无效 '+fields.join('、'))
+  }
   const check=(label,schema,data)=>{
     const missing=Object.keys(schema).filter(k=>!present(data?.[k]))
+    if(inline && missing.length && label==='摄影光影'){partial=true;return}
     if(missing.length)reg.warn(id+' '+label+' 缺少 '+missing.join('、'))
   }
   check('摄影光影',light,camera)
+  if(partial)reg.warn(id+' 正文有摄影与光影描述，结构化摄影表缺项或无效，请补齐并核对对焦主体')
   for(const [label,values] of Object.entries(states))check('状态继承 '+label,state,values)
 }
 function statesOf(text){
@@ -94,14 +101,17 @@ function readTable(reg,headers,row){
     if(zh!=null||en!=null)addImage(reg,id,zh,en)
     if(zh==null && en==null || find(/类型|类别|层级|名称|材质|视觉/u)>=0)reg.assets.add(id)
   }
-  const locationField=get(/^(?:场景|scene_id)/iu)
+  const locationField=get(/^(?:场景|scene_id|scene$)/iu)
   const location=reg.nativeIds?.get(locationField)||idOf(locationField)
-  if(location && find(/主光|光源|色温|反差|光质/u)>=0){
-    const missing=['主光|光源','色温','反差','光质','阴影'].filter(name=>!present(get(new RegExp(name,'u'))))
+  if(location && find(/主光|光源|色温|反差|光质|^(?:source|temperature|contrast|quality|shadow|key_light)$/iu)>=0){
+    const missing=[['主光|光源',/主光|光源|^(?:source|key_light)$/iu],['色温',/色温|^(?:color_)?temperature$/iu],
+      ['反差',/反差|^(?:lighting_)?contrast$/iu],['光质',/光质|^(?:light_)?quality$/iu],
+      ['阴影',/阴影|^shadow(?:_detail)?$/iu]].filter(([,pattern])=>!present(get(pattern))).map(([label])=>label)
     if(missing.length)reg.warn(location+' 场景灯光登记表缺少 '+missing.join('、'))
     if(find(/叙事作用/u)>=0 && !present(get(/叙事作用/u)))reg.warn(location+' 灯光表缺少叙事作用')
-    const label=get(/^(?:场景|scene_id)/iu)
-    const lightId=/变体/u.test(label)?byTime(location,label):location
+    const key=idOf(get(/^(?:灯态|key|lighting_id)$/iu))
+    if(key && base(key)!==base(location))reg.warn(location+' 灯态编号与场景不符 '+key)
+    const lightId=key && base(key)===base(location)?key:/变体/u.test(locationField)?byTime(location,locationField):location
     reg.lights.push(lightId)
   }
   const shot=get(/^(?:镜号|镜头(?:编号|号|ID)?|shot_id)$/iu)?.match(/^(?:[SU]\d+|CLIP_\d+)\b/iu)?.[0]
@@ -165,6 +175,13 @@ function markdown(reg,parsed){
       reg.nativeIds.set(current,canon(alias))
       current=canon(alias)
       reg.assets.add(current)
+    }
+    const card=imageSection && line.match(/^-\s*@?((?:SCENE|SC|PROP|CHAR)_\d+[A-Z]?(?:_[\p{L}\p{N}_]+)?)[｜|][^\n]*?中文[：:]\s*(.*?)\s*[｜|]\s*英文[：:]\s*(.+)$/u)
+    if(card){
+      const id=canon(card[1])
+      imageCards.add(id)
+      addImage(reg,id,card[2],card[3])
+      continue
     }
     const lang=line.match(/^(?:-\s*)?(?:(\S+)\s+)?(中文|英文|English|CN|EN|ZH)(?:\s*(?:生图)?(?:提示词|(?:Image\s+)?Prompt))?\s*[：:]\s*(.*)$/iu)
     if(lang && (current || imageSection)){
@@ -253,12 +270,21 @@ export function checkProductionSpec(input,parsed,warnings,full=false,native){
   if(text){
     reg.names=new Set((parsed.script??[]).map(t=>t.speaker).filter(Boolean))
     for(const u of parsed.units)for(const [,name] of u.prompt.split('\n')[0].matchAll(/@CHAR_\d+_([\p{L}\p{N}]+)/gu))reg.names.add(name)
-    if(native){reg.nativeIds=new Map();reg.nativeShots=new Set()}
+    if(native){
+      reg.nativeIds=new Map()
+      reg.nativeShots=new Set()
+      reg.inlineOptics=new Set()
+      for(const c of native){
+        const text=(c.copy_prompt||c.prompt||'').replace(/镜头焦距：/gu,'；焦距：').replace(/；入画：/gu,'；必入画：')
+        const camera=readCamera(text)
+        if(!missingCameraFields(camera).length && Object.keys(light).every(k=>present(camera[k])))reg.inlineOptics.add(c.id)
+      }
+    }
     markdown(reg,parsed)
     if(native){
       reg.units=native.length
       for(const c of native){
-        if(!reg.nativeShots.has(c.id))reg.warn(c.id+' 缺少对应的逐镜摄影与状态继承记录')
+        if(!reg.nativeShots.has(c.id))reg.warn(c.id+(reg.inlineOptics.has(c.id)?' 正文有摄影与光影描述，待补逐镜摄影表与状态继承记录':' 缺少对应的逐镜摄影与状态继承记录'))
         references(reg,c.copy_prompt||c.prompt)
       }
       const ids=new Set(native.map(c=>c.id))
@@ -268,7 +294,7 @@ export function checkProductionSpec(input,parsed,warnings,full=false,native){
     checkProps(reg,{units:parsed.units,visibleSource:input.split(/\r?\n/u)})
   }
   else structured(reg,input)
-  if(!reg.shotRows && !reg.unitSpecs)reg.warn('未读到基础摄影 12 项、逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承')
+  if(!reg.shotRows && !reg.unitSpecs && !reg.inlineOptics?.size)reg.warn('未读到基础摄影 12 项、逐镜光影 lighting_contrast、light_quality、shadow_detail 与四字段状态继承')
   const assets=[...reg.assets],used=[...reg.used],lights=[...reg.lights],images=[...reg.images.keys()]
   const missing=(ids,targets)=>ids.filter(id=>!targets.some(t=>compatible(id,t)))
   const textOnly=native?nativeCoverage(reg,input,native):[]
@@ -291,6 +317,6 @@ export function checkProductionSpec(input,parsed,warnings,full=false,native){
   const timedImages=[...reg.imageTimes].filter(([,v])=>v.zh&&v.en).map(([id])=>id)
   const missingPrompt=missingEvidence(required.filter(id=>!id.startsWith('BG_')),[...bilingual,...timedImages])
   if(missingPrompt.length||!images.length)reg.warn('缺少中英双语生图提示词 '+missingPrompt.join('、'))
-  return {units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,baseAssets:baseAssets.size,sceneVariants:sceneVariants.size,referenced:used.length,unregistered:absent,unused,...(textOnly.length?{textOnly}:{}),
+  return {...(reg.inlineOptics?.size?{inlineOptics:reg.inlineOptics.size}:{}),units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,baseAssets:baseAssets.size,sceneVariants:sceneVariants.size,referenced:used.length,unregistered:absent,unused,...(textOnly.length?{textOnly}:{}),
     ...(coveredComponents.length?{coveredComponents,layoutSlots:reg.layoutSlots}:{}),lightingRows:lights.length,bilingual:bilingual.length,...(missingPrompt.length?{missingBilingual:missingPrompt}:{})}
 }

@@ -1,3 +1,4 @@
+import {editNotes} from './reading-edit.mjs'
 // Portable external delivery data. Render the same visible headers and
 // tables consumed by the Markdown reader. Never trust a stored verdict.
 export const deliverySchema='film-delivery/v1'
@@ -34,12 +35,12 @@ export function renderDelivery(doc){
       string(u.prompt) && !/^ {0,3}\x60{3}/mu.test(u.prompt),u.id||'单元')
     if(u.origin!=null)requireValue(/^S\d+(?:–S\d+)?$/u.test(u.origin),'origin')
     lines.push('### '+u.id+' ['+u.durationSec+'s] [vendor='+u.vendor+'] [modality='+u.modality+']'+(u.origin?' 原镜 '+u.origin:''),
-      '- 成片取用 '+range(u.program),'- 剪辑依据：'+JSON.stringify({takes:u.takes,speech:u.speech,states:u.states,requiredMasks:u.requiredMasks,light:u.light,sourceVersion:u.sourceVersion}),
+      '- 成片取用 '+range(u.program),...editNotes(u),
       u.metadata||'','\x60\x60\x60text',u.prompt,'\x60\x60\x60','')
   }
   table(lines,'后期遮罩与独立插入 post_masks',['任务ID','类型','单元','镜内','成片入出','区域','叠加内容','动作'],
     (doc.post_masks||[]).map(j=>[j.id,j.kind,j.unit,range(j.local),range(j.program),
-      Array.isArray(j.region)?JSON.stringify(j.region):j.region,j.text,j.action]))
+      Array.isArray(j.region)?'对角坐标（'+j.region.join('，')+'）':j.region,j.text,j.action]))
   return lines.join('\n')
 }
 

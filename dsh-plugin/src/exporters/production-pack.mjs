@@ -1,3 +1,4 @@
+import {renderReadingPack} from './reading-pack.mjs'
 import { inheritProject } from "../crew/inheritance.mjs"
 import { reviewDelivery } from "./quality.mjs"
 import { deliverAssets } from "./asset-delivery.mjs"
@@ -240,11 +241,6 @@ function vendorFolder(id) {
   return String(id || "unknown").replace(/[^A-Za-z0-9._@-]/g, "_")
 }
 
-function requiredSection(label, value, field) {
-  if (value == null || value === "" || (Array.isArray(value) && value.length === 0)) return `## ${label}\n\n缺失：${field}`
-  return `## ${label}\n\n\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``
-}
-
 export function buildProductionPack(inputProject = {}, vendor = "", options = {}) {
   if(!vendor && options.deliveryKind==='prompt_text') vendor=inputProject.storyboard_meta?.vendors?.[0] || inputProject.meta?.vendors?.[0] || inputProject.shots?.[0]?.selected_vendor_profile || 'seedance25@vercel-gateway'
   if (!String(vendor || "").trim()) throw Object.assign(new Error("导出前必须通过推荐或用户选择确定厂商"), { code: "VENDOR_REQUIRED", status: 400 })
@@ -313,29 +309,10 @@ export function buildProductionPack(inputProject = {}, vendor = "", options = {}
   return pack
 }
 
-export function renderPackMarkdown(pack) {
-  const title = pack.draft ? `${pack.project.name || "未命名项目"}（草稿预览）` : pack.project.name
-  const rows = pack.prompts.map((item) => `| ${item.shot_id || item.source_prompt_id || ""} | ${item.vendor_id || item.vendor || ""} | ${item.model_id || ""} | ${item.duration_sec ?? ""} | ${item.status || ""} |`)
-  const promptTable = ["| 镜头 | 厂商档案 | 模型 | 秒 | 状态 |", "|---|---|---|---:|---|", ...rows].join("\n")
-  const sections = [
-    requiredSection("项目简报", pack.project, "project.name / project.brief"),
-    requiredSection("故事圣经与交接", pack.story, "story_development"),
-    requiredSection("剧本", pack.screenplay, "screenplays.latest"),
-    requiredSection("评审与评分", { review: pack.review, score_report: pack.score_report }, "reviews.latest.score_report"),
-    requiredSection("节拍与拆解", pack.beats, "analysis_reports.latest.beats"),
-    requiredSection("剧组计划", pack.crew, "director_plan / camera_plan / performance_plan"),
-    requiredSection("视觉资产", pack.assets, "assets"),
-    requiredSection("Shot IR", pack.shots, "shots"),
-    `## 厂商编译包\n\n${promptTable}`,
-    requiredSection("模型能力与交付声明", {
-      capability: pack.model_capability,
-      claims: pack.delivery_claims,
-      note: "L2 只代表本地适配器与请求映射检查通过；L3 需要厂商接受证据；L4 需要实际生成样本及质量标准证据。",
-    }, "model_capability / delivery_claims"),
-    requiredSection("质量检查与交付门禁", pack.delivery_gate, "delivery_gate"),
-    requiredSection("交付清单", { schema_version: pack.schema_version, exported_at: pack.exported_at, pack_kind: pack.pack_kind }, "manifest"),
-  ]
-  return [`# ${title}`, "", pack.draft ? "> 本包未通过正式交付门禁，仅供预览，不得当作正式制作包。" : "> 正式制作包：所有服务端交付门禁均已通过。", "", ...sections].join("\n\n")
+export function renderPackMarkdown(pack,markdown=renderPromptPackMarkdown(pack)) {
+  return renderReadingPack({title:pack.project.name,story:pack.story,script:pack.screenplay?.body,
+    source:pack.project.brief,options:pack.prompt_pack?.header,beats:pack.beats,markdown,
+    shots:pack.shots,review:pack.review,issues:pack.delivery_gate?.hard_failures})
 }
 
 export function renderPackCsv(pack) {
@@ -454,8 +431,9 @@ export async function writeProductionPack(project, destination, vendor = "", opt
   await writeJson(files.manifest, { schema_version: pack.schema_version, project_id: pack.project.project_id, exported_at: pack.exported_at, pack_kind: pack.pack_kind, gate: "09_qc/delivery-gate.json", prompt_pack_markdown: promptPackMarkdownPath, prompt_pack_json:relative(base, files.prompt_pack_json).replaceAll("\\", "/"), directories: PACKAGE_DIRS, prompt_count: pack.prompts.length })
   await writeJson(files.prompt_pack_json, pack.prompt_pack)
   await writeJson(files.json, pack)
-  await writeFile(files.markdown, renderPackMarkdown(pack), "utf8")
-  await writeFile(files.prompt_pack_markdown, renderPromptPackMarkdown(pack, { vendor, ...options }), "utf8")
+  const promptsMarkdown=renderPromptPackMarkdown(pack, { vendor, ...options })
+  await writeFile(files.markdown, renderPackMarkdown(pack,promptsMarkdown), "utf8")
+  await writeFile(files.prompt_pack_markdown, promptsMarkdown, "utf8")
   files.keyframes = join(base, "06_assets", "keyframes")
   files.references = join(base, "06_assets", "references")
   files.prompts = join(base, "07_prompts", vendorFolder(vendor))

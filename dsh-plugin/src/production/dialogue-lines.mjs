@@ -217,6 +217,14 @@ function fieldTurn(value){
 // section, then recognizable scene fences, then plain script input.
 export function scriptRows(lines,voiceOnly){
   const rows=[],sections=[]
+  // Keep original line numbers. A dialogue appendix is secondary only
+  // when the same document actually contains a screenplay outside fences.
+  let delimiter=''
+  const hasScript=lines.some(line=>{
+    const fence=line.match(/^\s*(\x60{3,}|~{3,})/u)?.[1]
+    if(fence){if(!delimiter)delimiter=fence;else if(fence.startsWith(delimiter))delimiter='';return false}
+    return !delimiter && /^#{1,6}\s+.*(?:分场|场次|拍摄|锁定|完整|终版)剧本/u.test(line) && !/质检|复盘|审核|示例/u.test(line)
+  })
   let fence=null,plainScene=false
   const scene=/^\s*(?:#{1,6}\s*)?(?:第\s*[\d一二三四五六七八九十百零〇]+\s*场|场景\s*[\d一二三四五六七八九十百零〇]+|【人物】|(?:INT|EXT)\.)/iu
   const board=/^(?:[一二三四五六七八九十\d]+[、.]\s*)?(?:导演|参考|完整)?分镜(?:脚本|视频提示词|表)?(?:[：:\s（(]|$)/u
@@ -237,7 +245,7 @@ export function scriptRows(lines,voiceOnly){
       plainScene=false
       const level=head[1].length,title=head[2].replace(/[*_\x60]/gu,'')
       sections.length=level
-      const skip=/^附录/u.test(title) || board.test(title) || level>1 && !scene.test(raw) && /回溯/u.test(title) || level>1 && /附录|示例|质检|审核|审查|分镜|提示词|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title)
+      const skip=hasScript && /^(?:[一二三四五六七八九十\d]+[、.]\s*)?(?:逐句台词|对白清单|台词清单|逐句对白|对白汇总)(?:$|[（(：:])/u.test(title) || /^附录/u.test(title) || board.test(title) || level>1 && !scene.test(raw) && /回溯/u.test(title) || level>1 && /附录|示例|质检|审核|审查|分镜|提示词|删戏测试记录|故事圣经|资产清单|自检|复盘/u.test(title)
       const named=!skip && /(?:场次|分场|拍摄|正片|完整|终版)剧本|(?:^|[、\s.])剧本(?:$|正文|[（(：:\s])|screenplay|screenwriter/iu.test(title)
       const possible=scene.test(raw)||/^四、\s*$/u.test(title)
       if(named && !sections.some(s=>s.appendix))sections.length=0

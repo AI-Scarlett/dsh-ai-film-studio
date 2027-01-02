@@ -163,7 +163,11 @@ export function readSections(text) {
     const names=[...header.matchAll(/@(?:CHAR|SCENE|SC|PROP|FRAME|LAYOUT|DETAIL|VAR|ASSET)_[\p{L}\p{N}_]+/gu)].map(m=>m[0])
     const declared=plain(u.metadata).match(/(?:挂图清单|绑定图|References)\s*[：:]([^\n]+)/iu)?.[1]||''
     const refs=[...new Set([...([refLine,declared,header].join(' ')).matchAll(assetId)].map(m=>m[0]))]
-    const slots=[...firstLine.matchAll(/(?:\[?Image\s+(\d+)\]?)\s*=\s*@?((?:CHAR|SCENE|PROP|SC)_\d+[A-Z]?(?:_[\p{L}\p{N}_]+)?)/gu)]
+    const declarations=[...plain(u.metadata).matchAll(/^[ \t]*-?[ \t]*nativeRef[ \t]*[：:][ \t]*(.*)$/gimu)]
+    const slotPairs=line=>[...line.matchAll(/(?:\[?Image\s+(\d+)\]?)\s*=\s*@?((?:CHAR|SCENE|PROP|SC)_\d+[A-Z]?(?:_[\p{L}\p{N}_]+)?)/gu)]
+    const inlineSlots=slotPairs(firstLine)
+    const table=declarations[0]?.[1]||''
+    const slots=declarations.length?slotPairs(table):inlineSlots
     u.slotIds=slots.map(m=>m[2])
     for(const id of u.slotIds)if(!refs.includes(id))refs.push(id)
     const prev=spec.match(/@(U\d+)_(?:尾帧|end_frame)/iu)?.[1].toUpperCase()
@@ -174,6 +178,19 @@ export function readSections(text) {
     const issues=[]
     const add=(code,message,severity='blocker')=>issues.push({code,message,severity})
     u.editRecord=readEditRecord(u.metadata,message=>add('edit_record',message))
+    if(declarations.length && !(declarations.length===1 && u.postOnly && /^无挂图/u.test(table))){
+      const slotUsage=inlineSlots.length?prompt.slice(firstLine.length):prompt
+      const called=new Set([...withoutSpeech(slotUsage).matchAll(/\[Image\s+(\d+)\]/giu)].map(m=>Number(m[1])))
+      const rest=slots.reduce((s,m)=>s.replace(m[0],''),table)
+      if(declarations.length!==1 || !slots.length || /[^\s,，、|｜;；]/u.test(rest) ||
+          new Set(u.slotIds).size!==slots.length)
+        add('slot_order','nativeRef 需要唯一的 Image 槽位与资产映射')
+      if(inlineSlots.length && inlineSlots.map(m=>m[1]+'='+m[2]).join()!==slots.map(m=>m[1]+'='+m[2]).join())
+        add('slot_order','正文首行与 nativeRef 映射冲突')
+      if(called.size!==slots.length || slots.some(m=>!called.has(Number(m[1]))))
+        add('slot_order','正文 Image 序号与 nativeRef 声明不一致')
+    }else if(!slots.length && /\[Image\s+\d+\]/iu.test(prompt) && !refs.length)
+      add('copy_binding','正文含 Image 槽位但未提供可核对的挂图清单','review')
     if(slots.some((m,j)=>+m[1]!==j+1))add('slot_order','Image 槽位须从 1 起连续且不重复')
     const slotNames=plain(u.metadata).match(/^\s*-\s*绑定[：:]\s*([^｜|\n]+)/mu)?.[1]
     if(slotNames && slots.length){

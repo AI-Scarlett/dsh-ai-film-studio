@@ -1,3 +1,4 @@
+import {readDub} from './reading-edit.mjs'
 import {manifestRows} from '../reference-manifest.mjs'
 import {readEditRecord} from './edit-map.mjs'
 import {unitHeader} from './import-units.mjs'
@@ -130,7 +131,7 @@ export function parsePack(markdown) {
     let audio
     if(job) {
       try {
-        const pair=JSON.parse(job)
+        const pair=job.startsWith('[')?JSON.parse(job):readDub(job)
         if(Array.isArray(pair) && pair.length===2 && pair.every(v=>typeof v==='string' && v.trim())) audio={speechRoute:'post',speaker:pair[0],dialogue:pair[1]}
       } catch { /* Incomplete jobs cannot substitute for actual dialogue. */ }
     }

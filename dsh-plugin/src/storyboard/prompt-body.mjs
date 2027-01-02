@@ -1,3 +1,4 @@
+import {emptyHolder,holdingError,checkActionText} from '../production/action-consistency.mjs'
 import {purposeCue,purposeFor} from './prompt-facts.mjs'
 import {mapPromptQuotes,promptQuotes,visualQuote} from './prompt-quotes.mjs'
 import {spaceText,screenText,viewAt} from '../production/scene-space.mjs'
@@ -126,6 +127,17 @@ function describeState(state, render, zh, previous, close, assets, errors, scene
   const pair = (owner, prop) => JSON.stringify([cleanId(owner),cleanId(prop)])
   const props = new Set([...(assets.props || []).map(p=>p?.name),...Object.keys(state.props || {}).map(render),...Object.values(state.characters || {}).flatMap(propList).map(render)].filter(p=>typeof p==='string' && p))
   const actors = Object.entries(state.characters || {}).map(([id,row])=>render(row?.name || id).replace(/^\d+岁/u,'')).filter(Boolean)
+  const nonActors=new Set([...(assets.props||[]),...(assets.scenes||[])].map(a=>a.name))
+  const actorNames=new Set([...actors.filter(a=>!nonActors.has(a)),...(assets.characters||[]).map(c=>c.name).filter(Boolean)])
+  const validProp=(value,label)=>{
+    if(!label || emptyHolder(label) || placeholder.test(label))return false
+    const error=holdingError(label,actorNames)
+    if(error || /^@?(?:CHAR|BG|SCENE|SC)_/u.test(String(value))){
+      errors.push(error || 'held_props 仅可登记可持道具，请核对 '+label)
+      return false
+    }
+    return true
+  }
   const rootFacts = new Set()
   for (const [id,person] of Object.entries(state.characters || {})) {
     for (const prop of propList(person)) holdings.add(pair(id,prop))
@@ -136,6 +148,7 @@ function describeState(state, render, zh, previous, close, assets, errors, scene
     const add = (key, prefix = '') => {
       const value = render(row[key])
       if (!value || placeholder.test(value) || value === render(old?.[key]) || (close && isBelowWaistText(value))) return
+      if ((key==='held_props' || key==='手持道具') && !validProp(row[key],value))return
       const fact = keyOf(value)
       if (!group) rootFacts.add(fact)
       // Never drop an unnamed pose shared by different actors or two props.
@@ -153,7 +166,7 @@ function describeState(state, render, zh, previous, close, assets, errors, scene
       if (propList(old).some(p=>cleanId(p)===cleanId(prop))) continue
       if (!group && Object.values(state.characters || {}).some(person=>propList(person).some(p=>cleanId(p)===cleanId(prop)))) continue
       const label=render(prop)
-      if (!label || placeholder.test(label)) continue
+      if (!validProp(prop,label)) continue
       if (zh && actors.length===1 && scene.includes(actors[0]) && ['手持','握住','拿着','拎着','托着','抱着','手拎'].some(verb=>scene.includes(verb+label))) continue
       // Prefer the explicit hand over a second generic holding clause. Only
       // expand a shortened noun when it identifies a unique registered prop.
@@ -174,7 +187,11 @@ function describeState(state, render, zh, previous, close, assets, errors, scene
     }
     if (row.holder && row.holder!==old?.holder && !holdings.has(pair(row.holder,id))) {
       const holder = render(row.holder)
-      parts.push(zh ? `由${holder}持有` : `held by ${holder}`)
+      if(holder && !emptyHolder(holder) && !placeholder.test(holder)){
+        if(/^(?:向[内外])?(?:敞开|关闭|开启|打开|紧闭|半开|虚掩|闭合)(?:状态)?$/u.test(holder))
+          errors.push('holder 请将开合状态写入 condition')
+        else if(group!=='props' || validProp(id,name))parts.push(zh ? `由${holder}持有` : `held by ${holder}`)
+      }
     }
     if (parts.length) {
       const visible = [...new Set(parts)].join(zh ? '，' : ', ')
@@ -276,10 +293,11 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
     const [who,limb,verb,target,from,to,before,after]=[a.actor_id,a.body_part,a.verb,a.target_id,a.source_position,a.target_position,a.state_before,a.state_after].map(render)
     const chinese = zh && /\p{Script=Han}/u.test(verb)
     // A self target describes posture, not an object to append to an already complete verb.
-    const object = verb.endsWith(target) || target===who || /齐声|同时开口/u.test(verb) ? '' : target
+    const locationTarget=/^@?(?:SCENE|SC)_/u.test(a.target_id) || assets.scenes?.some(s=>s.name===target)
+    const object = (locationTarget && /(?:胸口|肩膀|额头|手腕|掌心|双眼)$/u.test(verb)) || verb.endsWith(target) || target===who || /齐声|同时开口/u.test(verb) ? '' : target
     const held = shot.start_state?.characters?.[cleanId(a.actor_id)]?.held_props || shot.start_state?.held_props
     const carried = Array.isArray(held) && held.length===1 ? render(held[0]?.name || held[0]?.asset_id || held[0]) : ''
-    const prop = carried && !verb.includes(carried) && !object.includes(carried) && /^(?:递到|递给|交给|送到|送给)$/u.test(verb) ? `把${carried}` : ''
+    const prop = carried && !emptyHolder(carried) && !holdingError(carried,named) && !verb.includes(carried) && !object.includes(carried) && /^(?:递到|递给|交给|送到|送给)$/u.test(verb) ? `把${carried}` : ''
     const core = chinese ? `${who}${limb && !verb.includes(limb) ? '用'+limb : ''}${prop}${verb}${object}`
       : zh ? [who,limb,verb,object].filter(Boolean).join(' ') : `${who} ${verb} ${object} with ${limb}`
     const validFrom = placeholder.test(from) ? '' : from, validTo = placeholder.test(to) ? '' : to
@@ -415,6 +433,7 @@ export function assembleBody(shot,capability,assets,references,silent,errors,opt
 export function forbiddenBody(text) {
   const errors=[]
   const visual = mapPromptQuotes(String(text || '')).replace(/^(?:overall_soundscape|non_diegetic_music):.*$/gmu,'')
+  checkActionText(visual,msg=>errors.push(msg),()=>{})
   if (/(?:既定位置|叙事方向|本镜既定状态|动作落点位置|画面位置及朝向|位置和朝向|具体音色；无对白留空|说话语气；无对白留空)/u.test(visual)) errors.push('正文仍含模板占位词，请补充具体的画面事实')
   // Only exact, long, multi-clause repetitions inside one beat. Two names
   // with identical poses, or a repeated action in a later beat, are legal.

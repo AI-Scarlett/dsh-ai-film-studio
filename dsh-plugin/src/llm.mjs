@@ -417,11 +417,16 @@ function tryParseJsonCandidate(candidate) {
 export function parseJsonLoose(raw) {
   const source = String(raw ?? "")
   const rawText = source.trim()
+  let position
   if (!rawText) throw new LlmBridgeError("模型返回为空", "LLM_BAD_JSON", { kind: "empty", output_chars: source.length })
   // For a complete JSON body, Markdown and thinking tags inside strings
   // are data. Do not scan them as independent provider responses.
   if (rawText.startsWith("{") || rawText.startsWith("[")) {
-    try { return JSON.parse(rawText) } catch { /* continue with the loose reader */ }
+    try { return JSON.parse(rawText) } catch (err) {
+      // Only expose the numeric offset, never the engine's raw input excerpt.
+      const match=String(err.message).match(/\bposition (\d+)\b/u)
+      if(match && Number(match[1])<rawText.length)position=Number(match[1])+source.indexOf(rawText)
+    }
   }
   const text = stripThinkingTags(rawText)
 
@@ -454,7 +459,7 @@ export function parseJsonLoose(raw) {
   if (friendly) throw new LlmBridgeError(friendly.message, friendly.code, { kind: "provider_notice", output_chars: source.length })
   const kind = start < 0 ? "non_json" : "bad_syntax"
   const reason = start < 0 ? "模型返回不是 JSON" : "模型返回的 JSON 无法解析"
-  const error = new LlmBridgeError(`${reason}（${source.length} 字符）`, "LLM_BAD_JSON", { kind, output_chars: source.length })
+  const error = new LlmBridgeError(`${reason}（${source.length} 字符）`, "LLM_BAD_JSON", { kind, output_chars: source.length, ...(position!=null?{position}:{}) })
   jsonFallbacks.set(error, [text])
   throw error
 }

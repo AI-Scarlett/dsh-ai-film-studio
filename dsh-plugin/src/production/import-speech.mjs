@@ -85,7 +85,13 @@ export function timedSpeech(u,turns,cast,add,script=[]){
     if(!explicit)add('speech_phase',label+' 仅按动作段估算，未指定逐句发声时窗，请核对实际入出点','review')
     const {minimum:min,message,extreme}=speechBudget(text,end-start,prefix)
     if(message)add('speech_budget',label+'，'+message,extreme && explicit?'blocker':'review')
-    if(phases.some(p=>p.end>start && p.end<end))
+    // An action beat is not a picture edit. An explicit cut may still
+    // require an audio bridge, as may a gap between two retained takes.
+    const cutAcrossTakes=u.segments?.some(({source:[a,b]},i)=>i>0 && a>start && a<end &&
+      b>start && u.segments[i-1].source[1]>start && u.segments[i-1].source[1]<end &&
+      Math.abs(a-u.segments[i-1].source[1])>.0005)
+    if(cutAcrossTakes || phases.some((p,i)=>i>0 && p.start>start && p.start<end &&
+       /^(?:硬切|切至|切到|切回|反打|转切|特写切入|cut to\b)/iu.test(p.body)))
       add('speech_cut',label+' 跨切点，请核对连续音轨','review')
     if(phase){
       if(!shared.has(phase))shared.set(phase,[])

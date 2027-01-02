@@ -1,3 +1,4 @@
+import {readNotes} from './reading-edit.mjs'
 import {speechBudget,speechLength} from './dialogue-lines.mjs'
 
 const ms=n=>Math.round(n*1000)/1000
@@ -32,6 +33,7 @@ export function readEditRecord(header,fail){
       }
     }
   }
+  readNotes(header,record,fail)
   const local=[...header.matchAll(/^[ \t]*-?[ \t]*(?:素材内取用|素材入出点?|源入出点?)[：:][ \t]*(.*)$/gmu)]
   if(local.length){
     const spans=local[0][1].split(/[，,、]/u).map(part=>{

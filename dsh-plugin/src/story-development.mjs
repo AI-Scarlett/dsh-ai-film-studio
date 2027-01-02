@@ -394,7 +394,7 @@ export function validateStoryBible(bible, input = {}, {legacy=false,registry={},
     const original=prose?.body??bible?.story_body??body
     if(!sameProse(original,body))
       errors.push({code:'STORY_CHANGED',field:'five_act_narrative',message:'请按已创作正文逐字分幕，只能调整分段，不能重写正文'})
-    const problems=bioErrors(bible?.character_bios,original,characters)
+    const problems=bioErrors(bible?.character_bios,original,characters,bible?.visual_events)
     if(!problems.length && bible?.bio_version && bible.bio_version!==bioVersion(original,bible.character_bios))
       problems.push('人物小传版本与正文不符')
     for(const message of problems)
@@ -730,7 +730,7 @@ function needsCastReview(prose,roster,bible,failed){
 
 const spokenPropRule='对白谈论做法、来历或性能不证明实物在场。核对本事件的在场、动作或明确状态证据，再判断 required_props。知情变化用独立成对键。确有持有、交接或状态依据的物件即使未入画也不得漏登。'
 
-export async function developStory(bridge, request = {}, { onProgress, prose, targetSec, repairLimit, locked, faithfulProse=false, originalProse, compareOriginal=false, sparseStateReview=false, citationReview=false, extractionFocus='', splitLongReview=false } = {}) {
+export async function developStory(bridge, request = {}, { onProgress, prose, targetSec, repairLimit, locked, faithfulProse=false, originalProse, compareOriginal=false, sparseStateReview=false, adaptationStateReview=false, citationReview=false, extractionFocus='', splitLongReview=false } = {}) {
   const input = developmentInput(request)
   if(prose && request.productionLock){
     input.productionLock=request.productionLock
@@ -806,6 +806,8 @@ export async function developStory(bridge, request = {}, { onProgress, prose, ta
     node[key] = value
   }
   const seen=[],verified=new Map(),conflicts=new Map(),disputed=new Set(),disputeHistory=new Map()
+  if(prose && /(?:仅|只)(?:用|作|以|有|出)?画外(?:声|音)/u.test(prose.body))
+    extractionFocus+='正文明确仅作一次画外提示且无小传的功能声源，按原称呼登记 C 级和 voice_profile，speech.direction 写画外音，逐字保留原话。不可列入 required_characters 或增写出镜动作。已有小传及有独立行动的角色仍按原身份登记。'
   const automaticLimit=prose?maxRounds-1:0
   const sparse=sparseStateReview===true && faithfulProse && !!prose
   const turnSources=sparse?turnEvidence(prose,roster)?.filter(r=>r.name):undefined
@@ -828,7 +830,7 @@ export async function developStory(bridge, request = {}, { onProgress, prose, ta
     const failedFixes = review ? review.checks.filter((item) => item.status === 'FAIL').flatMap(item=>[{field:item.field,fix_instruction:item.fix_instruction},...(item.related||[])]) : []
     // Cited adjacent actor boundaries already identify both state keys.
     // Expanding their containing maps can reopen an unrelated, approved link.
-    const endpointsOnly=sparse && review?.rejectedLinks?.some(link=>link.character) &&
+    const endpointsOnly=review?.stateOnly===true || sparse && review?.rejectedLinks?.some(link=>link.character) &&
       review.rejectedLinks.length===failedFixes.length &&
       review.rejectedLinks.every((link,i)=>link.current.index===link.previous.index+1 &&
         stateLabel(link.key) && failedFixes[i].field==='visual_events.'+link.current.index+'.preconditions')
@@ -920,7 +922,7 @@ export async function developStory(bridge, request = {}, { onProgress, prose, ta
     const paths=requestedFields.map(fieldKeys)
     // A cited continuity dispute may open one key at the other end,
     // without granting the full map. Never accept half a coupled repair.
-    const linkedLeaves=sparse && review?.rejectedLinks?.length?paths.filter(keys=>
+    const linkedLeaves=(sparse || endpointsOnly) && review?.rejectedLinks?.length?paths.filter(keys=>
       keys.length===4 && keys[0]==='visual_events' && ['preconditions','end_state'].includes(keys[2]) &&
       stateLabel(keys[3]) && !paths.some(p=>p.length<4 && p.every((k,i)=>keys[i]===k))):[]
     const speechRepair=prose && paths.some(([root,index,key])=>root==='visual_events' && index && key==='speech')?
@@ -1475,6 +1477,16 @@ export async function developStory(bridge, request = {}, { onProgress, prose, ta
       review = { passed: false, retry_round: round, failed_fields: [...new Set(pending.map((item) => item.field).filter(Boolean))], checks: pending.map((item) => ({ rule_id: item.code, field: item.field, status: "FAIL", fix_instruction: item.message })), summary_feedback: "代码硬校验未通过，仅列失败字段。" }
       const rejectedLinks=pending.filter(e=>e.transition && e.evidence).map(e=>e.evidence)
       if(rejectedLinks.length)review.rejectedLinks=rejectedLinks
+      // Cited uncertainty about existing prop endpoints stays inside this
+      // extraction. Keep the approved text, roster and all other keys intact.
+      if(adaptationStateReview && prose && pending.length && pending.every(({field,transition:t,evidence:e})=>
+        e?.asset && t?.key && e.key===t.key && stateLabel(t.key) &&
+        t.from===e.previous?.index && t.to===e.current?.index && t.from>=0 && t.from<t.to &&
+        field==='visual_events.'+t.to+'.preconditions' &&
+        typeof e.quote==='string' && e.quote.trim().length>=2 && prose.body.includes(e.quote) &&
+        bible.visual_events[t.from]?.end_state?.[t.key] && bible.visual_events[t.to]?.preconditions?.[t.key] &&
+        /未说明|未载|未明确|缺失信息|没有互斥|不能据此判定|证据不足/u.test(e.reason) &&
+        !/存在矛盾|明确冲突|确实发生|直接冲突|必须补写/u.test(e.reason)))review.stateOnly=true
       if(sparse && automaticLimit && rejectedLinks.length)rememberDisputes(disputeHistory,pending,prose)
       // A defective review cannot be resolved by rewriting the material
       // under review. Never open coupled fields on an uncited rejection.
@@ -1486,7 +1498,11 @@ export async function developStory(bridge, request = {}, { onProgress, prose, ta
       // Missing verdicts and malformed citations never authorize a rewrite.
       if(prose && automaticLimit && pending.length && pending.every(e=>e.transition && e.evidence)){
         const keys=pending.map(e=>JSON.stringify(e.transition))
-        if(keys.every(k=>disputed.has(k)) || round===maxRounds){
+        if(review.stateOnly){
+          if(round===maxRounds || keys.every(k=>disputed.has(k)))
+            return {status:'ABORTED',reason:'PRE_CHECK',draft:true,input,bible,review,handoff:null,
+              failed_items:pending.map(e=>({...e,message:'状态依据仍不足，保留已审正文和小传。'+e.evidence.reason}))}
+        }else if(keys.every(k=>disputed.has(k)) || round===maxRounds){
           return {status:'ABORTED',reason:'STORY_REVISION',draft:true,input,bible,review,handoff:null,
             failed_items:pending.map(e=>({...e,code:'STORY_LINK',
               message:'请仅核对正文第 '+(e.transition.from+1)+' 与第 '+(e.transition.to+1)+' 条事件中的'+(e.evidence.asset?'物件关系。'+stateEvidenceRules+'按原稿和授权范围核实必要交接。':'状态变化及知情时点，区分行动主体与观察者，不能把获知当成物件交接。')+'提取错误不得写成新剧情。保留其他事件及全部原话。'+e.evidence.reason}))}

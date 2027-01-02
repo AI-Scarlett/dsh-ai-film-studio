@@ -69,6 +69,44 @@ function excerptHint(body,quote,cursor){
 }
 
 // Evidence is indexed in the reviewed prose, never the reference screenplay.
+// Recover typography only by locating one unambiguous span in the body.
+// Preserve spaces between Latin words and digits, and never cross paragraphs.
+export function restoreExcerpts(body,events){
+  if(!text(body) || !Array.isArray(events) || !events.length || events.length>500)return events
+  const offsets=[]
+  function normalized(value,map){
+    let out=''
+    for(let i=0;i<value.length;i++){
+      const c=value[i]
+      if(/[ \t　]/u.test(c)){
+        let end=i+1
+        while(end<value.length && /[ \t　]/u.test(value[end]))end++
+        if(/\p{Script=Han}/u.test(value[i-1]) || /\p{Script=Han}/u.test(value[end])){i=end-1;continue}
+        while(i<end){map?.push(i);out+=value[i++]}
+        i--
+        continue
+      }
+      map?.push(i)
+      out+=c==='“'?'「':c==='”'?'」':c
+    }
+    return out
+  }
+  const source=normalized(body,offsets)
+  const result=[]
+  let cursor=0
+  for(const quote of events){
+    if(!text(quote))return events
+    const exact=body.indexOf(quote,cursor)
+    if(exact>=0){result.push(quote);cursor=exact+quote.length;continue}
+    if(/[\r\n]/u.test(quote))return events
+    const q=normalized(quote)
+    const i=source.indexOf(q)
+    if(q.length<2 || i<0 || offsets[i]<cursor || source.indexOf(q,i+1)>=0)return events
+    cursor=offsets[i+q.length-1]+1
+    result.push(body.slice(offsets[i],cursor))
+  }
+  return result
+}
 export function storyAnchors(body,events,{locate=false}={}){
   let cursor=0
   const errors=[]
