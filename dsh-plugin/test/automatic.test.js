@@ -932,3 +932,16 @@ test('automatic crew sends director advice only on the relevant action, excludin
    assert.equal(traces.length,advised.length)
  }
 })
+
+test('automatic rejects missing task action after every crew role has accepted the shots',async()=>{
+ const store=createRunStore(':memory:'),bridge=fixture()
+ try{
+   const events=[{id:'E99',kind:'action',anchors:[['举起旗帜']]}]
+   const r=await runAutomatic({...req,options:{events,maxRepairPasses:0}},{store,bridge})
+   const s=store.read(req.runId)
+   assert.equal(r.status,'blocked')
+   assert.ok(s.eventProof?.issues.some(i=>i.code==='event_missing'),s.error)
+   assert.equal(r.summary.delivery.ready,false)
+   assert.equal(s.snapshot.settings.events[0].id,'E99')
+ }finally{store.close()}
+})

@@ -127,3 +127,14 @@ test('reopening an unattended run only queries status and renders host recovery 
  assert.deepEqual(ui.calls.map(b=>b.action),['status','status'])
  assert.equal(ui.timers.size,0)
 })
+test('桌面无人值守启动携带独立剧情清单，原文和模型设置不被覆盖',async()=>{
+ const ui=harness({reply:b=>({runId:b.runId,status:'running'})})
+ const sheet='E1｜声音｜门铃响起\nE2｜动作｜交给｜前置＝E1'
+ ui.change('approvalMode','unattended')
+ ui.change('eventSheet',sheet)
+ assert.equal(ui.calls.length,0)
+ await ui.click('autoSource')
+ assert.equal(ui.calls[0].options.eventSheet,sheet)
+ assert.equal(ui.calls[0].options.approvalMode,'unattended')
+ assert.equal(ui.calls[0].text,'本次原稿')
+})

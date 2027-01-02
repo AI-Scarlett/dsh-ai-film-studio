@@ -303,6 +303,26 @@ export function checkProductionSpec(input,parsed,warnings,full=false,native){
   const assets=[...reg.assets],used=[...reg.used],lights=[...reg.lights],images=[...reg.images.keys()]
   const missing=(ids,targets)=>ids.filter(id=>!targets.some(t=>compatible(id,t)))
   const textOnly=native?nativeCoverage(reg,input,native):[]
+  // A T2V name in the actual prompt is textual use, never an uploaded image.
+  const plain=parsed?.units?.filter(c=>!c.postOnly&&c.modality==='t2v')||[]
+  const variantProof=[]
+  if(plain.length){
+    const lines=parsed.visible.join('\n')
+    for(const card of lines.matchAll(/^### ((?:CHAR|PROP|SC(?:ENE)?)_\d+(?:_[A-Z]+)?)(?:｜([^\n]+))\n([^#]*)(?=^#|$)/gmu)){
+      const original=canon(card[1]),id=base(original),label=card[2]?.trim()
+      if(label?.length>=2&&plain.some(c=>c.prompt.includes(label)))textOnly.push(id)
+      if(!scene(id))continue
+      const periods=[['MORNING',/清晨|晨光|早晨/u,/morning|dawn/iu],['EVENING',/傍晚|暮色/u,/dusk|evening/iu],
+        ['DAWN',/清晨|晨光|早晨|破晓|黎明/u,/morning|dawn/iu],['DUSK',/傍晚|暮色|黄昏/u,/dusk|evening/iu]]
+      for(const [suffix,zh,en] of periods){
+        const tagged=id+'_'+suffix
+        if((!variant(original)||original===tagged)&&plain.some(c=>canon(c.editRecord?.light)===tagged&&zh.test(c.prompt))){
+          textOnly.push(id)
+          if(reg.images.get(original)?.zh&&reg.images.get(original)?.en&&zh.test(card[3])&&en.test(card[3]))variantProof.push(tagged)
+        }
+      }
+    }
+  }
   const coveredComponents=reg.coveredComponents||[]
   const represented=new Set([...textOnly,...coveredComponents.map(id=>reg.nativeIds.get(id))])
   const absent=missing(used,assets),unused=missing(assets,used).filter(id=>!represented.has(id))
@@ -320,7 +340,7 @@ export function checkProductionSpec(input,parsed,warnings,full=false,native){
   if(missingLight.length)reg.warn('场景灯光未登记 '+missingLight.join('、'))
   const bilingual=images.filter(id=>reg.images.get(id).zh && reg.images.get(id).en)
   const timedImages=[...reg.imageTimes].filter(([,v])=>v.zh&&v.en).map(([id])=>id)
-  const missingPrompt=missingEvidence(required.filter(id=>!id.startsWith('BG_')),[...bilingual,...timedImages])
+  const missingPrompt=missingEvidence(required.filter(id=>!id.startsWith('BG_')),[...bilingual,...timedImages,...variantProof])
   if(missingPrompt.length||!images.length)reg.warn('缺少中英双语生图提示词 '+missingPrompt.join('、'))
   return {...(reg.inlineOptics?.size?{inlineOptics:reg.inlineOptics.size}:{}),units:reg.units,shotRows:reg.shotRows,unitSpecs:reg.unitSpecs,assets:assets.length,baseAssets:baseAssets.size,sceneVariants:sceneVariants.size,referenced:used.length,unregistered:absent,unused,...(textOnly.length?{textOnly}:{}),
     ...(coveredComponents.length?{coveredComponents,layoutSlots:reg.layoutSlots}:{}),lightingRows:lights.length,bilingual:bilingual.length,...(missingPrompt.length?{missingBilingual:missingPrompt}:{})}

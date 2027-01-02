@@ -43,7 +43,7 @@ function narrativeText(bible) {
  * @param {{ formatType?: "single"|"serial", approvedBudget?: {characters?:number, scenes?:number, props?:number} }} [options]
  */
 export function precheckStoryBible(bible, options = {}) {
-  const failures = []
+  const failures = [],warnings=[]
   const formatType = options.formatType
     ?? bible?.project_setup?.format_type
     ?? "single"
@@ -100,7 +100,9 @@ export function precheckStoryBible(bible, options = {}) {
   if ((Number.isFinite(perEpisode) && perEpisode > 0) || options.checkDuration) {
     const target = (Number.isFinite(perEpisode) && perEpisode > 0 ? perEpisode : 90) * episodes
     if (seconds < target * 0.85 || seconds > target * 1.15) {
-      failures.push({ rule: "WORD_COUNT", detail: `估算 ${Math.round(seconds)} 秒，目标 ${Math.round(target * 0.85)}–${Math.round(target * 1.15)} 秒` })
+      const structured=acts&&(validActArray(acts.acts)||ACT_KEYS.every(k=>String(acts[k]||'').trim()))
+      const timingIssues=structured&&!options.strictDuration?warnings:failures
+      timingIssues.push({ rule: "WORD_COUNT", detail: `估算 ${Math.round(seconds)} 秒，目标 ${Math.round(target * 0.85)}–${Math.round(target * 1.15)} 秒` })
     }
   }
 
@@ -123,7 +125,7 @@ export function precheckStoryBible(bible, options = {}) {
   }
 
   const missingProjectFields=['version','visual_events','asset_bible','character_bios'].filter(k=>bible?.[k]==null)
-  return { ok: failures.length === 0, failures, counts, inventoryProps:inventory.length, estimatedSeconds:seconds, missingProjectFields }
+  return { ok: failures.length === 0, failures, warnings, counts, inventoryProps:inventory.length, estimatedSeconds:seconds, missingProjectFields }
 }
 
 export function findBible(text){

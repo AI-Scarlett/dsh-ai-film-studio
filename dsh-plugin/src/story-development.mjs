@@ -290,7 +290,7 @@ export function productionLockErrors(assets,events,lock){
 }
 
 export function validateStoryBible(bible, input = {}, {legacy=false,registry={},prose}={}) {
-  const errors = [], budget = storyBudget(input), assets = bible?.world_and_assets || {}
+  const errors = [], warnings = [], budget = storyBudget(input), assets = bible?.world_and_assets || {}
   const characters = Array.isArray(assets.characters) ? assets.characters : [], scenes = Array.isArray(assets.core_scenes) ? assets.core_scenes : [], props = Array.isArray(assets.core_props) ? assets.core_props : [], acts = namedActs(bible?.five_act_narrative) || {}
   const visualEvents = Array.isArray(bible?.visual_events) ? bible.visual_events : []
   errors.push(...productionLockErrors(assets,visualEvents,input.productionLock))
@@ -379,7 +379,7 @@ export function validateStoryBible(bible, input = {}, {legacy=false,registry={},
     if (/"[^"]+"/.test(body)) errors.push({ code: "SPEECH_MARKUP", field: "five_act_narrative", message: "对白用「」，独白用『』。" })
     const silent = /无声|无对白|默片|纯动作/.test([input.content_type,input.requirement,input.format_type].join(' '))
     if (!classified.action || (!silent && !classified.dialogue && !classified.monologue)) errors.push({ code: "SPEECH_MARKUP", field: "five_act_narrative", message: "五幕需同时有动作正文和对白/独白。" })
-    if (timing.totalSeconds < band.minTotal * .85 || timing.totalSeconds > band.maxTotal * 1.15) errors.push({ code: "LENGTH", field: "five_act_narrative", message: `估算成片${Math.round(timing.totalSeconds)}秒超出预算。` })
+    if (timing.totalSeconds < band.minTotal * .85 || timing.totalSeconds > band.maxTotal * 1.15) (timing.totalSeconds > band.maxTotal * 1.15 || input.strictDuration ? errors : warnings).push({ code: "LENGTH", field: "five_act_narrative", message: `估算成片${Math.round(timing.totalSeconds)}秒超出预算。` })
     if (timing.dialogue > band.dialogue.max && timing.turns?.length) errors.push({ code: "DIALOGUE_LENGTH", field: "five_act_narrative", message: `对白${timing.dialogue}字超过上限${band.dialogue.max}` })
     if (timing.monologue > band.monologue.max && timing.monologueTurns?.length) errors.push({ code: "MONOLOGUE_LENGTH", field: "five_act_narrative", message: `独白${timing.monologue}字超过上限${band.monologue.max}` })
     const speech = inspectDialogueTurns([...(timing.turns || []), ...(timing.monologueTurns || [])], input)
@@ -412,7 +412,7 @@ export function validateStoryBible(bible, input = {}, {legacy=false,registry={},
   characters.forEach((item,i)=>{
     if(!item?.voice_profile && !bible?.asset_bible?.characters?.some?.(c=>c?.name===item?.name && c.appearance_type==='photo'))errors.push({code:'SCHEMA',field:`world_and_assets.characters.${i}.voice_profile`,message:'发声角色需要voice_profile'})
   })
-  return { ok: errors.length === 0, errors, char_count: count, timing }
+  return { ok: errors.length === 0, errors, warnings, char_count: count, timing }
 }
 function developmentInput(request = {}) {
   const episodes = Math.max(1, Number(request.episode_count || request.episodeCount) || 1)

@@ -16,7 +16,7 @@ window.__ModuleLoader__.load({
     const NS = "filmStudio"
     const PANEL_ID = "film-studio"
     const STORAGE_KEY = "dsh-film-studio:project"
-    const CLIENT_BUILD_VERSION = "1.18.26"
+    const CLIENT_BUILD_VERSION = "1.18.27"
     const DESKTOP = typeof window !== "undefined" && window.location?.protocol === "dsh-app:"
     const DEFAULT_ETHNICITY_PRESETS = [
       "东亚裔",
@@ -114,6 +114,13 @@ window.__ModuleLoader__.load({
       autoBadLimits:['请求上限请留空或填 1–1000 的整数；返工轮数为 0–4。','Leave the request cap blank or enter an integer from 1 to 1000. Repair passes must be 0 to 4.'],
       autoLimitHint:['请求次数不等于费用上限。返工轮数为 0 时仍会生成和审核初稿。','A request cap is not a spending limit. Zero repair passes still allows the initial draft and review.'],
       autoRaise:['提高总请求上限后手动继续（最多 1000）','Raise total cap to resume manually (up to 1000)'],autoRaiseInvalid:['请输入高于已用次数且不超过 1000 的整数。','Enter an integer higher than the used count, up to 1000.'],
+      eventSheet:['核心剧情事件清单（可选）','Required story events (optional)'],
+      eventEntered:['已填写','Entered'],
+      eventHint:['每行一个事件，按示例用全角符号分隔。留空时按原稿和制作记录核查可识别线索。清单只用于本次启动，续跑沿用原清单。','One event per line. Use full-width separators as shown. Without a list, only detectable clues are checked. Resumes retain the original list.'],
+      eventExample:['E1｜声音｜门铃声、门铃响起\nE2｜动作｜递给、交给｜主体＝小夏｜对象＝信封｜前置＝E1','E1｜声音｜doorbell rings\nE2｜动作｜hands over｜主体＝Anna｜对象＝letter｜前置＝E1'],
+      eventLocated:['正文或后配已定位','Located in prompts or post'],
+      'eventScope.task':['含任务清单','Task list included'],'eventScope.internal':['文本线索','Text clues'],'eventScope.unverified':['无独立事件依据','No event evidence'],
+      eventBlocked:['剧情阻断','Blocking event findings'],eventReview:['剧情待核','Events to review'],
       autoAssigned:['已分配事件','Events assigned'],autoMatched:['对白匹配','Dialogue matched'],
       autoFallback:['预排占位','Plan placeholders'],autoSkipped:['未执行岗位','Skipped roles'],autoFirstBlock:['首个阻断岗位','First blocked role'],
       autoTokenSplit:['输入 / 输出 Token','Input / output tokens'],autoOverLimit:['输出超出请求上限','Output above requested cap'],
@@ -5856,6 +5863,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
       const [raise,setRaise]=useState('')
       const [edit,setEdit]=useState({})
       const [brief,setBrief]=useState({})
+      const [eventSheet,setEventSheet]=useState('')
       const [catalogOpen,setCatalogOpen]=useState(false)
       const [methodQuery,setMethodQuery]=useState('')
       const [methodStage,setMethodStage]=useState('')
@@ -5931,6 +5939,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         const projectId=(fromProject || linked)?project?.project_id:undefined
         const opts=fromProject && !linked ? {} : projectId ? {...projectOpts.send} : planningPayload(state).options
         opts.approvalMode=mode
+        if(eventSheet.trim())opts.eventSheet=eventSheet.trim()
         if(projectId)delete opts.storyMode
         if(opts.storyMode!=='direct' || mode==='checkpoints')delete opts.eventTiming
         if(!projectId && opts.storyMode==='original'){
@@ -6064,6 +6073,11 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
         !job && mode!=='formal' && h('div',{className:'fs-col'},
           note(tr(unattended?'unattendedHint':mode==='checkpoints'?'checkpointHint':'automaticHint')),
           unattended && note(tr('unattendedScope')),
+          h('details',null,
+            h('summary',null,tr('eventSheet')+(eventSheet.trim()?' · '+tr('eventEntered'):'')),
+            note(tr('eventHint')),
+            h('textarea',{className:'fs-input',rows:4,maxLength:16000,disabled:!!pending,'aria-label':tr('eventSheet'),
+              value:eventSheet,placeholder:tr('eventExample'),onChange:e=>setEventSheet(e.target.value)})),
           !linked && field('storyMode',options.storyMode||'auto',v=>patch({options:{...options,storyMode:v}}),
             ['auto','original','faithful','direct'].map(v=>[v,tr('storyMode.'+v)])),
           !linked && mode!=='checkpoints' && options.storyMode==='direct' && field('eventTiming',options.eventTiming||'fixed',v=>patch({options:{...options,eventTiming:v}}),
@@ -6121,6 +6135,12 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             tr('autoReviewed')+' '+(job.summary.reviewed_clips??0)+'/'+(job.summary.clips??0),
             tr('autoCopyable')+' '+(job.summary.copyable_clips??0),tr('autoUnapproved')
           ].filter(Boolean).join(' · ')),
+          job.summary?.eventProof && note([
+            tr('eventLocated')+' '+job.summary.eventProof.located+'/'+job.summary.eventProof.total,
+            tr('eventScope.'+job.summary.eventProof.scope),
+            tr('eventBlocked')+' '+job.summary.eventProof.blocked,
+            tr('eventReview')+' '+job.summary.eventProof.review
+          ].join(' · ')),
           job.limits && note(`${tr('autoRequests')} ${job.usage?.requests??0} / ${cap || (unattendedRun?'—':tr('autoUnlimited'))} · ${tr('autoPasses')} ${job.limits.maxRepairPasses??4}`),
           job.timing && h('div',{className:job.timing.deltaSec>0 || job.timing.riskCount>0?'fs-warn':''},[
             tr('autoTiming')+' '+job.timing.totalSec+' / '+(job.timing.targetSec || '—'),
@@ -6148,7 +6168,7 @@ function createClientTransport({ fetchImpl = globalThis.fetch, storage = globalT
             running && button('autoCancel',()=>request('cancel',runId)),
             !running && (job.status || error) && button('autoNew',()=>{
               if(unattended)patch({options:{...options,approvalMode:'automatic'}})
-              setJob(null);setEdit({});setBrief({});setError('');setLookup('')
+              setJob(null);setEdit({});setBrief({});setEventSheet('');setError('');setLookup('')
             })),
           list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
             [item.id,item.name].filter(Boolean).join(' · '),h(Badge,null,item.status),item.detail && note(summary(item.detail))))),

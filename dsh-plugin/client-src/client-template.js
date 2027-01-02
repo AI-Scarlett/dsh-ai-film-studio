@@ -2849,6 +2849,7 @@ window.__ModuleLoader__.load({
       const [raise,setRaise]=useState('')
       const [edit,setEdit]=useState({})
       const [brief,setBrief]=useState({})
+      const [eventSheet,setEventSheet]=useState('')
       const [catalogOpen,setCatalogOpen]=useState(false)
       const [methodQuery,setMethodQuery]=useState('')
       const [methodStage,setMethodStage]=useState('')
@@ -2924,6 +2925,7 @@ window.__ModuleLoader__.load({
         const projectId=(fromProject || linked)?project?.project_id:undefined
         const opts=fromProject && !linked ? {} : projectId ? {...projectOpts.send} : planningPayload(state).options
         opts.approvalMode=mode
+        if(eventSheet.trim())opts.eventSheet=eventSheet.trim()
         if(projectId)delete opts.storyMode
         if(opts.storyMode!=='direct' || mode==='checkpoints')delete opts.eventTiming
         if(!projectId && opts.storyMode==='original'){
@@ -3057,6 +3059,11 @@ window.__ModuleLoader__.load({
         !job && mode!=='formal' && h('div',{className:'fs-col'},
           note(tr(unattended?'unattendedHint':mode==='checkpoints'?'checkpointHint':'automaticHint')),
           unattended && note(tr('unattendedScope')),
+          h('details',null,
+            h('summary',null,tr('eventSheet')+(eventSheet.trim()?' · '+tr('eventEntered'):'')),
+            note(tr('eventHint')),
+            h('textarea',{className:'fs-input',rows:4,maxLength:16000,disabled:!!pending,'aria-label':tr('eventSheet'),
+              value:eventSheet,placeholder:tr('eventExample'),onChange:e=>setEventSheet(e.target.value)})),
           !linked && field('storyMode',options.storyMode||'auto',v=>patch({options:{...options,storyMode:v}}),
             ['auto','original','faithful','direct'].map(v=>[v,tr('storyMode.'+v)])),
           !linked && mode!=='checkpoints' && options.storyMode==='direct' && field('eventTiming',options.eventTiming||'fixed',v=>patch({options:{...options,eventTiming:v}}),
@@ -3114,6 +3121,12 @@ window.__ModuleLoader__.load({
             tr('autoReviewed')+' '+(job.summary.reviewed_clips??0)+'/'+(job.summary.clips??0),
             tr('autoCopyable')+' '+(job.summary.copyable_clips??0),tr('autoUnapproved')
           ].filter(Boolean).join(' · ')),
+          job.summary?.eventProof && note([
+            tr('eventLocated')+' '+job.summary.eventProof.located+'/'+job.summary.eventProof.total,
+            tr('eventScope.'+job.summary.eventProof.scope),
+            tr('eventBlocked')+' '+job.summary.eventProof.blocked,
+            tr('eventReview')+' '+job.summary.eventProof.review
+          ].join(' · ')),
           job.limits && note(`${tr('autoRequests')} ${job.usage?.requests??0} / ${cap || (unattendedRun?'—':tr('autoUnlimited'))} · ${tr('autoPasses')} ${job.limits.maxRepairPasses??4}`),
           job.timing && h('div',{className:job.timing.deltaSec>0 || job.timing.riskCount>0?'fs-warn':''},[
             tr('autoTiming')+' '+job.timing.totalSec+' / '+(job.timing.targetSec || '—'),
@@ -3141,7 +3154,7 @@ window.__ModuleLoader__.load({
             running && button('autoCancel',()=>request('cancel',runId)),
             !running && (job.status || error) && button('autoNew',()=>{
               if(unattended)patch({options:{...options,approvalMode:'automatic'}})
-              setJob(null);setEdit({});setBrief({});setError('');setLookup('')
+              setJob(null);setEdit({});setBrief({});setEventSheet('');setError('');setLookup('')
             })),
           list(job.progress).length>0 && h('div',null,h('strong',null,tr('autoProgress')),list(job.progress).map((item,i)=>h('div',{className:'fs-row',key:i},
             [item.id,item.name].filter(Boolean).join(' · '),h(Badge,null,item.status),item.detail && note(summary(item.detail))))),

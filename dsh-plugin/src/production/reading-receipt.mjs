@@ -9,6 +9,7 @@ import {readSections} from './unit-audit.mjs'
 const digest=s=>createHash('sha256').update(s).digest('hex')
 export function readingTask(settings){
   const fields=['vendor','modality','aspect_ratio'].filter(key=>typeof settings?.[key]==='string'&&settings[key])
+  if(settings?.events)fields.push('events')
   return fields.length?Object.fromEntries(fields.map(k=>[k,settings[k]])):undefined
 }
 
@@ -30,6 +31,6 @@ export function readingReceipt(s,text){
   if(current && s.unattended?.enabled && unattendedSummary(s).passed && s.independentReview?.attempts?.at(-1)?.passed)
     layers.review='source_reviewed'
   return {runId:s.runId,engine:s.engine,sourceSha256:s.snapshot?.sourceSha256,inputSha256:digest(text),
-    inputScope:result.evidence.task,status:result.status,layers,shots,
+    inputScope:result.evidence.task,status:result.status,layers,shots,proof:result.evidence.proof,
     failures:result.evidence.groups.failures,warnings:result.evidence.groups.warnings,uploadPlan:result.evidence.uploadPlan}
 }

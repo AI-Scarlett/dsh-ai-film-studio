@@ -10,6 +10,10 @@ metadata:
 
 # 角色技能：AI 短剧编剧（Screenwriter）
 
+## 剧情事件交接
+
+逐事件写进实际场次，动作、台词、音效分行。写明行动人及对象，先触发再反应。允许留白，写清可见或可听的结果。对话不代替真实声响。禁止用标题或禁项代替行动。
+
 ## 适用场景
 
 - `story-developer` 模式 B 已输出锁定的 `Story_Bible_vFinal`、`Beat Sheet`、`Episode Outlines`。

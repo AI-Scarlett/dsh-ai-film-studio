@@ -26,7 +26,8 @@ export function byTime(id,text){
 export function readCoverage(reg,line){
   // Only the actual coverage record can attest success. Negative evidence
   // is sticky, even when a title or a later summary claims 100%.
-  if(/^[- ]*资产回查：(?:通过|[^。\n]*(?<!未)全部建卡完成)，缺失实体：无[。.]?$/u.test(line))reg.evidence=true
+  if(/^[- ]*资产回查：(?:通过|[^。\n]*(?<!未)全部建卡完成)，缺失实体：无(?:[。.]|$)/u.test(line))reg.evidence=true
+  if(/^[- ]*资产回查：.*(?:缺失实体：(?!无(?:[。.]|$))|仍缺|尚缺|未登记实体：[^\s无]|未通过)/u.test(line))reg.negative=true
   if(/^[- ]*资产回查：(?:未通过|失败)/u.test(line))reg.negative=true
   if(/覆盖率\s*[:：]?\s*(?!100(?:\.0+)?%)\d+(?:\.\d+)?%/iu.test(line))reg.negative=true
   if(/\bcoverage_qc\b/iu.test(line))reg.qcBlock=true

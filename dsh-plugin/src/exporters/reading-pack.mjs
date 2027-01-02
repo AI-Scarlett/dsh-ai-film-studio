@@ -35,7 +35,7 @@ function lens(shot){
   }))
 }
 
-export function renderReadingPack({title,story,script,source,boundary,options={},beats,markdown='',shots=[],issues=[],version,review,task}){
+export function renderReadingPack({title,story,script,source,boundary,options={},beats,links=[],markdown='',shots=[],issues=[],version,review,task}){
   const b=story?.bible||{},setup=b.project_setup||{},budget=setup.budget_lock||{},era=b.era_env_lock||{}
   const world=b.world_and_assets||{},people=list(world.characters).filter(c=>!c.tier||c.tier==='A')
   const acts=namedActs(b.five_act_narrative),checks=list(story?.review?.checks)
@@ -49,7 +49,7 @@ export function renderReadingPack({title,story,script,source,boundary,options={}
     setup.duration_per_episode_sec??story?.input?.duration_per_episode_sec??options.targetSec,Number.isFinite(stop)?stop+'秒':'',era.exact_era,
     cap.every(Number.isInteger)?cap.join('/'):'',keys(people),keys(list(world.core_scenes)),keys(list(world.core_props)),
     arrayText(era.era_tech_rules?.anachronism_blacklist),arrayText(era.era_dialogue_rules?.forbidden_terms??era.era_dialogue_rules?.forbidden_modern_slang)]
-  const about='- 生成工具：DSH 影视工作室 1.18.26\n'+projectFields.map((k,i)=>'- '+k+'：'+(field(data[i]).replace(/\r?\n/gu,' ')||'〔待补〕')).join('\n')
+  const about='- 生成工具：DSH 影视工作室 1.18.27\n'+projectFields.map((k,i)=>'- '+k+'：'+(field(data[i]).replace(/\r?\n/gu,' ')||'〔待补〕')).join('\n')
   const bios=list(b.character_bios).map(r=>{
     const id=r.char_id||r.character_id||keys(list(world.characters).filter(p=>p.name===r.name))[0]||r.tier
     return '- '+[id,r.name,r.bio||join([r.background,r.portrait,r.inner,r.relationships,r.choice,r.behavior])].join('｜')
@@ -62,7 +62,8 @@ export function renderReadingPack({title,story,script,source,boundary,options={}
   }))
   const outline=list(story?.structure?.episode_outlines).map(o=>join([o.episode_no,o.summary,o.ending_cliffhanger]))
   const rhythm=list(story?.structure?.beat_sheet??beats).map(r=>{
-    const units=list(shots).flatMap((s,i)=>r.beat_id&&s.beat_id===r.beat_id||list(s.eventIds).some(id=>list(r.event_ids).includes(id))?['U'+String(i+1).padStart(2,'0')]:[])
+    const mapped=new Set(list(links).filter(l=>l.beat_id===r.beat_id||list(r.event_ids).includes(l.event_id)).flatMap(l=>list(l.source_ids)))
+    const units=list(shots).flatMap((s,i)=>r.beat_id&&s.beat_id===r.beat_id||list(s.eventIds).some(id=>mapped.size?mapped.has(id):list(r.event_ids).includes(id))?['U'+String(i+1).padStart(2,'0')]:[])
     return [r.beat_id,units,join([r.key_event||r.description||r.summary||str(r),r.cliffhanger]),join([r.involved_scene_id,r.involved_prop_ids])]
   })
   const body=str(script).replace(/^#{1,2} /gmu,'### ')
@@ -130,5 +131,6 @@ export function renderReadingPack({title,story,script,source,boundary,options={}
   const notes=groupMessages([...check.failures,...check.warnings]).map(v=>'- '+safe(v.replaceAll('JSON','内部记录')))
   return [...header,'> 草稿 · 合订前检查 '+check.failures.length+' 项阻断，'+check.warnings.length+' 项待核。详见第十二章。',content,
     '候选内容检查　文字'+state(text)+'，渠道'+state(channel)+'。本稿未经批准，不自动投喂。缺项按镜号交对应岗位处理。',
+    ...check.evidence.proof.events.rows.map(e=>'- 剧情核对　'+safe(e.id)+' ｜ '+(e.origin==='task'?'任务指定':'文本线索')+' ｜ '+(e.hits.map(h=>h.id+' '+h.at+(h.end===h.at?'':'–'+h.end)+'秒').join('、')||'未定位')),
     notes.join('\n')].join('\n\n')+'\n'
 }

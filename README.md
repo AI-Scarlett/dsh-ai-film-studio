@@ -167,7 +167,9 @@ node .dsh/skills/storyboard-and-prompt-engineer/pre-check.bundle.mjs --accept fi
 
 无分场的古籍段落可在独立自动任务中显式使用 `options.inputKind="prose"`、`storyMode="faithful"` 和 `mode="faithful"`。原文留作对照，后续仍要核对五段故事、剧本、引语归属和事件顺序。已带剧本、镜号或时间轴的素材沿用原入口。仅需试排朗读时，在本地 `planProduction` 使用 `options.inputKind="narration"`。此入口按原文生成旁白时窗，不代编视觉动作，音轨和画面仍待独审，不用于自动改编。
 
-**正式版 1.18.26** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v1.18.26) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.26/dsh-ai-film-studio-1.18.26.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.26/dsh-ai-film-studio-1.18.26.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v1.18.26/release/1.18.26/manifest.json) · MIT License
+自动制作与无人值守启动页可展开「核心剧情事件清单」。逐行填写必要动作、声响和前置关系，续跑沿用原任务。留空时只核对原稿和制作记录中可识别的线索。结果区分镜头分配和正文或后配定位。独立清单示例见[全量包交付规范](dsh-plugin/docs/full-pack-standard.md)。
+
+**正式版 1.18.27** · [GitHub Release 下载页](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/tag/v1.18.27) · [直接下载ZIP](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.27/dsh-ai-film-studio-1.18.27.zip) · [SHA-256](https://github.com/AI-Scarlett/dsh-ai-film-studio/releases/download/v1.18.27/dsh-ai-film-studio-1.18.27.zip.sha256) · [发布清单](https://raw.githubusercontent.com/AI-Scarlett/dsh-ai-film-studio/v1.18.27/release/1.18.27/manifest.json) · MIT License
 
 **兼容性边界：**已按 DSH 0.3.0-rc.1 的 WebServer owner Peer 和官方 Plugin Manager 契约接入，并保留旧版 DSH 的认证回退；`profiles` 仍只声明 `web`，DSH Desktop 实机验收尚未完成。
 

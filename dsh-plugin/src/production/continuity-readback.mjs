@@ -88,10 +88,12 @@ export function checkContinuity({units,visible}){
     trackStates(u,states,(c,m)=>add(c,m,'blocker',ledger),add)
     stateRows+=u.editRecord?.states?.length||0
     const binding=u.prompt.split('\n')[0]
-    const scene=alias(binding.match(/@SC(?:ENE)?_\d+[\p{L}\p{N}_]*/u)?.[0]||
-      u.slotIds?.find(id=>/^SC(?:ENE)?_\d+/u.test(id)))
-    const records=lights.get(variantId(scene))||lights.get(base(scene))||[]
     const tag=u.editRecord?.light
+    const byKey=tag?[...lights].filter(([,rows])=>rows.some(r=>canon(r.key)===canon(tag))):[]
+    const scene=alias(binding.match(/@SC(?:ENE)?_\d+[\p{L}\p{N}_]*/u)?.[0]||
+      u.slotIds?.find(id=>/^SC(?:ENE)?_\d+/u.test(id)))||
+      (u.modality==='t2v' && byKey.length===1?byKey[0][0]:'')
+    const records=lights.get(variantId(scene))||lights.get(base(scene))||[]
     const selected=tag?records.filter(r=>canon(r.key)===canon(tag)):records
     const declared=canon(tag)
     if(variant(declared)&&variant(scene)&&variantId(declared)!==variantId(scene))

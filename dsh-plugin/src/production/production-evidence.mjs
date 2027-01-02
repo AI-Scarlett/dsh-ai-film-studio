@@ -36,13 +36,16 @@ function legacyProfileMatches(s,current){
 // generation with today's documentation or infer permissions from a catalogue.
 export function productionSnapshot(text,options,selection){
   return {sourceSha256:createHash('sha256').update(text,'utf8').digest('hex'),
-    settings:{...pick(options,fields),methodAdvice:options.methodAdvice!==false},settingsHash:contentHash(creativeSettings(options)),
+    settings:{...pick(options,fields),...(options.events?{events:structuredClone(options.events)}:{}),methodAdvice:options.methodAdvice!==false},settingsHash:contentHash(creativeSettings(options)),
     selection:pick(selection,['provider','model']),profile:profile(options.vendor),edition}
 }
 export function snapshotChanges(s){
   if(!s.snapshot)return []
   const current=productionSnapshot(s.text,s.options,s.selection)
-  return ['sourceSha256','settingsHash','selection','profile'].filter(k=>
+  const fields=['sourceSha256','settingsHash','selection','profile']
+  if((current.settings.events||s.snapshot.settings?.events)&&contentHash(current.settings.events??null)!==contentHash(s.snapshot.settings?.events??null))
+    return ['events']
+  return fields.filter(k=>
     contentHash(s.snapshot[k])!==contentHash(current[k]) &&
     !(k==='profile' && legacyProfileMatches(s,current.profile)))
 }

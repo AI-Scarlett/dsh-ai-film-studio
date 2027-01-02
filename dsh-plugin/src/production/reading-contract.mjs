@@ -1,3 +1,4 @@
+import {matchEvent} from './event-contract.mjs'
 import {vendorCapabilities} from '../storyboard/vendor-capabilities.mjs'
 import {canon,base,variant,variantId,sceneAliases} from './asset-readback.mjs'
 import {storyParts} from './story-acts.mjs'
@@ -99,7 +100,7 @@ export function auditReading({visible,section,bible,fields},clips,failures,warni
 
 export function checkTask(task,clips,fields,failures){
   if(!task || typeof task!=='object'||Array.isArray(task))throw Error('任务要求须为对象')
-  const keys=['vendor','modality','aspect_ratio','durationSec','budget','lockedLines','lockedFacts']
+  const keys=['vendor','modality','aspect_ratio','durationSec','budget','lockedLines','lockedFacts','events']
   if(!Object.keys(task).length||Object.keys(task).some(k=>!keys.includes(k)))throw Error('任务字段应为 '+keys.join('、'))
   for(const [k,name] of [['vendor','渠道档案'],['modality','模态'],['aspect_ratio','画幅'],['durationSec','成片总时长'],['budget','资产上限']]){
     if(!Object.hasOwn(task,k))continue
@@ -112,7 +113,7 @@ export function checkTask(task,clips,fields,failures){
     const lines=task[key]??[]
     if(!Array.isArray(lines)||lines.some(s=>typeof s!=='string'||!s.trim()))throw Error('锁定原文须为非空文本列表')
     const source=key==='lockedLines'?clips.flatMap(c=>c.turns?.map(t=>t.text)||[]):clips.map(c=>c.prompt||'')
-    for(const s of lines)if(!source.some(t=>key==='lockedLines'?t===s:t.includes(s)))failures.push('投喂正文缺少任务锁定原文 '+s.slice(0,80))
+    for(const s of lines)if(!source.some(t=>key==='lockedLines'?t===s:t.includes(s)&&matchEvent(t,{kind:'action',anchors:[[s]]})))failures.push('投喂正文缺少任务锁定原文 '+s.slice(0,80))
   }
 }
 
@@ -121,7 +122,8 @@ export function reviewPatterns(clips,warnings){
   for(const c of clips){
     if(c.postOnly)continue
     const text=c.copy_prompt||c.prompt||''
-    for(const m of text.matchAll(/全场仅\d+[^（，。；\n]{1,12}|用双手与上身|色温[：:=]\s*\d+K/gu)){
+    const normalized=text.replace(/整场只有|全场只有|整场仅有/gu,'全场仅').replace(/全场仅一/gu,'全场仅1').replace(/用上身和两手|用两手和上身/gu,'用双手与上身')
+    for(const m of normalized.matchAll(/全场仅\d+[^（，。；\n]{1,12}|用双手与上身|色温[：:=]\s*\d+K/gu)){
       if(!recurring.has(m[0]))recurring.set(m[0],new Set())
       recurring.get(m[0]).add(c.id)
     }

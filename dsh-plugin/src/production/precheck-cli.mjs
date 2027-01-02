@@ -1,3 +1,4 @@
+import {readEventSheet} from './event-sheet.mjs'
 import {verifyMedia} from './media-check.mjs'
 import {groupMessages} from './reading-contract.mjs'
 // CLI adapters only. Importing a skill never reads stdin or changes exitCode.
@@ -31,7 +32,7 @@ export function executePrecheck(check,flags=[],entry){
   const files=args.filter(a=>a==='-'||!a.startsWith('-'))
   const invalid=args.find(a=>a!=='-' && a.startsWith('-') && a!=='--strict' && !flags.includes(a))
   const accept=flags.includes('--accept') && args.includes('--accept')
-  let result,bytes
+  let result,bytes,baseline
   try{
     if(invalidPair)throw Error('--source、--peer、--task、--media 和 --baseline 须各自指定一个本地文件，不得重复')
     if(invalid || files.length>1)throw Error('用法 node pre-check.mjs [--strict] '+flags.map(f=>'['+f+']').join(' ')+' [文件或 -]')
@@ -49,14 +50,17 @@ export function executePrecheck(check,flags=[],entry){
       if(key==='media'){media=JSON.parse(text);continue}
       if(key==='baseline'){
         const ref=JSON.parse(text)
+        baseline=ref.receipt||ref
         if((ref.receipt||ref).inputSha256!==hash(bytes))throw Error('最终文件已变更，旧验收回执失效，请重新验收')
         continue
       }
       if(key==='task'){
-        options.task=JSON.parse(text)
+        options.task=text.trimStart().startsWith('#')?readEventSheet(text):JSON.parse(text)
         if(!options.task)throw Error('任务记录不能为空')
       }else options[key]=key==='peer' && text.trimStart().startsWith('{')?JSON.parse(text):text
     }
+    if(baseline)for(const key of ['taskSha256','sourceSha256','peerSha256'])
+      if(baseline[key]&&baseline[key]!==extra[key])throw Error('验收依据变化或缺失 '+key+'，旧回执失效')
     result=check(raw,args,options)
     if(inputs.media){
       const plan=result.evidence?.uploadPlan
@@ -76,11 +80,15 @@ export function executePrecheck(check,flags=[],entry){
     status,ready:output.ready,exitCode,failures:output.failures.length,warnings:output.warnings.length}
   if(flags.includes('--reading')&&args.includes('--reading')){
     const layers=output.evidence?.layers
+    const proof=output.evidence?.proof
     const label=status=>({passed:'通过',review_required:'待核',blocked:'阻断'})[status]||'未核验'
     console.log(['# 阅读版验收',output.ready?'本地文字检查通过':'未通过正式交付检查',
       output.failures.length+' 项阻断，'+output.warnings.length+' 项待核',
       ...(layers?['文字 '+label(layers.text)+' · 渠道 '+label(layers.channel)+' · 编译来源未核验 · 实图'+(layers.materials==='not_applicable'?'不适用':layers.materials==='matched'?'与本地清单一致':'未核验')+' · 未实投',
         '检查范围　十二章阅读版 · '+(inputs.task?'已对照任务':'仅核对文件内部')+' · 文件指纹 '+hash(bytes)]:[]),
+      ...(proof?['剧情核对　'+({task:'含独立事件清单',internal:'只核对文本线索',unverified:'未取得事件依据'})[proof.events.scope],
+        ...proof.events.rows.map(e=>'- '+e.id+'　'+(e.hits.map(h=>h.id+' '+h.at+(h.end===h.at?'':'–'+h.end)+'秒').join('、')||'未定位')),
+        '审片引文命中 '+proof.review.quoted+'/'+proof.review.units+' 镜，三遍审片和独立判断仍需单独核验']:[]),
       ...groupMessages(output.failures.map(v=>v.detail??v)).map(v=>'- 阻断　'+v),...groupMessages(output.warnings.map(v=>v.detail??v)).map(v=>'- 待核　'+v)].join('\n'))
   }else console.log(JSON.stringify(output,null,2))
   process.exitCode=exitCode

@@ -1,3 +1,5 @@
+import {readEventSheet} from './event-sheet.mjs'
+import {validateEvents} from './event-contract.mjs'
 import {vendorCapabilities} from '../storyboard/vendor-capabilities.mjs'
 import {normalizeModality} from '../storyboard/modalities.mjs'
 import {supportsNativeAudio} from '../storyboard/audio-policy.mjs'
@@ -96,6 +98,16 @@ export function resolveProductionOptions(request={},project={},preferences={}) {
   const groups=[layers(request),layers(project),layers(preferences)]
   const field=key=>select(groups,key)
   const options={...request.options}
+  if(Object.hasOwn(options,'eventSheet')){
+    if(typeof options.eventSheet!=='string'||!options.eventSheet.trim()||options.eventSheet.length>16000||Object.hasOwn(options,'events'))
+      fail('请提供一份独立剧情事件清单，最多 16000 字')
+    const sheet=options.eventSheet.trim()
+    try{options.events=readEventSheet(sheet.startsWith('#')?sheet:'# 剧情事件清单\n'+sheet).events}catch(e){fail(e.message)}
+    delete options.eventSheet
+  }
+  if(Object.hasOwn(options,'events')){
+    try{options.events=structuredClone(validateEvents(options.events))}catch(e){fail(e.message)}
+  }
   if(options.eventTiming!==undefined && !['fixed','flexible'].includes(options.eventTiming))
     fail('编号时窗策略须为 fixed 或 flexible')
   validateProductionBudget(options)

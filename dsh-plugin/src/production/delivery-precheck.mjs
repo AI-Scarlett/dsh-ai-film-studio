@@ -1,3 +1,5 @@
+import {auditStages} from './stage-proof.mjs'
+import {auditEvents} from './event-contract.mjs'
 import {checkTask,reviewPatterns,uploadOrder,groupMessages} from './reading-contract.mjs'
 import {isReading,checkReading,readProject} from './reading-pack.mjs'
 import {actionWindows,checkClipEvidence,suppliedMasks} from './clip-evidence.mjs'
@@ -139,6 +141,12 @@ export function precheckDelivery(input,{full=false,all=false,promptLimits=false,
       evidence.task=task?'provided':'internal_only'
       if(task)checkTask(task,clips,readProject(input).fields,upstreamErrors)
       const generated=clips.filter(c=>!c.postOnly)
+      if(reading||task?.events){
+        const proof=reading?auditStages(readProject(input),clips,task,source):auditEvents({clips,events:task.events})
+        evidence.proof=proof
+        for(const i of proof.issues)(i.severity==='blocker'?upstreamErrors:upstreamNotes).push(
+          (i.unit?i.unit+' ':'')+'岗位 '+i.role+' '+i.message)
+      }
       if(reading){
         reviewPatterns(generated,warnings)
         evidence.uploadPlan=generated.map(c=>({id:c.id,slots:uploadOrder(c)}))

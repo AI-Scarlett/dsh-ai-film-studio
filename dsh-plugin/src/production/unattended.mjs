@@ -6,6 +6,7 @@ import {buildAuditPacket} from './unattended-packet.mjs'
 import {auditSystem,layoutAuditSystem,inspectAudit} from './unattended-review.mjs'
 import {appendCoverageReview} from './coverage-appendix.mjs'
 import {precheckDelivery} from './delivery-precheck.mjs'
+import {checkRunEvents} from './run-events.mjs'
 import {snapshotChanges} from './production-evidence.mjs'
 
 const digest=text=>createHash('sha256').update(text).digest('hex')
@@ -36,7 +37,10 @@ export async function sealUnattended(s,{bridge,signal,persist}){
   if(!audit.before.ok || audit.before.count!==s.clips?.length)
     stop('AUDIT_READBACK','原始导出稿回读失败 '+audit.before.failures.join('、'))
   // Use the same serializable representation before and after SQLite resume.
+  const proof=checkRunEvents(s,s.markdown)
+  if(proof.issues.length)stop('AUDIT_READBACK','剧情事件仍有阻断或待核 '+proof.issues.map(i=>i.message).join('、'))
   const packet=buildAuditPacket(JSON.parse(JSON.stringify(s)),s.markdown)
+  if(s.snapshot.settings.events)packet.eventRequirements=s.snapshot.settings.events
   const previous=pendingDenials(s)
   if(previous.length)packet.returnedIssues=previous
   const prompt=JSON.stringify(packet)
@@ -85,6 +89,8 @@ export async function sealUnattended(s,{bridge,signal,persist}){
   if(!strict.ready || strict.count!==packet.clips.length || strict.failures.length || strict.warnings.length)
     stop('AUDIT_READBACK','附录稿严格回读未通过 '+[...strict.failures,...strict.warnings].join('、'))
   signal?.throwIfAborted()
+  const reopened=checkRunEvents(s,copy)
+  if(reopened.issues.length||!isDeepStrictEqual(proof,reopened))stop('AUDIT_READBACK','封存前剧情剪入依据发生变化')
   audit.finalHash=digest(copy)
   s.markdown=copy
   Object.assign(policy,{passed:true,phase:'passed',restartSafe:false})
